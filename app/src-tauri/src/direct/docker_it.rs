@@ -57,7 +57,16 @@ struct Sshd {
 impl Sshd {
     fn start(image: &str) -> Sshd {
         images();
-        let (ok, id) = docker(&["run", "-d", "--rm", "-p", "127.0.0.1::22", image]);
+        let (ok, id) = docker(&[
+            "run",
+            "-d",
+            "--rm",
+            "-e",
+            &format!("PW={}", password()),
+            "-p",
+            "127.0.0.1::22",
+            image,
+        ]);
         assert!(ok, "docker run: {id}");
         let name = id.trim().to_string();
         let mut sshd = Sshd { port: 0, name };
@@ -175,13 +184,23 @@ fn kinds(keys: &[PrivateKey]) -> Vec<String> {
     keys.iter().map(|k| keys::kind_of(k.public_key())).collect()
 }
 
-fn answering(password: &'static str) -> (Asker, Arc<Mutex<Vec<String>>>) {
+fn password() -> String {
+    static PW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PW.get_or_init(|| format!("{:016x}", rand::random::<u64>()))
+        .clone()
+}
+
+fn other_password() -> String {
+    format!("{:016x}", rand::random::<u64>())
+}
+
+fn answering(password: String) -> (Asker, Arc<Mutex<Vec<String>>>) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let seen = asked.clone();
     let ask: Asker = Arc::new(move |a| {
         let (what, answer) = match a {
             Ask::HostKey { host, .. } => (format!("hostkey {host}"), None),
-            Ask::Password { who } => (format!("password {who}"), Some(password.to_string())),
+            Ask::Password { who } => (format!("password {who}"), Some(password.clone())),
         };
         seen.lock().unwrap().push(what);
         Box::pin(async move { answer })
@@ -229,7 +248,7 @@ async fn mldsa44_ed25519_logs_in_on_openssh_10_6() {
     assert_eq!(kinds(&set), ["mldsa44-ed25519", "rsa-3072"]);
     sshd.seed("alice", &lines(&set[..1]));
     let id = phone.host(&sshd, "alice", true);
-    let (ask, asked) = answering("unused");
+    let (ask, asked) = answering(other_password());
     login(&phone, &id, set, vec![], ask).await.unwrap();
     assert!(asked.lock().unwrap().is_empty());
     let logs = sshd.logs();
@@ -250,7 +269,7 @@ async fn stock_openssh_skips_the_mldsa_line_and_logs_in_with_the_rsa_compat_key(
     let set = phone.store.new_device_key("mldsa44-ed25519").unwrap();
     let id = phone.host(&sshd, "alice", true);
     sshd.seed("alice", &lines(&set));
-    let (ask, asked) = answering("unused");
+    let (ask, asked) = answering(other_password());
     login(&phone, &id, set, vec![], ask).await.unwrap();
     assert!(asked.lock().unwrap().is_empty());
     let logs = sshd.logs();
@@ -304,7 +323,7 @@ async fn full_flow(image: &str, user: &str, expect_accepted: &[&str]) {
     );
     assert!(stat.starts_with(&format!("600 {user}\n")), "{stat}");
     assert_eq!(stat.lines().count(), 2, "temp file left behind: {stat}");
-    let err = login(&phone, &id, old_set, vec![], answering("x").0).await;
+    let err = login(&phone, &id, old_set, vec![], answering(other_password()).0).await;
     assert!(err.is_err(), "the old key must be gone");
     let logs = sshd.logs();
     eprintln!(
@@ -371,7 +390,7 @@ async fn four_identities_without_an_installed_key(image: &str) {
     assert_eq!(current.len() + previous.len(), 4);
     let id = phone.host(&sshd, "alice", true);
 
-    let (ask, asked) = answering("s3cret");
+    let (ask, asked) = answering(password());
     login(&phone, &id, current.clone(), previous.clone(), ask)
         .await
         .unwrap();
@@ -387,7 +406,7 @@ async fn four_identities_without_an_installed_key(image: &str) {
     let failed = logs.matches("Failed publickey for alice").count();
     eprintln!("EVIDENCE {image}: {failed} publickey failures before 'Accepted password for alice'");
 
-    let (ask, _) = answering("wrong");
+    let (ask, _) = answering(other_password());
     let err = login(&phone, &id, current, previous, ask)
         .await
         .unwrap_err();

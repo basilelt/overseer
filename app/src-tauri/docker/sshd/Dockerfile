@@ -23,8 +23,8 @@ FROM base AS new
 COPY --from=build /usr/local /usr/local
 COPY entrypoint.sh /entrypoint.sh
 RUN useradd -r -d /var/empty -s /usr/sbin/nologin sshd && mkdir -p /var/empty /run/sshd \
- && useradd -m -s /bin/sh alice && echo 'alice:s3cret' | chpasswd \
- && useradd -m -s /usr/bin/fish fisher && echo 'fisher:s3cret' | chpasswd \
+ && useradd -m -s /bin/sh alice \
+ && useradd -m -s /usr/bin/fish fisher \
  && mkdir -p /etc/ssh && printf 'PasswordAuthentication yes\nPubkeyAuthentication yes\nLogLevel VERBOSE\n' > /etc/ssh/sshd_config
 ENV SSHD=/usr/local/sbin/sshd
 ENTRYPOINT ["/entrypoint.sh"]
@@ -33,8 +33,8 @@ FROM base AS stock
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server && rm -rf /var/lib/apt/lists/*
 COPY entrypoint.sh /entrypoint.sh
 RUN mkdir -p /run/sshd \
- && useradd -m -s /bin/sh alice && echo 'alice:s3cret' | chpasswd \
- && useradd -m -s /usr/bin/fish fisher && echo 'fisher:s3cret' | chpasswd \
+ && useradd -m -s /bin/sh alice \
+ && useradd -m -s /usr/bin/fish fisher \
  && printf 'PasswordAuthentication yes\nPubkeyAuthentication yes\nUsePAM no\nLogLevel VERBOSE\n' > /etc/ssh/sshd_config.d/overseer.conf
 ENV SSHD=/usr/sbin/sshd
 ENTRYPOINT ["/entrypoint.sh"]

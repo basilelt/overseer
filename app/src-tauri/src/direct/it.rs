@@ -879,10 +879,11 @@ async fn refuses_to_pair_a_new_host_or_to_prompt_while_sending() {
 
 #[tokio::test]
 async fn signs_in_with_the_session_password_then_checks_the_new_key_alone() {
+    let pw = format!("{:016x}", rand::random::<u64>());
     let srv = serve_with(
         vec![key_of("ed25519").public_key().clone()],
         vec![],
-        Some("pw"),
+        Some(&pw),
         true,
     )
     .await;
@@ -899,7 +900,7 @@ async fn signs_in_with_the_session_password_then_checks_the_new_key_alone() {
         remember: false,
         secrets: r.store.secrets(),
     };
-    cache.accepted(&who, "pw");
+    cache.accepted(&who, &pw);
     let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
     cache.rejected(&who);
     assert!(
