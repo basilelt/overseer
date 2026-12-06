@@ -307,3 +307,54 @@ pub async fn connect(
             .with_installed(installed),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    fn names<T: AsRef<str>>(v: impl Iterator<Item = T>) -> Vec<String> {
+        v.map(|n| n.as_ref().to_string()).collect()
+    }
+
+    #[test]
+    fn negotiates_post_quantum_kex_first_and_keeps_every_classic_algorithm() {
+        let p = russh::Preferred::default();
+        let kex = names(p.kex.iter());
+        assert_eq!(kex[0], "mlkem768x25519-sha256");
+        for k in [
+            "curve25519-sha256",
+            "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group16-sha512",
+            "diffie-hellman-group14-sha256",
+            "kex-strict-c-v00@openssh.com",
+        ] {
+            assert!(kex.iter().any(|n| n == k), "kex {k} missing: {kex:?}");
+        }
+        let keys: Vec<String> = p.key.iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys[0], "ssh-ed25519", "host key order changed: {keys:?}");
+        for k in [
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "rsa-sha2-512",
+            "rsa-sha2-256",
+            "ssh-mldsa44-ed25519",
+            "ssh-mldsa87-p384",
+        ] {
+            assert!(keys.iter().any(|n| n == k), "key {k} missing: {keys:?}");
+        }
+        let ciphers = names(p.cipher.iter());
+        for c in [
+            "chacha20-poly1305@openssh.com",
+            "aes256-gcm@openssh.com",
+            "aes256-ctr",
+            "aes128-ctr",
+        ] {
+            assert!(
+                ciphers.iter().any(|n| n == c),
+                "cipher {c} missing: {ciphers:?}"
+            );
+        }
+        assert!(names(p.mac.iter())
+            .iter()
+            .any(|n| n == "hmac-sha2-256-etm@openssh.com"));
+    }
+}

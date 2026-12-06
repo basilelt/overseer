@@ -32,7 +32,7 @@ tauri-plugin-process = "2.4.0"
 tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-mldsa", "key-rsa"] }
 ring = "0.17"
 rand = { version = "0.10", features = ["thread_rng"] }
 semver = "1"

@@ -49,10 +49,7 @@ pub fn generate(kind: &str, comment: &str) -> Result<PrivateKey, String> {
 
 pub fn kind_of(key: &PublicKey) -> String {
     match key.key_data() {
-        KeyData::Rsa(r) => format!(
-            "rsa-{}",
-            r.n().as_positive_bytes().map_or(0, |b| b.len() * 8)
-        ),
+        KeyData::Rsa(r) => format!("rsa-{}", r.key_size()),
         KeyData::Ecdsa(e) => match e.curve() {
             EcdsaCurve::NistP256 => "ecdsa-p256",
             EcdsaCurve::NistP384 => "ecdsa-p384",
