@@ -1,7 +1,7 @@
 import type { DaemonClient } from '../daemon/client';
 import type { DeviceKey, DeviceKeyHost, SavedHost } from '../types';
 
-export const KEY_KINDS = ['mldsa44-ed25519', 'mldsa87-p384', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'] as const;
+export const KEY_KINDS = ['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'] as const;
 export const DEFAULT_KIND = 'mldsa44-ed25519';
 export const RECOMMENDED_KIND = 'mldsa44-ed25519';
 export const DISCOURAGED_KIND = 'ed25519';

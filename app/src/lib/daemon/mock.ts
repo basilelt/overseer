@@ -774,10 +774,9 @@ function mockSvg(file: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect width="640" height="400" fill="url(#g)"/><circle cx="500" cy="110" r="60" fill="#fde68a"/><path d="M0 400 L200 220 L330 330 L440 250 L640 400Z" fill="#0f172a" opacity=".55"/><text x="32" y="60" font-family="sans-serif" font-size="28" fill="#fff">${name}</text></svg>`;
 }
 
-const ROTATE_KINDS = ['mldsa44-ed25519', 'mldsa87-p384', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'];
+const ROTATE_KINDS = ['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'];
 const KEY_TYPE: Record<string, string> = {
   'mldsa44-ed25519': 'ssh-mldsa44-ed25519',
-  'mldsa87-p384': 'ssh-mldsa87-ecdsa-sha2-nistp384',
   'rsa-3072': 'ssh-rsa',
   'rsa-4096': 'ssh-rsa',
   'ecdsa-p384': 'ecdsa-sha2-nistp384',

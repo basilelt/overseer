@@ -862,7 +862,7 @@ describe('mock device key', () => {
     expect(k.keys.map((x) => x.kind)).toEqual(['mldsa44-ed25519', 'rsa-3072']);
     expect(k.keys[0].publicKey.length).toBeGreaterThan(1500);
     for (const x of k.keys) expect(k.installCommand).toContain(x.publicKey);
-    expect((await m.newDeviceKey('mldsa87-p384')).keys.map((x) => x.kind)).toEqual(['mldsa87-p384', 'rsa-3072']);
+    await expect(m.newDeviceKey('mldsa87-p384')).rejects.toThrow('unknown key type: mldsa87-p384');
     expect((await m.newDeviceKey('rsa-4096')).keys).toHaveLength(1);
   });
 

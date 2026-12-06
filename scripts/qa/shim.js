@@ -95,7 +95,7 @@
   let memHosts = [];
   const savedHosts = () => { try { return JSON.parse(localStorage.getItem('qaDirectHosts') ?? '[]'); } catch { return memHosts; } };
   const saveHosts = (l) => { memHosts = l; try { localStorage.setItem('qaDirectHosts', JSON.stringify(l)); } catch {} return l; };
-  const ALGS = { 'mldsa44-ed25519': 'ssh-mldsa44-ed25519', 'mldsa87-p384': 'ssh-mldsa87-ecdsa-sha2-nistp384', 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' };
+  const ALGS = { 'mldsa44-ed25519': 'ssh-mldsa44-ed25519', 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' };
   const isMldsa = (k) => k.startsWith('mldsa');
   const keyInfo = (kind, gen) => {
     const id = kind.replace(/\W/g, '') + gen;
@@ -184,7 +184,7 @@
     direct_host_forget_key: () => null,
     direct_device_key: () => deviceKey(),
     direct_device_key_new: (a) => {
-      if (!['mldsa44-ed25519', 'mldsa87-p384', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
+      if (!['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
       const cur = deviceKey();
       return saveKey(makeKey(a.kind, cur.gen + 1, cur.keys));
     },

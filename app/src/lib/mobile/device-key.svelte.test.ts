@@ -7,7 +7,8 @@ const model = (c: Partial<DaemonClient> | null = new MockDaemon()) => new Device
 
 describe('kindLabel', () => {
   it('names every offered type and falls back to the raw kind', () => {
-    expect(KEY_KINDS.map(kindLabel)).toEqual(['ML-DSA-44 + Ed25519', 'ML-DSA-87 + P-384', 'RSA 3072', 'RSA 4096', 'ECDSA P-384', 'Ed25519']);
+    expect(KEY_KINDS.map(kindLabel)).toEqual(['ML-DSA-44 + Ed25519', 'RSA 3072', 'RSA 4096', 'ECDSA P-384', 'Ed25519']);
+    expect(kindLabel('mldsa87-p384')).toBe('ML-DSA-87 + P-384');
     expect(kindLabel('rsa-2048')).toBe('RSA 2048');
     expect(kindLabel('ecdsa-p256')).toBe('ECDSA P-256');
     expect(kindLabel('ecdsa-p521')).toBe('ECDSA P-521');

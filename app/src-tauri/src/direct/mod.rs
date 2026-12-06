@@ -720,9 +720,9 @@ mod tests {
         s.new_device_key("ed25519").unwrap();
         let first = s.device_keys().unwrap().0;
         assert!(s.describe_device_key().unwrap().previous.is_empty());
-        let second = s.new_device_key("mldsa87-p384").unwrap();
+        let second = s.new_device_key("mldsa44-ed25519").unwrap();
         let d = Store::new(&dir).describe_device_key().unwrap();
-        assert_eq!(d.kind, "mldsa87-p384");
+        assert_eq!(d.kind, "mldsa44-ed25519");
         assert_eq!(d.keys.len(), 2);
         assert_eq!(d.previous.len(), 1);
         assert_eq!(
@@ -736,7 +736,7 @@ mod tests {
         let (cur, prev) = Store::new(&dir).device_keys().unwrap();
         assert_eq!(lines(&cur), lines(&third));
         assert_eq!(lines(&prev), lines(&second));
-        assert_eq!(kinds(&prev), ["mldsa87-p384", "rsa-3072"]);
+        assert_eq!(kinds(&prev), ["mldsa44-ed25519", "rsa-3072"]);
         assert!(!dir.join("secrets/device-key-current-1").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

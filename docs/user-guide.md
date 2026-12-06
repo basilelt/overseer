@@ -996,7 +996,7 @@ key** on the connect screen) shows the type, the public keys (long ML-DSA lines 
 Keys made by older versions are Ed25519, and since the NSA advisory of December 2026 Ed25519 and
 ECDSA P-256 are considered weak: the screen then shows a warning, and once per launch a dialog
 offers **Change key** (**Not now** hides it for 7 days). To change the key, open **Create a new
-key**, pick ML-DSA-44 + Ed25519 (recommended), ML-DSA-87 + P-384, RSA 3072, RSA 4096, ECDSA P-384 or
+key**, pick ML-DSA-44 + Ed25519 (recommended), RSA 3072, RSA 4096, ECDSA P-384 or
 Ed25519 (not recommended) and tap **Generate** twice; **Cancel** closes the list.
 
 The old keys become the **previous keys**. When connecting, the app tries the new key and then the

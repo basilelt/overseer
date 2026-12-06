@@ -78,8 +78,6 @@ pub fn generate(kind: &str, comment: &str) -> Result<PrivateKey, String> {
         .map_err(|e| format!("cannot generate the device key: {e}"))?,
         "mldsa44-ed25519" => PrivateKey::random(&mut rng, Algorithm::MlDsa44Ed25519)
             .map_err(|e| format!("cannot generate the device key: {e}"))?,
-        "mldsa87-p384" => PrivateKey::random(&mut rng, Algorithm::MlDsa87P384)
-            .map_err(|e| format!("cannot generate the device key: {e}"))?,
         "ed25519" => PrivateKey::random(&mut rng, Algorithm::Ed25519)
             .map_err(|e| format!("cannot generate the device key: {e}"))?,
         _ => return Err(format!("unknown key type: {kind}")),
@@ -240,9 +238,8 @@ pub fn comment() -> String {
 mod tests {
     use super::*;
 
-    const KINDS: [&str; 6] = [
+    const KINDS: [&str; 5] = [
         "mldsa44-ed25519",
-        "mldsa87-p384",
         "rsa-3072",
         "rsa-4096",
         "ecdsa-p384",
@@ -312,7 +309,6 @@ mod tests {
     fn every_kind_round_trips_through_pem_with_its_kind_and_weakness() {
         let cases = [
             ("mldsa44-ed25519", "ssh-mldsa44-ed25519", false),
-            ("mldsa87-p384", "ssh-mldsa87-p384", false),
             ("rsa-3072", "ssh-rsa", false),
             ("rsa-4096", "ssh-rsa", false),
             ("ecdsa-p384", "ecdsa-sha2-nistp384", false),
@@ -330,15 +326,17 @@ mod tests {
             assert!(d.previous.is_empty());
         }
         assert!(KINDS.iter().all(|k| generate(k, "x").is_ok()));
+        assert_eq!(
+            generate("mldsa87-p384", "x").unwrap_err(),
+            "unknown key type: mldsa87-p384"
+        );
     }
 
     #[test]
     fn mldsa_kinds_come_with_an_rsa_compat_key_and_others_alone() {
-        for k in ["mldsa44-ed25519", "mldsa87-p384"] {
-            let set = generate_set(k, "c").unwrap();
-            let kinds: Vec<_> = set.iter().map(|k| kind_of(k.public_key())).collect();
-            assert_eq!(kinds, [k, "rsa-3072"]);
-        }
+        let set = generate_set("mldsa44-ed25519", "c").unwrap();
+        let kinds: Vec<_> = set.iter().map(|k| kind_of(k.public_key())).collect();
+        assert_eq!(kinds, ["mldsa44-ed25519", "rsa-3072"]);
         for k in ["rsa-3072", "rsa-4096", "ecdsa-p384", "ed25519"] {
             assert_eq!(generate_set(k, "c").unwrap().len(), 1, "{k}");
         }

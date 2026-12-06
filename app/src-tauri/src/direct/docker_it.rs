@@ -239,35 +239,6 @@ async fn mldsa44_ed25519_logs_in_on_openssh_10_6() {
 }
 
 #[tokio::test]
-async fn mldsa87_p384_is_unknown_to_openssh_10_6_so_the_rsa_compat_key_logs_in() {
-    if !enabled() {
-        return;
-    }
-    let sshd = Sshd::start(NEW);
-    let phone = Phone::new("mldsa87");
-    let set = phone.store.new_device_key("mldsa87-p384").unwrap();
-    assert_eq!(kinds(&set), ["mldsa87-p384", "rsa-3072"]);
-    let id = phone.host(&sshd, "alice", true);
-    sshd.seed("alice", &lines(&set[..1]));
-    let (ask, _) = answering("unused");
-    let err = login(&phone, &id, set.clone(), vec![], ask)
-        .await
-        .unwrap_err();
-    assert!(
-        err.contains("Permission denied") || err.contains("password"),
-        "{err}"
-    );
-    sshd.seed("alice", &lines(&set));
-    let (ask, _) = answering("unused");
-    login(&phone, &id, set, vec![], ask).await.unwrap();
-    let logs = sshd.logs();
-    let ok = accepted(&logs, "alice");
-    eprintln!("EVIDENCE {}", ok.join("\n"));
-    assert_eq!(ok.len(), 1, "{logs}");
-    assert!(ok[0].contains("RSA"), "{}", ok[0]);
-}
-
-#[tokio::test]
 async fn stock_openssh_skips_the_mldsa_line_and_logs_in_with_the_rsa_compat_key() {
     if !enabled() {
         return;

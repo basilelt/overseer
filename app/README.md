@@ -350,7 +350,7 @@ stores it in the secure store).
 **Changing the key.** After the NSA advisory of December 2026 Ed25519 and ECDSA P-256 keys are
 considered weak: Device key shows a warning, and once per launch (not in the demo, the tour or an
 auth prompt) a small dialog offers **Change key**; **Not now** hides it for 7 days. Under **New key**
-pick ML-DSA-44 + Ed25519 (recommended, includes an RSA 3072 fallback), ML-DSA-87 + P-384, RSA 3072,
+pick ML-DSA-44 + Ed25519 (recommended, includes an RSA 3072 fallback), RSA 3072,
 RSA 4096, ECDSA P-384 or Ed25519 (not recommended) and tap **Generate** twice. The old keys become
 the previous keys, and the app tries the new key first, then the previous ones.
 

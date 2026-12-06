@@ -77,13 +77,13 @@ describe('DeviceKey', () => {
     expect(out).not.toContain('type="radio"');
   });
 
-  it('lists the six types with ML-DSA-44 + Ed25519 recommended and Ed25519 not, ML-DSA-44 picked', () => {
+  it('lists the five types with ML-DSA-44 + Ed25519 recommended and Ed25519 not, ML-DSA-44 picked', () => {
     const out = html((m) => {
       m.key = key();
       m.start();
     });
-    expect(out.match(/type="radio"/g)).toHaveLength(6);
-    for (const label of ['ML-DSA-44 + Ed25519', 'ML-DSA-87 + P-384', 'RSA 3072', 'RSA 4096', 'ECDSA P-384', 'Ed25519']) expect(out).toContain(`>${label}<`);
+    expect(out.match(/type="radio"/g)).toHaveLength(5);
+    for (const label of ['ML-DSA-44 + Ed25519', 'RSA 3072', 'RSA 4096', 'ECDSA P-384', 'Ed25519']) expect(out).toContain(`>${label}<`);
     expect(out).toMatch(/class="tag good svelte-[^"]*">recommended</);
     expect(out).toMatch(/class="tag bad svelte-[^"]*">not recommended</);
     expect(out).toMatch(/value="mldsa44-ed25519"[^>]*checked/);

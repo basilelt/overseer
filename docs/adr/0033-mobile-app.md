@@ -39,7 +39,7 @@ desktop layout does not fit a 390 px screen operated with thumbs.
 - **Device key.** New installs get an ML-DSA-44 + Ed25519 key plus an RSA 3072 compatibility key
   (OpenSSH 10.6+ negotiates ML-DSA, older servers fall back to RSA 3072 with rsa-sha2-512/256);
   keys made before the December 2026 NSA advisory are kept, flagged weak in the app and replaceable
-  from the Device key screen with ML-DSA-44 + Ed25519, ML-DSA-87 + P-384, RSA 3072 or 4096, ECDSA
+  from the Device key screen with ML-DSA-44 + Ed25519, RSA 3072 or 4096, ECDSA
   P-384 or Ed25519. The replaced keys stay as previous keys, tried after the new ones, until the user
   forgets them. The app can send the new key to a saved host (and its jump host) over SSH signed by
   the old key, verifies that it logs in, then removes the old lines from `authorized_keys` once the
