@@ -15,7 +15,9 @@ use std::time::Duration;
 
 #[derive(Clone)]
 struct Fake {
-    allowed: PublicKey,
+    allowed: Arc<Mutex<Vec<PublicKey>>>,
+    installable: Vec<PublicKey>,
+    script: Arc<Mutex<(u32, String)>>,
     password: Option<String>,
     installed: bool,
     commands: Arc<Mutex<Vec<String>>>,
@@ -60,7 +62,13 @@ impl server::Handler for Fake {
         _: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        if key.public_key.key_data() == self.allowed.key_data() {
+        if self
+            .allowed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| k.key_data() == key.public_key.key_data())
+        {
             return Ok(Auth::Accept);
         }
         let next: &[MethodKind] = if self.password.is_some() {
@@ -123,10 +131,25 @@ impl server::Handler for Fake {
         data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        self.commands
-            .lock()
-            .unwrap()
-            .push(String::from_utf8_lossy(data).into_owned());
+        let cmd = String::from_utf8_lossy(data).into_owned();
+        self.commands.lock().unwrap().push(cmd.clone());
+        if cmd.starts_with("sh -c ") {
+            if !cmd.contains("grep -vF") {
+                for k in &self.installable {
+                    let blob = k.to_openssh().unwrap();
+                    if cmd.contains(blob.split(' ').nth(1).unwrap()) {
+                        self.allowed.lock().unwrap().push(k.clone());
+                    }
+                }
+            }
+            let (status, out) = self.script.lock().unwrap().clone();
+            session.channel_success(channel)?;
+            session.data(channel, out.into_bytes())?;
+            session.exit_status_request(channel, status)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+            return Ok(());
+        }
         self.input.lock().unwrap().clear();
         self.exec = Some(channel);
         session.channel_success(channel)?;
@@ -177,9 +200,20 @@ struct Server {
     host_key: PublicKey,
     commands: Arc<Mutex<Vec<String>>>,
     uploads: Arc<Mutex<Vec<Vec<u8>>>>,
+    allowed: Arc<Mutex<Vec<PublicKey>>>,
+    script: Arc<Mutex<(u32, String)>>,
 }
 
 async fn serve(allowed: PublicKey, password: Option<&str>, installed: bool) -> Server {
+    serve_with(vec![allowed], vec![], password, installed).await
+}
+
+async fn serve_with(
+    allowed: Vec<PublicKey>,
+    installable: Vec<PublicKey>,
+    password: Option<&str>,
+    installed: bool,
+) -> Server {
     let host_key = keys::generate("ed25519", "host").unwrap();
     let public = host_key.public_key().clone();
     let config = Arc::new(server::Config {
@@ -193,8 +227,12 @@ async fn serve(allowed: PublicKey, password: Option<&str>, installed: bool) -> S
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(Mutex::new(Vec::new()));
     let uploads = Arc::new(Mutex::new(Vec::new()));
+    let allowed = Arc::new(Mutex::new(allowed));
+    let script = Arc::new(Mutex::new((0, String::new())));
     let fake = Fake {
-        allowed,
+        allowed: allowed.clone(),
+        installable,
+        script: script.clone(),
         password: password.map(String::from),
         installed,
         commands: commands.clone(),
@@ -212,6 +250,8 @@ async fn serve(allowed: PublicKey, password: Option<&str>, installed: bool) -> S
         host_key: public,
         commands,
         uploads,
+        allowed,
+        script,
     }
 }
 
@@ -275,8 +315,8 @@ fn host(port: u16, auth: HostAuth) -> SavedHost {
 
 fn session(key: &PrivateKey, known: &KnownHosts, ask: Asker) -> Session {
     Session {
-        key: Arc::new(key.clone()),
-        previous: None,
+        keys: vec![Arc::new(key.clone())],
+        previous: vec![],
         known: Arc::new(KnownHosts::new(known.path())),
         ask,
         passwords: Arc::new(Memory::default()),
@@ -632,7 +672,7 @@ async fn logs_in_with_a_p384_key() {
 
 fn rotated(current: &PrivateKey, previous: &PrivateKey, known: &KnownHosts, ask: Asker) -> Session {
     let mut s = session(current, known, ask);
-    s.previous = Some(Arc::new(previous.clone()));
+    s.previous = vec![Arc::new(previous.clone())];
     s
 }
 
@@ -706,5 +746,396 @@ async fn reaches_a_host_through_a_jump_with_rsa_and_the_previous_key() {
         .unwrap();
     assert!(!t.mux.is_dead());
     assert_eq!(target.commands.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+struct Rotated {
+    store: super::Store,
+    dir: PathBuf,
+    id: String,
+    old: PrivateKey,
+    current: Vec<PrivateKey>,
+}
+
+fn rotated_store(
+    name: &str,
+    kind: &str,
+    port: u16,
+    jump: Option<u16>,
+    trust: &[(u16, &PublicKey)],
+) -> Rotated {
+    let dir = dir(name);
+    let store = super::Store::new(&dir);
+    store.new_device_key("ed25519").unwrap();
+    let old = store.device_keys().unwrap().0.remove(0);
+    let current = store.new_device_key(kind).unwrap();
+    let mut h = host(port, HostAuth::Key);
+    h.id = String::new();
+    h.jump = jump.map(|p| Endpoint {
+        host: "127.0.0.1".into(),
+        port: p,
+        user: "alice".into(),
+    });
+    let id = store.hosts().save(h).unwrap()[0].id.clone();
+    for (p, k) in trust {
+        store.known().trust("127.0.0.1", *p, k).unwrap();
+    }
+    Rotated {
+        store,
+        dir,
+        id,
+        old,
+        current,
+    }
+}
+
+fn kinds_of(keys: &[PrivateKey]) -> Vec<String> {
+    keys.iter().map(|k| keys::kind_of(k.public_key())).collect()
+}
+
+fn public_keys(keys: &[PrivateKey]) -> Vec<PublicKey> {
+    keys.iter().map(|k| k.public_key().clone()).collect()
+}
+
+#[tokio::test]
+async fn sends_every_current_key_through_the_old_one_and_records_what_the_server_accepts() {
+    let r = rotated_store("send", "mldsa44-ed25519", 1, None, &[]);
+    let srv = serve_with(
+        vec![r.old.public_key().clone()],
+        public_keys(&r.current),
+        None,
+        true,
+    )
+    .await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = srv.port;
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", srv.port, &srv.host_key)
+        .unwrap();
+
+    let d = super::send_key(&r.dir, &r.id).await.unwrap();
+    assert_eq!(d.hosts.len(), 1);
+    assert_eq!(d.hosts[0].id, r.id);
+    assert!(d.hosts[0].sent && !d.hosts[0].old_removed);
+    assert_eq!(d.hosts[0].accepted, kinds_of(&r.current));
+    assert_eq!(d.keys.len(), 2);
+    assert_eq!(d.previous.len(), 1);
+    let cmds = srv.commands.lock().unwrap().clone();
+    assert_eq!(cmds.len(), 1, "{cmds:?}");
+    assert!(cmds[0].starts_with("sh -c '"), "{}", cmds[0]);
+    for l in keys::install_exec(&super::lines_of(&r.current))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("l="))
+    {
+        assert!(cmds[0].contains(l), "{l}");
+    }
+    assert_eq!(srv.allowed.lock().unwrap().len(), 3);
+    assert_eq!(
+        r.store.known().check("127.0.0.1", srv.port, &srv.host_key),
+        Verdict::Trusted
+    );
+    let again = super::Store::new(&r.dir).describe_device_key().unwrap();
+    assert_eq!(again.hosts, d.hosts);
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn refuses_to_pair_a_new_host_or_to_prompt_while_sending() {
+    let old = key_of("ed25519");
+    let srv = serve(old.public_key().clone(), Some("pw"), true).await;
+    let r = rotated_store("send-refuse", "ecdsa-p384", srv.port, None, &[]);
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "[127.0.0.1]:{} is not paired yet: connect to it once from this phone first",
+            srv.port
+        )
+    );
+    assert_eq!(
+        r.store.known().check("127.0.0.1", srv.port, &srv.host_key),
+        Verdict::Unknown
+    );
+    assert!(srv.commands.lock().unwrap().is_empty());
+
+    r.store
+        .known()
+        .trust("127.0.0.1", srv.port, &srv.host_key)
+        .unwrap();
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "cannot sign in to alice@127.0.0.1:{} without a prompt: connect to it once, then send the key",
+            srv.port
+        )
+    );
+    assert!(srv.commands.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn signs_in_with_the_session_password_then_checks_the_new_key_alone() {
+    let srv = serve_with(
+        vec![key_of("ed25519").public_key().clone()],
+        vec![],
+        Some("pw"),
+        true,
+    )
+    .await;
+    let r = rotated_store(
+        "send-pw",
+        "ecdsa-p384",
+        srv.port,
+        None,
+        &[(srv.port, &srv.host_key)],
+    );
+    srv.allowed.lock().unwrap().clear();
+    let who = format!("alice@127.0.0.1:{}", srv.port);
+    let cache = super::PasswordCache {
+        remember: false,
+        secrets: r.store.secrets(),
+    };
+    cache.accepted(&who, "pw");
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    cache.rejected(&who);
+    assert!(
+        err.contains("did not accept the new key after it was added to ~/.ssh/authorized_keys"),
+        "{err}"
+    );
+    assert_eq!(srv.commands.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn reports_an_unknown_host_a_failing_script_and_a_key_the_server_ignores() {
+    let r = rotated_store("send-errs", "ecdsa-p384", 1, None, &[]);
+    assert_eq!(
+        super::send_key(&r.dir, "zz").await.unwrap_err(),
+        "no saved host zz"
+    );
+    assert_eq!(
+        super::remove_old_key(&r.dir, "zz").await.unwrap_err(),
+        "no saved host zz"
+    );
+    let srv = serve_with(
+        vec![r.old.public_key().clone()],
+        public_keys(&r.current),
+        None,
+        true,
+    )
+    .await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = srv.port;
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", srv.port, &srv.host_key)
+        .unwrap();
+    *srv.script.lock().unwrap() = (1, "disk full\n".into());
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "could not add the key on alice@127.0.0.1:{}: disk full",
+            srv.port
+        )
+    );
+    *srv.script.lock().unwrap() = (3, String::new());
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert!(err.ends_with(": exit status 3"), "{err}");
+    assert!(r.store.host_states().is_empty());
+
+    let ignoring = serve_with(vec![r.old.public_key().clone()], vec![], None, true).await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = ignoring.port;
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", ignoring.port, &ignoring.host_key)
+        .unwrap();
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "alice@127.0.0.1:{} did not accept the new key after it was added to ~/.ssh/authorized_keys",
+            ignoring.port
+        )
+    );
+    assert!(r.store.host_states().is_empty());
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn sends_through_a_jump_on_both_ends() {
+    let r = rotated_store("send-jump", "ecdsa-p384", 1, None, &[]);
+    let bastion = serve_with(
+        vec![r.old.public_key().clone()],
+        public_keys(&r.current),
+        None,
+        true,
+    )
+    .await;
+    let target = serve_with(
+        vec![r.old.public_key().clone()],
+        public_keys(&r.current),
+        None,
+        true,
+    )
+    .await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = target.port;
+    h.jump = Some(Endpoint {
+        host: "127.0.0.1".into(),
+        port: bastion.port,
+        user: "alice".into(),
+    });
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", target.port, &target.host_key)
+        .unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", bastion.port, &bastion.host_key)
+        .unwrap();
+
+    let d = super::send_key(&r.dir, &r.id).await.unwrap();
+    assert_eq!(d.hosts[0].accepted, ["ecdsa-p384"]);
+    assert_eq!(bastion.commands.lock().unwrap().len(), 1);
+    assert_eq!(target.commands.lock().unwrap().len(), 1);
+
+    *bastion.script.lock().unwrap() = (1, "no space".into());
+    let err = super::send_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "could not add the key on alice@127.0.0.1:{}: no space",
+            bastion.port
+        )
+    );
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn removes_the_old_key_only_once_the_new_one_logs_in() {
+    let r = rotated_store("remove", "ecdsa-p384", 1, None, &[]);
+    let srv = serve_with(vec![r.old.public_key().clone()], vec![], None, true).await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = srv.port;
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", srv.port, &srv.host_key)
+        .unwrap();
+    let who = format!("alice@127.0.0.1:{}", srv.port);
+
+    let err = super::remove_old_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!("the new key does not work on {who} yet: send it first")
+    );
+    assert!(srv.commands.lock().unwrap().is_empty());
+
+    srv.allowed.lock().unwrap().extend(public_keys(&r.current));
+    *srv.script.lock().unwrap() = (1, "the old key is still present\n".into());
+    let err = super::remove_old_key(&r.dir, &r.id).await.unwrap_err();
+    assert_eq!(
+        err,
+        format!("could not remove the old key on {who}: the old key is still present")
+    );
+    assert!(r.store.host_states().is_empty());
+
+    *srv.script.lock().unwrap() = (0, String::new());
+    r.store
+        .update_host_state(&r.id, |s| {
+            s.sent = true;
+            s.accepted = vec!["ecdsa-p384".into()];
+        })
+        .unwrap();
+    let d = super::remove_old_key(&r.dir, &r.id).await.unwrap();
+    assert_eq!(
+        d.hosts,
+        vec![keys::HostKeyState {
+            id: r.id.clone(),
+            sent: true,
+            accepted: vec!["ecdsa-p384".into()],
+            old_removed: true
+        }]
+    );
+    let cmds = srv.commands.lock().unwrap().clone();
+    assert_eq!(cmds.len(), 2);
+    let old_blob = keys::blob(&keys::public_line(r.old.public_key()))
+        .unwrap()
+        .to_string();
+    let cur_blob = keys::blob(&keys::public_line(r.current[0].public_key()))
+        .unwrap()
+        .to_string();
+    assert!(
+        cmds[1].contains(&format!("-e \"{old_blob}\""))
+            && cmds[1].contains(&format!("-e \"{cur_blob}\""))
+    );
+    assert!(cmds[1].contains("mv \"$t\" \"$f\""));
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn has_nothing_to_remove_without_a_previous_key() {
+    let dir = dir("remove-none");
+    let store = super::Store::new(&dir);
+    store.new_device_key("ecdsa-p384").unwrap();
+    let mut h = host(1, HostAuth::Key);
+    h.id = String::new();
+    let id = store.hosts().save(h).unwrap()[0].id.clone();
+    assert_eq!(
+        super::remove_old_key(&dir, &id).await.unwrap_err(),
+        "no previous key to remove"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn removes_the_old_key_on_the_jump_and_the_target() {
+    let r = rotated_store("remove-jump", "ecdsa-p384", 1, None, &[]);
+    let bastion = serve_with(public_keys(&r.current), vec![], None, true).await;
+    let target = serve_with(public_keys(&r.current), vec![], None, true).await;
+    let mut h = r.store.hosts().get(&r.id).unwrap();
+    h.port = target.port;
+    h.jump = Some(Endpoint {
+        host: "127.0.0.1".into(),
+        port: bastion.port,
+        user: "alice".into(),
+    });
+    r.store.hosts().save(h).unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", target.port, &target.host_key)
+        .unwrap();
+    r.store
+        .known()
+        .trust("127.0.0.1", bastion.port, &bastion.host_key)
+        .unwrap();
+    let d = super::remove_old_key(&r.dir, &r.id).await.unwrap();
+    assert!(d.hosts[0].old_removed);
+    assert_eq!(bastion.commands.lock().unwrap().len(), 1);
+    assert_eq!(target.commands.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&r.dir);
+}
+
+#[tokio::test]
+async fn skips_an_unknown_key_type_and_still_reaches_the_password_with_four_identities() {
+    let srv = serve_with(vec![], vec![], Some("pw"), true).await;
+    let d = dir("many");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, asked) = asker(&["yes", "pw"]);
+    let mut s = session(&key_of("ed25519"), &known, ask);
+    s.keys.push(Arc::new(key_of("ecdsa-p384")));
+    s.previous = vec![Arc::new(key_of("rsa-3072")), Arc::new(key_of("rsa-4096"))];
+    let t = connect(&host(srv.port, HostAuth::Key), &s).await.unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    drop(t);
     let _ = std::fs::remove_dir_all(d);
 }

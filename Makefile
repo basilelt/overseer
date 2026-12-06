@@ -1,4 +1,4 @@
-.PHONY: test build lint dist dist-cross dist-darwin app-dev app-build app-test app-server app-resources test-remote
+.PHONY: test build lint dist dist-cross dist-darwin app-dev app-build app-test app-server app-resources test-remote test-ssh-docker
 
 API = --manifest-path api/Cargo.toml --target-dir target
 
@@ -68,6 +68,9 @@ test-remote:
 	cargo build --offline --bin overseer
 	OVERSEER_DOCKER_TESTS=1 OVERSEER_REMOTE_BIN=$(CURDIR)/$(REMOTE_BIN) OVERSEER_BIN=$(CURDIR)/target/debug/overseer \
 	  cargo test --manifest-path app/src-tauri/Cargo.toml --lib remote_it -- --nocapture --test-threads=1
+
+test-ssh-docker:
+	OVERSEER_DOCKER_TESTS=1 cargo test --manifest-path app/src-tauri/Cargo.toml --lib docker_it -- --nocapture --test-threads=1
 
 app-test: app/node_modules
 	$(APP) test:coverage
