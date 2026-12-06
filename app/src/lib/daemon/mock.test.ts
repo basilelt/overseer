@@ -844,3 +844,41 @@ describe('mock spaces option', () => {
     expect(quietMock({ scale: 6 }).workspaces.some((w) => w.id.startsWith('ws_s'))).toBe(false);
   });
 });
+
+describe('mock device key', () => {
+  it('starts on a weak Ed25519 key with no previous key', async () => {
+    const k = await new MockDaemon().deviceKey();
+    expect(k).toMatchObject({ kind: 'ed25519', weak: true, previous: null });
+    expect(k.publicKey).toMatch(/^ssh-ed25519 /);
+    expect(k.installCommand).toContain(k.publicKey);
+  });
+
+  it('rotates to a new key and keeps the old one as previous, replacing an older previous', async () => {
+    const m = new MockDaemon();
+    const first = await m.deviceKey();
+    const rsa = await m.newDeviceKey('rsa-3072');
+    expect(rsa).toMatchObject({ kind: 'rsa-3072', weak: false });
+    expect(rsa.publicKey).toMatch(/^ssh-rsa /);
+    expect(rsa.previous).toEqual({ publicKey: first.publicKey, fingerprint: first.fingerprint, kind: 'ed25519' });
+    const p384 = await m.newDeviceKey('ecdsa-p384');
+    expect(p384.publicKey).toMatch(/^ecdsa-sha2-nistp384 /);
+    expect(p384.previous?.kind).toBe('rsa-3072');
+    expect((await m.deviceKey()).fingerprint).toBe(p384.fingerprint);
+    expect(p384.fingerprint).not.toBe(rsa.fingerprint);
+  });
+
+  it('rejects a key type the daemon does not offer', async () => {
+    const m = new MockDaemon();
+    await expect(m.newDeviceKey('ecdsa-p256')).rejects.toThrow('unknown key type: ecdsa-p256');
+    await expect(m.newDeviceKey('dsa')).rejects.toThrow('unknown key type: dsa');
+    expect((await m.deviceKey()).previous).toBeNull();
+  });
+
+  it('forgets the previous key and keeps the current one', async () => {
+    const m = new MockDaemon();
+    const rsa = await m.newDeviceKey('rsa-4096');
+    const after = await m.forgetPreviousDeviceKey();
+    expect(after.previous).toBeNull();
+    expect(after.publicKey).toBe(rsa.publicKey);
+  });
+});

@@ -20,6 +20,14 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
 pub const DEVICE_KEY: &str = "device-key";
+pub const PREVIOUS_KEY: &str = "device-key-previous";
+pub const DEFAULT_KIND: &str = "rsa-3072";
+
+static KEY_LOCK: Mutex<()> = Mutex::new(());
+
+fn key_guard() -> std::sync::MutexGuard<'static, ()> {
+    KEY_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct Store {
     dir: PathBuf,
@@ -43,13 +51,48 @@ impl Store {
     }
 
     pub fn device_key(&self) -> Result<PrivateKey, String> {
+        let _guard = key_guard();
         let secrets = self.secrets();
         if let Some(pem) = secrets.get(DEVICE_KEY)? {
             return keys::from_pem(&pem);
         }
-        let key = keys::generate(&keys::comment())?;
+        let key = keys::generate(DEFAULT_KIND, &keys::comment())?;
         secrets.set(DEVICE_KEY, &keys::to_pem(&key)?)?;
         Ok(key)
+    }
+
+    pub fn previous_device_key(&self) -> Result<Option<PrivateKey>, String> {
+        let _guard = key_guard();
+        self.secrets()
+            .get(PREVIOUS_KEY)?
+            .map(|pem| keys::from_pem(&pem))
+            .transpose()
+    }
+
+    pub fn device_keys(&self) -> Result<(PrivateKey, Option<PrivateKey>), String> {
+        let key = self.device_key()?;
+        Ok((key, self.previous_device_key().ok().flatten()))
+    }
+
+    pub fn new_device_key(&self, kind: &str) -> Result<PrivateKey, String> {
+        let key = keys::generate(kind, &keys::comment())?;
+        let _guard = key_guard();
+        let secrets = self.secrets();
+        if let Some(current) = secrets.get(DEVICE_KEY)? {
+            secrets.set(PREVIOUS_KEY, &current)?;
+        }
+        secrets.set(DEVICE_KEY, &keys::to_pem(&key)?)?;
+        Ok(key)
+    }
+
+    pub fn forget_previous_device_key(&self) {
+        let _guard = key_guard();
+        self.secrets().delete(PREVIOUS_KEY);
+    }
+
+    pub fn describe_device_key(&self) -> Result<keys::DeviceKey, String> {
+        let (key, previous) = self.device_keys()?;
+        Ok(keys::describe(&key, previous.as_ref()))
     }
 
     pub fn delete_host(&self, id: &str) -> Result<Vec<SavedHost>, String> {
@@ -152,9 +195,13 @@ pub async fn connect(
         .hosts()
         .get(id)
         .ok_or_else(|| format!("no saved host {id}"))?;
-    let key = store.device_key()?;
+    let keys_store = Store::new(dir);
+    let (key, previous) = tokio::task::spawn_blocking(move || keys_store.device_keys())
+        .await
+        .map_err(|e| e.to_string())??;
     let session = Session {
         key: Arc::new(key),
+        previous: previous.map(Arc::new),
         known: Arc::new(store.known()),
         ask: asker(rep),
         passwords: Arc::new(PasswordCache {
@@ -194,9 +241,34 @@ pub fn app_platform() -> PlatformInfo {
 #[tauri::command]
 pub async fn direct_device_key(app: AppHandle) -> Result<keys::DeviceKey, String> {
     let s = store(&app)?;
-    tokio::task::spawn_blocking(move || s.device_key().map(|k| keys::describe(&k)))
+    tokio::task::spawn_blocking(move || s.describe_device_key())
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn direct_device_key_new(
+    app: AppHandle,
+    kind: String,
+) -> Result<keys::DeviceKey, String> {
+    let s = store(&app)?;
+    tokio::task::spawn_blocking(move || {
+        s.new_device_key(&kind)?;
+        s.describe_device_key()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn direct_device_key_forget_previous(app: AppHandle) -> Result<keys::DeviceKey, String> {
+    let s = store(&app)?;
+    tokio::task::spawn_blocking(move || {
+        s.forget_previous_device_key();
+        s.describe_device_key()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -259,6 +331,89 @@ mod tests {
             known::Verdict::Unknown
         );
         assert!(s.delete_host(&hosts[0].id).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sb-direct-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn a_new_install_gets_an_rsa_3072_key_without_previous() {
+        let dir = tmp("fresh");
+        let d = Store::new(&dir).describe_device_key().unwrap();
+        assert_eq!(d.kind, "rsa-3072");
+        assert!(!d.weak);
+        assert_eq!(d.previous, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_key_moves_the_current_one_to_previous_and_survives_a_restart() {
+        let dir = tmp("rotate");
+        let s = Store::new(&dir);
+        let first = s.new_device_key("ed25519").unwrap();
+        assert_eq!(s.describe_device_key().unwrap().previous, None);
+        let second = s.new_device_key("ecdsa-p384").unwrap();
+        let d = Store::new(&dir).describe_device_key().unwrap();
+        assert_eq!(d.kind, "ecdsa-p384");
+        let p = d.previous.unwrap();
+        assert_eq!(
+            (p.kind.as_str(), p.public_key),
+            ("ed25519", keys::public_line(first.public_key()))
+        );
+        let third = s.new_device_key("ed25519").unwrap();
+        let (cur, prev) = Store::new(&dir).device_keys().unwrap();
+        assert_eq!(cur.public_key(), third.public_key());
+        assert_eq!(prev.unwrap().public_key(), second.public_key());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_kind_changes_nothing() {
+        let dir = tmp("unknown");
+        let s = Store::new(&dir);
+        let a = s.new_device_key("ed25519").unwrap();
+        assert_eq!(
+            s.new_device_key("dsa").unwrap_err(),
+            "unknown key type: dsa"
+        );
+        let (cur, prev) = s.device_keys().unwrap();
+        assert_eq!(cur.public_key(), a.public_key());
+        assert!(prev.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgetting_the_previous_key_keeps_the_current_one() {
+        let dir = tmp("forget");
+        let s = Store::new(&dir);
+        s.new_device_key("ed25519").unwrap();
+        let b = s.new_device_key("ecdsa-p384").unwrap();
+        assert!(s.describe_device_key().unwrap().previous.is_some());
+        s.forget_previous_device_key();
+        s.forget_previous_device_key();
+        let d = s.describe_device_key().unwrap();
+        assert_eq!(d.previous, None);
+        assert_eq!(d.public_key, keys::public_line(b.public_key()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_first_calls_create_a_single_key() {
+        let dir = tmp("race");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let d = dir.clone();
+                std::thread::spawn(move || {
+                    keys::public_line(Store::new(d).device_key().unwrap().public_key())
+                })
+            })
+            .collect();
+        let lines: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert!(lines.iter().all(|l| *l == lines[0]), "{lines:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

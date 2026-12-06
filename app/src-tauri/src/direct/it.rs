@@ -64,9 +64,9 @@ impl server::Handler for Fake {
             return Ok(Auth::Accept);
         }
         let next: &[MethodKind] = if self.password.is_some() {
-            &[MethodKind::Password]
+            &[MethodKind::PublicKey, MethodKind::Password]
         } else {
-            &[]
+            &[MethodKind::PublicKey]
         };
         Ok(Auth::Reject {
             proceed_with_methods: Some(MethodSet::from(next)),
@@ -180,7 +180,7 @@ struct Server {
 }
 
 async fn serve(allowed: PublicKey, password: Option<&str>, installed: bool) -> Server {
-    let host_key = keys::generate("host").unwrap();
+    let host_key = keys::generate("ed25519", "host").unwrap();
     let public = host_key.public_key().clone();
     let config = Arc::new(server::Config {
         keys: vec![host_key],
@@ -276,11 +276,23 @@ fn host(port: u16, auth: HostAuth) -> SavedHost {
 fn session(key: &PrivateKey, known: &KnownHosts, ask: Asker) -> Session {
     Session {
         key: Arc::new(key.clone()),
+        previous: None,
         known: Arc::new(KnownHosts::new(known.path())),
         ask,
         passwords: Arc::new(Memory::default()),
         server: None,
     }
+}
+
+fn key_of(kind: &str) -> PrivateKey {
+    static KEYS: Mutex<Vec<(String, PrivateKey)>> = Mutex::new(Vec::new());
+    let mut all = KEYS.lock().unwrap();
+    if let Some((_, k)) = all.iter().find(|(n, _)| n == kind) {
+        return k.clone();
+    }
+    let k = keys::generate(kind, "overseer-test").unwrap();
+    all.push((kind.to_string(), k.clone()));
+    k
 }
 
 async fn connect(h: &SavedHost, s: &Session) -> Result<crate::ssh::Tunnel, String> {
@@ -301,7 +313,7 @@ async fn connect(h: &SavedHost, s: &Session) -> Result<crate::ssh::Tunnel, Strin
 
 #[tokio::test]
 async fn trusts_the_host_once_then_runs_the_installed_server_over_the_mux() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(device.public_key().clone(), None, true).await;
     let d = dir("trust");
     let known = KnownHosts::new(d.join("known_hosts"));
@@ -334,7 +346,7 @@ async fn trusts_the_host_once_then_runs_the_installed_server_over_the_mux() {
 
 #[tokio::test]
 async fn refuses_an_untrusted_or_changed_host_key() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(device.public_key().clone(), None, true).await;
     let d = dir("changed");
     let known = KnownHosts::new(d.join("known_hosts"));
@@ -356,7 +368,7 @@ async fn refuses_an_untrusted_or_changed_host_key() {
         .trust(
             "127.0.0.1",
             srv.port,
-            keys::generate("other").unwrap().public_key(),
+            keys::generate("ed25519", "other").unwrap().public_key(),
         )
         .unwrap();
     let (ask, asked) = asker(&["yes"]);
@@ -394,7 +406,7 @@ async fn refuses_an_untrusted_or_changed_host_key() {
 
 #[tokio::test]
 async fn explains_a_missing_server_and_a_refused_key() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let d = dir("missing");
     let known = KnownHosts::new(d.join("known_hosts"));
 
@@ -413,7 +425,10 @@ async fn explains_a_missing_server_and_a_refused_key() {
     );
 
     let srv = serve(
-        keys::generate("someone else").unwrap().public_key().clone(),
+        keys::generate("ed25519", "someone else")
+            .unwrap()
+            .public_key()
+            .clone(),
         None,
         true,
     )
@@ -433,9 +448,12 @@ async fn explains_a_missing_server_and_a_refused_key() {
 
 #[tokio::test]
 async fn falls_back_to_a_password_and_remembers_it_for_reconnects() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(
-        keys::generate("someone else").unwrap().public_key().clone(),
+        keys::generate("ed25519", "someone else")
+            .unwrap()
+            .public_key()
+            .clone(),
         Some("s3cret"),
         true,
     )
@@ -465,7 +483,7 @@ async fn falls_back_to_a_password_and_remembers_it_for_reconnects() {
 
 #[tokio::test]
 async fn reaches_a_host_through_one_proxy_jump() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let bastion = serve(device.public_key().clone(), None, true).await;
     let target = serve(device.public_key().clone(), None, true).await;
     let d = dir("jump");
@@ -520,7 +538,7 @@ fn source(
 
 #[tokio::test]
 async fn installs_a_missing_server_from_the_release_download() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(device.public_key().clone(), None, false).await;
     let d = dir("fetch");
     let known = KnownHosts::new(d.join("known_hosts"));
@@ -560,7 +578,7 @@ async fn installs_a_missing_server_from_the_release_download() {
 
 #[tokio::test]
 async fn keeps_an_older_server_when_the_download_fails() {
-    let device = keys::generate("overseer-test").unwrap();
+    let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(device.public_key().clone(), None, true).await;
     let d = dir("fetch-old");
     let known = KnownHosts::new(d.join("known_hosts"));
@@ -575,5 +593,118 @@ async fn keeps_an_older_server_when_the_download_fails() {
     assert_eq!(t.installed.as_deref(), Some("0.0.1"));
     assert!(srv.uploads.lock().unwrap().is_empty());
     assert_eq!(calls.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn logs_in_with_an_rsa_3072_key() {
+    let device = key_of("rsa-3072");
+    let srv = serve(device.public_key().clone(), None, true).await;
+    let d = dir("rsa");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, _) = asker(&["yes"]);
+    let t = connect(
+        &host(srv.port, HostAuth::Key),
+        &session(&device, &known, ask),
+    )
+    .await
+    .unwrap();
+    assert!(!t.mux.is_dead());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn logs_in_with_a_p384_key() {
+    let device = key_of("ecdsa-p384");
+    let srv = serve(device.public_key().clone(), None, true).await;
+    let d = dir("p384");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, _) = asker(&["yes"]);
+    let t = connect(
+        &host(srv.port, HostAuth::Key),
+        &session(&device, &known, ask),
+    )
+    .await
+    .unwrap();
+    assert!(!t.mux.is_dead());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+fn rotated(current: &PrivateKey, previous: &PrivateKey, known: &KnownHosts, ask: Asker) -> Session {
+    let mut s = session(current, known, ask);
+    s.previous = Some(Arc::new(previous.clone()));
+    s
+}
+
+#[tokio::test]
+async fn falls_back_to_the_previous_key_when_the_server_only_knows_the_old_one() {
+    let old = key_of("ed25519");
+    let new = key_of("rsa-3072");
+    let srv = serve(old.public_key().clone(), None, true).await;
+    let d = dir("previous");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, asked) = asker(&["yes"]);
+    let t = connect(
+        &host(srv.port, HostAuth::Key),
+        &rotated(&new, &old, &known, ask),
+    )
+    .await
+    .unwrap();
+    assert!(!t.mux.is_dead());
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    drop(t);
+
+    let srv = serve(new.public_key().clone(), None, true).await;
+    let (ask, _) = asker(&["yes"]);
+    connect(
+        &host(srv.port, HostAuth::Key),
+        &rotated(&new, &old, &known, ask),
+    )
+    .await
+    .unwrap();
+
+    let srv = serve(key_of("ecdsa-p384").public_key().clone(), None, true).await;
+    let (ask, _) = asker(&["yes"]);
+    let err = connect(
+        &host(srv.port, HostAuth::Key),
+        &rotated(&new, &old, &known, ask),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(err.contains("did not accept this device's key"), "{err}");
+
+    let srv = serve(key_of("ecdsa-p384").public_key().clone(), Some("pw"), true).await;
+    let (ask, asked) = asker(&["yes", "pw"]);
+    connect(
+        &host(srv.port, HostAuth::Key),
+        &rotated(&new, &old, &known, ask),
+    )
+    .await
+    .unwrap();
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn reaches_a_host_through_a_jump_with_rsa_and_the_previous_key() {
+    let old = key_of("ecdsa-p384");
+    let new = key_of("rsa-3072");
+    let bastion = serve(old.public_key().clone(), None, true).await;
+    let target = serve(new.public_key().clone(), None, true).await;
+    let d = dir("jump-rsa");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, _) = asker(&["yes", "yes"]);
+    let mut h = host(target.port, HostAuth::Key);
+    h.jump = Some(Endpoint {
+        host: "127.0.0.1".into(),
+        port: bastion.port,
+        user: "alice".into(),
+    });
+    let t = connect(&h, &rotated(&new, &old, &known, ask))
+        .await
+        .unwrap();
+    assert!(!t.mux.is_dead());
+    assert_eq!(target.commands.lock().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(d);
 }

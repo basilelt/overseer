@@ -36,7 +36,10 @@ desktop layout does not fit a 390 px screen operated with thumbs.
 - **Hosts.** Saved hosts (`hosts.json` in the app data folder): label, host, port, user, optional
   ProxyJump (one hop, `direct-tcpip` through the first session), key or password authentication,
   remember password. No `~/.ssh/config` on a phone.
-- **Device key.** An Ed25519 key is generated on first use (`ring` randomness, OpenSSH format,
+- **Device key.** An RSA 3072 key is generated on first use (Ed25519 before the December 2026
+  NSA advisory; existing keys are kept, flagged weak in the app and replaceable from the Device key
+  screen with RSA 3072 or 4096, ECDSA P-384 or Ed25519; the replaced key stays as a previous key,
+  tried after the new one, until the user forgets it) (`ring` randomness, OpenSSH format,
   comment `overseer-android` / `overseer-ios`) and kept in the platform secure store through
   `keyring-core`: Android Keystore-backed storage (`android-native-keyring-store`) and the iOS
   data-protection Keychain (`apple-native-keyring-store`, `protected`, after-first-unlock so a

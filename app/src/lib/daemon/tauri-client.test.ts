@@ -13,6 +13,17 @@ import { TauriDaemon } from './tauri-client';
 
 afterEach(() => invoke.mockReset());
 
+describe('TauriDaemon device key', () => {
+  it('reads, rotates and forgets the previous device key through the native commands', async () => {
+    invoke.mockResolvedValue({ kind: 'rsa-3072' });
+    const d = new TauriDaemon();
+    await d.deviceKey();
+    await d.newDeviceKey('ecdsa-p384');
+    await d.forgetPreviousDeviceKey();
+    expect(invoke.mock.calls).toEqual([['direct_device_key'], ['direct_device_key_new', { kind: 'ecdsa-p384' }], ['direct_device_key_forget_previous']]);
+  });
+});
+
 describe('TauriDaemon slots', () => {
   it('sends no slot for the window connection, as before', async () => {
     invoke.mockResolvedValue({ status: 200, body: [] });

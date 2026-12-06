@@ -155,7 +155,9 @@ connect.
 
 - **Phone and tablet apps** for Android and iOS (iPhone and iPad), synced with the desktop: follow
   and answer your agents from anywhere ([docs/mobile.md](docs/mobile.md)). Tablets get the phone
-  layout in portrait and the full desktop layout, with touch, in landscape.
+  layout in portrait and the full desktop layout, with touch, in landscape. Each phone signs in
+  with its own SSH key (RSA 3072 by default); More > Device key shows it and lets you switch to
+  another type, keeping the old key working until you have installed the new one.
 
   <p>
     <img src="app/docs/screenshots/ipad-portrait-light.png" height="420" alt="Tasks on an iPad in portrait">

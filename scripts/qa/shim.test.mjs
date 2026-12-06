@@ -88,6 +88,22 @@ await test('answers the phone device key with a key, a fingerprint and an instal
   assert.ok(!sandbox.__qaLog.includes('unhandled direct_device_key'));
 });
 
+await test('rotates the phone device key, keeps the previous one and forgets it on request', async () => {
+  const first = await invoke('direct_device_key');
+  assert.equal(first.kind, 'ed25519');
+  assert.equal(first.weak, true);
+  assert.equal(first.previous, null);
+  const rsa = await invoke('direct_device_key_new', { kind: 'rsa-3072' });
+  assert.match(rsa.publicKey, /^ssh-rsa /);
+  assert.equal(rsa.weak, false);
+  assert.deepEqual({ ...rsa.previous }, { publicKey: first.publicKey, fingerprint: first.fingerprint, kind: 'ed25519' });
+  assert.equal((await invoke('direct_device_key')).fingerprint, rsa.fingerprint);
+  assert.equal((await invoke('direct_device_key_forget_previous')).previous, null);
+});
+await test('refuses a device key type the daemon does not offer', async () => {
+  await assert.rejects(invoke('direct_device_key_new', { kind: 'ecdsa-p256' }), (e) => e === 'unknown key type: ecdsa-p256');
+});
+
 await test('reports a failed connection to a host that is not local when asked with ?qafail', async () => {
   const seen = [];
   const id = sandbox.__TAURI_INTERNALS__.transformCallback((m) => seen.push(m));

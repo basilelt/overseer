@@ -3,7 +3,7 @@ use super::known::{KnownHosts, Verdict};
 use crate::install::SERVER_VERSION;
 use crate::ssh::{self, BootFail, Fetch, Install, Link, Tunnel};
 use russh::client::{self, AuthResult, Handle};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::MethodKind;
 use std::future::Future;
 use std::pin::Pin;
@@ -30,6 +30,7 @@ pub trait Passwords: Send + Sync {
 
 pub struct Session {
     pub key: Arc<PrivateKey>,
+    pub previous: Option<Arc<PrivateKey>>,
     pub known: Arc<KnownHosts>,
     pub ask: Asker,
     pub passwords: Arc<dyn Passwords>,
@@ -168,15 +169,32 @@ async fn authenticate(
     let fail = |err: russh::Error| format!("ssh: authentication of {who}: {err}");
     let mut password_allowed = prefer_password;
     if !prefer_password {
-        match handle
-            .authenticate_publickey(&e.user, PrivateKeyWithHashAlg::new(s.key.clone(), None))
-            .await
-            .map_err(fail)?
-        {
-            AuthResult::Success => return Ok(()),
-            AuthResult::Failure {
-                remaining_methods, ..
-            } => password_allowed = remaining_methods.contains(&MethodKind::Password),
+        let mut rsa_hash = None;
+        for key in std::iter::once(&s.key).chain(s.previous.iter()) {
+            let hash = if key.algorithm().is_rsa() {
+                if rsa_hash.is_none() {
+                    rsa_hash = Some(
+                        handle
+                            .best_supported_rsa_hash()
+                            .await
+                            .map_err(fail)?
+                            .unwrap_or(Some(HashAlg::Sha512)),
+                    );
+                }
+                rsa_hash.flatten()
+            } else {
+                None
+            };
+            match handle
+                .authenticate_publickey(&e.user, PrivateKeyWithHashAlg::new(key.clone(), hash))
+                .await
+                .map_err(fail)?
+            {
+                AuthResult::Success => return Ok(()),
+                AuthResult::Failure {
+                    remaining_methods, ..
+                } => password_allowed = remaining_methods.contains(&MethodKind::Password),
+            }
         }
     }
     if !password_allowed {

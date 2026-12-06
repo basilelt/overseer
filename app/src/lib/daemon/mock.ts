@@ -772,6 +772,22 @@ function mockSvg(file: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#14b8a6"/></linearGradient></defs><rect width="640" height="400" fill="url(#g)"/><circle cx="500" cy="110" r="60" fill="#fde68a"/><path d="M0 400 L200 220 L330 330 L440 250 L640 400Z" fill="#0f172a" opacity=".55"/><text x="32" y="60" font-family="sans-serif" font-size="28" fill="#fff">${name}</text></svg>`;
 }
 
+const ROTATE_KINDS = ['rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'];
+const KEY_TYPE: Record<string, string> = { 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' };
+
+function mockDeviceKey(kind: string, gen: number): DeviceKey {
+  const body = `AAAAB3Nza${kind.replace(/\W/g, '')}Mock${gen}K9mZ3Jm0d3vN1b8KQ2xXo3c1Q9cB5n0yq8l7s9WbT4f`;
+  const publicKey = `${KEY_TYPE[kind] ?? 'ssh-ed25519'} ${body} overseer-android`;
+  return {
+    publicKey,
+    fingerprint: `SHA256:4n2bq0Y8m3HkqJcV9wZ1sX7pT6rLdE5uA0fG2hN8i${gen}Ko`,
+    installCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF '${publicKey}' ~/.ssh/authorized_keys || echo '${publicKey}' >> ~/.ssh/authorized_keys)`,
+    kind,
+    weak: kind === 'ed25519' || kind === 'ecdsa-p256',
+    previous: null,
+  };
+}
+
 export class MockDaemon implements DaemonClient {
   readonly kind = 'mock' as const;
   lines: LocalLine[];
@@ -2405,13 +2421,23 @@ export class MockDaemon implements DaemonClient {
     this.onConn?.({ phase: 'connected', target, version: '0.2.0' });
   }
 
+  private key: DeviceKey = mockDeviceKey('ed25519', 0);
+  private keyGen = 0;
+
   async deviceKey(): Promise<DeviceKey> {
-    const publicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK9mZ3Jm0d3vN1b8KQ2xXo3c1Q9cB5n0yq8l7s9WbT4f overseer-android';
-    return {
-      publicKey,
-      fingerprint: 'SHA256:4n2bq0Y8m3HkqJcV9wZ1sX7pT6rLdE5uA0fG2hN8iKo',
-      installCommand: `mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF '${publicKey}' ~/.ssh/authorized_keys || echo '${publicKey}' >> ~/.ssh/authorized_keys)`,
-    };
+    return structuredClone(this.key);
+  }
+
+  async newDeviceKey(kind: string): Promise<DeviceKey> {
+    if (!ROTATE_KINDS.includes(kind)) throw new Error(`unknown key type: ${kind}`);
+    const { publicKey, fingerprint, kind: oldKind } = this.key;
+    this.key = { ...mockDeviceKey(kind, ++this.keyGen), previous: { publicKey, fingerprint, kind: oldKind } };
+    return structuredClone(this.key);
+  }
+
+  async forgetPreviousDeviceKey(): Promise<DeviceKey> {
+    this.key = { ...this.key, previous: null };
+    return structuredClone(this.key);
   }
 
   async savedHosts(): Promise<SavedHost[]> {

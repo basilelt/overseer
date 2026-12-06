@@ -95,6 +95,14 @@
   let memHosts = [];
   const savedHosts = () => { try { return JSON.parse(localStorage.getItem('qaDirectHosts') ?? '[]'); } catch { return memHosts; } };
   const saveHosts = (l) => { memHosts = l; try { localStorage.setItem('qaDirectHosts', JSON.stringify(l)); } catch {} return l; };
+  const makeKey = (kind, gen, previous) => {
+    const alg = { 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' }[kind];
+    const publicKey = alg + ' AAAAShimKeyForQaOnly' + kind.replace(/\W/g, '') + gen + '0000000000000000000 overseer-qa';
+    return { gen, kind, weak: kind === 'ed25519', previous, publicKey, fingerprint: 'SHA256:qaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQ' + kind.replace(/\W/g, '') + gen, installCommand: "echo '" + publicKey + "' >> ~/.ssh/authorized_keys" };
+  };
+  let memKey = makeKey('ed25519', 0, null);
+  const deviceKey = () => { try { return JSON.parse(localStorage.getItem('qaDeviceKey')) ?? memKey; } catch { return memKey; } };
+  const saveKey = (k) => { memKey = k; try { localStorage.setItem('qaDeviceKey', JSON.stringify(k)); } catch {} return k; };
   const handlers = {
     save_paste: (a, o) => {
       const bytes = bytesOf(a); if (!bytes) throw 'expected bytes';
@@ -157,7 +165,13 @@
     direct_host_save: (a) => { const l = savedHosts().filter((h) => h.id !== a.host.id); l.push(a.host); return saveHosts(l); },
     direct_host_delete: (a) => saveHosts(savedHosts().filter((h) => h.id !== a.id)),
     direct_host_forget_key: () => null,
-    direct_device_key: () => ({ publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQAShimKeyForQaOnly0000000000000000000 overseer-qa', fingerprint: 'SHA256:qaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQ', installCommand: "echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQAShimKeyForQaOnly0000000000000000000 overseer-qa' >> ~/.ssh/authorized_keys" }),
+    direct_device_key: () => deviceKey(),
+    direct_device_key_new: (a) => {
+      if (!['rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
+      const cur = deviceKey();
+      return saveKey(makeKey(a.kind, cur.gen + 1, { publicKey: cur.publicKey, fingerprint: cur.fingerprint, kind: cur.kind }));
+    },
+    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: null }),
     'plugin:event|listen': () => nextId++,
     'plugin:event|unlisten': () => null,
     term_detach: (a) => { terms.get(a.attach)?.close(); terms.delete(a.attach); },
