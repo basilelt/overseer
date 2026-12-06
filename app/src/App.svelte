@@ -100,6 +100,7 @@
   });
   const browser = () => import('./lib/components/browser/BrowserView.svelte');
   const mobileShell = () => import('./lib/components/mobile/MobileShell.svelte');
+  const weakKeyHost = () => import('./lib/components/mobile/WeakKeyHost.svelte');
   const apkHost = () => import('./lib/components/mobile/ApkUpdateHost.svelte');
 
   const viewOf = () => [app.view, app.overlay, app.selectedKey?.split(':')[0], app.conn.phase].filter(Boolean).join('/');
@@ -233,6 +234,7 @@
 {#if tour.phase}
   {#await tourView() then { default: Tour }}<Tour />{/await}
 {/if}
+{#if app.mobile}{#await weakKeyHost() then { default: WeakKeyHost }}<WeakKeyHost />{/await}{/if}
 {#if app.mobile && __SELF_UPDATE__}{#await apkHost() then { default: ApkUpdateHost }}<ApkUpdateHost />{/await}{/if}
 <Toast />
 

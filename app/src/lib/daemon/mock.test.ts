@@ -4,7 +4,7 @@ import { inject, MockDaemon } from './mock';
 import { applyEvent, type Snapshot } from '../reduce';
 import { tabApi } from '../tabs/tab-edits';
 import { sourcesApi } from '../kanban/task-sources';
-import type { ConnPhase, DaemonEvent } from '../types';
+import type { ConnPhase, DaemonEvent, SavedHost } from '../types';
 import { quietMock } from '../../test/quiet-mock';
 
 function setup() {
@@ -846,39 +846,121 @@ describe('mock spaces option', () => {
 });
 
 describe('mock device key', () => {
-  it('starts on a weak Ed25519 key with no previous key', async () => {
+  it('starts on a weak Ed25519 key with no previous key and no hosts', async () => {
     const k = await new MockDaemon().deviceKey();
-    expect(k).toMatchObject({ kind: 'ed25519', weak: true, previous: null });
+    expect(k).toMatchObject({ kind: 'ed25519', weak: true, previous: [], hosts: [] });
+    expect(k.keys).toHaveLength(1);
     expect(k.publicKey).toMatch(/^ssh-ed25519 /);
+    expect(k.fingerprint).toBe(k.keys[0].fingerprint);
     expect(k.installCommand).toContain(k.publicKey);
   });
 
-  it('rotates to a new key and keeps the old one as previous, replacing an older previous', async () => {
+  it('makes an ML-DSA key with an RSA 3072 fallback and installs both lines', async () => {
+    const m = new MockDaemon();
+    const k = await m.newDeviceKey('mldsa44-ed25519');
+    expect(k).toMatchObject({ kind: 'mldsa44-ed25519', weak: false });
+    expect(k.keys.map((x) => x.kind)).toEqual(['mldsa44-ed25519', 'rsa-3072']);
+    expect(k.keys[0].publicKey.length).toBeGreaterThan(1500);
+    for (const x of k.keys) expect(k.installCommand).toContain(x.publicKey);
+    expect((await m.newDeviceKey('mldsa87-p384')).keys.map((x) => x.kind)).toEqual(['mldsa87-p384', 'rsa-3072']);
+    expect((await m.newDeviceKey('rsa-4096')).keys).toHaveLength(1);
+  });
+
+  it('rotates to a new key and keeps the old ones as previous, replacing an older previous', async () => {
     const m = new MockDaemon();
     const first = await m.deviceKey();
-    const rsa = await m.newDeviceKey('rsa-3072');
-    expect(rsa).toMatchObject({ kind: 'rsa-3072', weak: false });
-    expect(rsa.publicKey).toMatch(/^ssh-rsa /);
-    expect(rsa.previous).toEqual({ publicKey: first.publicKey, fingerprint: first.fingerprint, kind: 'ed25519' });
+    const ml = await m.newDeviceKey('mldsa44-ed25519');
+    expect(ml.previous).toEqual(first.keys);
     const p384 = await m.newDeviceKey('ecdsa-p384');
     expect(p384.publicKey).toMatch(/^ecdsa-sha2-nistp384 /);
-    expect(p384.previous?.kind).toBe('rsa-3072');
+    expect(p384.previous.map((x) => x.kind)).toEqual(['mldsa44-ed25519', 'rsa-3072']);
     expect((await m.deviceKey()).fingerprint).toBe(p384.fingerprint);
-    expect(p384.fingerprint).not.toBe(rsa.fingerprint);
+    expect(p384.fingerprint).not.toBe(ml.fingerprint);
   });
 
   it('rejects a key type the daemon does not offer', async () => {
     const m = new MockDaemon();
     await expect(m.newDeviceKey('ecdsa-p256')).rejects.toThrow('unknown key type: ecdsa-p256');
     await expect(m.newDeviceKey('dsa')).rejects.toThrow('unknown key type: dsa');
-    expect((await m.deviceKey()).previous).toBeNull();
+    expect((await m.deviceKey()).previous).toEqual([]);
   });
 
-  it('forgets the previous key and keeps the current one', async () => {
+  it('forgets the previous keys and keeps the current ones', async () => {
     const m = new MockDaemon();
     const rsa = await m.newDeviceKey('rsa-4096');
     const after = await m.forgetPreviousDeviceKey();
-    expect(after.previous).toBeNull();
+    expect(after.previous).toEqual([]);
     expect(after.publicKey).toBe(rsa.publicKey);
+  });
+
+  it('resets the host state when the key is rotated again', async () => {
+    const m = new MockDaemon();
+    await m.newDeviceKey('mldsa44-ed25519');
+    expect((await m.sendDeviceKey('h1')).hosts).toHaveLength(1);
+    expect((await m.newDeviceKey('rsa-3072')).hosts).toEqual([]);
+  });
+});
+
+describe('mock device key send and remove old', () => {
+  const rotated = async () => {
+    const m = new MockDaemon();
+    await m.newDeviceKey('mldsa44-ed25519');
+    return m;
+  };
+  const host = (m: MockDaemon, over: Partial<SavedHost>) => m.saveHost({ id: 'x', label: 'X', host: 'x.lan', port: 22, user: 'alice', auth: 'key', rememberPassword: false, ...over });
+
+  it('is accepted with ML-DSA and the fallback on the first host', async () => {
+    const m = await rotated();
+    const k = await m.sendDeviceKey('h1');
+    expect(k.hosts).toEqual([{ id: 'h1', sent: true, accepted: ['mldsa44-ed25519', 'rsa-3072'], oldRemoved: false }]);
+  });
+
+  it('is accepted with the RSA fallback only on the second host, like an older OpenSSH', async () => {
+    const k = await (await rotated()).sendDeviceKey('h2');
+    expect(k.hosts[0].accepted).toEqual(['rsa-3072']);
+  });
+
+  it('accepts every key of a non ML-DSA rotation on the second host', async () => {
+    const m = new MockDaemon();
+    await m.newDeviceKey('ecdsa-p384');
+    expect((await m.sendDeviceKey('h2')).hosts[0].accepted).toEqual(['ecdsa-p384']);
+  });
+
+  it('fails with the daemon messages for an unknown, unpaired, prompt-only and refusing host', async () => {
+    const m = await rotated();
+    await expect(m.sendDeviceKey('nope')).rejects.toThrow('no saved host nope');
+    await host(m, { id: 'o', label: 'Offline box', host: 'o.lan' });
+    await expect(m.sendDeviceKey('o')).rejects.toThrow('o.lan is not paired yet: connect to it once from this phone first');
+    await host(m, { id: 'p', host: 'p.lan', auth: 'password' });
+    await expect(m.sendDeviceKey('p')).rejects.toThrow('cannot sign in to alice@p.lan without a prompt: connect to it once, then send the key');
+    await host(m, { id: 'r', host: 'reject.lan' });
+    await expect(m.sendDeviceKey('r')).rejects.toThrow('alice@reject.lan did not accept the new key after it was added to ~/.ssh/authorized_keys');
+    expect((await m.deviceKey()).hosts).toEqual([]);
+  });
+
+  it('removes the old key only after the new one was sent', async () => {
+    const m = await rotated();
+    await expect(m.removeOldDeviceKey('h1')).rejects.toThrow('the new key does not work on alice@alice-workstation.lan yet: send it first');
+    await m.sendDeviceKey('h1');
+    const k = await m.removeOldDeviceKey('h1');
+    expect(k.hosts[0]).toMatchObject({ id: 'h1', sent: true, oldRemoved: true });
+  });
+
+  it('sending again clears the removed flag, and a stuck host reports why', async () => {
+    const m = await rotated();
+    await m.sendDeviceKey('h1');
+    await m.removeOldDeviceKey('h1');
+    expect((await m.sendDeviceKey('h1')).hosts[0].oldRemoved).toBe(false);
+    await host(m, { id: 's', host: 'stuck.lan' });
+    await m.sendDeviceKey('s');
+    await expect(m.removeOldDeviceKey('s')).rejects.toThrow('could not remove the old key on alice@stuck.lan: permission denied');
+  });
+
+  it('has nothing to remove without a previous key, and rejects an unknown host', async () => {
+    const m = await rotated();
+    await m.sendDeviceKey('h1');
+    await m.forgetPreviousDeviceKey();
+    await expect(m.removeOldDeviceKey('h1')).rejects.toThrow('no previous key to remove');
+    await expect(m.removeOldDeviceKey('nope')).rejects.toThrow('no saved host nope');
   });
 });

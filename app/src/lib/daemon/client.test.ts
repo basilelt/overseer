@@ -84,6 +84,8 @@ describe('getClient', () => {
     await c.deleteHost(hosts[0].id);
     await c.deviceKey();
     await c.newDeviceKey('rsa-3072');
+    await c.sendDeviceKey(hosts[1].id);
+    await c.removeOldDeviceKey(hosts[1].id);
     await c.forgetPreviousDeviceKey();
     expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['app_platform']);
   });

@@ -39,6 +39,8 @@ export interface DaemonClient {
   deviceKey(): Promise<DeviceKey>;
   newDeviceKey(kind: string): Promise<DeviceKey>;
   forgetPreviousDeviceKey(): Promise<DeviceKey>;
+  sendDeviceKey(id: string): Promise<DeviceKey>;
+  removeOldDeviceKey(id: string): Promise<DeviceKey>;
   savedHosts(): Promise<SavedHost[]>;
   saveHost(host: SavedHost): Promise<SavedHost[]>;
   deleteHost(id: string): Promise<SavedHost[]>;

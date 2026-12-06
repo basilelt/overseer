@@ -4,7 +4,7 @@
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
-  import { DISCOURAGED_KIND, DeviceKeyModel, KEY_KINDS, RECOMMENDED_KIND, kindLabel } from '../../mobile/device-key.svelte';
+  import { DISCOURAGED_KIND, DeviceKeyModel, KEY_KINDS, RECOMMENDED_KIND, COLLAPSE_OVER, isMldsa, kindLabel, shortKey } from '../../mobile/device-key.svelte';
 
   let { model }: { model?: DeviceKeyModel } = $props();
   const m = untrack(() => model) ?? new DeviceKeyModel(() => app.client);
@@ -29,23 +29,29 @@
     <p class="faint">{t('mobile.key.loading')}</p>
   {:else}
     <span class="label">{t('mobile.key.type')}</span>
-    <strong class="kind">{kindLabel(m.key.kind)}</strong>
-    {#if m.key.weak}
-      <div class="warn" role="note">
-        <span class="icon"><TriangleAlert size={16} /></span>
-        <div>
-          <strong>{t('mobile.key.weakTitle')}</strong>
-          <p>{t('mobile.key.weakBody', { type: kindLabel(m.key.kind) })}</p>
-        </div>
+    {#each m.key.keys as k, i (k.fingerprint + k.kind)}
+      <div class="keycard" class:secondary={i > 0}>
+        <strong class="kind">{kindLabel(k.kind)}</strong>
+        {#if i > 0}<p class="note">{t('mobile.key.fallbackTitle')}</p>{/if}
+        {#if i === 0 && m.key.weak}
+          <div class="warn" role="note">
+            <span class="icon"><TriangleAlert size={16} /></span>
+            <div>
+              <strong>{t('mobile.key.weakTitle')}</strong>
+              <p>{t('mobile.key.weakBody', { type: kindLabel(k.kind) })}</p>
+            </div>
+          </div>
+        {/if}
+        <code class="mono public">{m.expanded ? k.publicKey : shortKey(k.publicKey)}</code>
+        <code class="mono">{k.fingerprint}</code>
       </div>
+    {/each}
+    {#if m.key.keys.some((k) => k.publicKey.length > COLLAPSE_OVER)}
+      <button class="btn link" onclick={() => (m.expanded = !m.expanded)} aria-expanded={m.expanded}>{m.expanded ? t('mobile.key.collapse') : t('mobile.key.expand')}</button>
     {/if}
-    <span class="label">{t('mobile.key.public')}</span>
-    <code class="mono public">{m.key.publicKey}</code>
-    <span class="label">{t('mobile.key.fingerprint')}</span>
-    <code class="mono">{m.key.fingerprint}</code>
     <div class="actions">
       <button class="btn primary" onclick={() => copy(m.key!.installCommand)}><Copy size={15} />{t('mobile.key.copyCommand')}</button>
-      <button class="btn" onclick={() => copy(m.key!.publicKey)}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
+      <button class="btn" onclick={() => copy(m.key!.keys.map((k) => k.publicKey).join('\n'))}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
     </div>
     <h3>{t('mobile.key.howTitle')}</h3>
     <ol>
@@ -54,13 +60,55 @@
       <li>{t('mobile.key.how3')}</li>
     </ol>
 
-    {#if m.key.previous}
+    {#if m.key.previous.length}
       <h3>{t('mobile.key.previousTitle')}</h3>
       <p class="note">{t('mobile.key.previousBody')}</p>
-      <span class="label">{kindLabel(m.key.previous.kind)} · {t('mobile.key.fingerprint')}</span>
-      <code class="mono">{m.key.previous.fingerprint}</code>
+      {#each m.key.previous as p (p.fingerprint + p.kind)}
+        <span class="label">{kindLabel(p.kind)} · {t('mobile.key.fingerprint')}</span>
+        <code class="mono">{p.fingerprint}</code>
+      {/each}
+
+      <h3>{t('mobile.key.serversTitle')}</h3>
+      {#if !m.hosts.length}
+        <p class="note">{t('mobile.key.serversEmpty')}</p>
+      {:else}
+        <p class="note">{t('mobile.key.serversHint')}</p>
+        <ul class="servers">
+          {#each m.hosts as h (h.id)}
+            {@const status = m.hostStatus(h.id)}
+            {@const st = m.hostState(h.id)}
+            <li class="server">
+              <div class="head">
+                <span class="name">{h.label || h.host}</span>
+                <span class="status" class:ok={status === 'sent' || status === 'removed'} role="status">
+                  {#if status === 'idle'}{t('mobile.key.st.idle')}
+                  {:else if status === 'sending'}{t('mobile.key.st.sending')}
+                  {:else if status === 'removing'}{t('mobile.key.st.removing')}
+                  {:else if status === 'removed'}{t('mobile.key.st.removed')}
+                  {:else if m.fallbackOnly(h.id)}{t('mobile.key.st.fallback')}
+                  {:else if isMldsa(m.key.keys[0].kind) && st.accepted.some(isMldsa)}{t('mobile.key.st.mldsa')}
+                  {:else}{t('mobile.key.st.sent')}{/if}
+                </span>
+              </div>
+              {#if m.hostErrors[h.id]}<p class="error" role="alert">{m.hostErrors[h.id]}</p>{/if}
+              {#if status !== 'removed'}
+                <div class="row-actions">
+                  <button class="btn" disabled={!!m.working[h.id]} onclick={() => m.send(h.id)}>{st.sent ? t('mobile.key.sendAgain') : t('mobile.key.sendNew')}</button>
+                  {#if st.sent}<button class="btn" disabled={!!m.working[h.id]} onclick={() => m.removeOld(h.id)}>{t('mobile.key.removeOld')}</button>{/if}
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+        <div class="actions">
+          <button class="btn" disabled={Object.keys(m.working).length > 0} onclick={() => m.sendAll()}>{t('mobile.key.sendAll')}</button>
+        </div>
+      {/if}
+      {#if m.forgetArmed}
+        <p class="note">{m.pending().length ? t('mobile.key.forgetPending', { hosts: m.pending().map((h) => h.label || h.host).join(', ') }) : t('mobile.key.forgetConfirm')}</p>
+      {/if}
       <div class="actions">
-        <button class="btn" disabled={m.busy} onclick={() => m.forgetPrevious()}>{t('mobile.key.forgetPrevious')}</button>
+        <button class="btn" disabled={m.busy} onclick={() => m.forgetPrevious()}>{m.forgetArmed ? t('mobile.key.forgetConfirm') : t('mobile.key.forgetPrevious')}</button>
       </div>
     {/if}
 
@@ -79,6 +127,7 @@
             {#if k === RECOMMENDED_KIND}<span class="tag good">{t('mobile.key.recommended')}</span>{/if}
             {#if k === DISCOURAGED_KIND}<span class="tag bad">{t('mobile.key.notRecommended')}</span>{/if}
           </label>
+          {#if k === RECOMMENDED_KIND}<p class="sub">{t('mobile.key.mldsaNote')}</p>{/if}
         {/each}
       </div>
       <p class="note">{t('mobile.key.newHow')}</p>
@@ -208,6 +257,63 @@
   }
   .name {
     flex: 1;
+  }
+  .sub {
+    margin: -2px 0 4px 12px;
+    font-size: 12px;
+    color: var(--text-3);
+    line-height: 1.4;
+  }
+  .keycard {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .keycard.secondary {
+    margin-top: 6px;
+  }
+  .btn.link {
+    align-self: flex-start;
+    min-height: 44px;
+  }
+  .servers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .server {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-subtle);
+  }
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .head .name {
+    font-weight: 600;
+  }
+  .status {
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .status.ok {
+    color: var(--st-input);
+  }
+  .row-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .row-actions .btn {
+    flex: 1;
+    min-height: 44px;
+    justify-content: center;
   }
   .tag {
     font-size: 12px;

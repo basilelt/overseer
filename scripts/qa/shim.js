@@ -95,14 +95,31 @@
   let memHosts = [];
   const savedHosts = () => { try { return JSON.parse(localStorage.getItem('qaDirectHosts') ?? '[]'); } catch { return memHosts; } };
   const saveHosts = (l) => { memHosts = l; try { localStorage.setItem('qaDirectHosts', JSON.stringify(l)); } catch {} return l; };
-  const makeKey = (kind, gen, previous) => {
-    const alg = { 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' }[kind];
-    const publicKey = alg + ' AAAAShimKeyForQaOnly' + kind.replace(/\W/g, '') + gen + '0000000000000000000 overseer-qa';
-    return { gen, kind, weak: kind === 'ed25519', previous, publicKey, fingerprint: 'SHA256:qaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQ' + kind.replace(/\W/g, '') + gen, installCommand: "echo '" + publicKey + "' >> ~/.ssh/authorized_keys" };
+  const ALGS = { 'mldsa44-ed25519': 'ssh-mldsa44-ed25519', 'mldsa87-p384': 'ssh-mldsa87-ecdsa-sha2-nistp384', 'rsa-3072': 'ssh-rsa', 'rsa-4096': 'ssh-rsa', 'ecdsa-p384': 'ecdsa-sha2-nistp384', ed25519: 'ssh-ed25519' };
+  const isMldsa = (k) => k.startsWith('mldsa');
+  const keyInfo = (kind, gen) => {
+    const id = kind.replace(/\W/g, '') + gen;
+    return { kind, weak: kind === 'ed25519', publicKey: ALGS[kind] + ' AAAAShimKeyForQaOnly' + id + (isMldsa(kind) ? 'Zq8Lm3vN1b8KQ2xXo3c1Q9cB5n0yq8l7s9WbT4f'.repeat(60) : '0000000000000000000') + ' overseer-qa', fingerprint: 'SHA256:qaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQaQ' + id };
   };
-  let memKey = makeKey('ed25519', 0, null);
+  const makeKey = (kind, gen, previous) => {
+    const keys = [keyInfo(kind, gen)];
+    if (isMldsa(kind)) keys.push(keyInfo('rsa-3072', gen));
+    const adds = keys.map((k) => "echo '" + k.publicKey + "' >> ~/.ssh/authorized_keys").join(' && ');
+    return { gen, kind, weak: keys[0].weak, publicKey: keys[0].publicKey, fingerprint: keys[0].fingerprint, installCommand: adds, keys, previous, hosts: [] };
+  };
+  let memKey = makeKey('ed25519', 0, []);
   const deviceKey = () => { try { return JSON.parse(localStorage.getItem('qaDeviceKey')) ?? memKey; } catch { return memKey; } };
   const saveKey = (k) => { memKey = k; try { localStorage.setItem('qaDeviceKey', JSON.stringify(k)); } catch {} return k; };
+  const keyHost = (id) => {
+    const list = savedHosts(), index = list.findIndex((h) => h.id === id);
+    if (index < 0) throw 'no saved host ' + id;
+    const host = list[index];
+    return { host, index, who: host.user + '@' + host.host, name: ((host.label ?? '') + ' ' + host.host).toLowerCase() };
+  };
+  const setKeyHost = (cur, id, patch) => {
+    const old = cur.hosts.find((h) => h.id === id) ?? { id, sent: false, accepted: [], oldRemoved: false };
+    return saveKey({ ...cur, hosts: [...cur.hosts.filter((h) => h.id !== id), { ...old, ...patch }] });
+  };
   const handlers = {
     save_paste: (a, o) => {
       const bytes = bytesOf(a); if (!bytes) throw 'expected bytes';
@@ -167,11 +184,26 @@
     direct_host_forget_key: () => null,
     direct_device_key: () => deviceKey(),
     direct_device_key_new: (a) => {
-      if (!['rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
+      if (!['mldsa44-ed25519', 'mldsa87-p384', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
       const cur = deviceKey();
-      return saveKey(makeKey(a.kind, cur.gen + 1, { publicKey: cur.publicKey, fingerprint: cur.fingerprint, kind: cur.kind }));
+      return saveKey(makeKey(a.kind, cur.gen + 1, cur.keys));
     },
-    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: null }),
+    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: [] }),
+    direct_device_key_send: (a) => {
+      const { host, index, who, name } = keyHost(a?.id), cur = deviceKey();
+      if (name.includes('offline')) throw host.host + ' is not paired yet: connect to it once from this phone first';
+      if (host.auth === 'password' && !host.rememberPassword) throw 'cannot sign in to ' + who + ' without a prompt: connect to it once, then send the key';
+      if (name.includes('reject')) throw who + ' did not accept the new key after it was added to ~/.ssh/authorized_keys';
+      return setKeyHost(cur, a.id, { sent: true, accepted: cur.keys.map((k) => k.kind).filter((k) => !(index === 1 && isMldsa(k))), oldRemoved: false });
+    },
+    direct_device_key_remove_old: (a) => {
+      const { who, name } = keyHost(a?.id), cur = deviceKey();
+      if (!cur.previous.length) throw 'no previous key to remove';
+      const st = cur.hosts.find((h) => h.id === a.id);
+      if (!st?.sent || !st.accepted.length) throw 'the new key does not work on ' + who + ' yet: send it first';
+      if (name.includes('stuck')) throw 'could not remove the old key on ' + who + ': permission denied';
+      return setKeyHost(cur, a.id, { oldRemoved: true });
+    },
     'plugin:event|listen': () => nextId++,
     'plugin:event|unlisten': () => null,
     term_detach: (a) => { terms.get(a.attach)?.close(); terms.delete(a.attach); },

@@ -988,20 +988,25 @@ Once imported the entry is gone, so newer Overseer data is never overwritten by 
 ### 14.0b Device key (phone)
 
 A phone signs in to a server over SSH with its own key, created on first launch and kept in the
-Android Keystore or iOS Keychain. New installs get an RSA 3072 key. **More > Device key** (or
-**Device key** on the connect screen) shows its type, public key and fingerprint, with **Copy
-install command** and **Copy public key**.
+Android Keystore or iOS Keychain. New installs get a post-quantum **ML-DSA-44 + Ed25519** key, plus
+an **RSA 3072** fallback for servers older than OpenSSH 10.6. **More > Device key** (or **Device
+key** on the connect screen) shows the type, the public keys (long ML-DSA lines are collapsed, tap
+**Show full key**) and fingerprints, with **Copy install command** and **Copy public keys**.
 
 Keys made by older versions are Ed25519, and since the NSA advisory of December 2026 Ed25519 and
-ECDSA P-256 are considered weak: the screen then shows a warning. To change the type, open **Create
-a new key**, pick RSA 3072 (recommended), RSA 4096, ECDSA P-384 or Ed25519 (not recommended) and tap
-**Generate** twice; **Cancel** closes the list. RSA keys can take a few seconds to generate.
+ECDSA P-256 are considered weak: the screen then shows a warning, and once per launch a dialog
+offers **Change key** (**Not now** hides it for 7 days). To change the key, open **Create a new
+key**, pick ML-DSA-44 + Ed25519 (recommended), ML-DSA-87 + P-384, RSA 3072, RSA 4096, ECDSA P-384 or
+Ed25519 (not recommended) and tap **Generate** twice; **Cancel** closes the list.
 
-The old key becomes the **previous key**, shown with its fingerprint. When connecting, the app tries
-the new key and then the previous one, so servers that only know the old key keep working. Install
-the new key on each server, remove the old line from `~/.ssh/authorized_keys`, then tap **Forget
-previous key**. Only one previous key is kept: generating again replaces it. Post-quantum (ML-DSA)
-keys are not supported yet.
+The old keys become the **previous keys**. When connecting, the app tries the new key and then the
+previous ones, so servers that only know the old key keep working. Under **Paired servers**, tap
+**Send new key** on a server (or **Send to all**): the app signs in with the old key, adds the new
+one to `~/.ssh/authorized_keys`, and checks it works. The row reads **New key works**, with the
+**RSA fallback** note on a server older than OpenSSH 10.6. Then tap **Remove old key** on that
+server. A server that is not paired yet shows an error asking you to connect to it once first.
+When every server is done, tap **Forget old key on this phone** twice; the second tap names the
+servers still not done. Only one set of previous keys is kept: generating again replaces it.
 
 ### 14.0a Demo mode
 
