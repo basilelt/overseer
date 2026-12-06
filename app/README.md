@@ -336,17 +336,31 @@ of Settings > Updates / GitHub access), checks it against the signed `SHA256SUMS
 a running older daemon is hot-upgraded like from the desktop. The first connection asks to trust the host key (fingerprint shown); a changed key is
 refused until you remove the trusted key in the host's settings.
 
-**Adding the device key.** On first launch the app creates an Ed25519 key for this phone and keeps
-it in the Android Keystore / iOS Keychain. More > Device key shows the public key and its
-fingerprint, with **Copy public key** and **Copy install command**. Run the install command on the
-server (for example in a shell tab of the desktop app, connected to that server):
+**Adding the device key.** On first launch the app creates an ML-DSA-44 + Ed25519 key for this phone,
+plus an RSA 3072 fallback key for servers older than OpenSSH 10.6, and keeps them in the Android
+Keystore / iOS Keychain (keys made by older versions stay Ed25519 or RSA 3072 until you change
+them). More > Device key shows the key type, the public keys (ML-DSA lines are thousands of
+characters, so they are collapsed until you tap **Show full key**) and their fingerprint, with
+**Copy public keys** and **Copy install command**. Run the install command on the server (for
+example in a shell tab of the desktop app, connected to that server); it appends every key line to
+`~/.ssh/authorized_keys` once. Or paste the public keys into `~/.ssh/authorized_keys` yourself (what
+`ssh-copy-id` does). Password authentication works too (choose it per host; "remember password"
+stores it in the secure store).
 
-```
-mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && (grep -qxF 'ssh-ed25519 AAAA… overseer-android' ~/.ssh/authorized_keys || echo 'ssh-ed25519 AAAA… overseer-android' >> ~/.ssh/authorized_keys)
-```
+**Changing the key.** After the NSA advisory of December 2026 Ed25519 and ECDSA P-256 keys are
+considered weak: Device key shows a warning, and once per launch (not in the demo, the tour or an
+auth prompt) a small dialog offers **Change key**; **Not now** hides it for 7 days. Under **New key**
+pick ML-DSA-44 + Ed25519 (recommended, includes an RSA 3072 fallback), RSA 3072,
+RSA 4096, ECDSA P-384 or Ed25519 (not recommended) and tap **Generate** twice. The old keys become
+the previous keys, and the app tries the new key first, then the previous ones.
 
-or paste the public key into `~/.ssh/authorized_keys` yourself (what `ssh-copy-id` does). Password
-authentication works too (choose it per host; "remember password" stores it in the secure store).
+Under **Paired servers** each saved host shows its status. **Send new key** signs in with the old
+key, appends the new lines to `~/.ssh/authorized_keys` (the host and its jump host) and checks that
+the new key logs in; the row then reads "New key works", with "(ML-DSA)" on OpenSSH 10.6 or later and
+"(RSA fallback, server is older than OpenSSH 10.6)" on older servers. **Remove old key** deletes the
+previous keys' lines on that server after checking the new key works. **Send to all** sends to every
+host not done yet. **Forget old key on this phone** needs a second tap and names the hosts that are
+not sent or whose old key is not removed. The status is kept by the app, so it survives a restart.
 
 **Off the LAN.** The phone must reach the server's SSH port. Install NetBird or Tailscale on the
 phone and the server and use the overlay name or address as the host, or use a ProxyJump bastion

@@ -708,10 +708,29 @@ export interface SavedHost extends Endpoint {
   rememberPassword: boolean;
 }
 
+export interface KeyInfo {
+  publicKey: string;
+  fingerprint: string;
+  kind: string;
+  weak: boolean;
+}
+
+export interface DeviceKeyHost {
+  id: string;
+  sent: boolean;
+  accepted: string[];
+  oldRemoved: boolean;
+}
+
 export interface DeviceKey {
+  kind: string;
+  weak: boolean;
   publicKey: string;
   fingerprint: string;
   installCommand: string;
+  keys: KeyInfo[];
+  previous: KeyInfo[];
+  hosts: DeviceKeyHost[];
 }
 
 export interface PlatformInfo {

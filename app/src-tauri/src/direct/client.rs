@@ -3,8 +3,8 @@ use super::known::{KnownHosts, Verdict};
 use crate::install::SERVER_VERSION;
 use crate::ssh::{self, BootFail, Fetch, Install, Link, Tunnel};
 use russh::client::{self, AuthResult, Handle};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
-use russh::MethodKind;
+use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+use russh::{ChannelMsg, MethodKind};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -29,14 +29,15 @@ pub trait Passwords: Send + Sync {
 }
 
 pub struct Session {
-    pub key: Arc<PrivateKey>,
+    pub keys: Vec<Arc<PrivateKey>>,
+    pub previous: Vec<Arc<PrivateKey>>,
     pub known: Arc<KnownHosts>,
     pub ask: Asker,
     pub passwords: Arc<dyn Passwords>,
     pub server: Option<Arc<Fetch>>,
 }
 
-struct Checker {
+pub struct Checker {
     host: String,
     port: u16,
     known: Arc<KnownHosts>,
@@ -158,33 +159,68 @@ pub fn auth_failed(who: &str) -> String {
     )
 }
 
+pub enum Login<'a> {
+    Any,
+    Keys(&'a [Arc<PrivateKey>]),
+}
+
+const MAX_AUTH_TRIES: usize = 6;
+
 async fn authenticate(
     handle: &mut Handle<Checker>,
     e: &Endpoint,
     prefer_password: bool,
     s: &Session,
+    login: &Login<'_>,
 ) -> Result<(), String> {
     let who = hosts::describe(e);
     let fail = |err: russh::Error| format!("ssh: authentication of {who}: {err}");
     let mut password_allowed = prefer_password;
-    if !prefer_password {
-        match handle
-            .authenticate_publickey(&e.user, PrivateKeyWithHashAlg::new(s.key.clone(), None))
-            .await
-            .map_err(fail)?
-        {
-            AuthResult::Success => return Ok(()),
-            AuthResult::Failure {
-                remaining_methods, ..
-            } => password_allowed = remaining_methods.contains(&MethodKind::Password),
+    let mut failures = 0usize;
+    let keys_only = matches!(login, Login::Keys(_));
+    if keys_only || !prefer_password {
+        let ids: Vec<&Arc<PrivateKey>> = match login {
+            Login::Any => s.keys.iter().chain(s.previous.iter()).collect(),
+            Login::Keys(k) => k.iter().collect(),
+        };
+        let mut rsa_hash = None;
+        for key in ids {
+            let hash = if key.algorithm().is_rsa() {
+                if rsa_hash.is_none() {
+                    rsa_hash = Some(
+                        handle
+                            .best_supported_rsa_hash()
+                            .await
+                            .map_err(fail)?
+                            .unwrap_or(Some(HashAlg::Sha512)),
+                    );
+                }
+                rsa_hash.flatten()
+            } else {
+                None
+            };
+            match handle
+                .authenticate_publickey(&e.user, PrivateKeyWithHashAlg::new(key.clone(), hash))
+                .await
+                .map_err(fail)?
+            {
+                AuthResult::Success => return Ok(()),
+                AuthResult::Failure {
+                    remaining_methods, ..
+                } => {
+                    failures += 1;
+                    password_allowed = remaining_methods.contains(&MethodKind::Password);
+                }
+            }
         }
     }
-    if !password_allowed {
+    if keys_only || !password_allowed {
         return Err(auth_failed(&who));
     }
+    let tries = MAX_AUTH_TRIES.saturating_sub(failures + 1).clamp(1, 3);
     let mut prompted = false;
     let mut password = s.passwords.known(&who);
-    for _ in 0..3 {
+    for _ in 0..tries {
         let pw = match password.take() {
             Some(p) => p,
             None => {
@@ -207,36 +243,18 @@ async fn authenticate(
         s.passwords.rejected(&who);
     }
     Err(if prompted {
-        format!("Permission denied for {who}: wrong password (cancelled after 3 tries)")
+        format!("Permission denied for {who}: wrong password (cancelled after {tries} tries)")
     } else {
         auth_failed(&who)
     })
 }
 
-type Handles = (Handle<Checker>, Option<Handle<Checker>>);
-
-struct SessionLink(Mutex<Option<Handles>>);
-
-impl Link for SessionLink {
-    fn exited(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_none_or(|(h, j)| h.is_closed() || j.as_ref().is_some_and(|j| j.is_closed()))
-    }
-
-    fn kill(&self) {
-        self.0.lock().unwrap().take();
-    }
+pub struct Conn {
+    pub main: Handle<Checker>,
+    pub jump: Option<Handle<Checker>>,
 }
 
-pub async fn connect(
-    host: &SavedHost,
-    s: &Session,
-    replace: bool,
-    on_step: &(dyn Fn(&'static str, Option<String>) + Send + Sync),
-) -> Result<Tunnel, String> {
+pub async fn open(host: &SavedHost, s: &Session, login: &Login<'_>) -> Result<Conn, String> {
     let main = host.endpoint();
     let password = host.auth == Auth::Password;
     let (mut handle, jump) = match &host.jump {
@@ -246,7 +264,7 @@ pub async fn connect(
         ),
         Some(j) => {
             let mut jh = handshake::<tokio::net::TcpStream>(j, s, None).await?;
-            authenticate(&mut jh, j, password, s).await?;
+            authenticate(&mut jh, j, password, s, login).await?;
             let ch = jh
                 .channel_open_direct_tcpip(main.host.clone(), u32::from(main.port), "127.0.0.1", 0)
                 .await
@@ -261,8 +279,88 @@ pub async fn connect(
             (handshake(&main, s, Some(ch.into_stream())).await?, Some(jh))
         }
     };
-    authenticate(&mut handle, &main, password, s).await?;
-    let ch = handle
+    authenticate(&mut handle, &main, password, s, login).await?;
+    Ok(Conn { main: handle, jump })
+}
+
+const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub struct Exec {
+    pub status: Option<u32>,
+    pub output: String,
+}
+
+impl Exec {
+    pub fn ok(&self) -> bool {
+        self.status == Some(0)
+    }
+
+    pub fn detail(&self) -> String {
+        let out = self.output.trim();
+        match (out.is_empty(), self.status) {
+            (false, _) => out.to_string(),
+            (true, Some(c)) => format!("exit status {c}"),
+            (true, None) => "the command ended without an exit status".to_string(),
+        }
+    }
+}
+
+pub async fn exec(handle: &Handle<Checker>, command: &str) -> Result<Exec, String> {
+    let mut ch = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| format!("ssh: open session: {e}"))?;
+    ch.exec(true, command)
+        .await
+        .map_err(|e| format!("ssh: exec: {e}"))?;
+    let mut output = Vec::new();
+    let mut status = None;
+    let run = async {
+        while let Some(msg) = ch.wait().await {
+            match msg {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    output.extend_from_slice(&data)
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+    };
+    tokio::time::timeout(EXEC_TIMEOUT, run)
+        .await
+        .map_err(|_| "ssh: the remote command timed out".to_string())?;
+    Ok(Exec {
+        status,
+        output: String::from_utf8_lossy(&output).into_owned(),
+    })
+}
+
+struct SessionLink(Mutex<Option<Conn>>);
+
+impl Link for SessionLink {
+    fn exited(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|c| c.main.is_closed() || c.jump.as_ref().is_some_and(|j| j.is_closed()))
+    }
+
+    fn kill(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+pub async fn connect(
+    host: &SavedHost,
+    s: &Session,
+    replace: bool,
+    on_step: &(dyn Fn(&'static str, Option<String>) + Send + Sync),
+) -> Result<Tunnel, String> {
+    let conn = open(host, s, &Login::Any).await?;
+    let ch = conn
+        .main
         .channel_open_session()
         .await
         .map_err(|e| format!("ssh: open session: {e}"))?;
@@ -284,8 +382,56 @@ pub async fn connect(
         }
         Err(BootFail::Remote(e) | BootFail::Missing(e) | BootFail::Io(e)) => return Err(e),
     };
-    Ok(
-        Tunnel::new(mux, Box::new(SessionLink(Mutex::new(Some((handle, jump))))))
-            .with_installed(installed),
-    )
+    Ok(Tunnel::new(mux, Box::new(SessionLink(Mutex::new(Some(conn))))).with_installed(installed))
+}
+
+#[cfg(test)]
+mod tests {
+    fn names<T: AsRef<str>>(v: impl Iterator<Item = T>) -> Vec<String> {
+        v.map(|n| n.as_ref().to_string()).collect()
+    }
+
+    #[test]
+    fn negotiates_post_quantum_kex_first_and_keeps_every_classic_algorithm() {
+        let p = russh::Preferred::default();
+        let kex = names(p.kex.iter());
+        assert_eq!(kex[0], "mlkem768x25519-sha256");
+        for k in [
+            "curve25519-sha256",
+            "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group16-sha512",
+            "diffie-hellman-group14-sha256",
+            "kex-strict-c-v00@openssh.com",
+        ] {
+            assert!(kex.iter().any(|n| n == k), "kex {k} missing: {kex:?}");
+        }
+        let keys: Vec<String> = p.key.iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys[0], "ssh-ed25519", "host key order changed: {keys:?}");
+        for k in [
+            "ecdsa-sha2-nistp256",
+            "ecdsa-sha2-nistp384",
+            "ecdsa-sha2-nistp521",
+            "rsa-sha2-512",
+            "rsa-sha2-256",
+            "ssh-mldsa44-ed25519",
+            "ssh-mldsa87-p384",
+        ] {
+            assert!(keys.iter().any(|n| n == k), "key {k} missing: {keys:?}");
+        }
+        let ciphers = names(p.cipher.iter());
+        for c in [
+            "chacha20-poly1305@openssh.com",
+            "aes256-gcm@openssh.com",
+            "aes256-ctr",
+            "aes128-ctr",
+        ] {
+            assert!(
+                ciphers.iter().any(|n| n == c),
+                "cipher {c} missing: {ciphers:?}"
+            );
+        }
+        assert!(names(p.mac.iter())
+            .iter()
+            .any(|n| n == "hmac-sha2-256-etm@openssh.com"));
+    }
 }
