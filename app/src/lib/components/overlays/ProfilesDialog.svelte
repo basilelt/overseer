@@ -12,7 +12,7 @@
   import { app } from '../../state.svelte';
   import { settings } from '../../settings/settings.svelte';
   import { chipLabel, costIndex, formatIndex, NONE, PRICES_AS_OF, TASK_TYPES } from '../../profiles/profiles';
-  import { clean, savePayload, slugId, validateProfile } from '../../profiles/profile-edit';
+  import { profilesChanged, savePayload, slugId, validateProfile } from '../../profiles/profile-edit';
   import type { AgentInfo, Effort, FileEdit, Profile, ProfileAgent, ProfileSupport, SubagentDef, TaskType } from '../../types';
 
   let { onclose, scope = null }: { onclose: () => void; scope?: string | null } = $props();
@@ -34,8 +34,7 @@
   const all = $derived([...(store?.profiles.filter((p) => p.builtin) ?? []), ...draft]);
   const current = $derived(all.find((p) => p.id === selected) ?? all[0]);
   const editable = $derived(!!current && !current.builtin);
-  const saved = $derived(JSON.stringify(store?.profiles.filter((p) => !p.builtin) ?? []));
-  const dirty = $derived(JSON.stringify(draft.map((p) => ({ ...p, agents: Object.fromEntries(Object.entries(p.agents).map(([k, v]) => [k, clean(v)]).filter(([, v]) => Object.keys(v).length)) }))) !== saved);
+  const dirty = $derived(profilesChanged(draft, store?.profiles.filter((p) => !p.builtin) ?? []));
   const errors = $derived(
     current && editable && store
       ? validateProfile(

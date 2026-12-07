@@ -35,6 +35,34 @@ export function clean(c: ProfileAgent): ProfileAgent {
   return out;
 }
 
+const canon = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(canon)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(
+          Object.entries(v)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([k, x]) => [k, canon(x)]),
+        )
+      : v;
+
+export function profilesChanged(draft: Profile[], saved: Profile[]): boolean {
+  const norm = (list: Profile[]) =>
+    JSON.stringify(
+      canon(
+        list.map((p) => ({
+          ...p,
+          agents: Object.fromEntries(
+            Object.entries(p.agents)
+              .map(([k, v]) => [k, clean(v)] as const)
+              .filter(([, v]) => Object.keys(v).length),
+          ),
+        })),
+      ),
+    );
+  return norm(draft) !== norm(saved);
+}
+
 export function validateProfile(p: Profile, support: Record<string, ProfileSupport>, agents: AgentInfo[], others: Profile[]): string[] {
   const errs: string[] = [];
   if (!NAME_RE.test(p.id) || BUILTIN_IDS.includes(p.id) || p.id === NONE) errs.push(`invalid id ${p.id}`);
