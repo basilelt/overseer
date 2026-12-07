@@ -43,6 +43,7 @@ expect "version stamp script" "store_guard ci_scripts " scripts/set-version.sh
 expect "version check script" "store_guard ci_scripts " scripts/check-version.sh
 expect "version file list" "store_guard ci_scripts " scripts/version-files.sh
 expect "docs path helper" "store_guard ci_scripts " scripts/docs-paths.sh
+expect "iOS SDK check" "store_guard ci_scripts " scripts/ios-sdk-check.sh
 expect "push to next filters like a pull request" "app " app/src/y.ts EVENT=push REF=refs/heads/next
 expect "release push runs everything" "rust app windows android macos_signing macos_procs actionlint store_guard tap ci_scripts " docs/x.md EVENT=push REF=refs/heads/main
 expect "manual run runs everything" "rust app windows android macos_signing macos_procs actionlint store_guard tap ci_scripts " docs/y.md EVENT=workflow_dispatch REF=refs/heads/next
