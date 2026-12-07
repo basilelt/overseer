@@ -21,6 +21,7 @@ export const KEY_DRAFTS_FEEDBACK = 'overseer.drafts.feedback';
 export const KEY_DEMO = 'overseer.demo';
 export const KEY_DEMO_PREFIX = 'overseer.demo:';
 export const KEY_MOCK_IMPORTED = 'overseer.mockImported';
+export const KEY_WEAK_KEY_SNOOZE = 'overseer.weakKeySnooze';
 
 export function localStore(): Storage | undefined {
   try {

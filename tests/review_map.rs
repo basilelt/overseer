@@ -200,6 +200,30 @@ fn opens_a_submodule_as_its_own_map() {
     assert!(changed(r, "src/arch.rs")["logic"].as_u64().unwrap() > 0);
 }
 
+#[test]
+fn a_submodule_on_an_agent_branch_is_mapped_in_its_own_region_only() {
+    let m = setup("rmap-sub-branch");
+    let sub = m.fx.wt.join("vendor/lib");
+    git(&sub, &["config", "user.email", "dev@example.com"]);
+    git(&sub, &["config", "user.name", "Dev"]);
+    git(&sub, &["checkout", "-q", "-b", "agent/arch"]);
+    commit_all(&sub, "arch");
+    let wt = m.fx.wt.to_string_lossy().into_owned();
+    let (code, v) = m.get(&format!("worktree={}", enc_uri_component(&wt)));
+    assert_eq!(code, 200, "{v}");
+    let main = region(&v, "repo");
+    let lib = region(&v, "lib");
+    assert!(changed(lib, "src/arch.rs")["add"].as_u64().unwrap() > 0);
+    let under_sub: Vec<&str> = main["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .filter(|p| p.starts_with("vendor/lib"))
+        .collect();
+    assert!(under_sub.is_empty(), "{under_sub:?} counted twice in {v}");
+}
+
 fn review_files(fx: &Fx, wt: &Path) -> Vec<(String, String)> {
     let (code, body) = fx.req(
         "GET",

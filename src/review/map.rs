@@ -192,12 +192,16 @@ fn region(
     )
     .unwrap_or_default();
     let sizes: HashMap<&str, u64> = r.tree.0.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+    let subs = submodules(wt);
     for (f, ft) in rv.files.iter().zip(&tr.files) {
         if f.submodule.is_some() {
             continue;
         }
         let changed = f.additions + f.deletions;
         let abs = Path::new(wt).join(&f.path).to_string_lossy().into_owned();
+        if subs.iter().any(|s| Path::new(&abs).starts_with(s)) {
+            continue;
+        }
         let (edits, fails) = stats.get(&abs).copied().unwrap_or_default();
         let size = sizes.get(f.path.as_str()).copied().unwrap_or_else(|| {
             std::fs::metadata(Path::new(wt).join(&f.path)).map_or(0, |m| m.len())

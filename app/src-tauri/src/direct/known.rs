@@ -121,7 +121,7 @@ mod tests {
     use crate::direct::keys;
 
     fn key() -> PublicKey {
-        keys::generate("h").unwrap().public_key().clone()
+        keys::generate("ed25519", "h").unwrap().public_key().clone()
     }
 
     #[test]

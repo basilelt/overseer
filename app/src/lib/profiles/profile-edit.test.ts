@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MOCK_AGENTS, MOCK_PROFILES } from '../daemon/mock';
-import { clean, slugId, validateProfile } from './profile-edit';
+import { clean, profilesChanged, slugId, validateProfile } from './profile-edit';
 import type { Profile, ProfilesStore } from '../types';
 
 const store = (over: Partial<ProfilesStore> = {}): ProfilesStore => ({
@@ -41,5 +41,25 @@ describe('profile editor validation', () => {
     expect(slugId('x', ['x', 'x-2'])).toBe('x-3');
     expect(slugId('***', [])).toBe('profile');
     expect(clean({ model: '', effort: 'low', subagents: { a: { model: '' }, b: { model: 'haiku' } } })).toEqual({ effort: 'low', subagents: { b: { model: 'haiku' } } });
+  });
+});
+
+describe('profile draft change detection', () => {
+  const saved: Profile[] = [{ id: 'mine', name: 'Mine', agents: { agy: { model: 'pro', effort: 'medium', subagents: { a: { model: 'flash' } } } } }];
+
+  it('is unchanged when the daemon returns the same fields in another key order', () => {
+    const draft: Profile[] = [{ id: 'mine', name: 'Mine', agents: { agy: { effort: 'medium', subagents: { a: { model: 'flash' } }, model: 'pro' } } }];
+    expect(profilesChanged(draft, saved)).toBe(false);
+  });
+
+  it('ignores empty fields the editor leaves behind', () => {
+    const draft: Profile[] = [{ id: 'mine', name: 'Mine', agents: { agy: { model: 'pro', effort: 'medium', subagents: { a: { model: 'flash' } } }, codex: { model: '' } } }];
+    expect(profilesChanged(draft, saved)).toBe(false);
+  });
+
+  it('is changed by a different value, a new profile or a removed one', () => {
+    expect(profilesChanged([{ ...saved[0], agents: { agy: { model: 'flash', effort: 'medium', subagents: { a: { model: 'flash' } } } } }], saved)).toBe(true);
+    expect(profilesChanged([...saved, { id: 'b', name: 'B', agents: {} }], saved)).toBe(true);
+    expect(profilesChanged([], saved)).toBe(true);
   });
 });
