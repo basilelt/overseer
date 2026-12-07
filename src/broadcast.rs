@@ -229,6 +229,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let lines = local(ctx, lines.to_vec());
     let now = now_ms();
     let mut i = 0;
+    let mut fed = std::collections::HashSet::new();
     QUEUE.drain(|q| {
         i += 1;
         if now - q.at_ms > QUEUE_TTL_MS {
@@ -238,6 +239,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         match check(&q.target, &lines) {
             Check::Refused(why) => delivered(q, "dropped", Some(why)),
             Check::Busy(..) => return true,
+            Check::Idle(_) if !fed.insert(q.target.clone()) => return true,
             Check::Idle(ch) => {
                 let tmux = ctx.tmux.clone();
                 let buffer = format!("sb-{}-q{i}", q.id);
