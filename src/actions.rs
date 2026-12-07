@@ -168,8 +168,12 @@ impl Report {
 
 pub(crate) fn self_exe() -> String {
     std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| strip_deleted(&p.to_string_lossy()))
         .unwrap_or_else(|_| "overseer".into())
+}
+
+fn strip_deleted(path: &str) -> String {
+    path.strip_suffix(" (deleted)").unwrap_or(path).to_string()
 }
 
 pub fn stub_command(ctx: &Ctx, line_id: &str) -> String {
@@ -1363,6 +1367,12 @@ pub fn status_line(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn strip_deleted_drops_the_kernel_suffix_of_a_replaced_binary() {
+        assert_eq!(super::strip_deleted("/x/overseer (deleted)"), "/x/overseer");
+        assert_eq!(super::strip_deleted("/x/overseer"), "/x/overseer");
+    }
+
     #[cfg(unix)]
     #[test]
     fn sigterm_of_a_pid_that_is_gone_is_not_an_error() {
