@@ -24,7 +24,7 @@
     <div class="file">
       <button class="fhead" aria-expanded={open} onclick={() => (toggled[f.path] = !open)}>
         <span class="chev" class:open><ChevronRight size={12} /></span>
-        <span class="path mono">{f.path}</span>
+        <span class="path mono"><bdi dir="ltr">{f.path}</bdi></span>
         <span class="add">+{f.added}</span>
         <span class="del">−{f.removed}</span>
       </button>
