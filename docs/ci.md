@@ -327,6 +327,7 @@ Both jobs check out the tag and stamp its version with `scripts/set-version.sh`.
 IPA and submits it for App Store review with `automatic_release: false`: after approval, release it
 by hand in App Store Connect. The listing (description, screenshots, privacy) lives in App Store
 Connect and is not uploaded; only the version's "What's New" text is sent. The same build is available to the internal TestFlight testers.
+`ios` uses the newest stable Xcode on the runner, and `scripts/ios-sdk-check.sh` warns when its iOS SDK is older than iOS 27, which App Store Connect requires from April 2027, then fails the job from that date so no build is sent to be refused.
 `android` builds the Play App Bundle with `OVERSEER_DISTRIBUTION=play` (no in-app updater), checks
 it with `scripts/android-aab.sh` and `scripts/android-16k.sh`, and uploads it with
 `r0adkll/upload-google-play` to the chosen track (`alpha` is closed testing), status `completed`. One-time setup for both is
