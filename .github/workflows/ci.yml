@@ -98,6 +98,8 @@ jobs:
 
       - run: scripts/check-version.test.sh
 
+      - run: scripts/ios-sdk-check.test.sh
+
       - run: scripts/platforms.test.sh
 
       - run: scripts/android-common.test.sh

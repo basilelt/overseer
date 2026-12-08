@@ -284,6 +284,32 @@ fn workspaces_folders_and_groups_crud_with_events() {
 }
 
 #[test]
+fn queued_broadcasts_reach_the_agent_one_per_turn() {
+    let app = App::new("bcastq", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok("POST", "/v1/terms", json!({"cwd": wt, "agent": "claude"}));
+    let term = id(&t);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    let line = wait_for(|| line_of(&app, &term));
+    let lk = format!("line:{line}");
+    send(&mut ws, "busy\r");
+    wait(|| app.ok("GET", &format!("/v1/lines/{line}/activity"), Value::Null)["busy"] == true);
+    for text in ["first", "second"] {
+        let r = app.ok(
+            "POST",
+            "/v1/broadcast",
+            json!({"text": text, "lineIds": [line], "queue": true}),
+        );
+        assert_eq!(result(&r, &lk)["result"], "queued");
+    }
+    send(&mut ws, "done\r");
+    let seen = read_until(&mut ws, "got: second");
+    assert!(seen.contains("got: first"), "{seen}");
+    assert!(!seen.contains("firstsecond"), "{seen}");
+}
+
+#[test]
 fn broadcast_types_into_idle_daemon_terms_and_queues_for_busy_ones() {
     let app = App::new("bcast", json!({"autoConcurrency": 0}));
     let (mut sse, mut buf) = events(&app);

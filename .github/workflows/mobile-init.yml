@@ -121,7 +121,7 @@ jobs:
       - if: steps.need.outputs.run == 'true'
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
-          xcode-version: "26"
+          xcode-version: latest-stable
 
       - if: steps.need.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable

@@ -179,7 +179,7 @@
     conn_drop_slots: () => { for (const [slot, w] of watches) if (slot) { w.stop = true; watches.delete(slot); } return null; },
     ssh_hosts: () => [],
     direct_hosts: () => savedHosts(),
-    direct_host_save: (a) => { const l = savedHosts().filter((h) => h.id !== a.host.id); l.push(a.host); return saveHosts(l); },
+    direct_host_save: (a) => { const all = savedHosts(), host = a.host.id ? a.host : { ...a.host, id: 'h' + (1 + Math.max(0, ...all.map((h) => Number(String(h.id).slice(1)) || 0))) }; const l = all.filter((h) => h.id !== host.id); l.push(host); return saveHosts(l); },
     direct_host_delete: (a) => saveHosts(savedHosts().filter((h) => h.id !== a.id)),
     direct_host_forget_key: () => null,
     direct_device_key: () => deviceKey(),

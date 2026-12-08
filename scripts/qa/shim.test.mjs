@@ -47,6 +47,15 @@ await test('keeps the saved direct hosts a phone adds, replaces one by id and de
   assert.equal(JSON.stringify(await invoke('direct_host_delete', { id: 'h2' })), JSON.stringify([{ id: 'h1', name: 'a2' }]));
   assert.equal(JSON.stringify(await invoke('direct_hosts')), JSON.stringify([{ id: 'h1', name: 'a2' }]));
 });
+await test('gives each new direct host with an empty id its own id, like the app does', async () => {
+  const before = (await invoke('direct_hosts')).length;
+  await invoke('direct_host_save', { host: { id: '', name: 'x' } });
+  const all = await invoke('direct_host_save', { host: { id: '', name: 'y' } });
+  assert.equal(all.length, before + 2);
+  assert.equal(new Set(all.map((h) => h.id)).size, all.length);
+  assert.ok(all.every((h) => h.id));
+  for (const h of all.filter((h) => h.name === 'x' || h.name === 'y')) await invoke('direct_host_delete', { id: h.id });
+});
 await test('rejects a command it does not know', async () => {
   await assert.rejects(invoke('renamed_command'), /unknown Tauri command renamed_command/);
   assert.ok(sandbox.__qaLog.includes('unhandled renamed_command'));
