@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SelectionManager } from 'ghostty-web';
-import { finishSelectionOnInterruption, routeCopies } from './selection-copy';
+import { eventTarget } from '../../test/fake-events';
+import { finishSelectionOnInterruption, releaseOutside, routeCopies } from './selection-copy';
 
 function fakeManager() {
   const native = vi.fn();
@@ -65,5 +66,68 @@ describe('finishSelectionOnInterruption', () => {
     stop();
     win.dispatchEvent(new Event('blur'));
     expect(received).toHaveLength(2);
+  });
+});
+
+describe('releaseOutside', () => {
+  function setup() {
+    const win = eventTarget();
+    const inside = {};
+    const terminal = { ...eventTarget(), contains: (n: unknown) => n === inside, getBoundingClientRect: () => ({ left: 10, top: 20, right: 110, bottom: 220 }) };
+    const released: [number, number, number][] = [];
+    const stop = releaseOutside(win, terminal as never, (...args) => void released.push(args));
+    const press = (button = 0) => terminal.fire('mousedown', { button, clientX: 50, clientY: 60, target: inside });
+    return { win, terminal, inside, released, stop, press };
+  }
+
+  it('releases at the nearest cell when the button comes up outside the terminal', () => {
+    const { win, released, press } = setup();
+    press();
+    win.fire('pointerup', { button: 0, clientX: 300, clientY: 5, target: {} });
+    expect(released).toEqual([[0, 109, 20]]);
+    win.fire('pointerup', { button: 0, clientX: 300, clientY: 5, target: {} });
+    expect(released).toHaveLength(1);
+  });
+
+  it('releases the right button when the menu it opened takes the release, which sends no mouseup', () => {
+    const { win, released, press } = setup();
+    press(2);
+    win.fire('pointerup', { button: 2, clientX: 56, clientY: 66, target: {} });
+    expect(released).toEqual([[2, 56, 66]]);
+  });
+
+  it('leaves a release inside the terminal to ghostty-web', () => {
+    const { win, terminal, inside, released, press } = setup();
+    press();
+    win.fire('pointerup', { button: 0, clientX: 50, clientY: 60, target: inside });
+    terminal.fire('mouseup', { button: 0, clientX: 50, clientY: 60, target: inside });
+    win.fire('blur');
+    win.fire('pointerup', { button: 0, clientX: 300, clientY: 5, target: {} });
+    expect(released).toEqual([]);
+  });
+
+  it('sends nothing for a click that never touched the terminal', () => {
+    const { win, released } = setup();
+    win.fire('pointerup', { button: 0, clientX: 300, clientY: 5, target: {} });
+    win.fire('blur');
+    win.fire('pointercancel');
+    expect(released).toEqual([]);
+  });
+
+  it('releases where the press was when blur or pointer cancellation skips the release', () => {
+    const { win, released, press } = setup();
+    press();
+    win.fire('blur');
+    press(2);
+    win.fire('pointercancel');
+    win.fire('pointercancel');
+    expect(released).toEqual([[0, 50, 60], [2, 50, 60]]);
+  });
+
+  it('detaches every listener on stop', () => {
+    const { win, terminal, stop } = setup();
+    expect(win.count() + terminal.count()).toBeGreaterThan(0);
+    stop();
+    expect(win.count() + terminal.count()).toBe(0);
   });
 });

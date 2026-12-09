@@ -37,7 +37,7 @@
   import { loadGhostty, termTheme } from '../../terminal/terminal';
   import { pathRanges } from '../../terminal/termlinks';
   import type { FrameScheduler, PaintTarget } from '../../terminal/termrender';
-  import { finishSelectionOnInterruption, routeCopies } from '../../terminal/selection-copy';
+  import { finishSelectionOnInterruption, releaseOutside, routeCopies } from '../../terminal/selection-copy';
   import { hint as keyHint } from '../../commands/keyboard';
   import { termMenuItems } from '../../terminal/termmenu';
   import { readClip } from '../../terminal/clipboard';
@@ -158,6 +158,7 @@
 
   onMount(() => {
     const stopInterruptedSelection = finishSelectionOnInterruption(window, el, document);
+    const stopLostRelease = releaseOutside(window, el, (button, clientX, clientY) => el.dispatchEvent(new MouseEvent('mouseup', { button, clientX, clientY })));
     let ro: ResizeObserver | null = null;
     const resized = settle(() => refit?.(), 100);
     let stopIme: (() => void) | null = null;
@@ -427,6 +428,7 @@
 
     return () => {
       stopInterruptedSelection();
+      stopLostRelease();
       disposed = true;
       cancelAnimationFrame(focusFrame);
       window.removeEventListener('focus', maybeReassert);
