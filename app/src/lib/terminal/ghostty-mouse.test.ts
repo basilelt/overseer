@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import source from 'ghostty-web?raw';
 import { patchGhostty } from '../../../vite.config';
 import { eventTarget } from '../../test/fake-events';
+import { releaseOutside } from './selection-copy';
 
 type Mod = typeof import('ghostty-web');
 type Wasm = ReturnType<InstanceType<Mod['Ghostty']>['createTerminal']>;
@@ -112,6 +113,8 @@ function makeEl(tagName: string, parent: FakeEl | null, doc: FakeEl): FakeEl {
 
 interface Rig {
   wasmTerm: Wasm;
+  doc: FakeEl;
+  body: FakeEl;
   canvas: FakeEl;
   container: FakeEl;
   sm: PatchedSelectionManager;
@@ -131,6 +134,8 @@ async function rig(): Promise<Rig> {
   const textarea = makeEl('textarea', container, doc);
   canvas.clientWidth = COLS * CELL_W;
   canvas.clientHeight = ROWS * CELL_H;
+  container.clientWidth = canvas.clientWidth;
+  container.clientHeight = canvas.clientHeight;
   const renderer = {
     getCanvas: () => canvas,
     getMetrics: () => ({ width: CELL_W, height: CELL_H, baseline: CELL_H - 4 }),
@@ -166,6 +171,8 @@ async function rig(): Promise<Rig> {
   );
   return {
     wasmTerm,
+    doc,
+    body,
     canvas,
     container,
     sm,
@@ -290,6 +297,28 @@ describe('mouse tracking versus local selection', () => {
       expect(r.sm.getSelection()).toBe('third line here');
       expect(r.sent).toEqual([]);
     } finally {
+      r.cleanup();
+    }
+  });
+
+  it.each([
+    ['a left press is released on the tab bar', 0, -40, 1, true],
+    ['a right click opens the menu under the pointer, which takes the release and sends no mouseup', 2, 2 * CELL_H + 5, 3, false],
+  ])('tells a program that reads the mouse the button is up when %s', async (_name, button, upY, row, mouseup) => {
+    const r = await rig();
+    const stop = releaseOutside(r.doc as never, r.container as never, (b, x, y) => mouse(r.container, 'mouseup', x, y, { button: b }));
+    try {
+      r.wasmTerm.write('\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h');
+      r.wasmTerm.update();
+      const y = 2 * CELL_H + 5;
+      mouse(r.canvas, 'mousedown', 30, y, { button });
+      mouse(r.body, 'pointerup', 30, upY, { button });
+      if (mouseup) mouse(r.body, 'mouseup', 30, upY, { button });
+      mouse(r.canvas, 'mousemove', 200, y);
+      const reports = r.sent.join('');
+      expect(reports).toBe(`\x1b[<${button};4;3M\x1b[<${button};4;${row}m`);
+    } finally {
+      stop();
       r.cleanup();
     }
   });

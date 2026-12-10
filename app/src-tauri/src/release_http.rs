@@ -117,6 +117,8 @@ pub fn single_checksum(text: &str, file: &str) -> Option<String> {
 }
 
 pub(crate) fn client() -> Result<Client, ApkError> {
+    // ring is deprecated in rustls 0.23.48 for lacking post-quantum key exchange; aws-lc-rs would need cmake/nasm in every target toolchain.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
         .iter()

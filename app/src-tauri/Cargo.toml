@@ -1,6 +1,6 @@
 [package]
 name = "overseer-app"
-version = "0.40.0"
+version = "0.40.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/basilelt/overseer"
@@ -42,7 +42,7 @@ webpki-root-certs = "1"
 tauri-plugin-updater = "2.14.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -51,7 +51,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "android")'.dependencies]
 keyring-core = "1"
-android-native-keyring-store = "1"
+android-native-keyring-store = "2"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 keyring-core = "1"

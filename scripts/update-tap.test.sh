@@ -34,9 +34,10 @@ check() {
   DMGS=$dmgs PATH="$work/bin:$PATH" "$root/scripts/update-tap.sh" 9.8.7 "$tap_dir" >/dev/null
   git -C "$tap_dir" add -A
   git -C "$tap_dir" -c commit.gpgsign=false -c user.name=ci -c user.email=ci@localhost commit -qm "$name"
+  # Homebrew 7.0.20 cask audit on Linux fetches api/internal/packages.<arch>_macos.jws.json, which 404s.
   if brew style overseer-ci/tap &&
     brew audit --strict --formula overseer-ci/tap/overseer &&
-    brew audit --strict --cask overseer-ci/tap/overseer &&
+    HOMEBREW_NO_INSTALL_FROM_API=1 brew audit --strict --cask overseer-ci/tap/overseer &&
     cask_ok "$cask" "$arch" &&
     formula_ok "$formula"; then
     echo "ok   $name"
