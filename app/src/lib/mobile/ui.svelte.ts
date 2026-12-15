@@ -1,9 +1,10 @@
 import { keyboardInset, layoutFor, mobileUserAgent, phoneParam, type Layout, type MobileTab } from './layout';
-import { userAgent } from '../platform';
+import { isTauri, userAgent } from '../platform';
 
-export const ui = $state<{ layout: Layout; mobileOs: boolean; forcePhone: boolean; drawer: boolean; tab: MobileTab; panel: boolean }>({
+export const ui = $state<{ layout: Layout; mobileOs: boolean; desktopApp: boolean; forcePhone: boolean; drawer: boolean; tab: MobileTab; panel: boolean }>({
   layout: 'desktop',
   mobileOs: false,
+  desktopApp: false,
   forcePhone: false,
   drawer: false,
   tab: 'agents',
@@ -20,7 +21,7 @@ export function isPhoneOr(mobile: boolean): boolean {
 
 function measure() {
   const width = globalThis.innerWidth ?? 0;
-  ui.layout = layoutFor({ width, forcePhone: ui.forcePhone, mobileOs: ui.mobileOs });
+  ui.layout = layoutFor({ width, forcePhone: ui.forcePhone, mobileOs: ui.mobileOs, desktopApp: ui.desktopApp });
   globalThis.document?.documentElement.classList.toggle('phone', ui.layout === 'phone');
 }
 
@@ -59,11 +60,14 @@ function trackKeyboard(): () => void {
 export function startLayout(mobileOs = false): () => void {
   ui.forcePhone = typeof location !== 'undefined' && phoneParam(location.search);
   ui.mobileOs = mobileOs || mobileUserAgent(userAgent());
+  ui.desktopApp = !ui.mobileOs && isTauri();
   measure();
   addEventListener('resize', measure);
+  const stopResume = onResume(measure);
   const stopKeyboard = trackKeyboard();
   return () => {
     removeEventListener('resize', measure);
+    stopResume();
     stopKeyboard();
   };
 }
