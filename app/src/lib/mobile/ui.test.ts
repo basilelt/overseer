@@ -55,7 +55,7 @@ describe('mobile layout', () => {
     Object.assign(ui, { layout: 'desktop', mobileOs: false, forcePhone: false, drawer: false, tab: 'agents', panel: false });
     vi.stubGlobal('addEventListener', win.addEventListener);
     vi.stubGlobal('removeEventListener', win.removeEventListener);
-    vi.stubGlobal('document', { documentElement: doc.el });
+    vi.stubGlobal('document', Object.assign(target(), { documentElement: doc.el }));
     vi.stubGlobal('location', { search: '' });
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' });
     vi.stubGlobal('innerWidth', 1440);
@@ -72,7 +72,7 @@ describe('mobile layout', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    Object.assign(ui, { layout: 'desktop', mobileOs: false, forcePhone: false });
+    Object.assign(ui, { layout: 'desktop', mobileOs: false, desktopApp: false, forcePhone: false });
   });
 
   it('switches between phone and desktop as the window is resized', () => {
@@ -86,6 +86,39 @@ describe('mobile layout', () => {
     expect(doc.classes.has('phone')).toBe(false);
     stop();
     expect(win.count()).toBe(0);
+  });
+
+  it('keeps the desktop app on the desktop layout when the window reports a phone width after sleep', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    vi.stubGlobal('innerWidth', 1440);
+    const stop = startLayout();
+    expect(ui.desktopApp).toBe(true);
+    vi.stubGlobal('innerWidth', 500);
+    win.fire('resize');
+    expect(ui.layout).toBe('desktop');
+    expect(doc.classes.has('phone')).toBe(false);
+    stop();
+  });
+
+  it('lets a mobile app reach the phone layout even inside Tauri', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    vi.stubGlobal('innerWidth', 390);
+    startLayout(true)();
+    expect(ui.desktopApp).toBe(false);
+    expect(isPhone()).toBe(true);
+  });
+
+  it('re-measures the layout when the page becomes visible again', () => {
+    const page = Object.assign(target(), { documentElement: doc.el, activeElement: null, visibilityState: 'visible' });
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('innerWidth', 500);
+    const stop = startLayout();
+    expect(isPhone()).toBe(true);
+    vi.stubGlobal('innerWidth', 1300);
+    page.fire('visibilitychange');
+    expect(ui.layout).toBe('desktop');
+    stop();
+    expect(page.count()).toBe(0);
   });
 
   it('forces the phone layout with ?phone=1', () => {

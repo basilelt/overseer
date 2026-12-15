@@ -7,11 +7,13 @@ export interface LayoutInput {
   width: number;
   forcePhone?: boolean;
   mobileOs?: boolean;
+  desktopApp?: boolean;
 }
 
-export function layoutFor({ width, forcePhone = false, mobileOs = false }: LayoutInput): Layout {
+export function layoutFor({ width, forcePhone = false, mobileOs = false, desktopApp = false }: LayoutInput): Layout {
   if (forcePhone) return 'phone';
   if (mobileOs) return width >= 1024 ? 'desktop' : 'phone';
+  if (desktopApp) return 'desktop';
   return width > 0 && width <= PHONE_MAX_WIDTH ? 'phone' : 'desktop';
 }
 
