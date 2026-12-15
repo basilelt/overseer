@@ -14,6 +14,13 @@ describe('layout', () => {
     expect(layoutFor({ width: 0 })).toBe('desktop');
   });
 
+  it('keeps the desktop app on the desktop layout whatever width the window reports', () => {
+    expect(layoutFor({ width: 390, desktopApp: true })).toBe('desktop');
+    expect(layoutFor({ width: 1, desktopApp: true })).toBe('desktop');
+    expect(layoutFor({ width: 1440, desktopApp: true, forcePhone: true })).toBe('phone');
+    expect(layoutFor({ width: 900, desktopApp: true, mobileOs: true })).toBe('phone');
+  });
+
   it('measures the keyboard only when the webview itself was not resized', () => {
     expect(keyboardInset(844, 544)).toBe(300);
     expect(keyboardInset(544, 544)).toBe(0);
