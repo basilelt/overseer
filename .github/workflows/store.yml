@@ -85,7 +85,7 @@ jobs:
   ios:
     needs: resolve
     if: inputs.ios
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
