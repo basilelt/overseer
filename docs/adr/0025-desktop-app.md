@@ -20,7 +20,9 @@ remote machine as on the local one (like VS Code Remote-SSH). Sessions must outl
 - **No network from the webview**: every daemon call goes through Tauri commands.
   `daemon_request(method, path, body)` for HTTP, `daemon_events` (a Tauri `Channel`) for SSE,
   `term_attach/write/resize/detach` for terminal bytes (WebSocket `GET /v1/terms/{id}/io`, server
-  binary frames delivered as raw `Channel` payloads). The CSP has no `connect-src` to the daemon.
+  binary frames delivered on a `Channel` as base64 strings under 8 KiB, which Tauri evaluates
+  directly: larger payloads go through an async fetch, and one stalled fetch holds back every later
+  message of the ordered channel). The CSP has no `connect-src` to the daemon.
 - **Transport**: one enum `DaemonConn { Local, Loopback, Ssh }`. A request opens a fresh stream
   (Unix socket; on Windows the loopback TCP address and token of `<state>/daemon.json`, token in
   the query; or an SSH `direct-streamlocal@openssh.com` channel to the remote daemon socket) and

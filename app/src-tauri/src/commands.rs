@@ -558,7 +558,9 @@ async fn attach(
     spawn(async move {
         let out = on_data.clone();
         ws::pump(socket, rx, move |bytes| {
-            let _ = out.send(InvokeResponseBody::Raw(bytes));
+            for frame in ws::output_frames(&bytes) {
+                let _ = out.send(InvokeResponseBody::Json(frame));
+            }
         })
         .await;
         let _ = on_data.send(InvokeResponseBody::Json("[]".into()));

@@ -9,7 +9,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { EVENT_BATCH_MS } from './event-batch';
-import { TauriDaemon } from './tauri-client';
+import { fromBase64, TauriDaemon } from './tauri-client';
 
 afterEach(() => invoke.mockReset());
 
@@ -123,5 +123,44 @@ describe('TauriDaemon slots', () => {
   it('turns an error status into a DaemonError', async () => {
     invoke.mockResolvedValue({ status: 404, body: { error: 'gone' } });
     await expect(new TauriDaemon('h2').request('GET', '/v1/x')).rejects.toMatchObject({ status: 404, message: 'gone' });
+  });
+});
+
+describe('TauriDaemon terminal output', () => {
+  type Ch = { onmessage: (m: unknown) => void };
+  const attached = async () => {
+    invoke.mockResolvedValue(3);
+    const got: number[][] = [];
+    const closed = vi.fn();
+    await new TauriDaemon().attachTerm('t1', (b) => got.push([...b]), closed);
+    const ch = (invoke.mock.calls[0][1] as { onData: Ch }).onData;
+    return { ch, got, closed };
+  };
+
+  it('decodes the base64 frames the native side sends, in order', async () => {
+    const { ch, got, closed } = await attached();
+    ch.onmessage('G1sxbWhp');
+    ch.onmessage('');
+    ch.onmessage('/wAK');
+    expect(got).toEqual([[27, 91, 49, 109, 104, 105], [], [255, 0, 10]]);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('reports the end of the stream on an empty array', async () => {
+    const { ch, got, closed } = await attached();
+    ch.onmessage([]);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(got).toEqual([]);
+  });
+
+  it('decodes base64 without the native decoder', () => {
+    const native = (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64;
+    Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined, configurable: true, writable: true });
+    try {
+      expect([...fromBase64('AAH/gA==')]).toEqual([0, 1, 255, 128]);
+      expect(fromBase64('')).toHaveLength(0);
+    } finally {
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: native, configurable: true, writable: true });
+    }
   });
 });

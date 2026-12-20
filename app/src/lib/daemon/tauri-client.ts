@@ -4,6 +4,16 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { DaemonError, type ConnectOptions, type DaemonClient, type TermIO } from './client';
 import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
 
+const native = Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array };
+
+export function fromBase64(s: string): Uint8Array {
+  if (native.fromBase64) return native.fromBase64(s);
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 interface RawResponse {
   status: number;
   body: unknown;
@@ -51,11 +61,10 @@ export class TauriDaemon implements DaemonClient {
   }
 
   async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
-    const channel = new Channel<ArrayBuffer | number[]>();
+    const channel = new Channel<string | number[]>();
     channel.onmessage = (m) => {
-      if (m instanceof ArrayBuffer) onData(new Uint8Array(m));
-      else if (Array.isArray(m) && m.length === 0) onClose?.();
-      else onData(Uint8Array.from(m));
+      if (typeof m === 'string') onData(fromBase64(m));
+      else if (m.length === 0) onClose?.();
     };
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));
     return {
