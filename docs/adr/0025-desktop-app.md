@@ -18,7 +18,7 @@ remote machine as on the local one (like VS Code Remote-SSH). Sessions must outl
 - **The daemon owns everything** (lines, terms/PTYs, tasks, activity). The app is a client and keeps
   no session state; closing it changes nothing.
 - **No network from the webview**: every daemon call goes through Tauri commands.
-  `daemon_request(method, path, body)` for HTTP, `daemon_events` (a Tauri `Channel`) for SSE,
+  `daemon_request(method, path, body)` for HTTP, `daemon_events` (a Tauri `Channel`; an event of 8 KiB or more goes as `[text, last]` pieces the app joins, for the reason below) for SSE,
   `term_attach/write/resize/detach` for terminal bytes (WebSocket `GET /v1/terms/{id}/io`, server
   binary frames delivered on a `Channel` as base64 strings under 8 KiB, which Tauri evaluates
   directly: larger payloads go through an async fetch, and one stalled fetch holds back every later

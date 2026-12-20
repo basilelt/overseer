@@ -9,7 +9,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { EVENT_BATCH_MS } from './event-batch';
-import { fromBase64, TauriDaemon } from './tauri-client';
+import { fromBase64, joinPieces, TauriDaemon } from './tauri-client';
 
 afterEach(() => invoke.mockReset());
 
@@ -161,6 +161,57 @@ describe('TauriDaemon terminal output', () => {
       expect(fromBase64('')).toHaveLength(0);
     } finally {
       Object.defineProperty(Uint8Array, 'fromBase64', { value: native, configurable: true, writable: true });
+    }
+  });
+});
+
+describe('TauriDaemon event pieces', () => {
+  it('passes a whole event through as it is', () => {
+    const got: unknown[] = [];
+    joinPieces((e) => got.push(e))({ type: 'line.updated', id: '1' });
+    expect(got).toEqual([{ type: 'line.updated', id: '1' }]);
+  });
+
+  it('joins the pieces of a big event and parses it once the last one arrives', () => {
+    const got: unknown[] = [];
+    const on = joinPieces((e) => got.push(e));
+    const text = JSON.stringify({ type: 'lines', body: 'é"\\'.repeat(5) });
+    on([text.slice(0, 7), false]);
+    on([text.slice(7, 20), false]);
+    expect(got).toEqual([]);
+    on([text.slice(20), true]);
+    on({ type: 'next' } as never);
+    expect(got).toEqual([JSON.parse(text), { type: 'next' }]);
+  });
+
+  it('drops a malformed event and keeps the stream going', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const got: unknown[] = [];
+      const on = joinPieces((e) => got.push(e));
+      on(['{"type":', true]);
+      on(['{"type":"ok"}', true]);
+      expect(got).toEqual([{ type: 'ok' }]);
+      expect(err).toHaveBeenCalledOnce();
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  it('subscribe hands joined events to the subscriber', async () => {
+    vi.useFakeTimers();
+    try {
+      invoke.mockResolvedValue(5);
+      const seen: unknown[] = [];
+      const off = new TauriDaemon().subscribe((e) => seen.push(e));
+      const ch = (invoke.mock.calls[0][1] as { onEvent: { onmessage: (m: unknown) => void } }).onEvent;
+      ch.onmessage(['{"type":"a",', false]);
+      ch.onmessage(['"n":1}', true]);
+      await vi.runAllTimersAsync();
+      expect(seen).toEqual([{ type: 'a', n: 1 }]);
+      off();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

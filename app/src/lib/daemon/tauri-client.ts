@@ -14,6 +14,24 @@ export function fromBase64(s: string): Uint8Array {
   return out;
 }
 
+export type EventPiece = [text: string, last: boolean];
+
+export function joinPieces<T>(push: (event: T) => void): (m: T | EventPiece) => void {
+  let parts: string[] = [];
+  return (m) => {
+    if (!Array.isArray(m)) return push(m);
+    parts.push(m[0]);
+    if (!m[1]) return;
+    const text = parts.join('');
+    parts = [];
+    try {
+      push(JSON.parse(text) as T);
+    } catch (e) {
+      console.error('dropped a malformed daemon event', e);
+    }
+  };
+}
+
 interface RawResponse {
   status: number;
   body: unknown;
@@ -50,9 +68,9 @@ export class TauriDaemon implements DaemonClient {
   }
 
   subscribe(onEvent: (e: DaemonEvent) => void, onBatch?: (events: DaemonEvent[]) => void): () => void {
-    const channel = new Channel<DaemonEvent>();
+    const channel = new Channel<DaemonEvent | EventPiece>();
     const batcher = eventBatcher<DaemonEvent>(onBatch ?? ((events) => events.forEach(onEvent)));
-    channel.onmessage = batcher.push;
+    channel.onmessage = joinPieces(batcher.push);
     const id = invoke<number>(CMD.daemonEvents, this.s({ onEvent: channel }));
     return () => {
       batcher.stop();
