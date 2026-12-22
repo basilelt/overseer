@@ -548,6 +548,24 @@ fn a_vibe_session_is_a_line_from_its_lease_before_its_first_prompt_saves_a_store
     assert_eq!(l["local"]["termId"], tid.as_str());
 }
 
+fn wait_busy(app: &App, sid: &str, tid: &str, busy: bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let line = vibe_line(app, sid);
+        if line
+            .as_ref()
+            .is_some_and(|l| l["local"]["termId"] == tid && l["local"]["busy"] == busy)
+        {
+            return;
+        }
+        if std::time::Instant::now() > end {
+            let term = app.ok("GET", &format!("/v1/terms/{tid}"), Value::Null);
+            panic!("busy never became {busy}\nline: {line:?}\nterm: {term}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_busy_terminal_detector_is_cleared_once_the_store_says_the_turn_is_over() {
     let app = App::new("vibe-detector", json!({}));
@@ -582,12 +600,12 @@ fn a_busy_terminal_detector_is_cleared_once_the_store_says_the_turn_is_over() {
     let mut ws = app.ws(&tid);
     read_until(&mut ws, "> ");
     send(&mut ws, "spin\r");
-    wait(|| vibe_line(&app, sid).is_some_and(|l| l["local"]["busy"] == true));
+    wait_busy(&app, sid, &tid, true);
     std::fs::OpenOptions::new()
         .append(true)
         .open(&journal)
         .unwrap()
         .write_all(envelope("completed", Some(now_ms())).as_bytes())
         .unwrap();
-    wait(|| vibe_line(&app, sid).is_some_and(|l| l["local"]["busy"] == false));
+    wait_busy(&app, sid, &tid, false);
 }
