@@ -1198,19 +1198,7 @@ fn launch(
         by_flag.then_some(prompt.as_str()),
         auto_approve,
     );
-    let mut env = vec![("OVERSEER_TASK_ID".into(), t.id.clone())];
-    env.extend(p.env.iter().cloned());
-    let base = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_else(crate::shellenv::path);
-    env.retain(|(k, _)| k != "PATH");
-    env.push((
-        "PATH".into(),
-        crate::install::path_with_shim(&base, &crate::install::shim_path()),
-    ));
+    let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
     flags.extend(p.extra.iter().cloned());
     if auto_approve {
@@ -1267,6 +1255,23 @@ fn launch(
         std::thread::spawn(move || crate::deliver::when_started(&term, &text, startup));
     }
     Ok(t)
+}
+
+pub fn agent_env(task_id: &str, extra: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut env = vec![("OVERSEER_TASK_ID".into(), task_id.to_string())];
+    env.extend(extra);
+    let base = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(crate::shellenv::path);
+    env.retain(|(k, _)| k != "PATH");
+    env.push((
+        "PATH".into(),
+        crate::install::path_with_shim(&base, &crate::install::shim_path()),
+    ));
+    env
 }
 
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
