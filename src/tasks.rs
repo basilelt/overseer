@@ -1081,6 +1081,38 @@ pub(crate) fn start_with_args(
     here: bool,
     extra: &[String],
 ) -> Res<Task> {
+    launch(ctx, id, size, here, extra, None)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unstarted {
+    pub task_id: String,
+    pub term_id: String,
+    pub line_id: Option<String>,
+    pub session: String,
+    pub size: (u16, u16),
+}
+
+pub fn restart_unstarted(ctx: &Ctx, u: &Unstarted) -> Res<Task> {
+    let t = get(&db(ctx)?, &u.task_id)?;
+    if t.status != status::IN_PROGRESS || t.term_id.as_deref() != Some(u.term_id.as_str()) {
+        return Err((
+            409,
+            format!("task #{} moved on since the restart", t.number),
+        ));
+    }
+    let here = t.worktree_path.as_deref() == Some(t.project.as_str());
+    launch(ctx, &u.task_id, Some(u.size), here, &[], Some(u))
+}
+
+fn launch(
+    ctx: &Ctx,
+    id: &str,
+    size: Option<(u16, u16)>,
+    here: bool,
+    extra: &[String],
+    reuse: Option<&Unstarted>,
+) -> Res<Task> {
     let _g = start_lock();
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
@@ -1116,10 +1148,16 @@ pub(crate) fn start_with_args(
     } else {
         worktree(ctx, &reg, &mut t)?
     };
-    let session = crate::runner::uuid().map_err(|e| (500, e))?;
-    t.line_id = match agent.session {
-        Some(_) => Some(reserve(ctx, &reg, &t, agent.id, &session, &wt)?),
-        None => None,
+    let reused =
+        reuse.filter(|u| agent.session.is_some() && u.line_id.is_some() && u.line_id == t.line_id);
+    let session = match reused {
+        Some(u) => u.session.clone(),
+        None => crate::runner::uuid().map_err(|e| (500, e))?,
+    };
+    t.line_id = match (agent.session, reused) {
+        (Some(_), Some(_)) => t.line_id.clone(),
+        (Some(_), None) => Some(reserve(ctx, &reg, &t, agent.id, &session, &wt)?),
+        (None, _) => None,
     };
     let waiting = crate::task_agents::undelivered(&reg, &t.id)?;
     let mut prompt = format!("{}\n\n{}", t.title, t.description)
@@ -1185,7 +1223,7 @@ pub(crate) fn start_with_args(
         session: agent.session.map(|_| session.clone()),
         flags,
         profile: p.chip.clone(),
-        id: None,
+        id: reuse.map(|u| u.term_id.clone()),
         workspace_id: None,
     })
     .map_err(|e| (409, e))?;
@@ -1581,6 +1619,70 @@ pub fn add_project(ctx: &Ctx, b: &Value) -> Res<(bool, Value)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_task_that_moved_on_since_the_restart_is_not_started_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-unstarted-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Ctx {
+            claude_dir: dir.join("claude"),
+            codex_dir: dir.join("codex"),
+            gemini_dir: dir.join("gemini"),
+            vibe_dir: dir.join("vibe"),
+            snapshot: dir.join("snapshot.json"),
+            config: crate::load_config(&dir),
+            state_dir: dir.clone(),
+            now_ms: 1_000_000,
+            probe: &crate::procs::System,
+            tmux: None,
+        };
+        let reg = db(&ctx).unwrap();
+        let mut t = Task {
+            id: "K".into(),
+            title: "Job".into(),
+            project: dir.to_string_lossy().into_owned(),
+            status: status::IN_TESTING.into(),
+            agent: "claude".into(),
+            term_id: Some("T1".into()),
+            ..Default::default()
+        };
+        insert(&reg, &mut t, "st").unwrap();
+        let u = Unstarted {
+            task_id: "K".into(),
+            term_id: "T1".into(),
+            line_id: None,
+            session: "s".into(),
+            size: (80, 24),
+        };
+        let (code, e) = restart_unstarted(&ctx, &u).unwrap_err();
+        assert_eq!(code, 409);
+        assert!(e.contains("moved on"), "{e}");
+        t.status = status::IN_PROGRESS.into();
+        t.term_id = Some("T2".into());
+        save(&ctx, &reg, &mut t).unwrap();
+        assert_eq!(
+            restart_unstarted(&ctx, &u).unwrap_err().0,
+            409,
+            "another term took over"
+        );
+        assert_eq!(
+            restart_unstarted(
+                &ctx,
+                &Unstarted {
+                    task_id: "gone".into(),
+                    ..u
+                }
+            )
+            .unwrap_err()
+            .0,
+            404
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_worktree_of_a_submodule_maps_to_the_submodule_checkout() {
