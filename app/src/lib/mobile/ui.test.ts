@@ -239,6 +239,25 @@ describe('mobile layout', () => {
       expect(globalThis.scrollTo).toHaveBeenCalledWith(0, 0);
     });
 
+    it('pins the page while the keyboard is open when the user drags it', () => {
+      startLayout();
+      vv.height = 500;
+      vv.fire('resize');
+      flushFrames();
+      vi.mocked(globalThis.scrollTo).mockClear();
+      vv.offsetTop = 200;
+      vv.fire('scroll');
+      expect(globalThis.scrollTo).toHaveBeenCalledWith(0, 0);
+    });
+
+    it('lets the page scroll when the keyboard is closed', () => {
+      startLayout();
+      vi.mocked(globalThis.scrollTo).mockClear();
+      vv.offsetTop = 200;
+      vv.fire('scroll');
+      expect(globalThis.scrollTo).not.toHaveBeenCalled();
+    });
+
     it('accounts for pinch zoom', () => {
       startLayout();
       vv.height = 300;
