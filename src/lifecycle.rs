@@ -58,6 +58,8 @@ pub struct Saved {
     pub profile: Option<crate::profiles::Chip>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub launch: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unstarted: bool,
 }
 
 impl From<&Info> for Saved {
@@ -77,6 +79,7 @@ impl From<&Info> for Saved {
             title_override: i.title_override.clone(),
             profile: i.profile.clone(),
             launch: vec![],
+            unstarted: false,
         }
     }
 }
@@ -161,6 +164,12 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             if line.is_none() && is_stub_wrapper(&i.cmd) {
                 return None;
             }
+            if line.is_none() && never_seen(i, lines) {
+                return Some(Saved {
+                    unstarted: true,
+                    ..Saved::from(i)
+                });
+            }
             Some(Saved {
                 agent: line.map(|l| l.agent.to_string()),
                 session: line.map(|l| l.session_id.clone()),
@@ -176,6 +185,44 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             })
         })
         .collect()
+}
+
+fn never_seen(i: &Info, lines: &[Line]) -> bool {
+    let (Some(_), Some(_), Some(sid)) = (&i.task_id, &i.agent, &i.session) else {
+        return false;
+    };
+    !lines
+        .iter()
+        .any(|l| l.term_id.as_deref() == Some(i.id.as_str()) || &l.session_id == sid)
+}
+
+pub fn triage(
+    saved: Vec<Saved>,
+    started: impl Fn(&str, &str) -> bool,
+) -> (Vec<Saved>, Vec<crate::tasks::Unstarted>) {
+    let (mut keep, mut restart) = (vec![], vec![]);
+    for mut s in saved {
+        if !s.unstarted {
+            keep.push(s);
+            continue;
+        }
+        s.unstarted = false;
+        let (Some(agent), Some(sid), Some(task)) = (&s.agent, &s.session, &s.task_id) else {
+            continue;
+        };
+        if started(agent, sid) {
+            keep.push(s);
+        } else {
+            restart.push(crate::tasks::Unstarted {
+                task_id: task.clone(),
+                term_id: s.id.clone(),
+                line_id: s.line_id.clone(),
+                session: sid.clone(),
+                size: (s.cols.max(20), s.rows.max(5)),
+            });
+        }
+    }
+    (keep, restart)
 }
 
 pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool) -> Vec<Restore> {
@@ -250,10 +297,13 @@ fn remap_codex_roots(codex_dir: &Path, state_dir: &Path, mut saved: Vec<Saved>) 
     saved
 }
 
-pub fn on_start(state_dir: &Path, takeover: bool) {
+pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted> {
     let reg = match Registry::open(state_dir) {
         Ok(r) => r,
-        Err(e) => return crate::dlog::line("warn", &format!("overseer daemon: boot check: {e}")),
+        Err(e) => {
+            crate::dlog::line("warn", &format!("overseer daemon: boot check: {e}"));
+            return vec![];
+        }
     };
     let current = boot_id();
     let stored = reg.get(BOOT_KEY).ok().flatten();
@@ -261,7 +311,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
         let _ = reg.put(BOOT_KEY, c);
     }
     if takeover {
-        return;
+        return vec![];
     }
     let cause = if is_reboot(stored.as_deref(), current.as_deref()) {
         "machine rebooted"
@@ -277,6 +327,21 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
     let saved = remap_codex_roots(&codex_dir, state_dir, saved);
+    let (saved, restart) = triage(saved, |agent, sid| {
+        crate::activity::find_transcript(
+            &crate::agents::config_dir(crate::agents::CLAUDE),
+            &codex_dir,
+            &crate::agents::config_dir(crate::agents::GEMINI),
+            agent,
+            sid,
+        )
+        .is_some()
+    });
+    let restart = if mode == AfterReboot::Agents {
+        restart
+    } else {
+        vec![]
+    };
     let todo = plan(saved, mode, |p| Path::new(p).is_dir());
     let (mut agents, mut shells) = (0, 0);
     for r in todo {
@@ -319,10 +384,23 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
     crate::dlog::line(
         "info",
         &format!(
-            "overseer daemon: {cause}; restored {agents} agent sessions and {shells} shells ({})",
+            "overseer daemon: {cause}; restored {agents} agent sessions and {shells} shells, {} tasks to start again ({})",
+            restart.len(),
             mode.as_str()
         ),
     );
+    restart
+}
+
+pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
+    for u in todo {
+        if let Err((_, e)) = crate::tasks::restart_unstarted(ctx, u) {
+            crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: task {} not started again: {e}", u.task_id),
+            );
+        }
+    }
 }
 
 pub fn persist(state_dir: &Path, lines: &[Line]) {
@@ -415,6 +493,7 @@ mod tests {
                 effort: "high".into(),
             }),
             launch: vec![],
+            unstarted: false,
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -464,6 +543,79 @@ mod tests {
         assert!(json.contains(r#""launch":["codex"]"#));
         let line_json = serde_json::to_string(&snapshot(&terms[4..], &[])).unwrap();
         assert!(!line_json.contains("launch"));
+    }
+
+    #[test]
+    fn a_task_agent_the_scanner_never_saw_is_marked_unstarted() {
+        let mut task = info("t1", &["claude", "--session-id", "s1"], false);
+        task.task_id = Some("k1".into());
+        task.agent = Some("claude".into());
+        task.session = Some("s1".into());
+        task.line_id = Some("L1".into());
+        let mut plain = task.clone();
+        plain.id = "t2".into();
+        plain.task_id = None;
+        let saved = snapshot(&[task.clone(), plain], &[]);
+        assert!(saved[0].unstarted);
+        assert_eq!(saved[0].session.as_deref(), Some("s1"));
+        assert_eq!(saved[0].task_id.as_deref(), Some("k1"));
+        assert!(!saved[1].unstarted, "only a task is started again");
+        let json = serde_json::to_string(&saved[1]).unwrap();
+        assert!(!json.contains("unstarted"), "{json}");
+        let seen = snapshot(&[task.clone()], &[line("L1", "t1", "s1", true)]);
+        assert!(!seen[0].unstarted, "a running agent is resumed as usual");
+        let dead = snapshot(&[task], &[line("L1", "t1", "s1", false)]);
+        assert!(
+            !dead.iter().any(|s| s.unstarted),
+            "an agent seen once is not started over"
+        );
+    }
+
+    #[test]
+    fn triage_starts_again_only_the_tasks_without_a_conversation() {
+        let unstarted = |id: &str, sid: &str| Saved {
+            id: id.into(),
+            cwd: "/w".into(),
+            cols: 10,
+            rows: 2,
+            agent: Some("claude".into()),
+            session: Some(sid.into()),
+            line_id: Some(format!("L-{id}")),
+            task_id: Some(format!("k-{id}")),
+            unstarted: true,
+            ..Default::default()
+        };
+        let other = Saved {
+            id: "sh".into(),
+            cwd: "/w".into(),
+            ..Default::default()
+        };
+        let (keep, restart) = triage(
+            vec![unstarted("t1", "fresh"), unstarted("t2", "talked"), other],
+            |agent, sid| agent == "claude" && sid == "talked",
+        );
+        assert_eq!(
+            restart,
+            [crate::tasks::Unstarted {
+                task_id: "k-t1".into(),
+                term_id: "t1".into(),
+                line_id: Some("L-t1".into()),
+                session: "fresh".into(),
+                size: (20, 5),
+            }]
+        );
+        assert_eq!(
+            keep.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["t2", "sh"]
+        );
+        assert!(!keep[0].unstarted);
+        let resumed = plan(keep, AfterReboot::Agents, |_| true);
+        assert_eq!(resumed[0].cmd, ["claude", "--resume", "talked"]);
+        assert_eq!(
+            resumed[0].saved.task_id.as_deref(),
+            Some("k-t2"),
+            "a task whose agent already talked is resumed and keeps its task"
+        );
     }
 
     #[test]

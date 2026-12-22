@@ -1560,7 +1560,9 @@ request, the event stream, every terminal and every forwarded port over that one
   only when it changes. When it starts after a machine reboot, a crash or a plain restart (anything
   but a hot upgrade, which hands its terminals over alive), it reopens the terminals with their old
   ids, so tabs keep working: shells start in their folder, and agents that were running are resumed
-  with their own command (`claude --model opus --resume <session>`). The log says which it was
+  with their own command (`claude --model opus --resume <session>`). A task whose agent was cut
+  off before it ever started its conversation (no transcript yet, so nothing to resume) is started
+  again from scratch, in the same terminal, on the same session and with its prompt. The log says which it was
   (`machine rebooted` when the boot id changed, `/proc/sys/kernel/random/boot_id` or
   `kern.boottime` on macOS, `daemon restarted` otherwise). Settings → Server → **After a server
   reboot or restart**: **Restore agent sessions** (default), **Restore shells only**, **Nothing**.
