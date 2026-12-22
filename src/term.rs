@@ -1299,6 +1299,12 @@ pub fn all() -> Vec<Arc<Term>> {
     lock(&TERMS).values().cloned().collect()
 }
 
+pub fn live_of_line(line_id: &str) -> Option<Arc<Term>> {
+    all()
+        .into_iter()
+        .find(|t| !t.exited() && lock(&t.info).line_id.as_deref() == Some(line_id))
+}
+
 pub fn remove(id: &str) {
     lock(&TERMS).remove(id);
 }

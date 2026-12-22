@@ -654,6 +654,62 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     assert!(app.task(&id).get("error").is_none());
 }
 
+#[test]
+fn a_task_resumed_in_a_new_terminal_takes_review_feedback_there() {
+    let app = App::new("resumed-task", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "again", "description": "", "project": wt, "model": "opus"}),
+    );
+    let id = t["id"].as_str().unwrap().to_string();
+    let s = app.ok("POST", &format!("/v1/tasks/{id}/start"), json!({}));
+    let old = s["termId"].as_str().unwrap().to_string();
+    let line = s["lineId"].as_str().unwrap().to_string();
+    let mut ws = app.ws(&old);
+    read_until(&mut ws, "❯");
+    wait(|| app.ok("GET", &format!("/v1/terms/{old}"), Value::Null)["lineId"] == line.as_str());
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{old}/kill"),
+        json!({"confirm": true}),
+    );
+    wait_for(|| (app.task(&id)["status"] == "in_testing").then_some(()));
+
+    let new = wait_for(|| {
+        let (code, v) = app.req(
+            "POST",
+            &format!("/v1/lines/{}/resume?dryRun=false", line),
+            json!({"target": "term"}),
+        );
+        (code == 201).then(|| v["id"].as_str().unwrap().to_string())
+    });
+    assert_ne!(new, old);
+    let mut ws = app.ws(&new);
+    read_until(&mut ws, "❯");
+
+    let r = app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/review"),
+        json!({"action": "approve", "merge": true, "approvePr": true}),
+    );
+    assert_eq!(r["task"]["status"], "completed");
+    assert_eq!(r["task"]["termId"], new.as_str());
+    read_until(&mut ws, "then merge it (`gh pr merge`)");
+    let r = app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/review"),
+        json!({"action": "reject", "message": "fix the typo"}),
+    );
+    assert_eq!(r["task"]["status"], "in_progress");
+    assert_eq!(r["task"]["termId"], new.as_str());
+    read_until(&mut ws, "fix the typo");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(app.task(&id)["status"], "in_progress");
+    assert_eq!(app.task(&id)["termId"], new.as_str());
+}
+
 fn mcp_status(app: &App, own: &str, status: &str) -> Value {
     let msgs = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
