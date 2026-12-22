@@ -167,9 +167,10 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             if line.is_none() && is_stub_wrapper(&i.cmd) {
                 return None;
             }
-            if line.is_none() && never_seen(i, lines) {
+            if line.is_none() && never_seen(i) {
                 return Some(Saved {
                     unstarted: true,
+                    launch: fresh_launch(&i.cmd),
                     ..Saved::from(i)
                 });
             }
@@ -191,13 +192,8 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
         .collect()
 }
 
-fn never_seen(i: &Info, lines: &[Line]) -> bool {
-    let (Some(_), Some(_), Some(sid)) = (&i.task_id, &i.agent, &i.session) else {
-        return false;
-    };
-    !lines
-        .iter()
-        .any(|l| l.term_id.as_deref() == Some(i.id.as_str()) || &l.session_id == sid)
+fn never_seen(i: &Info) -> bool {
+    i.agent_pending && i.agent.is_some() && i.session.as_deref().is_some_and(|s| !s.is_empty())
 }
 
 pub fn triage(
@@ -211,12 +207,13 @@ pub fn triage(
             continue;
         }
         s.unstarted = false;
-        let (Some(agent), Some(sid), Some(task)) = (&s.agent, &s.session, &s.task_id) else {
+        let fresh = std::mem::take(&mut s.launch);
+        let (Some(agent), Some(sid)) = (&s.agent, &s.session) else {
             continue;
         };
         if started(agent, sid) {
             keep.push(s);
-        } else {
+        } else if let Some(task) = &s.task_id {
             restart.push(crate::tasks::Unstarted {
                 task_id: task.clone(),
                 term_id: s.id.clone(),
@@ -224,6 +221,11 @@ pub fn triage(
                 session: sid.clone(),
                 size: (s.cols.max(20), s.rows.max(5)),
             });
+        } else {
+            s.agent = None;
+            s.session = None;
+            s.launch = fresh;
+            keep.push(s);
         }
     }
     (keep, restart)
@@ -637,29 +639,85 @@ mod tests {
     }
 
     #[test]
-    fn a_task_agent_the_scanner_never_saw_is_marked_unstarted() {
+    fn an_agent_the_scanner_never_saw_in_its_term_is_marked_unstarted() {
         let mut task = info("t1", &["claude", "--session-id", "s1"], false);
         task.task_id = Some("k1".into());
         task.agent = Some("claude".into());
         task.session = Some("s1".into());
         task.line_id = Some("L1".into());
-        let mut plain = task.clone();
-        plain.id = "t2".into();
-        plain.task_id = None;
-        let saved = snapshot(&[task.clone(), plain], &[]);
-        assert!(saved[0].unstarted);
+        task.agent_pending = true;
+        let mut resumed = info("t2", &["claude", "--resume", "s2"], false);
+        resumed.agent = Some("claude".into());
+        resumed.session = Some("s2".into());
+        resumed.line_id = Some("L2".into());
+        resumed.agent_pending = true;
+        let mut closed = resumed.clone();
+        closed.id = "t3".into();
+        closed.agent_pending = false;
+        let lines = [line("L2", "t2", "s2", false), line("L3", "t3", "s2", false)];
+        let saved = snapshot(&[task.clone(), resumed, closed], &lines);
+        assert!(saved[0].unstarted, "a task cut off before its agent ran");
         assert_eq!(saved[0].session.as_deref(), Some("s1"));
         assert_eq!(saved[0].task_id.as_deref(), Some("k1"));
-        assert!(!saved[1].unstarted, "only a task is started again");
-        let json = serde_json::to_string(&saved[1]).unwrap();
-        assert!(!json.contains("unstarted"), "{json}");
-        let seen = snapshot(&[task.clone()], &[line("L1", "t1", "s1", true)]);
-        assert!(!seen[0].unstarted, "a running agent is resumed as usual");
-        let dead = snapshot(&[task], &[line("L1", "t1", "s1", false)]);
         assert!(
-            !dead.iter().any(|s| s.unstarted),
-            "an agent seen once is not started over"
+            saved[1].unstarted,
+            "an agent being resumed, cut off again before it was seen"
         );
+        assert_eq!(saved[1].session.as_deref(), Some("s2"));
+        assert!(
+            saved[1].launch.is_empty(),
+            "a resume is never run as a fresh start"
+        );
+        assert!(
+            !saved[2].unstarted && saved[2].session.is_none(),
+            "an agent seen in its term and then closed stays closed"
+        );
+        let json = serde_json::to_string(&saved[2]).unwrap();
+        assert!(!json.contains("unstarted"), "{json}");
+        let seen = snapshot(&[task], &[line("L1", "t1", "s1", true)]);
+        assert!(!seen[0].unstarted, "a running agent is resumed as usual");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_lines_clears_the_pending_mark_only_for_a_live_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!(
+            "sb-pending-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("claude");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = crate::term::spawn(crate::term::Spec {
+            cwd: d.to_string_lossy().into_owned(),
+            cmd: vec![
+                bin.to_string_lossy().into_owned(),
+                "--resume".into(),
+                "sid".into(),
+            ],
+            session: Some("sid".into()),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        });
+        let Ok(t) = t else {
+            return;
+        };
+        let id = t.info().id;
+        assert!(
+            t.info().agent_pending,
+            "a launched agent with a session waits to be seen"
+        );
+        crate::term::link_lines(&[line("L", &id, "sid", false)]);
+        assert!(t.info().agent_pending, "a dead line does not count");
+        crate::term::link_lines(&[line("L", &id, "sid", true)]);
+        assert!(!t.info().agent_pending);
+        let _ = t.kill();
+        crate::term::remove(&id);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -681,8 +739,19 @@ mod tests {
             cwd: "/w".into(),
             ..Default::default()
         };
+        let mut plain = unstarted("t3", "never");
+        plain.task_id = None;
+        let mut unpinned = unstarted("t4", "never");
+        unpinned.task_id = None;
+        unpinned.launch = vec!["claude".into()];
         let (keep, restart) = triage(
-            vec![unstarted("t1", "fresh"), unstarted("t2", "talked"), other],
+            vec![
+                unstarted("t1", "fresh"),
+                unstarted("t2", "talked"),
+                other,
+                plain,
+                unpinned,
+            ],
             |agent, sid| agent == "claude" && sid == "talked",
         );
         assert_eq!(
@@ -697,7 +766,16 @@ mod tests {
         );
         assert_eq!(
             keep.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            ["t2", "sh"]
+            ["t2", "sh", "t3", "t4"]
+        );
+        assert!(
+            keep[2].session.is_none() && keep[2].launch.is_empty(),
+            "an agent with nothing to resume comes back as a shell"
+        );
+        assert_eq!(
+            keep[3].launch,
+            ["claude"],
+            "or fresh when its launch was not pinned"
         );
         assert!(!keep[0].unstarted);
         let resumed = plan(keep, AfterReboot::Agents, |_| true);
@@ -745,6 +823,7 @@ mod tests {
             profile: None,
             workspace_id: None,
             resume: None,
+            agent_pending: false,
         }
     }
 

@@ -48,6 +48,7 @@ pub struct Info {
     pub profile: Option<crate::profiles::Chip>,
     pub workspace_id: Option<String>,
     pub resume: Option<(String, String)>,
+    pub agent_pending: bool,
 }
 
 impl From<Info> for crate::upgrade::SavedTerm {
@@ -72,6 +73,7 @@ impl From<Info> for crate::upgrade::SavedTerm {
             sized_by: i.sized_by,
             profile: i.profile,
             workspace_id: i.workspace_id,
+            agent_pending: i.agent_pending,
             ..Default::default()
         }
     }
@@ -100,6 +102,7 @@ impl From<crate::upgrade::SavedTerm> for Info {
             profile: s.profile,
             workspace_id: s.workspace_id,
             resume: None,
+            agent_pending: s.agent_pending,
         }
     }
 }
@@ -669,6 +672,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
             created_ms: now_ms(),
             exited: false,
             exit_code: None,
+            agent_pending: s.session.is_some() && crate::agents::of_launch_argv(&s.cmd).is_some(),
             agent: crate::agents::of_launch_argv(&s.cmd).map(|a| a.id.to_string()),
             line_id: s.line_id,
             task_id: s.task_id,
@@ -853,8 +857,13 @@ impl Term {
             i.session = None;
             i.flags = vec![];
             i.resume = None;
+            i.agent_pending = false;
         }
         publish("term.updated", json!({"term": self.to_json()}));
+    }
+
+    pub fn agent_seen(&self) {
+        lock(&self.info).agent_pending = false;
     }
 
     pub fn respawn(self: &Arc<Self>, argv: Vec<String>) -> Result<(), String> {
@@ -1341,6 +1350,9 @@ fn trim_exited_in(terms: Vec<Arc<Term>>, now: i64) -> usize {
 pub fn link_lines(lines: &[crate::Line]) {
     for l in lines {
         if let Some(t) = l.term_id.as_deref().and_then(get) {
+            if l.alive() {
+                t.agent_seen();
+            }
             t.set_line(
                 &l.id,
                 Some((l.session_id.clone(), l.resume_command.clone())),
@@ -1536,6 +1548,7 @@ mod tests {
             }),
             workspace_id: Some("w".into()),
             resume: None,
+            agent_pending: true,
         };
         let saved = crate::upgrade::SavedTerm::from(info);
         let again = crate::upgrade::SavedTerm::from(Info::from(saved.clone()));
@@ -1544,6 +1557,10 @@ mod tests {
         assert_eq!(saved.agent.as_deref(), Some("claude"));
         assert_eq!(saved.workspace_id.as_deref(), Some("w"));
         assert!(saved.exited && saved.exit_code == Some(2));
+        assert!(
+            saved.agent_pending,
+            "a hot upgrade keeps an agent not seen yet pending"
+        );
     }
 
     use super::*;
@@ -1614,6 +1631,7 @@ mod tests {
             profile: None,
             workspace_id: None,
             resume: None,
+            agent_pending: false,
         };
         assert!(may_resize(&i, Some("phone")));
         assert!(may_resize(&i, Some("desktop")));

@@ -1567,7 +1567,8 @@ request, the event stream, every terminal and every forwarded port over that one
   task id and the `overseer` shim back in its environment.
   A task whose agent was cut off before it ever started its conversation (no transcript yet, so
   nothing to resume) is started again from scratch, in the same terminal, on the same session and
-  with its prompt. The log says which it was
+  with its prompt. An agent cut off again while it was being resumed, before it came back up, is
+  resumed again; one that came back up and was then closed by you stays closed. The log says which it was
   (`machine rebooted` when the boot id changed, `/proc/sys/kernel/random/boot_id` or
   `kern.boottime` on macOS, `daemon restarted` otherwise). Settings → Server → **After a server
   reboot or restart**: **Restore agent sessions** (default), **Restore shells only**, **Nothing**.
