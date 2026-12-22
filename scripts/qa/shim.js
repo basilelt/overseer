@@ -77,13 +77,14 @@
     })();
     return id;
   }
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
   function attach(termId, ch, slot) {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(H(slot).ws + '/v1/terms/' + encodeURIComponent(termId) + '/io'); ws.binaryType = 'arraybuffer';
       const id = nextId++; terms.set(id, ws);
       ws.onopen = () => resolve(id);
       ws.onerror = (e) => { log('ws err', termId); reject('terminal attach failed'); };
-      ws.onmessage = (m) => { if (m.data instanceof ArrayBuffer) send(ch, Array.from(new Uint8Array(m.data))); };
+      ws.onmessage = (m) => { if (m.data instanceof ArrayBuffer) send(ch, b64(new Uint8Array(m.data))); };
       ws.onclose = () => send(ch, []);
     });
   }

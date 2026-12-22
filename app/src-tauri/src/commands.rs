@@ -468,7 +468,7 @@ pub fn daemon_events(
     window: Window,
     state: State<'_, AppState>,
     slot: Option<String>,
-    on_event: Channel<Value>,
+    on_event: Channel<InvokeResponseBody>,
 ) -> u32 {
     let id = state.id();
     let w = win(&state, &window, &slot);
@@ -492,10 +492,12 @@ async fn stream_events(
     conn: &crate::transport::DaemonConn,
     last: Option<String>,
     parser: &mut SseParser,
-    ch: &Channel<Value>,
+    ch: &Channel<InvokeResponseBody>,
 ) -> bool {
     crate::sse::stream(conn, last, parser, |v| {
-        let _ = ch.send(v);
+        for frame in crate::sse::event_frames(&v) {
+            let _ = ch.send(InvokeResponseBody::Json(frame));
+        }
     })
     .await
 }
@@ -558,7 +560,9 @@ async fn attach(
     spawn(async move {
         let out = on_data.clone();
         ws::pump(socket, rx, move |bytes| {
-            let _ = out.send(InvokeResponseBody::Raw(bytes));
+            for frame in ws::output_frames(&bytes) {
+                let _ = out.send(InvokeResponseBody::Json(frame));
+            }
         })
         .await;
         let _ = on_data.send(InvokeResponseBody::Json("[]".into()));

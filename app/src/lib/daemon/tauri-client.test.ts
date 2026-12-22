@@ -9,7 +9,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { EVENT_BATCH_MS } from './event-batch';
-import { TauriDaemon } from './tauri-client';
+import { fromBase64, joinPieces, TauriDaemon } from './tauri-client';
 
 afterEach(() => invoke.mockReset());
 
@@ -123,5 +123,95 @@ describe('TauriDaemon slots', () => {
   it('turns an error status into a DaemonError', async () => {
     invoke.mockResolvedValue({ status: 404, body: { error: 'gone' } });
     await expect(new TauriDaemon('h2').request('GET', '/v1/x')).rejects.toMatchObject({ status: 404, message: 'gone' });
+  });
+});
+
+describe('TauriDaemon terminal output', () => {
+  type Ch = { onmessage: (m: unknown) => void };
+  const attached = async () => {
+    invoke.mockResolvedValue(3);
+    const got: number[][] = [];
+    const closed = vi.fn();
+    await new TauriDaemon().attachTerm('t1', (b) => got.push([...b]), closed);
+    const ch = (invoke.mock.calls[0][1] as { onData: Ch }).onData;
+    return { ch, got, closed };
+  };
+
+  it('decodes the base64 frames the native side sends, in order', async () => {
+    const { ch, got, closed } = await attached();
+    ch.onmessage('G1sxbWhp');
+    ch.onmessage('');
+    ch.onmessage('/wAK');
+    expect(got).toEqual([[27, 91, 49, 109, 104, 105], [], [255, 0, 10]]);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('reports the end of the stream on an empty array', async () => {
+    const { ch, got, closed } = await attached();
+    ch.onmessage([]);
+    expect(closed).toHaveBeenCalledOnce();
+    expect(got).toEqual([]);
+  });
+
+  it('decodes base64 without the native decoder', () => {
+    const native = (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64;
+    Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined, configurable: true, writable: true });
+    try {
+      expect([...fromBase64('AAH/gA==')]).toEqual([0, 1, 255, 128]);
+      expect(fromBase64('')).toHaveLength(0);
+    } finally {
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: native, configurable: true, writable: true });
+    }
+  });
+});
+
+describe('TauriDaemon event pieces', () => {
+  it('passes a whole event through as it is', () => {
+    const got: unknown[] = [];
+    joinPieces((e) => got.push(e))({ type: 'line.updated', id: '1' });
+    expect(got).toEqual([{ type: 'line.updated', id: '1' }]);
+  });
+
+  it('joins the pieces of a big event and parses it once the last one arrives', () => {
+    const got: unknown[] = [];
+    const on = joinPieces((e) => got.push(e));
+    const text = JSON.stringify({ type: 'lines', body: 'é"\\'.repeat(5) });
+    on([text.slice(0, 7), false]);
+    on([text.slice(7, 20), false]);
+    expect(got).toEqual([]);
+    on([text.slice(20), true]);
+    on({ type: 'next' } as never);
+    expect(got).toEqual([JSON.parse(text), { type: 'next' }]);
+  });
+
+  it('drops a malformed event and keeps the stream going', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const got: unknown[] = [];
+      const on = joinPieces((e) => got.push(e));
+      on(['{"type":', true]);
+      on(['{"type":"ok"}', true]);
+      expect(got).toEqual([{ type: 'ok' }]);
+      expect(err).toHaveBeenCalledOnce();
+    } finally {
+      err.mockRestore();
+    }
+  });
+
+  it('subscribe hands joined events to the subscriber', async () => {
+    vi.useFakeTimers();
+    try {
+      invoke.mockResolvedValue(5);
+      const seen: unknown[] = [];
+      const off = new TauriDaemon().subscribe((e) => seen.push(e));
+      const ch = (invoke.mock.calls[0][1] as { onEvent: { onmessage: (m: unknown) => void } }).onEvent;
+      ch.onmessage(['{"type":"a",', false]);
+      ch.onmessage(['"n":1}', true]);
+      await vi.runAllTimersAsync();
+      expect(seen).toEqual([{ type: 'a', n: 1 }]);
+      off();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

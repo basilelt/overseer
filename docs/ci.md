@@ -167,7 +167,7 @@ its `changes` job runs, a few seconds on `ubuntu-slim`. Pushes by `github-action
 | release | `sums` | `ubuntu-24.04` | `SHA256SUMS` of every artifact and, when the updater key is set, its minisign signature `SHA256SUMS.sig` (`scripts/ci-sign-sums.sh`, which also verifies the signature against `plugins.updater.pubkey` and fails the release when it does not match) |
 | release | `publish` | `ubuntu-slim` | checks every artifact against `SHA256SUMS`, then the GitHub Release with generated release notes, every artifact, `SHA256SUMS` and `SHA256SUMS.sig`, then the updater manifest `latest.json` when the updater key is set |
 | release | `tap` | `ubuntu-24.04` | `scripts/update-tap.sh` writes the cask and formula of `basilelt/homebrew-tap` and pushes `overseer <version>` to `bump/overseer-<version>`; the tap's own CI audits it and fast-forwards `main`; skipped without `HOMEBREW_TAP_DEPLOY_KEY` |
-| store | `ios` | `macos-26` | fastlane `app_store` lane: `tauri ios build` signed from `IOS_CERTIFICATE` and `IOS_MOBILE_PROVISION`, `upload_to_app_store` with `submit_for_review` (manual release after approval) |
+| store | `ios` | `xcode-27` | fastlane `app_store` lane: `tauri ios build` signed from `IOS_CERTIFICATE` and `IOS_MOBILE_PROVISION`, `upload_to_app_store` with `submit_for_review` (manual release after approval) |
 | store | `android` | `ubuntu-24.04` | signed Google Play App Bundle (`pnpm tauri android build --aab` with `OVERSEER_DISTRIBUTION=play`, checked by `scripts/android-aab.sh` and `scripts/android-16k.sh`), uploaded with `r0adkll/upload-google-play` to the chosen track, status `completed` |
 
 The app jobs get the server binaries from the `servers*` artifacts and copy them into
@@ -562,9 +562,11 @@ of this.
   `hdiutil`), so `app-macos` runs on `macos-26`, Developer ID signed and notarized, or
   self-signed or ad-hoc without the Apple secrets (see [macOS signing](#macos-signing)). A failure
   there blocks the release, like every other desktop app job.
-- **macOS runner label**: every macOS job uses `macos-26`. If GitHub retires or renames that
-  label, those jobs wait for a runner that never comes; change it in `ci.yml`, `release.yml`,
-  `store.yml` and `mobile-init.yml` together.
+- **macOS runner label**: the desktop macOS jobs use `macos-26`; the iOS jobs (`store.yml` `ios`,
+  `mobile-init.yml`) use `xcode-27`, because App Store Connect requires the iOS 27 SDK from April
+  2027 and `macos-26` has no Xcode 27 (`scripts/ios-sdk-check.sh` fails the upload otherwise). If
+  GitHub retires or renames a label, the jobs on it wait for a runner that never comes; change it in
+  every workflow that uses it.
 - **macOS daemon binaries** are built natively on `macos-26` and ad-hoc signed by the linker, not
   Developer ID signed: `curl`-installed binaries are not quarantined, so remote install over SSH
   is unaffected. Two binaries are shipped, no universal one.

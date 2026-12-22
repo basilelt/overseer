@@ -130,7 +130,7 @@ version reaches them after Beta App Review; later builds of the same version usu
     `tag` job checks them). No App Bundle, no iOS build and no store upload run on a release.
 - Store releases (`store.yml`, manual, from `main`, inputs `tag`, `release_notes`, `ios`, `android`, `track`; see
   docs/ci.md, "Store releases"):
-  - `ios` on `macos-26`: checks out the tag, stamps its version, writes `APPLE_TEAM_ID` into the
+  - `ios` on `xcode-27`: checks out the tag, stamps its version, writes `APPLE_TEAM_ID` into the
     Xcode project (`gen/apple/project.yml` and `project.pbxproj` are committed with an empty
     team), then `fastlane ios app_store` from `app/` (`app/fastlane/Fastfile`). Tauri signs with
     `IOS_CERTIFICATE` and `IOS_MOBILE_PROVISION`; the lane builds with `pnpm tauri ios build --export-method
@@ -292,7 +292,7 @@ script: `store-guard` would fail the pull request.
 
 `.github/workflows/mobile-init.yml` (manual, Actions > Mobile init > Run workflow, choose the
 branch) runs `pnpm tauri android init --ci` on `ubuntu-24.04` and `pnpm tauri ios init --ci`
-on `macos-26` (without a development team: the release job sets it at build time), regenerates the mobile icons from `app/src-tauri/icons/icon.png`, and commits
+on `xcode-27` (without a development team: the release job sets it at build time), regenerates the mobile icons from `app/src-tauri/icons/icon.png`, and commits
 `app/src-tauri/gen/android` and `app/src-tauri/gen/apple` to that branch as
 `github-actions[bot]`. It does nothing for a platform whose directory exists unless "force" is
 checked. After a forced Android run, re-apply the hand edits to `app/src-tauri/gen/android`:

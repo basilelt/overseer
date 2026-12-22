@@ -1486,7 +1486,7 @@ pub fn run(
     let _wal_keeper = crate::registry::Registry::open(&state_dir).ok();
     let adopted = crate::upgrade::resume(saved, &state_dir);
     crate::shellenv::init();
-    crate::lifecycle::on_start(&state_dir, restarted || once);
+    let unstarted = crate::lifecycle::on_start(&state_dir, restarted || once);
     crate::power::on_start(&state_dir);
     let path = socket_path(&state_dir);
     crate::scanner::share();
@@ -1501,6 +1501,7 @@ pub fn run(
     let sd = state_dir.clone();
     std::thread::spawn(move || crate::install::on_daemon_start(&sd));
     let ctx = Ctx::from_env(&probe);
+    crate::lifecycle::restart_tasks(&ctx, &unstarted);
     let (cd, xd, gd) = (
         ctx.claude_dir.clone(),
         ctx.codex_dir.clone(),

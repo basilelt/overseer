@@ -16,7 +16,11 @@ start=$(cut -d' ' -f22 /proc/$$/stat 2>/dev/null || true)
 started=$(date +%s)000
 proj="$dir/projects/$(printf '%s' "$PWD" | sed 's/[^A-Za-z0-9]/-/g')"
 mkdir -p "$proj"
-printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s"}\n' "$sid" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$proj/$sid.jsonl"
+transcript() {
+  printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s"}\n' "$sid" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$proj/$sid.jsonl"
+}
+# SB_STUB_LAZY: like the real CLI, no transcript until the first prompt.
+[ -n "${SB_STUB_LAZY:-}" ] || transcript
 status() {
   now=$(date +%s)000
   printf '{"pid":%s,"sessionId":"%s","cwd":"%s","startedAt":%s,"procStart":"%s","status":"%s","updatedAt":%s,"statusUpdatedAt":%s,"kind":"interactive"}\n' \
@@ -49,6 +53,7 @@ while IFS= read -r line; do
     continue
   fi
   [ -z "$line" ] && [ -n "$held" ] && { line=$held; held=; }
+  [ -n "${SB_STUB_LAZY:-}" ] && [ ! -e "$proj/$sid.jsonl" ] && transcript
   case $line in
     busy) status busy; hook UserPromptSubmit ;;
     done) status idle; hook Stop ;;

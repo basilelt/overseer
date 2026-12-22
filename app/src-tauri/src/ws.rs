@@ -16,6 +16,22 @@ pub enum TermInput {
 pub const BATCH_MAX: usize = 64 * 1024;
 pub const BACKGROUND_DELAY: Duration = Duration::from_millis(200);
 
+// A Tauri channel hands raw payloads of 1 KiB or more and JSON of 8 KiB or more to the webview
+// through an async fetch, and its JS side delivers messages strictly in order: one fetch that
+// stalls or fails holds every later message of the terminal back, which froze the screen until a
+// reattach. Base64 strings under 8 KiB go through eval, in order and without a fetch.
+pub const OUTPUT_FRAME: usize = 6_000;
+
+pub fn output_frames(bytes: &[u8]) -> impl Iterator<Item = String> + '_ {
+    use base64::Engine;
+    bytes.chunks(OUTPUT_FRAME).map(|c| {
+        format!(
+            "\"{}\"",
+            base64::engine::general_purpose::STANDARD.encode(c)
+        )
+    })
+}
+
 pub const CLIENT: &str = if cfg!(any(target_os = "android", target_os = "ios")) {
     "phone"
 } else {
@@ -194,6 +210,23 @@ mod tests {
             let _ = ws.close(None).await;
         });
         (connect(client, "/v1/terms/t1/io").await.unwrap(), h)
+    }
+
+    #[test]
+    fn output_frames_stay_on_the_eval_path_and_round_trip() {
+        use base64::Engine;
+        let bytes: Vec<u8> = (0..BATCH_MAX + 17).map(|i| (i * 31 % 256) as u8).collect();
+        let frames: Vec<String> = output_frames(&bytes).collect();
+        assert_eq!(frames.len(), bytes.len().div_ceil(OUTPUT_FRAME));
+        let mut back = Vec::new();
+        for f in &frames {
+            assert!(f.len() < 8192, "{} bytes would go through fetch", f.len());
+            let s: String = serde_json::from_str(f).unwrap();
+            back.extend(base64::engine::general_purpose::STANDARD.decode(s).unwrap());
+        }
+        assert_eq!(back, bytes);
+        assert_eq!(output_frames(b"").count(), 0);
+        assert_eq!(output_frames(b"hi").collect::<Vec<_>>(), ["\"aGk=\""]);
     }
 
     #[tokio::test]

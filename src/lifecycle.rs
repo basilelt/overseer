@@ -58,6 +58,10 @@ pub struct Saved {
     pub profile: Option<crate::profiles::Chip>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub launch: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unstarted: bool,
 }
 
 impl From<&Info> for Saved {
@@ -77,6 +81,8 @@ impl From<&Info> for Saved {
             title_override: i.title_override.clone(),
             profile: i.profile.clone(),
             launch: vec![],
+            busy: false,
+            unstarted: false,
         }
     }
 }
@@ -161,12 +167,20 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             if line.is_none() && is_stub_wrapper(&i.cmd) {
                 return None;
             }
+            if line.is_none() && never_seen(i) {
+                return Some(Saved {
+                    unstarted: true,
+                    launch: fresh_launch(&i.cmd),
+                    ..Saved::from(i)
+                });
+            }
             Some(Saved {
                 agent: line.map(|l| l.agent.to_string()),
                 session: line.map(|l| l.session_id.clone()),
                 flags: line.map(|l| l.launch_args.clone()).unwrap_or_default(),
                 line_id: line.map(|l| l.id.clone()).or_else(|| i.line_id.clone()),
                 profile: line.and(i.profile.clone()),
+                busy: line.is_some_and(|l| l.busy_known && l.busy && !l.needs_input),
                 launch: if line.is_none() {
                     fresh_launch(&i.cmd)
                 } else {
@@ -176,6 +190,45 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             })
         })
         .collect()
+}
+
+fn never_seen(i: &Info) -> bool {
+    i.agent_pending && i.agent.is_some() && i.session.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+pub fn triage(
+    saved: Vec<Saved>,
+    started: impl Fn(&str, &str) -> bool,
+) -> (Vec<Saved>, Vec<crate::tasks::Unstarted>) {
+    let (mut keep, mut restart) = (vec![], vec![]);
+    for mut s in saved {
+        if !s.unstarted {
+            keep.push(s);
+            continue;
+        }
+        s.unstarted = false;
+        let fresh = std::mem::take(&mut s.launch);
+        let (Some(agent), Some(sid)) = (&s.agent, &s.session) else {
+            continue;
+        };
+        if started(agent, sid) {
+            keep.push(s);
+        } else if let Some(task) = &s.task_id {
+            restart.push(crate::tasks::Unstarted {
+                task_id: task.clone(),
+                term_id: s.id.clone(),
+                line_id: s.line_id.clone(),
+                session: sid.clone(),
+                size: (s.cols.max(20), s.rows.max(5)),
+            });
+        } else {
+            s.agent = None;
+            s.session = None;
+            s.launch = fresh;
+            keep.push(s);
+        }
+    }
+    (keep, restart)
 }
 
 pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool) -> Vec<Restore> {
@@ -206,6 +259,9 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
         let resume = resume.or_else(|| Some(fresh).filter(|f| !f.is_empty()));
         let mut saved = s;
         saved.launch = vec![];
+        if resume.is_none() || relaunched {
+            saved.busy = false;
+        }
         if resume.is_none() {
             saved.agent = None;
             saved.session = None;
@@ -226,6 +282,15 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
         });
     }
     out
+}
+
+pub fn continue_prompt(cause: &str) -> String {
+    format!(
+        "Overseer: the {cause} while you were working, so your last turn, its sub-agents and \
+         its background commands were killed. Check what was already done (git status, files, \
+         command output), then carry on from where you stopped, starting again any sub-agent \
+         or command that did not finish."
+    )
 }
 
 pub fn after_reboot(reg: &Registry) -> AfterReboot {
@@ -250,10 +315,13 @@ fn remap_codex_roots(codex_dir: &Path, state_dir: &Path, mut saved: Vec<Saved>) 
     saved
 }
 
-pub fn on_start(state_dir: &Path, takeover: bool) {
+pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted> {
     let reg = match Registry::open(state_dir) {
         Ok(r) => r,
-        Err(e) => return crate::dlog::line("warn", &format!("overseer daemon: boot check: {e}")),
+        Err(e) => {
+            crate::dlog::line("warn", &format!("overseer daemon: boot check: {e}"));
+            return vec![];
+        }
     };
     let current = boot_id();
     let stored = reg.get(BOOT_KEY).ok().flatten();
@@ -261,13 +329,14 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
         let _ = reg.put(BOOT_KEY, c);
     }
     if takeover {
-        return;
+        return vec![];
     }
     let cause = if is_reboot(stored.as_deref(), current.as_deref()) {
         "machine rebooted"
     } else {
         "daemon restarted"
     };
+    let nudge = continue_prompt(cause);
     let mode = after_reboot(&reg);
     let saved: Vec<Saved> = reg
         .get(TERMS_KEY)
@@ -277,19 +346,38 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
     let saved = remap_codex_roots(&codex_dir, state_dir, saved);
+    let (saved, restart) = triage(saved, |agent, sid| {
+        crate::activity::find_transcript(
+            &crate::agents::config_dir(crate::agents::CLAUDE),
+            &codex_dir,
+            &crate::agents::config_dir(crate::agents::GEMINI),
+            agent,
+            sid,
+        )
+        .is_some()
+    });
+    let restart = if mode == AfterReboot::Agents {
+        restart
+    } else {
+        vec![]
+    };
     let todo = plan(saved, mode, |p| Path::new(p).is_dir());
-    let (mut agents, mut shells) = (0, 0);
+    let (mut agents, mut shells, mut resumed) = (0, 0, 0);
     for r in todo {
         let s = r.saved;
         let agent = s.agent.as_deref().and_then(crate::agents::get);
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
+        let env = match &s.task_id {
+            Some(task) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
+            _ => applied.env,
+        };
         let spawned = crate::term::spawn(crate::term::Spec {
             id: Some(s.id.clone()),
             cwd: s.cwd.clone(),
             cmd: r.cmd,
-            env: applied.env,
+            env,
             cols: s.cols.max(20),
             rows: s.rows.max(5),
             title: Some(s.title.clone()).filter(|t| !t.is_empty()),
@@ -303,6 +391,17 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
+            if s.busy && agent.is_some() {
+                resumed += 1;
+                let (t, text) = (t.clone(), nudge.clone());
+                std::thread::spawn(move || {
+                    crate::deliver::when_started(
+                        &t,
+                        &text,
+                        crate::deliver::StartupPrompt::WaitForUser,
+                    )
+                });
+            }
         }
         match spawned {
             Ok(_) if agent.is_some() => agents += 1,
@@ -319,10 +418,23 @@ pub fn on_start(state_dir: &Path, takeover: bool) {
     crate::dlog::line(
         "info",
         &format!(
-            "overseer daemon: {cause}; restored {agents} agent sessions and {shells} shells ({})",
+            "overseer daemon: {cause}; restored {agents} agent sessions ({resumed} told to carry on) and {shells} shells, {} tasks to start again ({})",
+            restart.len(),
             mode.as_str()
         ),
     );
+    restart
+}
+
+pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
+    for u in todo {
+        if let Err((_, e)) = crate::tasks::restart_unstarted(ctx, u) {
+            crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: task {} not started again: {e}", u.task_id),
+            );
+        }
+    }
 }
 
 pub fn persist(state_dir: &Path, lines: &[Line]) {
@@ -415,6 +527,8 @@ mod tests {
                 effort: "high".into(),
             }),
             launch: vec![],
+            busy: false,
+            unstarted: false,
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -467,6 +581,213 @@ mod tests {
     }
 
     #[test]
+    fn only_an_agent_caught_mid_turn_is_marked_to_carry_on() {
+        let terms = [
+            info("t1", &["claude"], false),
+            info("t2", &["claude"], false),
+            info("t3", &["claude"], false),
+            info("t4", &["claude"], false),
+            info("t5", &["codex"], false),
+        ];
+        let mut working = line("L1", "t1", "s1", true);
+        working.busy = true;
+        working.busy_known = true;
+        let idle = line("L2", "t2", "s2", true);
+        let mut asking = line("L3", "t3", "s3", true);
+        asking.busy = true;
+        asking.busy_known = true;
+        asking.needs_input = true;
+        let mut unknown = line("L4", "t4", "s4", true);
+        unknown.busy = true;
+        let saved = snapshot(&terms, &[working, idle, asking, unknown]);
+        assert_eq!(
+            saved.iter().map(|s| s.busy).collect::<Vec<_>>(),
+            [true, false, false, false, false],
+            "idle, waiting on the user or of unknown state is not resumed mid-turn"
+        );
+        let json = serde_json::to_string(&saved[1..]).unwrap();
+        assert!(!json.contains("busy"), "{json}");
+        let back: Vec<Saved> =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(back, saved);
+        let todo = plan(saved.clone(), AfterReboot::Agents, |_| true);
+        assert!(todo[0].saved.busy && todo[0].cmd.contains(&"--resume".to_string()));
+        let mut fresh = saved[4].clone();
+        fresh.busy = true;
+        assert!(
+            !plan(vec![fresh], AfterReboot::Agents, |_| true)[0]
+                .saved
+                .busy,
+            "a relaunched agent has no turn to carry on"
+        );
+        let mut gone = saved[0].clone();
+        gone.agent = None;
+        assert!(
+            !plan(vec![gone], AfterReboot::Agents, |_| true)[0]
+                .saved
+                .busy,
+            "a shell is never told to carry on"
+        );
+    }
+
+    #[test]
+    fn the_continue_prompt_names_the_cause_and_the_lost_sub_agents() {
+        let p = continue_prompt("machine rebooted");
+        assert!(p.contains("machine rebooted"), "{p}");
+        assert!(p.contains("sub-agents") && p.contains("carry on"), "{p}");
+        assert!(!p.contains('\n'), "a single line is typed as one prompt");
+    }
+
+    #[test]
+    fn an_agent_the_scanner_never_saw_in_its_term_is_marked_unstarted() {
+        let mut task = info("t1", &["claude", "--session-id", "s1"], false);
+        task.task_id = Some("k1".into());
+        task.agent = Some("claude".into());
+        task.session = Some("s1".into());
+        task.line_id = Some("L1".into());
+        task.agent_pending = true;
+        let mut resumed = info("t2", &["claude", "--resume", "s2"], false);
+        resumed.agent = Some("claude".into());
+        resumed.session = Some("s2".into());
+        resumed.line_id = Some("L2".into());
+        resumed.agent_pending = true;
+        let mut closed = resumed.clone();
+        closed.id = "t3".into();
+        closed.agent_pending = false;
+        let lines = [line("L2", "t2", "s2", false), line("L3", "t3", "s2", false)];
+        let saved = snapshot(&[task.clone(), resumed, closed], &lines);
+        assert!(saved[0].unstarted, "a task cut off before its agent ran");
+        assert_eq!(saved[0].session.as_deref(), Some("s1"));
+        assert_eq!(saved[0].task_id.as_deref(), Some("k1"));
+        assert!(
+            saved[1].unstarted,
+            "an agent being resumed, cut off again before it was seen"
+        );
+        assert_eq!(saved[1].session.as_deref(), Some("s2"));
+        assert!(
+            saved[1].launch.is_empty(),
+            "a resume is never run as a fresh start"
+        );
+        assert!(
+            !saved[2].unstarted && saved[2].session.is_none(),
+            "an agent seen in its term and then closed stays closed"
+        );
+        let json = serde_json::to_string(&saved[2]).unwrap();
+        assert!(!json.contains("unstarted"), "{json}");
+        let seen = snapshot(&[task], &[line("L1", "t1", "s1", true)]);
+        assert!(!seen[0].unstarted, "a running agent is resumed as usual");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_lines_clears_the_pending_mark_only_for_a_live_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!(
+            "sb-pending-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("claude");
+        std::fs::write(&bin, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = crate::term::spawn(crate::term::Spec {
+            cwd: d.to_string_lossy().into_owned(),
+            cmd: vec![
+                bin.to_string_lossy().into_owned(),
+                "--resume".into(),
+                "sid".into(),
+            ],
+            session: Some("sid".into()),
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        });
+        let Ok(t) = t else {
+            return;
+        };
+        let id = t.info().id;
+        assert!(
+            t.info().agent_pending,
+            "a launched agent with a session waits to be seen"
+        );
+        crate::term::link_lines(&[line("L", &id, "sid", false)]);
+        assert!(t.info().agent_pending, "a dead line does not count");
+        crate::term::link_lines(&[line("L", &id, "sid", true)]);
+        assert!(!t.info().agent_pending);
+        let _ = t.kill();
+        crate::term::remove(&id);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn triage_starts_again_only_the_tasks_without_a_conversation() {
+        let unstarted = |id: &str, sid: &str| Saved {
+            id: id.into(),
+            cwd: "/w".into(),
+            cols: 10,
+            rows: 2,
+            agent: Some("claude".into()),
+            session: Some(sid.into()),
+            line_id: Some(format!("L-{id}")),
+            task_id: Some(format!("k-{id}")),
+            unstarted: true,
+            ..Default::default()
+        };
+        let other = Saved {
+            id: "sh".into(),
+            cwd: "/w".into(),
+            ..Default::default()
+        };
+        let mut plain = unstarted("t3", "never");
+        plain.task_id = None;
+        let mut unpinned = unstarted("t4", "never");
+        unpinned.task_id = None;
+        unpinned.launch = vec!["claude".into()];
+        let (keep, restart) = triage(
+            vec![
+                unstarted("t1", "fresh"),
+                unstarted("t2", "talked"),
+                other,
+                plain,
+                unpinned,
+            ],
+            |agent, sid| agent == "claude" && sid == "talked",
+        );
+        assert_eq!(
+            restart,
+            [crate::tasks::Unstarted {
+                task_id: "k-t1".into(),
+                term_id: "t1".into(),
+                line_id: Some("L-t1".into()),
+                session: "fresh".into(),
+                size: (20, 5),
+            }]
+        );
+        assert_eq!(
+            keep.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["t2", "sh", "t3", "t4"]
+        );
+        assert!(
+            keep[2].session.is_none() && keep[2].launch.is_empty(),
+            "an agent with nothing to resume comes back as a shell"
+        );
+        assert_eq!(
+            keep[3].launch,
+            ["claude"],
+            "or fresh when its launch was not pinned"
+        );
+        assert!(!keep[0].unstarted);
+        let resumed = plan(keep, AfterReboot::Agents, |_| true);
+        assert_eq!(resumed[0].cmd, ["claude", "--resume", "talked"]);
+        assert_eq!(
+            resumed[0].saved.task_id.as_deref(),
+            Some("k-t2"),
+            "a task whose agent already talked is resumed and keeps its task"
+        );
+    }
+
+    #[test]
     fn saved_minimal_json_takes_defaults() {
         let sv: Saved = serde_json::from_str(r#"{"id":"t","cwd":"/w"}"#).unwrap();
         assert_eq!(
@@ -502,6 +823,7 @@ mod tests {
             profile: None,
             workspace_id: None,
             resume: None,
+            agent_pending: false,
         }
     }
 

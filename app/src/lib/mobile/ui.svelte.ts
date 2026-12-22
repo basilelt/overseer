@@ -43,12 +43,17 @@ function trackKeyboard(): () => void {
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(apply);
   };
+  const pin = () => {
+    if (last > 0 && vv.offsetTop > 0) globalThis.scrollTo?.(0, 0);
+  };
   apply();
   vv.addEventListener('resize', schedule);
+  vv.addEventListener('scroll', pin);
   addEventListener('resize', schedule);
   const stopResume = onResume(schedule);
   return () => {
     vv.removeEventListener('resize', schedule);
+    vv.removeEventListener('scroll', pin);
     removeEventListener('resize', schedule);
     stopResume();
     if (frame) cancelAnimationFrame(frame);

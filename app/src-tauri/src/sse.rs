@@ -115,9 +115,80 @@ pub fn to_envelope(ev: &SseEvent) -> Option<serde_json::Value> {
     Some(v)
 }
 
+// Same reason as ws::output_frames: JSON of 8 KiB or more reaches the webview through an async
+// fetch that can stall the ordered channel. Events are objects; a bigger one goes as
+// `[text, last]` pieces that stay on the eval path and the app joins before parsing.
+pub const EVAL_JSON_MAX: usize = 8192;
+pub const EVENT_PIECE: usize = 4000;
+
+pub fn event_frames(v: &serde_json::Value) -> Vec<String> {
+    let text = v.to_string();
+    if text.len() < EVAL_JSON_MAX {
+        return vec![text];
+    }
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut end = rest.len().min(EVENT_PIECE);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, tail) = rest.split_at(end);
+        out.push(serde_json::json!([piece, tail.is_empty()]).to_string());
+        rest = tail;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn joined(frames: &[String]) -> serde_json::Value {
+        let mut text = String::new();
+        for (i, f) in frames.iter().enumerate() {
+            assert!(
+                f.len() < EVAL_JSON_MAX,
+                "{} bytes would go through fetch",
+                f.len()
+            );
+            let v: serde_json::Value = serde_json::from_str(f).unwrap();
+            if frames.len() == 1 {
+                return v;
+            }
+            text.push_str(v[0].as_str().unwrap());
+            assert_eq!(v[1].as_bool(), Some(i == frames.len() - 1));
+        }
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_small_event_goes_whole() {
+        let v = serde_json::json!({"type": "line.updated", "id": "7"});
+        let frames = event_frames(&v);
+        assert_eq!(frames, [v.to_string()]);
+    }
+
+    #[test]
+    fn a_big_event_goes_in_pieces_that_stay_on_the_eval_path() {
+        let quotes = "\"\\".repeat(5000);
+        let accents = "é漢🦀".repeat(3000);
+        let v = serde_json::json!({"type": "lines", "a": quotes, "b": accents, "c": "x".repeat(EVAL_JSON_MAX)});
+        let frames = event_frames(&v);
+        assert!(frames.len() > 1);
+        assert_eq!(joined(&frames), v);
+    }
+
+    #[test]
+    fn an_event_just_under_the_limit_goes_whole() {
+        let pad = EVAL_JSON_MAX - serde_json::json!({"p": ""}).to_string().len() - 1;
+        let v = serde_json::json!({"p": "y".repeat(pad)});
+        assert_eq!(v.to_string().len(), EVAL_JSON_MAX - 1);
+        assert_eq!(event_frames(&v).len(), 1);
+        let v = serde_json::json!({"p": "y".repeat(pad + 1)});
+        assert!(event_frames(&v).len() > 1);
+        assert_eq!(joined(&event_frames(&v)), v);
+    }
 
     #[test]
     fn parses_events_comments_and_multiline_data() {
