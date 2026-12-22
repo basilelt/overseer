@@ -226,6 +226,7 @@ impl Task {
             .as_deref()
             .and_then(term::get)
             .filter(|t| !t.exited())
+            .or_else(|| self.line_id.as_deref().and_then(term::live_of_line))
     }
 
     pub(crate) fn is_running(&self) -> bool {
@@ -1305,6 +1306,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                         "the agent is not running; start the task again".to_string(),
                     )
                 })?;
+                t.term_id = Some(term.info().id);
                 crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
                     .map_err(|e| (500, e))?;
             }
@@ -1313,6 +1315,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         }
         "reject" => match (t.live_term(), message) {
             (Some(term), m) => {
+                t.term_id = Some(term.info().id);
                 if let Some(m) = m {
                     crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")
                         .map_err(|e| (500, e))?;
