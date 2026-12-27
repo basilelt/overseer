@@ -4,7 +4,7 @@ use crate::install::SERVER_VERSION;
 use crate::ssh::{self, BootFail, Fetch, Install, Link, Tunnel};
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
-use russh::{ChannelMsg, MethodKind};
+use russh::{kex, ChannelMsg, MethodKind};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -92,13 +92,34 @@ impl client::Handler for Checker {
 }
 
 fn config() -> Arc<client::Config> {
-    Arc::new(client::Config {
-        inactivity_timeout: None,
-        keepalive_interval: Some(KEEPALIVE),
-        keepalive_max: 3,
-        nodelay: true,
-        ..Default::default()
-    })
+    let mut config = client::Config::default();
+    config.inactivity_timeout = None;
+    config.keepalive_interval = Some(KEEPALIVE);
+    config.keepalive_max = 3;
+    config.nodelay = true;
+    config.preferred.kex = with_large_dh_groups(&config.preferred.kex).into();
+    Arc::new(config)
+}
+
+// russh stopped offering groups 15-18 by default to spare servers the CPU cost; some servers accept nothing else.
+fn with_large_dh_groups(defaults: &[kex::Name]) -> Vec<kex::Name> {
+    let large = [
+        kex::DH_G18_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G16_SHA512,
+        kex::DH_G15_SHA512,
+    ];
+    let mut names: Vec<kex::Name> = defaults
+        .iter()
+        .filter(|n| !large.contains(n))
+        .copied()
+        .collect();
+    let at = names
+        .iter()
+        .position(|n| *n == kex::DH_G14_SHA256)
+        .unwrap_or(names.len());
+    names.splice(at..at, large);
+    names
 }
 
 async fn handshake<S>(
@@ -393,13 +414,16 @@ mod tests {
 
     #[test]
     fn negotiates_post_quantum_kex_first_and_keeps_every_classic_algorithm() {
-        let p = russh::Preferred::default();
+        let p = &super::config().preferred;
         let kex = names(p.kex.iter());
         assert_eq!(kex[0], "mlkem768x25519-sha256");
         for k in [
             "curve25519-sha256",
             "diffie-hellman-group-exchange-sha256",
+            "diffie-hellman-group18-sha512",
+            "diffie-hellman-group17-sha512",
             "diffie-hellman-group16-sha512",
+            "diffie-hellman-group15-sha512",
             "diffie-hellman-group14-sha256",
             "kex-strict-c-v00@openssh.com",
         ] {

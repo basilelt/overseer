@@ -216,13 +216,12 @@ async fn serve_with(
 ) -> Server {
     let host_key = keys::generate("ed25519", "host").unwrap();
     let public = host_key.public_key().clone();
-    let config = Arc::new(server::Config {
-        keys: vec![host_key],
-        auth_rejection_time: Duration::from_millis(1),
-        auth_rejection_time_initial: Some(Duration::ZERO),
-        methods: MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..]),
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys = vec![host_key];
+    config.auth_rejection_time = Duration::from_millis(1);
+    config.auth_rejection_time_initial = Some(Duration::ZERO);
+    config.methods = MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..]);
+    let config = Arc::new(config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(Mutex::new(Vec::new()));
