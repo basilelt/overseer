@@ -1,6 +1,6 @@
 [package]
 name = "overseer-app"
-version = "0.40.4"
+version = "0.40.5"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/basilelt/overseer"
@@ -32,7 +32,7 @@ tauri-plugin-process = "2.4.0"
 tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-mldsa", "key-rsa"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-mldsa", "key-rsa"] }
 ring = "0.17"
 rand = { version = "0.10", features = ["thread_rng"] }
 semver = "1"

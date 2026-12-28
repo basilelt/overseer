@@ -798,9 +798,11 @@ class AppState {
     const worktree = (opts.worktree ?? (isAgentId(agent) && this.worktreesIn(subject ? scoped : null))) && this.inProject(cwd ?? (subject ? (scoped?.cwd ?? undefined) : undefined));
     const size = { cols: 120, rows: 32, ...(worktree ? { worktree: true } : {}) };
     const profile = isShellId(agent) ? undefined : (opts.profile ?? this.nextProfile ?? undefined);
+    const from = `${this.sidebarMode}|${this.workspaceId}`;
     const term = await this.api.createTerm(isShellId(agent) ? { cwd, ...(opts.install ? { install: opts.install } : {}), ...(subject ? { workspaceId: subject } : {}), ...size } : { agent, cwd, ...(subject ? { workspaceId: subject } : {}), model: opts.model || undefined, effort: opts.effort, ...(profile ? { profile } : {}), ...size });
     if (profile && !opts.profile) this.nextProfile = null;
-    this.followSession(term, false);
+    if (from === `${this.sidebarMode}|${this.workspaceId}`) this.followSession(term, false);
+    else this.upsertTerm(term);
     return term;
   }
 

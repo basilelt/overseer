@@ -1208,6 +1208,22 @@ describe('sessions', () => {
       expect(app.workspaceId).toBe('ws_webshop');
     });
 
+    it('leaves a session started in one workspace out of the workspace the user switched to meanwhile', async () => {
+      app.selectWorkspace('ws_proxmox');
+      const started = app.newSession('claude');
+      const other = app.membersOf('ws_webshop')[0]!.key;
+      app.select(other);
+      const term = await started;
+      expect(app.workspaceId).toBe('ws_webshop');
+      expect(app.selectedKey).toBe(other);
+      expect(app.following).toBeNull();
+      expect(app.data.terms.some((t) => t.id === term.id)).toBe(true);
+      const line = await lineFor();
+      m.emit('term.updated', { term: { ...term, lineId: line.id } });
+      m.emit('line.updated', { line });
+      expect(app.selectedKey).toBe(other);
+    });
+
     it('opens the workspace that holds a session started from elsewhere', async () => {
       app.selectWorkspace('ws_webshop');
       const base = await app.newSession('shell');
