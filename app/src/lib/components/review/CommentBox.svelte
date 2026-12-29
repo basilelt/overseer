@@ -75,7 +75,7 @@
     resize: vertical;
     min-height: 60px;
     font-family: var(--font);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     line-height: 1.5;
   }
   .actions {
@@ -88,6 +88,6 @@
   }
   .small {
     height: 26px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

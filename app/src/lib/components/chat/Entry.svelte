@@ -110,10 +110,10 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .time {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
   }
   .meta {
     display: flex;
@@ -150,7 +150,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .todo {
     display: flex;
@@ -175,7 +175,7 @@
   }
   .notice {
     align-items: center;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     text-align: center;
   }
 </style>

@@ -18,17 +18,17 @@
     flex: none;
     min-width: 18px;
     padding: 0 6px;
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--c);
     color: #0b0b0c;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 700;
     text-align: center;
     font-variant-numeric: tabular-nums;
   }
   .total {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-2);
     font-variant-numeric: tabular-nums;

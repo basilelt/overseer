@@ -1,0 +1,59 @@
+{
+  "lib/components/browser/BrowserView.svelte": {
+    "color": 1
+  },
+  "lib/components/browser/SessionWeb.svelte": {
+    "color": 1
+  },
+  "lib/components/chat/Entry.svelte": {
+    "radius": 1
+  },
+  "lib/components/chat/Markdown.svelte": {
+    "font-size": 3
+  },
+  "lib/components/kanban/ProjectModal.svelte": {
+    "color": 1
+  },
+  "lib/components/mobile/MobileShell.svelte": {
+    "color": 1
+  },
+  "lib/components/overlays/FileViewer.svelte": {
+    "color": 1
+  },
+  "lib/components/overlays/NotificationSettings.svelte": {
+    "color": 1
+  },
+  "lib/components/record/RecordPill.svelte": {
+    "color": 1
+  },
+  "lib/components/record/Replay.svelte": {
+    "color": 1
+  },
+  "lib/components/review/BasePicker.svelte": {
+    "color": 1
+  },
+  "lib/components/sidebar/SessionRow.svelte": {
+    "font-size": 1
+  },
+  "lib/components/sidebar/StatePills.svelte": {
+    "color": 1
+  },
+  "lib/components/tour/Tour.svelte": {
+    "radius": 1
+  },
+  "lib/components/ui/Boundary.svelte": {
+    "color": 1
+  },
+  "lib/components/ui/Menu.svelte": {
+    "radius": 1
+  },
+  "lib/components/ui/Modal.svelte": {
+    "radius": 1
+  },
+  "lib/components/usage/Bars.svelte": {
+    "radius": 1
+  },
+  "lib/git/LiveBar.svelte": {
+    "color": 1
+  }
+}

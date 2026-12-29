@@ -232,7 +232,7 @@
     flex-direction: column;
     min-height: 0;
     flex: 1;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .pad {
     padding: 12px 14px;
@@ -263,7 +263,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
   }
   .bname {
@@ -286,7 +286,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .sync {
     display: grid;
@@ -296,7 +296,7 @@
   .btn {
     justify-content: center;
     gap: 5px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 400;
   }
   .btn.primary {
@@ -311,7 +311,7 @@
   }
   .op {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-paused);
   }
   .msg {
@@ -320,7 +320,7 @@
     gap: 6px;
   }
   .lbl {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   textarea {
@@ -359,7 +359,7 @@
     border: 1px solid var(--st-failed);
     border-radius: var(--radius);
     background: var(--diff-del-bg);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
   .row-actions {
@@ -378,7 +378,7 @@
     align-items: center;
     gap: 6px;
     padding: 10px 12px 4px 14px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -434,7 +434,7 @@
     border: 0;
     background: none;
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
     text-align: left;
     overflow: hidden;
     white-space: nowrap;
@@ -443,7 +443,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text-3);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .acts {
     display: flex;
@@ -458,7 +458,7 @@
   .btn.sm {
     height: 22px;
     padding: 0 7px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   @media (hover: none) {
     .acts {
@@ -470,7 +470,7 @@
     height: 22px;
   }
   .sha {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     flex: none;
   }

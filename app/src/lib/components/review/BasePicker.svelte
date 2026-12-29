@@ -114,10 +114,10 @@
     max-width: 260px;
     padding: 2px 6px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .cur:hover {
     border-color: var(--accent);
@@ -140,7 +140,7 @@
     margin: 8px;
     height: 28px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .list {
     max-height: min(320px, 50vh);
@@ -149,7 +149,7 @@
   }
   .grp {
     padding: 8px 8px 2px;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.02em;
@@ -161,8 +161,8 @@
     align-items: center;
     gap: 8px;
     padding: 5px 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     color: var(--text);
     text-align: left;
   }
@@ -181,21 +181,21 @@
   }
   .when {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .msg {
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .err {
     color: var(--st-failed);
   }
   :global(.phone) input {
     height: 40px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   :global(.phone) .opt {
     min-height: 40px;

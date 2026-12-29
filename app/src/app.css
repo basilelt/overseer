@@ -68,8 +68,29 @@
   --link-cross: #7c3aed;
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
   --radius: 6px;
+  --radius-md: 8px;
   --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-2xl: 18px;
+  --radius-pill: 999px;
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 14px;
+  --fs-xl: 16px;
+  --fs-2xl: 18px;
+  --warn: #b45309;
+  --hl-keyword: #a626a4;
+  --hl-string: #2f7a3a;
+  --hl-number: #b45309;
+  --hl-comment: #8b8b94;
+  --hl-title: #2557c7;
+  --hl-type: #0e7490;
+  --hl-meta: #6b6b76;
   --z-shell-scrim: 40;
   --z-shell: 41;
   --z-modal: 50;
@@ -120,6 +141,14 @@
   --st-held: #52525b;
   --st-paused: #f59e0b;
   --note-ink: #fbbf24;
+  --warn: #f59e0b;
+  --hl-keyword: #d19bf0;
+  --hl-string: #9fd59a;
+  --hl-number: #f0b471;
+  --hl-comment: #6e6e78;
+  --hl-title: #8fb4ff;
+  --hl-type: #73cfe0;
+  --hl-meta: #a1a1aa;
   --note-bg: color-mix(in srgb, var(--note-ink) 12%, var(--surface));
   --note-border: color-mix(in srgb, var(--note-ink) 30%, var(--surface));
   --overlay: rgba(0, 0, 0, 0.5);
@@ -255,7 +284,7 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font);
-  font-size: 13px;
+  font-size: var(--fs-md);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -313,7 +342,7 @@ input.switch {
   margin: 0;
   padding: 0;
   border: 1px solid var(--border-strong);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--surface-2);
   cursor: pointer;
   transition:
@@ -369,7 +398,7 @@ input.switch:disabled {
   width: 48px;
   height: 28px;
   min-height: 0;
-  border-radius: 14px;
+  border-radius: var(--radius-xl);
 }
 
 :root.phone input.switch::after {
@@ -396,7 +425,7 @@ input.switch:disabled {
 
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 2px solid transparent;
   background-clip: content-box;
 }
@@ -545,7 +574,7 @@ input.switch:disabled {
 }
 
 :root.phone body {
-  font-size: 15px;
+  font-size: var(--fs-xl);
   overscroll-behavior: none;
 }
 
@@ -563,7 +592,7 @@ input.switch:disabled {
 :root.phone select,
 :root.phone textarea {
   min-height: var(--touch);
-  font-size: 16px;
+  font-size: var(--fs-xl);
 }
 
 :root.phone textarea {

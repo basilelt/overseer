@@ -26,7 +26,7 @@
     width: 100%;
     height: 30px;
     padding: 0 14px 0 10px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
