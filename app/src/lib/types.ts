@@ -263,6 +263,27 @@ export interface TaskMessage {
   delivered: boolean;
 }
 
+export interface Proof {
+  id: string;
+  taskId: string;
+  name: string;
+  kind: 'image' | 'video';
+  mime: string;
+  size: number;
+  source: 'capture' | 'attach';
+  createdAt: string;
+  note?: string;
+  url?: string;
+  commit?: string;
+}
+
+export interface ProofFile {
+  id: string;
+  mime: string;
+  kind: 'image' | 'video';
+  data: string;
+}
+
 export interface NewTask {
   title: string;
   description: string;
@@ -427,6 +448,8 @@ export type EventType =
   | 'task.updated'
   | 'task.deleted'
   | 'task.message'
+  | 'proof.added'
+  | 'proof.removed'
   | 'review.failed'
   | 'profiles.changed'
   | 'station.online'

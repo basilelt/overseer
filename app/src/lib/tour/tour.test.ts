@@ -77,7 +77,7 @@ describe('tour store', () => {
   });
 
   it('offers only the new steps to a user who saw an older release', async () => {
-    saveSettings({ tourSeen: '0.39' });
+    saveSettings({ tourSeen: '0.40' });
     ui.layout = 'phone';
     vi.stubGlobal('document', { querySelectorAll: () => [{ getBoundingClientRect: () => ({ width: 10, height: 10 }) }] });
     tour.setReady(true);
@@ -89,20 +89,19 @@ describe('tour store', () => {
     ui.layout = 'desktop';
   });
 
-  it('shows a phone only the device key step of 0.40, not the desktop only ones of 0.39', async () => {
+  it('shows a phone the device key step of 0.40 and the visual proof one, not the desktop only ones of 0.39', async () => {
     const layout = ui.layout;
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'visualProof']);
     ui.layout = layout;
   });
 
-  it('marks the release seen without opening a tour when every new step is phone only and the user is on a desktop', async () => {
+  it('leaves the phone only steps out of the tour a desktop user is offered', async () => {
     saveSettings({ tourSeen: '0.39' });
     await tour.start('whatsNew', all);
-    expect(tour.phase).toBeNull();
-    expect(settings.tourSeen).toBe(TOUR_VERSION);
+    expect(tour.steps.map((s) => s.id)).toEqual(['visualProof']);
   });
 
   it('does not offer the new steps while an overlay is open, then offers them once it closes', async () => {
@@ -129,7 +128,7 @@ describe('tour store', () => {
 
   it('only keeps steps whose target is on screen', async () => {
     await tour.start('full', (n) => n === 'host' || n === 'kanban');
-    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'visualProof']);
   });
 
   it('upgrades an old numeric version to the current release when finished', () => {

@@ -1,0 +1,296 @@
+<script lang="ts">
+  import Copy from '@lucide/svelte/icons/copy';
+  import Film from '@lucide/svelte/icons/film';
+  import Trash2 from '@lucide/svelte/icons/trash-2';
+  import X from '@lucide/svelte/icons/x';
+  import { onDestroy } from 'svelte';
+  import { app } from '../../state.svelte';
+  import { t } from '../../i18n.svelte';
+  import { relTime } from '../../kanban/kanban';
+  import { dataUrl, seen } from '../../proof/proof';
+  import type { Proof, ProofFile } from '../../types';
+
+  let { taskId }: { taskId: string } = $props();
+
+  let proofs = $state<Proof[]>([]);
+  let markdown = $state('');
+  let files = $state<Record<string, ProofFile | 'failed'>>({});
+  let open = $state<Proof | null>(null);
+  let busy = $state(false);
+  let epoch = 0;
+
+  const errText = (e: unknown) => String((e as Error)?.message ?? e);
+
+  async function load() {
+    const mine = ++epoch;
+    try {
+      const got = await app.api.taskProofs(taskId);
+      if (mine !== epoch) return;
+      proofs = got.proofs;
+      markdown = got.markdown;
+      if (open && !got.proofs.some((p) => p.id === open?.id)) open = null;
+    } catch (e) {
+      if (mine === epoch) app.notify(errText(e), 'error');
+    }
+  }
+
+  async function fetchFile(p: Proof) {
+    if (files[p.id]) return;
+    try {
+      files[p.id] = await app.api.proofFile(taskId, p.id);
+    } catch {
+      files[p.id] = 'failed';
+    }
+  }
+
+  $effect(() => {
+    taskId;
+    proofs = [];
+    files = {};
+    void load();
+  });
+
+  const off = app.onProof((id) => {
+    if (id === taskId) void load();
+  });
+  onDestroy(off);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      app.notify(t('proof.copied'));
+    } catch (e) {
+      app.notify(errText(e), 'error');
+    }
+  }
+
+  async function remove(p: Proof) {
+    if (busy) return;
+    busy = true;
+    try {
+      await app.api.deleteProof(taskId, p.id);
+      open = null;
+      await load();
+      app.notify(t('proof.deleted'));
+    } catch (e) {
+      app.notify(errText(e), 'error');
+    } finally {
+      busy = false;
+    }
+  }
+
+  function show(p: Proof) {
+    open = p;
+    void fetchFile(p);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || !open) return;
+    e.stopPropagation();
+    e.preventDefault();
+    open = null;
+  }
+
+  function ago(iso: string): string {
+    const r = relTime(iso);
+    return r.key === 'time.now' ? t(r.key) : t(r.key, { n: r.n });
+  }
+
+  const cur = $derived(open ? files[open.id] : undefined);
+</script>
+
+<svelte:window onkeydowncapture={onKey} />
+
+{#if proofs.length}
+  <section class="proof" data-tour="visual-proof" aria-label={t('proof.title')}>
+    <div class="top">
+      <h4>{t('proof.title')} · {proofs.length}</h4>
+      <button class="btn ghost small" onclick={copy}><Copy size={12} />{t('proof.copy')}</button>
+    </div>
+    <div class="row">
+      {#each proofs as p (p.id)}
+        {@const f = files[p.id]}
+        <button class="thumb" title={p.name} aria-label={t('proof.open', { name: p.name })} onclick={() => show(p)} use:seen={() => p.kind === 'image' && fetchFile(p)}>
+          {#if p.kind === 'video'}
+            <Film size={20} />
+          {:else if f && f !== 'failed'}
+            <img src={dataUrl(f)} alt={p.name} decoding="async" />
+          {:else if f === 'failed'}
+            <span class="faint">!</span>
+          {/if}
+          <span class="cap">{p.name}</span>
+        </button>
+      {/each}
+    </div>
+  </section>
+{/if}
+
+{#if open}
+  {@const p = open}
+  <div class="veil" role="presentation" onmousedown={(e) => e.target === e.currentTarget && (open = null)}>
+    <div class="light" role="dialog" aria-modal="true" aria-label={p.name}>
+      <header>
+        <div class="who">
+          <strong>{p.name}</strong>
+          <span class="faint">{ago(p.createdAt)}{p.commit ? ` · ${t('proof.at', { commit: p.commit })}` : ''}</span>
+        </div>
+        <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proof.delete')}</button>
+        <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
+      </header>
+      <div class="media">
+        {#if cur === 'failed'}
+          <span class="faint">{t('proof.loadFailed')}</span>
+        {:else if cur && cur.kind === 'video'}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video src={dataUrl(cur)} controls preload="metadata"></video>
+        {:else if cur}
+          <img src={dataUrl(cur)} alt={p.name} />
+        {/if}
+      </div>
+      <footer>
+        {#if p.note}<p>{p.note}</p>{/if}
+        <span class="faint">{p.url ? t('proof.fromUrl', { url: p.url }) : t('proof.attached')}</span>
+      </footer>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .proof {
+    flex: none;
+    margin-bottom: 10px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  h4 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  .small {
+    height: 24px;
+    font-size: 12px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .thumb {
+    flex: none;
+    position: relative;
+    width: 120px;
+    height: 76px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .thumb:hover,
+  .thumb:focus-visible {
+    border-color: var(--accent);
+  }
+  .thumb img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .cap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 2px 6px;
+    font-size: 11px;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+  }
+  .veil {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(0, 0, 0, 0.6);
+  }
+  :global(.phone) .veil {
+    padding: 8px;
+  }
+  .light {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: min(1100px, 100%);
+    max-height: 100%;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .who {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+  }
+  .who strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .media {
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+  }
+  .media img,
+  .media video {
+    max-width: 100%;
+    max-height: 70vh;
+    object-fit: contain;
+  }
+  footer {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  footer p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  footer span {
+    overflow-wrap: anywhere;
+  }
+</style>
