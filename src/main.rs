@@ -367,6 +367,7 @@ fn main() -> ExitCode {
         "vote" => return overseer::mcp::cli_vote(rest),
         "tool" => return overseer::mcp::cli_tool(rest),
         "proxy" => return overseer::proxy::run(),
+        "acp-stub" => return ExitCode::from(overseer::acp_stub::run(rest) as u8),
         "statusline-tap" => return overseer::statusline::tap(rest),
         "socket-path" => {
             let state = overseer::default_state_dir();

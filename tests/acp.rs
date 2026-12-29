@@ -1,0 +1,612 @@
+mod common;
+
+use common::{bin, App};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+fn app(tag: &str, variants: &[(&str, &str)]) -> App {
+    let envs: Vec<(String, String)> = variants
+        .iter()
+        .map(|(id, flags)| {
+            (
+                format!("OVERSEER_ACP_{id}"),
+                format!("{} acp-stub {flags}", bin()),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    App::with_env(tag, json!({"autoConcurrency": 0}), &refs)
+}
+
+fn cwd(app: &App) -> String {
+    app.fx.wt.to_string_lossy().into_owned()
+}
+
+fn start(app: &App, agent: &str) -> String {
+    let v = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": agent, "cwd": cwd(app)}),
+    );
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn path(id: &str, tail: &str) -> String {
+    format!("/v1/acp/sessions/{id}{tail}")
+}
+
+fn state(app: &App, id: &str) -> Value {
+    app.ok("GET", &path(id, ""), Value::Null)
+}
+
+fn until(app: &App, id: &str, want: &str) -> Value {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = state(app, id);
+        if s["state"] == want {
+            return s;
+        }
+        assert!(
+            Instant::now() < end,
+            "state {} never reached {want}: {s}",
+            s["state"]
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn events(app: &App, id: &str) -> Vec<Value> {
+    app.ok("GET", &path(id, "/events?after=0"), Value::Null)["events"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn say(app: &App, id: &str, text: &str) -> Value {
+    let v = app.ok(
+        "POST",
+        &path(id, "/prompt?wait=true&timeout=20000"),
+        json!({"text": text}),
+    );
+    v["end"].clone()
+}
+
+fn ready(app: &App) -> String {
+    let id = start(app, "goose");
+    until(app, &id, "ready");
+    id
+}
+
+#[test]
+fn the_catalog_lists_every_acp_agent_and_marks_installed_ones() {
+    let app = app("acp-cat", &[]);
+    let v = app.ok("GET", "/v1/acp/agents", Value::Null);
+    let rows = v.as_array().unwrap();
+    assert!(rows.len() >= 40);
+    for id in [
+        "claude", "codex", "gemini", "opencode", "goose", "qwen", "kimi", "cursor", "copilot",
+        "amp",
+    ] {
+        assert!(rows.iter().any(|r| r["id"] == id), "{id}");
+    }
+    let goose = rows.iter().find(|r| r["id"] == "goose").unwrap();
+    assert_eq!(goose["installed"], true);
+    let kiro = rows.iter().find(|r| r["id"] == "kiro").unwrap();
+    assert_eq!(kiro["installed"], false);
+    assert!(kiro["install"].as_str().unwrap().contains("kirodotdev"));
+}
+
+#[test]
+fn a_prompt_streams_updates_and_ends_the_turn() {
+    let app = app("acp-basic", &[]);
+    let id = ready(&app);
+    let s = state(&app, &id);
+    assert_eq!(s["acpSessionId"], "stub-1");
+    assert_eq!(s["modes"]["currentModeId"], "default");
+    assert_eq!(s["agentInfo"]["name"], "stub");
+    let end = say(&app, &id, "hello there");
+    assert_eq!(end["stopReason"], "end_turn");
+    assert_eq!(end["text"], "echo: hello there");
+    let ev = events(&app, &id);
+    let kinds: Vec<&str> = ev.iter().map(|e| e["t"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["state", "state", "prompt", "update", "turn_end"]);
+    let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1));
+    assert_eq!(state(&app, &id)["lastReply"], "echo: hello there");
+}
+
+#[test]
+fn async_prompt_returns_202_and_events_long_poll() {
+    let app = app("acp-async", &[]);
+    let id = ready(&app);
+    let (code, v) = app.req("POST", &path(&id, "/prompt"), json!({"text": "hi"}));
+    assert_eq!((code, v["turn"].clone()), (202, json!(1)));
+    let v = app.ok("GET", &path(&id, "/events?after=0&wait=20000"), Value::Null);
+    assert!(!v["events"].as_array().unwrap().is_empty());
+    until(&app, &id, "ready");
+    let after = app.ok("GET", &path(&id, "/events?after=999&wait=0"), Value::Null);
+    assert!(after["events"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn tool_calls_plans_thoughts_modes_and_titles_are_tracked() {
+    let app = app("acp-updates", &[]);
+    let id = ready(&app);
+    say(&app, &id, "tool");
+    say(&app, &id, "plan");
+    let ev = events(&app, &id);
+    let kinds: Vec<String> = ev
+        .iter()
+        .filter(|e| e["t"] == "update")
+        .map(|e| e["update"]["sessionUpdate"].as_str().unwrap().to_string())
+        .collect();
+    for k in [
+        "tool_call",
+        "tool_call_update",
+        "plan",
+        "agent_thought_chunk",
+        "agent_message_chunk",
+    ] {
+        assert!(kinds.iter().any(|x| x == k), "{k} in {kinds:?}");
+    }
+    let s = state(&app, &id);
+    assert_eq!(s["plan"][0]["content"], "step one");
+    assert_eq!(s["title"], "Stub title");
+    assert_eq!(s["modes"]["currentModeId"], "plan");
+}
+
+#[test]
+fn permission_requests_wait_for_the_user_and_carry_the_choice_back() {
+    let app = app("acp-perm", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "perm"}));
+    let req = loop {
+        let s = state(&app, &id);
+        if s["needsInput"] == true {
+            break events(&app, &id)
+                .into_iter()
+                .find(|e| e["t"] == "permission")
+                .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(req["options"][0]["optionId"], "allow");
+    assert_eq!(req["toolCall"]["title"], "Edit file");
+    let rid = req["reqId"].as_str().unwrap();
+    let (code, v) = app.req(
+        "POST",
+        &path(&id, &format!("/permissions/{rid}")),
+        json!({"optionId": "bogus"}),
+    );
+    assert_eq!(
+        (code, v["error"].clone()),
+        (400, json!("option bogus is not offered"))
+    );
+    let (code, _) = app.req(
+        "POST",
+        &path(&id, &format!("/permissions/{rid}")),
+        json!({}),
+    );
+    assert_eq!(code, 400);
+    app.ok(
+        "POST",
+        &path(&id, &format!("/permissions/{rid}")),
+        json!({"optionId": "allow"}),
+    );
+    until(&app, &id, "ready");
+    assert_eq!(state(&app, &id)["lastReply"], "perm:allow");
+    let (code, _) = app.req(
+        "POST",
+        &path(&id, &format!("/permissions/{rid}")),
+        json!({"optionId": "allow"}),
+    );
+    assert_eq!(code, 404);
+}
+
+#[test]
+fn cancelling_a_turn_cancels_pending_permissions_and_the_agent_stops_with_cancelled() {
+    let app = app("acp-cancel", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "perm"}));
+    common::wait(|| state(&app, &id)["needsInput"] == true);
+    app.ok("POST", &path(&id, "/cancel"), Value::Null);
+    until(&app, &id, "ready");
+    let end = events(&app, &id)
+        .into_iter()
+        .rev()
+        .find(|e| e["t"] == "turn_end")
+        .unwrap();
+    assert_eq!(end["stopReason"], "cancelled");
+    assert_eq!(state(&app, &id)["lastReply"], "perm:cancelled");
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "slow"}));
+    common::wait(|| state(&app, &id)["state"] == "busy");
+    app.ok("POST", &path(&id, "/cancel"), Value::Null);
+    until(&app, &id, "ready");
+    let end = events(&app, &id)
+        .into_iter()
+        .rev()
+        .find(|e| e["t"] == "turn_end")
+        .unwrap();
+    assert_eq!(end["stopReason"], "cancelled");
+}
+
+#[test]
+fn a_second_prompt_while_busy_is_rejected_and_bad_bodies_are_400() {
+    let app = app("acp-busy", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "slow"}));
+    let (code, v) = app.req("POST", &path(&id, "/prompt"), json!({"text": "again"}));
+    assert_eq!(
+        (code, v["error"].clone()),
+        (409, json!("the agent is already working on a prompt"))
+    );
+    app.ok("POST", &path(&id, "/cancel"), Value::Null);
+    until(&app, &id, "ready");
+    for body in [
+        json!({}),
+        json!({"text": ""}),
+        json!({"content": []}),
+        json!({"content": [{"x": 1}]}),
+    ] {
+        let (code, _) = app.req("POST", &path(&id, "/prompt"), body);
+        assert_eq!(code, 400);
+    }
+}
+
+#[test]
+fn the_agent_reads_and_writes_files_only_inside_the_worktree() {
+    let app = app("acp-fs", &[]);
+    let id = ready(&app);
+    let wt = cwd(&app);
+    std::fs::write(app.fx.wt.join("note.txt"), "line1\nline2\n").unwrap();
+    say(&app, &id, &format!("read {wt}/note.txt"));
+    assert_eq!(state(&app, &id)["lastReply"], "read:line1\nline2\n");
+    say(&app, &id, &format!("write {wt}/out/new.txt hello"));
+    assert_eq!(state(&app, &id)["lastReply"], "written");
+    assert_eq!(
+        std::fs::read_to_string(app.fx.wt.join("out/new.txt")).unwrap(),
+        "hello"
+    );
+    say(&app, &id, "read /etc/passwd");
+    assert!(state(&app, &id)["lastReply"]
+        .as_str()
+        .unwrap()
+        .starts_with("readerr:path is outside"));
+    say(&app, &id, &format!("write {wt}/../escape.txt x"));
+    assert!(state(&app, &id)["lastReply"]
+        .as_str()
+        .unwrap()
+        .starts_with("writeerr:"));
+    assert!(!app.fx.wt.parent().unwrap().join("escape.txt").exists());
+    say(&app, &id, &format!("write {wt}/.git/hooks/pre-commit x"));
+    assert_eq!(
+        state(&app, &id)["lastReply"],
+        "writeerr:writing inside .git is not allowed"
+    );
+    say(&app, &id, &format!("read {wt}/missing.txt"));
+    assert!(state(&app, &id)["lastReply"]
+        .as_str()
+        .unwrap()
+        .starts_with("readerr:"));
+}
+
+#[test]
+fn terminals_run_commands_in_the_worktree_and_report_exit_and_output() {
+    let app = app("acp-term", &[]);
+    let id = ready(&app);
+    say(&app, &id, "term echo hi && pwd");
+    let reply = state(&app, &id)["lastReply"].as_str().unwrap().to_string();
+    assert!(reply.starts_with("term:0:hi\n"), "{reply}");
+    assert!(
+        reply.ends_with(app.fx.wt.file_name().unwrap().to_str().unwrap()),
+        "{reply}"
+    );
+    say(&app, &id, "term exit 3");
+    assert_eq!(state(&app, &id)["lastReply"], "term:3:");
+}
+
+#[test]
+fn unknown_methods_and_foreign_sessions_get_json_rpc_errors() {
+    let app = app("acp-errs", &[]);
+    let id = ready(&app);
+    say(&app, &id, "unknown");
+    assert_eq!(state(&app, &id)["lastReply"], "unknown:-32601");
+    say(&app, &id, "foreign /x");
+    assert_eq!(state(&app, &id)["lastReply"], "foreign:-32602");
+}
+
+#[test]
+fn malformed_output_from_the_agent_is_reported_and_survived() {
+    let app = app("acp-garbage", &[]);
+    let id = ready(&app);
+    let end = say(&app, &id, "garbage");
+    assert_eq!(end["stopReason"], "end_turn");
+    assert_eq!(end["text"], "survived");
+    let errs: Vec<Value> = events(&app, &id)
+        .into_iter()
+        .filter(|e| e["t"] == "error")
+        .collect();
+    assert_eq!(errs.len(), 2);
+    assert!(errs[0]["message"].as_str().unwrap().contains("not JSON"));
+}
+
+#[test]
+fn a_huge_reply_is_capped_in_the_turn_summary() {
+    let app = app("acp-big", &[]);
+    let id = ready(&app);
+    let end = say(&app, &id, "bigout");
+    assert!(end["text"].as_str().unwrap().len() <= 64 << 10);
+}
+
+#[test]
+fn a_prompt_failure_is_an_error_turn_and_the_session_stays_usable() {
+    let app = app("acp-promptfail", &[]);
+    let id = ready(&app);
+    let end = say(&app, &id, "error");
+    assert_eq!(end["stopReason"], "error");
+    assert_eq!(end["error"], "stub prompt failure");
+    assert_eq!(say(&app, &id, "again")["stopReason"], "end_turn");
+}
+
+#[test]
+fn an_agent_crash_mid_turn_ends_the_turn_and_the_next_prompt_resumes_it() {
+    let app = app("acp-crash", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "crash"}));
+    let s = until(&app, &id, "stopped");
+    assert!(
+        s["error"]
+            .as_str()
+            .unwrap()
+            .contains("stub crashed on purpose"),
+        "{s}"
+    );
+    assert!(s["error"].as_str().unwrap().contains("code 3"));
+    let end = events(&app, &id)
+        .into_iter()
+        .rev()
+        .find(|e| e["t"] == "turn_end")
+        .unwrap();
+    assert_eq!(end["stopReason"], "error");
+    let end = say(&app, &id, "back again");
+    assert_eq!(end["text"], "echo: back again");
+    let s = state(&app, &id);
+    assert_eq!(s["acpSessionId"], "stub-1");
+    let replays = events(&app, &id)
+        .into_iter()
+        .filter(|e| e["update"]["content"]["text"] == "replayed history")
+        .count();
+    assert_eq!(replays, 0);
+}
+
+#[test]
+fn sessions_survive_a_daemon_restart_and_resume_with_session_load() {
+    let mut app = app("acp-restart", &[]);
+    let id = ready(&app);
+    say(&app, &id, "remember this");
+    app.crash_and_restart();
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(row["state"], "stopped");
+    assert_eq!(row["agent"], "goose");
+    let ev = events(&app, &id);
+    assert!(ev
+        .iter()
+        .any(|e| e["update"]["content"]["text"] == "echo: remember this"));
+    let end = say(&app, &id, "after restart");
+    assert_eq!(end["text"], "echo: after restart");
+    let s = state(&app, &id);
+    assert_eq!(s["acpSessionId"], "stub-1");
+    let ev = events(&app, &id);
+    assert!(!ev
+        .iter()
+        .any(|e| e["update"]["content"]["text"] == "replayed history"));
+    let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+}
+
+#[test]
+fn explicit_resume_restarts_a_stopped_session_and_rejects_a_running_one() {
+    let app = app("acp-resume", &[]);
+    let id = ready(&app);
+    let (code, _) = app.req("POST", &path(&id, "/resume"), Value::Null);
+    assert_eq!(code, 409);
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    assert_eq!(state(&app, &id)["state"], "stopped");
+    let (code, _) = app.req("POST", &path(&id, "/resume"), Value::Null);
+    assert_eq!(code, 202);
+    until(&app, &id, "ready");
+}
+
+#[test]
+fn agents_without_load_support_get_a_fresh_context_and_a_notice() {
+    let app = app("acp-noload", &[("KIMI", "--no-load")]);
+    let id = start(&app, "kimi");
+    until(&app, &id, "ready");
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    say(&app, &id, "again");
+    let notices: Vec<Value> = events(&app, &id)
+        .into_iter()
+        .filter(|e| e["t"] == "notice")
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("cannot reload"));
+}
+
+#[test]
+fn agents_with_resume_only_and_failing_loads_are_handled() {
+    let app = app(
+        "acp-resumeonly",
+        &[
+            ("KIMI", "--no-load --resume-only"),
+            ("QWEN", "--load-fails"),
+        ],
+    );
+    let a = start(&app, "kimi");
+    until(&app, &a, "ready");
+    app.ok("POST", &path(&a, "/stop"), Value::Null);
+    say(&app, &a, "again");
+    assert!(!events(&app, &a).iter().any(|e| e["t"] == "notice"));
+    let b = start(&app, "qwen");
+    until(&app, &b, "ready");
+    app.ok("POST", &path(&b, "/stop"), Value::Null);
+    let end = say(&app, &b, "again");
+    let n = events(&app, &b)
+        .into_iter()
+        .find(|e| e["t"] == "notice")
+        .unwrap_or_else(|| panic!("{end} {:?}", events(&app, &b)));
+    assert!(n["message"].as_str().unwrap().contains("could not reload"));
+}
+
+#[test]
+fn authentication_is_surfaced_and_unlocks_the_session() {
+    let app = app("acp-auth", &[("QWEN", "--auth")]);
+    let id = start(&app, "qwen");
+    let s = until(&app, &id, "auth_required");
+    assert_eq!(s["authMethods"][0]["id"], "key");
+    let (code, _) = app.req("POST", &path(&id, "/prompt"), json!({"text": "x"}));
+    assert_eq!(code, 409);
+    let (code, _) = app.req(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "nope"}),
+    );
+    assert_eq!(code, 400);
+    let (code, _) = app.req("POST", &path(&id, "/authenticate"), json!({}));
+    assert_eq!(code, 400);
+    app.ok(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "key"}),
+    );
+    until(&app, &id, "ready");
+    let (code, _) = app.req(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "key"}),
+    );
+    assert_eq!(code, 409);
+    assert_eq!(say(&app, &id, "hi")["stopReason"], "end_turn");
+}
+
+#[test]
+fn startup_failures_become_a_failed_session_with_the_reason() {
+    let app = app(
+        "acp-fail",
+        &[
+            ("KIMI", "--die"),
+            ("QWEN", "--future"),
+            ("KIRO", "--noise-first"),
+        ],
+    );
+    let a = start(&app, "kimi");
+    let s = until(&app, &a, "failed");
+    assert!(
+        s["error"]
+            .as_str()
+            .unwrap()
+            .contains("stub refuses to start"),
+        "{s}"
+    );
+    let b = start(&app, "qwen");
+    let s = until(&app, &b, "failed");
+    assert!(
+        s["error"].as_str().unwrap().contains("ACP version 99"),
+        "{s}"
+    );
+    let c = start(&app, "kiro");
+    until(&app, &c, "ready");
+    assert!(events(&app, &c).iter().any(|e| e["t"] == "error"));
+    let (code, _) = app.req("POST", &path(&a, "/prompt"), json!({"text": "x"}));
+    assert_eq!(code, 202);
+    until(&app, &a, "failed");
+}
+
+#[test]
+fn start_validates_agent_cwd_and_installation() {
+    let app = app("acp-validate", &[]);
+    let post = |b: Value| app.req("POST", "/v1/acp/sessions", b);
+    let (code, v) = post(json!({"agent": "nope", "cwd": cwd(&app)}));
+    assert_eq!(
+        (code, v["error"].clone()),
+        (400, json!("unknown ACP agent nope"))
+    );
+    assert_eq!(post(json!({"agent": "goose", "cwd": "relative"})).0, 400);
+    assert_eq!(
+        post(json!({"agent": "goose", "cwd": "/no/such/dir"})).0,
+        400
+    );
+    assert_eq!(post(json!({"agent": "goose"})).0, 400);
+    let (code, v) = post(json!({"agent": "kiro", "cwd": cwd(&app)}));
+    assert_eq!(code, 424);
+    assert!(v["error"].as_str().unwrap().contains("not installed"));
+}
+
+#[test]
+fn unknown_sessions_and_bad_ids_are_404_and_400() {
+    let app = app("acp-ids", &[]);
+    assert_eq!(app.req("GET", "/v1/acp/sessions/NOPE", Value::Null).0, 404);
+    assert_eq!(
+        app.req("GET", "/v1/acp/sessions/..%2Fx", Value::Null).0,
+        400
+    );
+    assert_eq!(
+        app.req("DELETE", "/v1/acp/sessions/NOPE", Value::Null).0,
+        404
+    );
+    assert_eq!(
+        app.req("POST", "/v1/acp/sessions/NOPE/prompt", json!({"text": "x"}))
+            .0,
+        404
+    );
+}
+
+#[test]
+fn mode_changes_go_through_set_mode_and_unknown_fields_are_400() {
+    let app = app("acp-config", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/config"), json!({"modeId": "plan"}));
+    assert_eq!(state(&app, &id)["modes"]["currentModeId"], "plan");
+    app.ok("POST", &path(&id, "/config"), json!({"modelId": "m"}));
+    app.ok(
+        "POST",
+        &path(&id, "/config"),
+        json!({"configId": "c", "value": true}),
+    );
+    assert_eq!(app.req("POST", &path(&id, "/config"), json!({})).0, 400);
+}
+
+#[test]
+fn deleting_a_session_stops_the_agent_and_forgets_it() {
+    let app = app("acp-delete", &[]);
+    let id = ready(&app);
+    app.ok("DELETE", &path(&id, ""), Value::Null);
+    assert_eq!(app.req("GET", &path(&id, ""), Value::Null).0, 404);
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["id"] != id.as_str()));
+}
+
+#[test]
+fn a_first_prompt_can_ride_along_with_the_start() {
+    let app = app("acp-first", &[]);
+    let v = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": cwd(&app), "text": "kick off"}),
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    common::wait(|| events(&app, &id).iter().any(|e| e["t"] == "turn_end"));
+    assert_eq!(state(&app, &id)["lastReply"], "echo: kick off");
+}
