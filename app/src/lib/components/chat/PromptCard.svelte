@@ -235,7 +235,7 @@
   .title {
     flex: 1;
     font-weight: 600;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .q {
     user-select: text;
@@ -280,7 +280,7 @@
     min-width: 0;
   }
   .desc {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 400;
     opacity: 0.75;
   }
@@ -293,7 +293,7 @@
     height: 14px;
     margin-top: 1px;
     border: 1px solid var(--border-strong);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
   }
   .checked .box {
     background: var(--accent);
@@ -311,8 +311,8 @@
     gap: 3px;
     padding: 1px 8px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .tab.done {
@@ -341,7 +341,7 @@
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--fs-md);
     resize: vertical;
     field-sizing: content;
   }
@@ -366,7 +366,7 @@
   }
   p {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(.phone) .opts .btn,
   :global(.phone) .field textarea,

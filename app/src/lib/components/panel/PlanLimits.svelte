@@ -41,13 +41,9 @@
 
 <style>
   .limits {
-    --use-warn: #b45309;
     display: flex;
     flex-direction: column;
     margin: 6px -6px 0;
-  }
-  :global(:root[data-theme='dark']) .limits {
-    --use-warn: #f59e0b;
   }
   .row {
     display: grid;
@@ -56,7 +52,7 @@
     gap: 8px;
     padding: 3px 6px;
     border-radius: var(--radius);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     text-align: left;
     transition: background var(--ease);
@@ -74,13 +70,13 @@
     text-align: right;
   }
   .pct.warn {
-    color: var(--use-warn);
+    color: var(--warn);
   }
   .pct.crit {
     color: var(--st-failed);
   }
   :global(:root.phone) .row {
     padding: 8px 6px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
 </style>

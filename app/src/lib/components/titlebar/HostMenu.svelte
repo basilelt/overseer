@@ -75,7 +75,7 @@
     gap: 8px;
     width: 100%;
     padding: 6px 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     text-align: left;
   }
   .menu button:hover {
@@ -93,7 +93,7 @@
   }
   .status {
     padding: 4px 8px 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   hr {
     border: 0;

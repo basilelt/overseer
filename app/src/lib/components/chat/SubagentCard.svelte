@@ -187,7 +187,7 @@
     flex-wrap: wrap;
     gap: 0 5px;
     padding: 0 8px 5px 37px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     min-width: 0;
   }
   .act {
@@ -214,7 +214,7 @@
   }
   .note {
     margin: 4px 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .earlier {
     align-self: flex-start;
@@ -222,7 +222,7 @@
     border: 0;
     background: none;
     color: var(--accent);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     cursor: pointer;
   }
   pre {

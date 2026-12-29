@@ -101,7 +101,7 @@
     gap: 2px;
   }
   .small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .counts {
     margin: 0;
@@ -116,7 +116,7 @@
   h4 {
     margin: 0;
     flex: 1;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.04em;
@@ -126,7 +126,7 @@
     padding: 0;
     color: var(--text-2);
     text-decoration: underline;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   ul {
     list-style: none;
@@ -171,11 +171,11 @@
     min-width: 0;
   }
   .what {
-    font-size: 13px;
+    font-size: var(--fs-md);
     overflow-wrap: anywhere;
   }
   .why {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.4;
     overflow-wrap: anywhere;
   }

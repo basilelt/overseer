@@ -56,7 +56,7 @@
   .axis {
     display: flex;
     gap: 3px;
-    font-size: 10px;
+    font-size: var(--fs-2xs);
   }
   .tick {
     flex: 1;

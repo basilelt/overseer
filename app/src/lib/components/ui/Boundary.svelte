@@ -60,7 +60,7 @@
     transform: translateX(-50%);
     width: min(420px, calc(100vw - 32px));
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
   }
   p {
@@ -69,7 +69,7 @@
   .detail {
     max-width: 100%;
     overflow-wrap: anywhere;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .actions {
     display: flex;

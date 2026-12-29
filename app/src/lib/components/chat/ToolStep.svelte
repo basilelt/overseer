@@ -172,7 +172,7 @@
   }
   .stat {
     padding: 3px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .add {
     color: var(--diff-add);
@@ -199,7 +199,7 @@
   }
   .more {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .link {
     align-self: flex-start;

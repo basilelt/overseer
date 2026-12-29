@@ -90,7 +90,7 @@
   }
   h2 {
     margin: 0;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   .content {
@@ -138,11 +138,11 @@
     width: 36px;
     height: 4px;
     margin-left: -18px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--border-strong);
   }
   :global(.phone) h2 {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   :global(.phone) .content {
     padding: 4px 16px 16px;

@@ -33,9 +33,9 @@
     flex: 1;
     height: 24px;
     padding: 0 10px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     transition:
       background var(--ease),
       color var(--ease);

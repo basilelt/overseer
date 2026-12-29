@@ -97,7 +97,7 @@
     width: 100%;
     height: 28px;
     padding: 0 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     text-align: left;
     color: var(--text);
   }
@@ -140,7 +140,7 @@
     white-space: nowrap;
   }
   .hint {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     max-width: 120px;
     overflow: hidden;
@@ -160,7 +160,7 @@
   }
   .sheet-title {
     padding: 10px 12px 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-3);
     overflow: hidden;
@@ -184,7 +184,7 @@
     height: 48px;
     gap: 12px;
     padding: 0 12px;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   :global(.phone) .ic {
     width: 20px;

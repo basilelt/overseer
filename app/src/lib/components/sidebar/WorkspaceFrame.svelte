@@ -15,7 +15,7 @@
 <style>
   .frame {
     border: 1px solid var(--ws-frame-border);
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
     background: var(--ws-frame-bg);
     margin: 0 6px;
     min-width: 0;
@@ -47,7 +47,7 @@
     padding: 0 3px 3px;
   }
   :global(:root.phone) .frame {
-    border-radius: 14px;
+    border-radius: var(--radius-xl);
   }
   :global(:root.phone) .head {
     min-height: var(--touch);

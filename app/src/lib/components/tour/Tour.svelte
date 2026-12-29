@@ -141,7 +141,7 @@
   .hole {
     position: fixed;
     z-index: var(--z-tour);
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     pointer-events: none;
     box-shadow:
       0 0 0 2px var(--accent),
@@ -175,17 +175,17 @@
   .welcome img {
     display: block;
     margin-bottom: 12px;
-    border-radius: 6px;
+    border-radius: var(--radius);
     box-shadow: 0 0 0 1px var(--border-strong);
   }
   .welcome h2 {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   .meta {
     display: flex;
     gap: 8px;
     margin-bottom: 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .new {
@@ -194,7 +194,7 @@
   }
   h2 {
     margin: 0 0 4px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   p {
@@ -233,10 +233,10 @@
     padding: calc(14px + var(--safe-top)) 16px 14px;
   }
   .card.sheet h2 {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   .card.sheet p {
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .card.sheet .btn {
     min-height: 40px;

@@ -747,7 +747,7 @@
   }
   .gate {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text-2);
   }
   .kanban {
@@ -778,7 +778,7 @@
   }
   h1 {
     margin: 0;
-    font-size: 15px;
+    font-size: var(--fs-xl);
     font-weight: 600;
   }
   .tools {
@@ -820,10 +820,10 @@
   }
   .chip {
     min-width: 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     padding: 1px 7px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface-2);
     white-space: nowrap;
     overflow: hidden;
@@ -832,11 +832,11 @@
   .pill {
     flex: none;
     white-space: nowrap;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     padding: 0 6px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     line-height: 16px;
   }
   .toggle.on {
@@ -848,7 +848,7 @@
     flex: none;
     height: 2px;
     margin: -5px 2px;
-    border-radius: 1px;
+    border-radius: var(--radius-xs);
     background: var(--accent);
   }
   .drag-ghost {
@@ -869,7 +869,7 @@
     padding: 8px 12px 4px 16px;
   }
   .pbar h1 {
-    font-size: 17px;
+    font-size: var(--fs-2xl);
   }
   .spacer {
     flex: 1;
@@ -890,12 +890,12 @@
   .pfilters .search input {
     width: 100%;
     height: 40px;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   .pfilters select {
     height: 40px;
     max-width: 40%;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   .chips {
     flex: none;
@@ -918,9 +918,9 @@
     min-height: 44px;
     padding: 0 14px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     color: var(--text-2);
-    font-size: 14px;
+    font-size: var(--fs-lg);
     white-space: nowrap;
     background: var(--surface);
   }
@@ -990,7 +990,7 @@
   .phint {
     margin: 4px 0 0;
     text-align: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .sheet {
     display: flex;
@@ -1001,7 +1001,7 @@
   .stitle {
     padding: 0 4px 8px;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1013,7 +1013,7 @@
     min-height: 48px;
     padding: 0 8px;
     border-radius: var(--radius);
-    font-size: 15px;
+    font-size: var(--fs-xl);
     color: var(--text);
     text-align: left;
   }
@@ -1035,7 +1035,7 @@
   }
   .pview :global(.seg button) {
     height: 36px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .pmatrix {
     flex: 1;
@@ -1112,17 +1112,17 @@
   }
   .quad h3 {
     margin: 0;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
   .quad .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
   .qhint {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1165,11 +1165,11 @@
   .qempty {
     margin: auto;
     padding: 12px 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .shead {
     padding: 10px 8px 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   .qdot {

@@ -57,7 +57,7 @@
 <style>
   p {
     margin: 0 0 10px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .counts {
     display: flex;
@@ -70,11 +70,11 @@
   .counts li {
     padding: 3px 10px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 12px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-sm);
   }
   .small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
   .ok {

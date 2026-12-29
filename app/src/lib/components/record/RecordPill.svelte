@@ -40,10 +40,10 @@
     padding: 4px 4px 4px 12px;
     max-width: calc(100vw - 32px);
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .pill.phone {
@@ -59,7 +59,7 @@
     font-family: var(--mono);
   }
   .stop {
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     padding: 2px 10px;
   }
 </style>
