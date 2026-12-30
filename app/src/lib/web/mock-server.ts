@@ -1,6 +1,7 @@
 import { Buffered, concat, indexOf, text, utf8 } from './bytes';
 import { BINARY, CLOSE_OP, FrameReader, TEXT } from './wsframe';
 import { CLOSE, DATA, EOF, INITIAL_WINDOW, OPEN, OPEN_ERR, OPEN_OK, PING, PONG, WINDOW, encode, type ByteChannel } from './mux';
+import { SshError } from './ssh/errors';
 import type { HostKeyInfo, RawTransport, SshChannel, SshOptions, SshSession } from './ssh/types';
 
 export interface ServerRequest {
@@ -208,9 +209,8 @@ export function fakeSsh(o: FakeSshOptions): (t: RawTransport, opts: SshOptions) 
   return async (t, opts) => {
     if (o.failTimes && o.failTimes-- > 0) throw new Error('connection reset');
     const ok = await opts.verifyHostKey(o.hostKey ?? FAKE_HOST_KEY);
-    if (!ok) throw new Error('host key rejected');
+    if (!ok) throw new SshError('host-key', `host key ${FAKE_HOST_KEY.fingerprint} was rejected`);
     if (o.authFails) {
-      const { SshError } = await import('./ssh/errors');
       throw new SshError('auth', 'publickey');
     }
     const session: SshSession = {

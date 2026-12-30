@@ -10,6 +10,11 @@ export type WebErrorCode =
   | 'notInstalled'
   | 'hostKeyChanged'
   | 'deviceKey'
+  | 'hostKeyDeclined'
+  | 'sshProtocol'
+  | 'sshClosed'
+  | 'sshUnsupported'
+  | 'sshChannel'
   | 'noAnswer'
   | 'noDaemon'
   | 'badAnswer'
@@ -31,7 +36,7 @@ export class WebError extends Error {
   }
 }
 
-export const FATAL_CODES: readonly WebErrorCode[] = ['noRelay', 'notInstalled', 'hostKeyChanged', 'deviceKey', 'noAnswer', 'noDaemon', 'badAnswer'];
+export const FATAL_CODES: readonly WebErrorCode[] = ['noRelay', 'notInstalled', 'hostKeyChanged', 'hostKeyDeclined', 'deviceKey', 'noAnswer', 'noDaemon', 'badAnswer'];
 
 export function errorCode(e: unknown): WebErrorCode | undefined {
   return e instanceof WebError ? e.code : undefined;
