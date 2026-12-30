@@ -2427,7 +2427,8 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
   `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
 - Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
-  `POST /v1/extensions/{id}/enable|disable`, `DELETE /v1/extensions/{id}`,
+  `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
+  409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,
   `POST /v1/extensions/{id}/panels/{panel}/render|action`,
   `POST /v1/extensions/{id}/tools/{tool}`, `GET /v1/extensions/tools`,

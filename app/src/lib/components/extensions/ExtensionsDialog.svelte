@@ -105,7 +105,7 @@
           {#if e.runtime}<p class="faint">{xt(`runtime.${e.runtime}`)}</p>{/if}
           {#if e.needsApproval && e.newAccess?.length && granting !== e.id}
             <p>{xt('newAccess')}</p>
-            <ul class="caps">{#each e.newAccess as c (c)}<li>{capLabel(c)}</li>{/each}{#if e.events?.length}<li>{xt('listens')} <span class="mono">{e.events.join(', ')}</span></li>{/if}</ul>
+            <ul class="caps">{#each e.newAccess as c (c)}<li>{capLabel(c)}</li>{/each}{#if e.events?.length && e.newAccess.some((c) => c.endsWith('.read'))}<li>{xt('listens')} <span class="mono">{e.events.join(', ')}</span></li>{/if}</ul>
           {/if}
         {/if}
         {#if granting === e.id}

@@ -86,7 +86,12 @@ describe('ExtensionsDialog in a DOM', () => {
     expect(document.body.textContent).toContain('It is off until you approve what it now also asks for:');
     expect([...document.querySelectorAll('.caps li')].map((li) => li.textContent)).toEqual(['follow what happens in Overseer (tasks, messages, reviews, workspaces, terminals)', 'receive these events as they happen: workspace.*']);
     expect(button('Keep off')).toBeDefined();
-    client.request = request;
+    const off = vi.fn();
+    client.request = async (m, p, b) => (off(m, p), request(m, p, b));
+    button('Keep off')!.click();
+    await vi.waitFor(() => expect(button('Keep off')).toBeUndefined());
+    expect(off).toHaveBeenCalledWith('POST', '/v1/extensions/hello/disable');
+    await vi.waitFor(() => expect(button('Enable')!.disabled).toBe(false));
     button('Enable')!.click();
     flushSync();
     (document.querySelector('.grant .btn.primary') as HTMLButtonElement).click();

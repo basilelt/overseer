@@ -1632,6 +1632,7 @@ pub fn set_enabled(
         .into_iter()
         .find(|f| f.name == id)
         .ok_or_else(|| (404, format!("no extension {id}")))?;
+    let mut restart = !enable;
     let mut on = read_enabled(state);
     if enable {
         let m = f
@@ -1647,14 +1648,12 @@ pub fn set_enabled(
                 format!("the access extension {id} asks for has changed; review it again"),
             ));
         }
-        if on.insert(id.to_string(), m.sorted_caps()) != Some(m.sorted_caps()) {
-            stop(id);
-        }
+        restart = on.insert(id.to_string(), m.sorted_caps()) != Some(m.sorted_caps());
     } else {
         on.remove(id);
     }
     write_enabled(state, &on).map_err(|e| (500, e))?;
-    if !enable {
+    if restart {
         stop(id);
     }
     if enable {

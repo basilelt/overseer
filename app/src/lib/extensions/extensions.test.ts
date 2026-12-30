@@ -61,6 +61,12 @@ describe('extension store', () => {
     expect(extensions.list).toEqual([]);
   });
 
+  it('keeps the list when a reload fails', async () => {
+    extensions.list = [{ id: 'x', name: 'x', enabled: true, running: false }];
+    await reloadExtensions({ request: async () => Promise.reject(new Error('unreachable')) });
+    expect(extensions.active.map((e) => e.id)).toEqual(['x']);
+  });
+
   it('drops the answer of a load that a newer request replaced', async () => {
     let release!: (v: unknown) => void;
     const a = { request: () => new Promise((r) => (release = r)) } as never;
