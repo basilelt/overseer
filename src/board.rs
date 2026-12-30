@@ -629,17 +629,19 @@ pub fn authorized(r: &Request, token: &str) -> bool {
     host_ok && (public || same)
 }
 
-pub fn serve_http(addr: &str, state_dir: &Path) -> Result<String, String> {
+pub const HTTP_RETRY_SECS: [u64; 5] = [1, 5, 15, 60, 300];
+
+pub fn http_addr(addr: &str) -> Result<SocketAddr, String> {
     let sa: SocketAddr = addr
         .parse()
         .map_err(|_| format!("--http wants 127.0.0.1:<port>, got {addr}"))?;
     if !sa.ip().is_loopback() {
         return Err(format!("--http must be a loopback address, got {addr}"));
     }
-    let l = TcpListener::bind(sa).map_err(|e| format!("bind {addr}: {e}"))?;
-    let port = l.local_addr().map_err(|e| e.to_string())?.port();
-    let tok = token()?;
-    let url = format!("http://{}:{port}/board?token={tok}", sa.ip());
+    Ok(sa)
+}
+
+fn write_url_file(state_dir: &Path, v: &Value) -> Result<(), String> {
     let f = url_file(state_dir);
     let _ = std::fs::remove_file(&f);
     std::fs::OpenOptions::new()
@@ -647,21 +649,65 @@ pub fn serve_http(addr: &str, state_dir: &Path) -> Result<String, String> {
         .create_new(true)
         .mode(0o600)
         .open(&f)
-        .and_then(|mut w| w.write_all(json!({"url": url}).to_string().as_bytes()))
-        .map_err(|e| format!("{}: {e}", f.display()))?;
+        .and_then(|mut w| w.write_all(v.to_string().as_bytes()))
+        .map_err(|e| format!("{}: {e}", f.display()))
+}
+
+fn open_http(sa: SocketAddr, state_dir: &Path) -> Result<(TcpListener, String), String> {
+    let l = TcpListener::bind(sa).map_err(|e| format!("bind {sa}: {e}"))?;
+    let port = l.local_addr().map_err(|e| e.to_string())?.port();
+    let tok = token()?;
+    let url = format!("http://{}:{port}/board?token={tok}", sa.ip());
+    write_url_file(state_dir, &json!({"url": url}))?;
+    crate::dlog::line(
+        "info",
+        &format!(
+            "overseer daemon: board on http://{}:{port}; `overseer board` prints the link to open",
+            sa.ip()
+        ),
+    );
+    Ok((l, tok))
+}
+
+fn accept_http(l: &TcpListener, tok: &str) {
+    for st in l.incoming() {
+        match st {
+            Ok(st) => {
+                let _ = st.set_read_timeout(Some(crate::daemon::HEAD_TIMEOUT));
+                let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
+                crate::daemon::accept(st, Some(tok.to_string()));
+            }
+            Err(e) => crate::daemon::accept_failed(&e),
+        }
+    }
+}
+
+pub fn serve_http(sa: SocketAddr, state_dir: &Path) {
+    let first = match open_http(sa, state_dir) {
+        Ok((l, tok)) => {
+            crate::dlog::supervise("board", move || accept_http(&l, &tok));
+            return;
+        }
+        Err(e) => e,
+    };
+    let _ = write_url_file(state_dir, &json!({"error": first}));
+    crate::dlog::line(
+        "warn",
+        &format!("overseer daemon: no board over HTTP ({first}); everything else runs, retrying"),
+    );
+    let dir = state_dir.to_path_buf();
     crate::dlog::supervise("board", move || {
-        for st in l.incoming() {
-            match st {
-                Ok(st) => {
-                    let _ = st.set_read_timeout(Some(crate::daemon::HEAD_TIMEOUT));
-                    let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
-                    crate::daemon::accept(st, Some(tok.clone()));
-                }
-                Err(e) => crate::daemon::accept_failed(&e),
+        for s in HTTP_RETRY_SECS {
+            std::thread::sleep(Duration::from_secs(s));
+            if let Ok((l, tok)) = open_http(sa, &dir) {
+                return accept_http(&l, &tok);
             }
         }
+        crate::dlog::line(
+            "warn",
+            &format!("overseer daemon: gave up on the board at {sa}; restart the daemon once the port is free, or use `--http 127.0.0.1:0`"),
+        );
     });
-    Ok(url)
 }
 
 pub fn cli(state_dir: &Path) -> Result<String, String> {
@@ -672,17 +718,20 @@ pub fn cli(state_dir: &Path) -> Result<String, String> {
     if code != 200 {
         return Err(format!("daemon answered {code}"));
     }
-    let url = std::fs::read(url_file(state_dir))
+    let http = std::fs::read(url_file(state_dir))
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["url"].as_str().map(str::to_string));
+        .unwrap_or_default();
     let mut out = format!(
         "board on the daemon socket: GET /board via {}\n",
         sock.display()
     );
-    match url {
-        Some(u) => out.push_str(&format!("{u}\n")),
-        None => out.push_str(
+    match (http["url"].as_str(), http["error"].as_str()) {
+        (Some(u), _) => out.push_str(&format!("{u}\n")),
+        (None, Some(e)) => out.push_str(&format!(
+            "no loopback board: {e}. Free the port: the daemon tries it again for a few minutes after it starts, then needs a restart. Or restart it with `--http 127.0.0.1:0`\n"
+        )),
+        (None, None) => out.push_str(
             "no loopback board: restart the daemon with `--http 127.0.0.1:0` for a browser URL\n",
         ),
     }

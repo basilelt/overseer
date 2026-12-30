@@ -698,18 +698,46 @@ fn resolved(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-pub(crate) fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
+fn replace_file(
+    path: &Path,
+    text: &str,
+    check: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let path = resolved(path);
     let path = path.as_path();
     if let Some(parent) = path.parent() {
         crate::mkdir_private(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let tmp = PathBuf::from(format!("{}.{TMP_EXT}", path.display()));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if let Ok(m) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{TMP_EXT}",
+        path.display(),
+        crate::board::token()?
+    ));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let done = f
+        .write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", tmp.display()))
+        .and_then(|_| check(&tmp))
+        .and_then(|_| {
+            if let Ok(m) = std::fs::metadata(path) {
+                let _ = f.set_permissions(m.permissions());
+            }
+            drop(f);
+            std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+        });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    done
+}
+
+pub(crate) fn atomic_write(path: &Path, text: &str) -> Result<(), String> {
+    replace_file(path, text, |_| Ok(()))
 }
 
 pub fn backup(src: &Path, state_dir: &Path, stamp: &str) -> Result<PathBuf, String> {
@@ -749,26 +777,15 @@ pub fn write(
     }
     let original = p.before.clone().unwrap_or_else(|| json!({}));
     validate(&original, p.after_text.as_bytes(), &p.ours)?;
-    let target = resolved(&t.path);
     let backup = if t.path.exists() && !stamp.is_empty() {
         Some(backup(&t.path, state_dir, stamp)?)
     } else {
         None
     };
-    if let Some(parent) = target.parent() {
-        crate::mkdir_private(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = PathBuf::from(format!("{}.{TMP_EXT}", target.display()));
-    std::fs::write(&tmp, &p.after_text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if let Ok(m) = std::fs::metadata(&target) {
-        let _ = std::fs::set_permissions(&tmp, m.permissions());
-    }
-    let reread = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-    if let Err(e) = validate(&original, &reread, &p.ours) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    replace_file(&t.path, &p.after_text, |tmp| {
+        let reread = std::fs::read(tmp).map_err(|e| e.to_string())?;
+        validate(&original, &reread, &p.ours)
+    })?;
     Ok(backup)
 }
 
@@ -1149,6 +1166,36 @@ mod tests {
             "/usr/bin:/h/.overseer/bin"
         );
         assert_eq!(path_with_shim("", shim), "/h/.overseer/bin");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_uses_its_own_temporary_file_and_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("sb-tmpname-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let (file, other) = (d.join("a.json"), d.join("other"));
+        std::fs::write(&other, "other").unwrap();
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = PathBuf::from(format!("{}.{TMP_EXT}", file.display()));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        replace_file(&file, "new", |tmp| {
+            assert_eq!(mode(tmp), 0o600);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(mode(&file), 0o640);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "other");
+        assert!(replace_file(&file, "bad", |_| Err("no".into())).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        atomic_write(&d.join("fresh.json"), "{}").unwrap();
+        assert_eq!(mode(&d.join("fresh.json")), 0o600);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]

@@ -10,40 +10,69 @@ function strOf(v: unknown): string | undefined {
   return typeof v === 'string' && v ? v : undefined;
 }
 
-function commandOf(call: AcpToolCall): string | undefined {
+export function commandOf(call: AcpToolCall): string | undefined {
   const raw = call.rawInput as { command?: unknown; cmd?: unknown } | null | undefined;
   const c = raw && typeof raw === 'object' ? (raw.command ?? raw.cmd) : undefined;
-  if (Array.isArray(c)) return c.map((x) => (typeof x === 'string' ? x : '')).join(' ');
+  if (Array.isArray(c)) return c.map((x) => (typeof x === 'string' ? quoted(x) : safeJson(x))).join(' ');
   return strOf(c);
 }
 
-export function toolOf(call: AcpToolCall): ChatTool {
-  const kind: ToolKind = KINDS.get(strOf(call.kind) ?? '') ?? 'other';
-  const parts = Array.isArray(call.content) ? call.content.filter(isObj) : [];
-  const diff = parts.find((p) => p.type === 'diff') as Extract<NonNullable<AcpToolCall['content']>[number], { type: 'diff' }> | undefined;
-  const out = parts
+const quoted = (s: string): string => (/^[\w@%+=:,./~-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+
+export interface CallFile {
+  path: string;
+  diff?: { old: string; new: string };
+}
+
+export function filesOf(call: AcpToolCall): CallFile[] {
+  const out: CallFile[] = [];
+  const named = new Set<string>();
+  for (const p of Array.isArray(call.content) ? call.content.filter(isObj) : []) {
+    if (p.type !== 'diff') continue;
+    const path = strOf(p.path) ?? '';
+    named.add(path);
+    out.push({ path, diff: { old: strOf(p.oldText) ?? '', new: strOf(p.newText) ?? '' } });
+  }
+  for (const l of Array.isArray(call.locations) ? call.locations : []) {
+    const path = isObj(l) ? strOf(l.path) : undefined;
+    if (!path || named.has(path)) continue;
+    named.add(path);
+    out.push({ path });
+  }
+  return out;
+}
+
+export function textOf(call: AcpToolCall): string {
+  return (Array.isArray(call.content) ? call.content.filter(isObj) : [])
     .map((p) => {
       const c = (p as { content?: unknown }).content;
       return p.type === 'content' && isObj(c) && c.type === 'text' && typeof c.text === 'string' ? c.text : '';
     })
     .filter(Boolean)
     .join('\n');
+}
+
+export function toolOf(call: AcpToolCall): ChatTool {
+  const kind: ToolKind = KINDS.get(strOf(call.kind) ?? '') ?? 'other';
+  const files = filesOf(call);
+  const first = files[0] as CallFile | undefined;
+  const out = textOf(call);
   const raw = call.rawOutput;
   const rawText = !out && raw !== undefined && raw !== null ? (typeof raw === 'string' ? raw : safeJson(raw)) : '';
-  const loc = Array.isArray(call.locations) && isObj(call.locations[0]) ? strOf(call.locations[0].path) : undefined;
   return {
     name: strOf(call.kind) ?? 'tool',
-    kind: diff && kind === 'other' ? 'edit' : kind,
+    kind: first?.diff && kind === 'other' ? 'edit' : kind,
     label: strOf(call.title) ?? String(call.toolCallId ?? ''),
-    path: (diff && strOf(diff.path)) || loc,
+    path: first?.path || undefined,
     command: kind === 'bash' ? commandOf(call) : undefined,
-    diff: diff ? { old: strOf(diff.oldText) ?? '', new: typeof diff.newText === 'string' ? diff.newText : '' } : undefined,
+    diff: first?.diff,
+    more: files.length > 1 ? files.slice(1) : undefined,
     output: out || rawText || undefined,
     state: call.status === 'failed' ? 'failed' : call.status === 'completed' ? 'done' : 'running',
   };
 }
 
-function safeJson(v: unknown): string {
+export function safeJson(v: unknown): string {
   try {
     return JSON.stringify(v, null, 2) ?? '';
   } catch {

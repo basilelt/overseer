@@ -933,9 +933,34 @@ pub fn plan_files(defs: &[SubagentDef], c: &AgentCfg) -> Vec<FileEdit> {
     out
 }
 
-pub fn write_file(e: &FileEdit, state_dir: &Path, stamp: &str) -> Result<PathBuf, String> {
+fn target_of(e: &FileEdit, project: Option<&Path>) -> Result<PathBuf, String> {
+    let real = |p: &Path| {
+        p.canonicalize()
+            .map_err(|x| format!("{}: {x}", p.display()))
+    };
+    let file = real(&e.path)?;
+    if e.scope == "project" {
+        let root = project.map(real).transpose()?;
+        let mine = root.is_some() && root == crate::home().canonicalize().ok();
+        if !mine && !root.is_some_and(|r| file.starts_with(r)) {
+            return Err(format!(
+                "{} leads to a file outside the project; change that file directly",
+                e.path.display()
+            ));
+        }
+    }
+    Ok(file)
+}
+
+pub fn write_file(
+    e: &FileEdit,
+    project: Option<&Path>,
+    state_dir: &Path,
+    stamp: &str,
+) -> Result<PathBuf, String> {
+    let target = target_of(e, project)?;
     let b = crate::install::backup(&e.path, state_dir, stamp)?;
-    crate::install::atomic_write(&e.path, &e.after)?;
+    crate::install::atomic_write(&target, &e.after)?;
     Ok(b)
 }
 
@@ -1106,7 +1131,7 @@ fn apply_files(ctx: &crate::Ctx, body: &Value) -> Res<Value> {
         .filter(|e| wanted.contains(&e.path.to_string_lossy().as_ref()))
         .map(|e| {
             let mut v = e.to_json();
-            match write_file(e, &ctx.state_dir, &stamp) {
+            match write_file(e, project.as_deref(), &ctx.state_dir, &stamp) {
                 Ok(b) => {
                     v["written"] = json!(true);
                     v["backup"] = json!(b.to_string_lossy());
@@ -1898,6 +1923,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&user).unwrap(), AGENT);
         let bak = write_file(
             &plan[0],
+            None,
             &std::env::temp_dir().join("sb-profiles-bak"),
             "202610291200",
         )
@@ -1909,5 +1935,33 @@ mod tests {
         let now = std::fs::read_to_string(&user).unwrap();
         assert!(now.contains("model: haiku\n") && now.contains("effort: low\n"));
         assert!(plan_files(&subagents(&ds, None), &c).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_file_is_found_through_a_linked_root_and_refused_outside_it() {
+        let d = tmp("roots");
+        let (root, link) = (d.join("proj"), d.join("proj-link"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("in.md"), AGENT).unwrap();
+        std::fs::write(d.join("out.md"), AGENT).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        std::os::unix::fs::symlink(d.join("out.md"), root.join("out.md")).unwrap();
+        let edit = |path: PathBuf, scope| FileEdit {
+            path,
+            name: "x".into(),
+            scope,
+            changes: vec![],
+            after: String::new(),
+        };
+        let real = root.join("in.md").canonicalize().unwrap();
+        let through = |p: &Path, r: &Path| target_of(&edit(p.join("in.md"), "project"), Some(r));
+        assert_eq!(through(&link, &link).unwrap(), real);
+        assert_eq!(through(&link, &root).unwrap(), real);
+        assert_eq!(through(&root, &link).unwrap(), real);
+        let out = |scope| target_of(&edit(root.join("out.md"), scope), Some(&root));
+        assert!(out("project").unwrap_err().contains("outside the project"));
+        assert!(out("user").is_ok());
+        assert!(target_of(&edit(root.join("in.md"), "project"), None).is_err());
     }
 }

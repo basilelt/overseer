@@ -38,17 +38,41 @@ function prose(s: string): string {
   return emphasis(escapeHtml(out + s.slice(last))).replace(/\u0000(\d+)\u0000/g, (_, i) => files[+i] ?? '');
 }
 
+function* spans(text: string): Generator<{ at: number; end: number; label: string; url: string }> {
+  const re = /\[|https?:\/\/[^\s<>()\u0001]+[^\s<>().,;:!?'"\u0001]/g;
+  const LABEL_END = /[\]\n]/g;
+  const URL_END = /[)\s\u0001]/g;
+  // Every candidate up to a stop shares it, so each stop is looked for once and the scan stays linear.
+  const next = (stop: RegExp, from: number, last: number) => {
+    if (last >= from) return last;
+    stop.lastIndex = from;
+    return stop.exec(text)?.index ?? text.length;
+  };
+  let labelEnd = -1;
+  let urlEnd = -1;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[0] !== '[') {
+      yield { at: m.index, end: re.lastIndex, label: m[0], url: m[0] };
+      continue;
+    }
+    labelEnd = next(LABEL_END, m.index + 1, labelEnd);
+    if (labelEnd === m.index + 1 || !text.startsWith('](', labelEnd)) continue;
+    const from = labelEnd + 2;
+    urlEnd = next(URL_END, from, urlEnd);
+    if (urlEnd === from || text[urlEnd] !== ')') continue;
+    yield { at: m.index, end: urlEnd + 1, label: text.slice(m.index + 1, labelEnd), url: text.slice(from, urlEnd) };
+    re.lastIndex = urlEnd + 1;
+  }
+}
+
 function links(text: string): string {
   const out: string[] = [];
   let last = 0;
-  const re = /\[([^\]\n]+)\]\(([^)\s\u0001]+)\)|(https?:\/\/[^\s<>()\u0001]+[^\s<>().,;:!?'"\u0001])/g;
-  for (const m of text.matchAll(re)) {
-    out.push(prose(text.slice(last, m.index)));
-    const label = m[1] ?? m[3];
-    const url = m[2] ?? m[3];
+  for (const { at, end, label, url } of spans(text)) {
+    out.push(prose(text.slice(last, at)));
     if (SAFE_URL.test(url)) out.push(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${emphasis(escapeHtml(label))}</a>`);
-    else out.push(emphasis(escapeHtml(m[0])));
-    last = m.index! + m[0].length;
+    else out.push(emphasis(escapeHtml(text.slice(at, end))));
+    last = end;
   }
   out.push(prose(text.slice(last)));
   return out.join('');
@@ -79,15 +103,26 @@ export function inline(text: string): string {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
-const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING = /^ {0,3}(#{1,6})(?=\s)/;
 const BULLET = /^\s*([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const HR = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
-const ROW = /^\s*\|?(.+?)\|?\s*$/;
-const SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const RULE_CELL = /^:?-{2,}:?$/;
 
-function cells(line: string): string[] {
-  const m = line.match(ROW);
-  return (m ? m[1] : line).split('|').map((c) => inline(c.trim()));
+function columns(line: string): string[] {
+  let row = line.trim();
+  if (row.length > 1 && row.startsWith('|')) row = row.slice(1);
+  if (row.length > 1 && row.endsWith('|')) row = row.slice(0, -1);
+  return row.split('|').map((c) => c.trim());
+}
+
+const cells = (line: string): string[] => columns(line).map(inline);
+const isRule = (line: string): boolean => columns(line).every((c) => RULE_CELL.test(c));
+
+function headingText(rest: string): string {
+  const text = rest.trim();
+  let end = text.length;
+  while (text[end - 1] === '#') end--;
+  return text.slice(0, end).trimEnd();
 }
 
 export function parseMarkdown(src: string): Block[] {
@@ -116,7 +151,7 @@ export function parseMarkdown(src: string): Block[] {
     const h = line.match(HEADING);
     if (h) {
       flush();
-      blocks.push({ type: 'h', level: h[1].length, html: inline(h[2]) });
+      blocks.push({ type: 'h', level: h[1].length, html: inline(headingText(line.slice(h[0].length))) });
       continue;
     }
     if (HR.test(line)) {
@@ -124,7 +159,7 @@ export function parseMarkdown(src: string): Block[] {
       blocks.push({ type: 'hr' });
       continue;
     }
-    if (line.includes('|') && i + 1 < lines.length && SEP.test(lines[i + 1])) {
+    if (line.includes('|') && i + 1 < lines.length && isRule(lines[i + 1])) {
       flush();
       const head = cells(line);
       const rows: string[][] = [];

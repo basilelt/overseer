@@ -29,8 +29,10 @@ Alternatives looked at:
   `overseer mcp` as `ext_<id>_<tool>`) and event subscriptions (filtered on the event name before
   any parsing). Panels are a closed set of declarative elements validated by the daemon and drawn
   by one lazily loaded Svelte component: no HTML, no iframe, no extra permissions in the webview.
-- Access is a list of capabilities (`notify`, `lines.read`, `net`) shown when the user enables an
-  extension. The host API is gated by them; a changed list switches the extension off until it is
+- Access is a list of capabilities (`notify`, `lines.read`, `events.read`, `net`) shown when the user
+  enables an extension, with the events it subscribed to. `line.*` events need `lines.read` and all
+  others `events.read`; both are derived from `events` when the manifest leaves them out, so API 1
+  extensions stay valid and only ask for approval again. The host API is gated by them; a changed list switches the extension off until it is
   approved again.
 - Two runtimes. `native` runs the program with the user's rights and is documented as such.
   `wasi` runs a `.wasm` module under the `wasmtime` command line tool when it is on `PATH`, with only

@@ -62,6 +62,56 @@ describe('ExtensionsDialog in a DOM', () => {
     await vi.waitFor(() => expect(button('Disable')).toBeDefined());
   });
 
+  it('names the events in the approval box', () => {
+    button('Enable')!.click();
+    flushSync();
+    const items = [...document.querySelectorAll('.grant .caps li')].map((li) => li.textContent);
+    expect(items).toEqual([
+      'show notifications',
+      'read your sessions',
+      'follow what happens in Overseer (tasks, messages, reviews, workspaces, terminals)',
+      'receive these events as they happen: workspace.*',
+    ]);
+  });
+
+  it('says what an extension newly asks for until it is approved', async () => {
+    const waiting = { needsApproval: true, newAccess: ['events.read'] };
+    const request = client.request;
+    client.request = async (m, p, b) => {
+      const v = await request(m, p, b);
+      return m === 'GET' ? (v as object[]).map((e) => ({ ...e, ...waiting })) : v;
+    };
+    await reloadExtensions(client as never);
+    flushSync();
+    expect(document.body.textContent).toContain('It is off until you approve what it now also asks for:');
+    expect([...document.querySelectorAll('.caps li')].map((li) => li.textContent)).toEqual(['follow what happens in Overseer (tasks, messages, reviews, workspaces, terminals)', 'receive these events as they happen: workspace.*']);
+    expect(button('Keep off')).toBeDefined();
+    const off = vi.fn();
+    client.request = async (m, p, b) => (off(m, p), request(m, p, b));
+    button('Keep off')!.click();
+    await vi.waitFor(() => expect(button('Keep off')).toBeUndefined());
+    expect(off).toHaveBeenCalledWith('POST', '/v1/extensions/hello/disable');
+    await vi.waitFor(() => expect(button('Enable')!.disabled).toBe(false));
+    button('Enable')!.click();
+    flushSync();
+    (document.querySelector('.grant .btn.primary') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(button('Disable')).toBeDefined());
+    expect(document.body.textContent).not.toContain('now also asks for');
+  });
+
+  it('refuses to approve access that changed since it was shown, and shows the new list', async () => {
+    button('Enable')!.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelectorAll('.grant .caps li')).toHaveLength(4));
+    const info = (mock as unknown as { list: { info: { capabilities: string[]; events: string[] } }[] }).list[0].info;
+    info.capabilities = ['notify'];
+    info.events = [];
+    (document.querySelector('.grant .btn.primary') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain('has changed'));
+    await vi.waitFor(() => expect([...document.querySelectorAll('.grant .caps li')].map((li) => li.textContent)).toEqual(['show notifications']));
+    expect(button('Disable')).toBeUndefined();
+  });
+
   it('removes an extension only after the confirmation click', async () => {
     button('Remove')!.click();
     flushSync();

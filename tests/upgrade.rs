@@ -263,3 +263,113 @@ fn takeover_under_load_loses_nothing() {
         pid
     );
 }
+
+fn board_file(app: &App) -> Value {
+    std::fs::read(app.fx.state.join("board.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn live_shell(app: &App) -> (String, u64) {
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh"], "cols": 80, "rows": 24}),
+    );
+    let id = t["id"].as_str().unwrap().to_string();
+    let mut ws = app.ws(&id);
+    send(&mut ws, "echo before-$((6*7))\n");
+    read_until(&mut ws, "before-42");
+    (id, t["pid"].as_u64().unwrap())
+}
+
+fn still_works(app: &App, id: &str, pid: u64) {
+    let t = app.ok("GET", &format!("/v1/terms/{id}"), Value::Null);
+    assert_eq!(
+        (t["pid"].as_u64(), t["exited"].clone()),
+        (Some(pid), json!(false))
+    );
+    let mut ws = app.ws(id);
+    read_until(&mut ws, "before-42");
+    send(&mut ws, "echo after-$((1+1))\n");
+    read_until(&mut ws, "after-2");
+}
+
+#[test]
+fn a_board_port_taken_during_a_hot_upgrade_keeps_the_terminals() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let app = App::with_args("upgrade-port", json!({}), &[], &["--http", &addr]);
+    wait(|| board_file(&app)["url"].is_string());
+    let (id, pid) = live_shell(&app);
+
+    let gate = |n: &str| app.fx.base.join(n);
+    let next = gate("next-overseer");
+    std::fs::write(
+        &next,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *' --takeover '*) : > '{}'; until [ -f '{}' ]; do sleep 0.02; done;; esac\nexec '{}' \"$@\"\n",
+            gate("replaced").display(),
+            gate("go").display(),
+            bin()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (code, r) = app.req("POST", "/v1/upgrade", json!({"path": next, "force": true}));
+    assert_eq!(code, 202, "{r}");
+    wait(|| gate("replaced").exists());
+    let taken = std::net::TcpListener::bind(&addr).unwrap();
+    std::fs::write(gate("go"), "").unwrap();
+    wait_for(|| version(&app.fx.sock).filter(|v| v["epoch"] == 1));
+
+    still_works(&app, &id, pid);
+    wait(|| {
+        board_file(&app)["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(&addr))
+    });
+    let out = String::from_utf8(app.fx.sb(&["board"]).stdout).unwrap();
+    assert!(
+        out.contains(&addr)
+            && out.contains(&*app.fx.sock.to_string_lossy())
+            && !out.contains("token="),
+        "{out}"
+    );
+
+    drop(taken);
+    wait(|| board_file(&app)["url"].is_string());
+    let out = String::from_utf8(app.fx.sb(&["board"]).stdout).unwrap();
+    assert!(
+        out.contains(&format!("http://{addr}/board?token=")),
+        "{out}"
+    );
+    still_works(&app, &id, pid);
+}
+
+#[test]
+fn a_board_port_taken_at_start_leaves_the_daemon_and_its_restarts_working() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = taken.local_addr().unwrap().to_string();
+    let mut app = App::with_args("start-port", json!({}), &[], &["--http", &addr]);
+    wait(|| {
+        board_file(&app)["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(&addr))
+    });
+    let (id, pid) = live_shell(&app);
+    let (code, r) = app.req("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
+    assert_eq!(code, 202, "{r}");
+    wait_for(|| version(&app.fx.sock).filter(|v| v["epoch"] == 1));
+    still_works(&app, &id, pid);
+    app.crash_and_restart();
+    let v = app.ok("GET", "/v1/version", Value::Null);
+    assert_eq!(v["epoch"], 0);
+    live_shell(&app);
+}

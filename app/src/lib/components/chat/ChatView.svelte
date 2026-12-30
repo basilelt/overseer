@@ -27,7 +27,7 @@
   import Entry from './Entry.svelte';
   import Composer from './Composer.svelte';
   import PromptCard from './PromptCard.svelte';
-  import { isPickerCommand } from '../../chat/prompt';
+  import { isPickerCommand, pendingCommand } from '../../chat/prompt';
   import { daemonErrorText, errorText } from '../../error-text';
 
   let { item, phone }: { item: SidebarItem; phone: boolean } = $props();
@@ -404,7 +404,7 @@
       <button class="jump round" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>
     {/if}
     {#if showProgress}{#key lineId}<RunProgress {progress} {lineId} onreveal={reveal} />{/key}{/if}
-    <PromptCard {lineId} {agent} {waiting} {probe} onterminal={toTerminal} />
+    <PromptCard {lineId} {agent} {waiting} {probe} command={pendingCommand(chat.entries)} onterminal={toTerminal} />
     {#if alive}
       <Composer {lineId} {agent} {local} {phone} history={sentHistory(chat.entries)} onsent={(text) => { if (isPickerCommand(text)) probe++; }} />
     {/if}

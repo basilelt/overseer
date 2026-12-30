@@ -731,6 +731,7 @@ pub fn line_json(app: &App, line: &str) -> Value {
 pub struct App {
     pub fx: Fx,
     env: Vec<(String, String)>,
+    args: Vec<String>,
     _d: Option<Reap>,
 }
 
@@ -740,15 +741,21 @@ impl App {
     }
 
     pub fn with_env(tag: &str, config: Value, env: &[(&str, &str)]) -> App {
+        App::with_args(tag, config, env, &[])
+    }
+
+    pub fn with_args(tag: &str, config: Value, env: &[(&str, &str)], args: &[&str]) -> App {
         let fx = Fx::new(tag, 0);
         let mut cfg = config;
         cfg["stationId"] = json!("vm-local");
         cfg["worktreeDir"] = json!(fx.base.join("worktrees"));
         cfg["worktreeFetch"] = json!(false);
         std::fs::write(fx.state.join("config.json"), cfg.to_string()).unwrap();
-        let d = App::spawn_daemon(&fx, env);
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let d = App::spawn_daemon(&fx, env, &args);
         App {
             fx,
+            args,
             env: env
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -757,14 +764,15 @@ impl App {
         }
     }
 
-    fn spawn_daemon(fx: &Fx, env: &[(&str, &str)]) -> Reap {
+    fn spawn_daemon(fx: &Fx, env: &[(&str, &str)], args: &[String]) -> Reap {
         let mut c = Command::new(bin());
         fx.env(&mut c);
         c.env("SB_BIN", bin())
             .env("SB_STUB_LOG", fx.base.join("stub.log"))
             .env("SHELL", "/bin/sh")
             .envs(env.iter().copied())
-            .args(["daemon", "--interval", "1"]);
+            .args(["daemon", "--interval", "1"])
+            .args(args);
         let d = Reap::spawn(c.stderr(Stdio::null()));
         wait(|| UnixStream::connect(&fx.sock).is_ok());
         d
@@ -781,7 +789,7 @@ impl App {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        self._d = Some(App::spawn_daemon(&self.fx, &env));
+        self._d = Some(App::spawn_daemon(&self.fx, &env, &self.args));
     }
 
     pub fn req(&self, method: &str, target: &str, body: Value) -> (u16, Value) {

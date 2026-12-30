@@ -47,20 +47,21 @@ function patchLines(patch: string): MiniLine[] {
   return out;
 }
 
-function trimContext(lines: MiniLine[], ctx = 2): MiniLine[] {
+function trimContext(lines: MiniLine[], gaps: boolean, ctx = 2): MiniLine[] {
   const keep = lines.map(() => false);
   lines.forEach((l, i) => {
     if (l.kind === 'ctx') return;
     for (let k = Math.max(0, i - ctx); k <= Math.min(lines.length - 1, i + ctx); k++) keep[k] = true;
   });
-  return lines.filter((_, i) => keep[i]);
+  if (!gaps) return lines.filter((_, i) => keep[i]);
+  return lines.flatMap((l, i) => (!keep[i] ? [] : i && !keep[i - 1] ? [{ kind: 'ctx' as const, text: '⋯' }, l] : [l]));
 }
 
-export function miniDiff(diff: ChatTool['diff'], max = 40): MiniDiff | null {
+export function miniDiff(diff: ChatTool['diff'], max = 40, gaps = false): MiniDiff | null {
   if (!diff) return null;
   const split = (s: string) => (s ? s.replace(/\n$/, '').split('\n') : []);
   const all = 'patch' in diff ? patchLines(diff.patch) : lineDiff(split(diff.old), split(diff.new));
-  const lines = trimContext(all);
+  const lines = trimContext(all, gaps);
   return {
     lines: lines.slice(0, max),
     added: all.filter((l) => l.kind === 'add').length,

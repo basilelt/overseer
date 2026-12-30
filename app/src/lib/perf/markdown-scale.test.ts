@@ -36,11 +36,16 @@ function section(i: number): string {
 const transcript = (n: number) => Array.from({ length: n }, (_, i) => section(i)).join('\n');
 
 describe('chat markdown rendering cost', () => {
-  it('parses a long transcript in time linear to its length', () => {
+  it('parses a long transcript in work linear to its length', () => {
     const small = transcript(20);
     const big = transcript(200);
     expect(parseMarkdown(big).length).toBe(parseMarkdown(small).length * 10);
     expectLinear(() => () => void parseMarkdown(small), () => () => void parseMarkdown(big));
+  });
+
+  it('parses a long transcript in cpu time linear to its length', () => {
+    const small = transcript(20);
+    const big = transcript(200);
     expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
@@ -83,6 +88,21 @@ describe('chat markdown rendering cost', () => {
     expect(findPaths(small)).toEqual([]);
     expectLinear(() => () => void findPaths(small), () => () => void findPaths(big));
     expectLinearCpu(() => void findPaths(small), () => void findPaths(big));
+  });
+
+  const spaces = (n: number) => ' '.repeat(n);
+  it.each<[string, (n: number) => string]>([
+    ['a heading full of spaces', (n) => `# a${spaces(n)}b`],
+    ['a heading full of hashes', (n) => `# ${'# '.repeat(n)}b`],
+    ['open brackets', (n) => '['.repeat(n)],
+    ['open brackets before a broken link', (n) => `${'['.repeat(n)}](`],
+    ['links that never close', (n) => '[a]('.repeat(n)],
+    ['a table row full of spaces', (n) => `a|${spaces(n)}b\n--|--\nc${spaces(n)}|d`],
+    ['a table rule full of spaces', (n) => `a|b\n${spaces(n)}x\n--${spaces(n)}x|`],
+  ])('parses %s in linear time', (_, make) => {
+    const small = make(2000);
+    const big = make(20000);
+    expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
   it('caps the tool diff LCS so huge edits stay linear', () => {

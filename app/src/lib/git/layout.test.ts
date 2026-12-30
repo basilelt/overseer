@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { cpuMs, expectLinear } from '../perf/work';
 import { layout, maxWidth, type Row } from './layout';
 
 const c = (sha: string, ...parents: string[]) => ({ sha, parents });
@@ -81,17 +82,25 @@ describe('layout', () => {
     expect(second.state).toEqual(whole.state);
   });
 
-  it('lays out 10k commits fast', () => {
-    const commits: { sha: string; parents: string[] }[] = [];
-    for (let i = 0; i < 10_000; i++) {
-      const parents = [`c${i + 1}`];
-      if (i % 7 === 0 && i + 23 < 10_000) parents.push(`c${i + 23}`);
-      commits.push({ sha: `c${i}`, parents: i === 9_999 ? [] : parents });
-    }
-    const t0 = performance.now();
+  const history = (n: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const parents = i === n - 1 ? [] : [`c${i + 1}`];
+      if (i % 7 === 0 && i + 23 < n) parents.push(`c${i + 23}`);
+      return c(`c${i}`, ...parents);
+    });
+
+  it('lays out commits in work linear to their number', () => {
+    const small = history(1_000);
+    const big = history(10_000);
+    expectLinear(() => () => void layout(small), () => () => void layout(big));
+  });
+
+  it('lays out 10k commits within the cpu budget', () => {
+    const commits = history(10_000);
+    const t0 = cpuMs();
     const { rows } = layout(commits);
-    const ms = performance.now() - t0;
-    console.info(`layout 10k commits: ${ms.toFixed(1)} ms, max lanes ${maxWidth(rows)}`);
+    const ms = cpuMs() - t0;
+    console.info(`layout 10k commits: ${ms.toFixed(1)} ms cpu, max lanes ${maxWidth(rows)}`);
     expect(rows).toHaveLength(10_000);
     expect(ms).toBeLessThan(500);
   });

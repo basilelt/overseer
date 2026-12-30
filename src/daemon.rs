@@ -1478,8 +1478,19 @@ pub fn run(
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
     let probe = System;
+    let http = match http.map(crate::board::http_addr).transpose() {
+        Err(e) if takeover.is_none() => return Err(e),
+        Err(e) => {
+            crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: no board over HTTP ({e})"),
+            );
+            None
+        }
+        Ok(a) => a,
+    };
     let state_dir = crate::default_state_dir();
-    crate::mkdir_private(&state_dir).map_err(|e| e.to_string())?;
+    crate::private_state_dir(&state_dir).map_err(|e| e.to_string())?;
     let saved = takeover.map(crate::upgrade::load).transpose()?;
     let held = match take_lock(&state_dir, saved.as_ref()) {
         Ok(h) => h,
@@ -1514,8 +1525,7 @@ pub fn run(
     let msg = format!("overseer daemon: listening on {}", path.display());
     crate::dlog::line("info", &msg);
     if let Some(addr) = http {
-        let url = crate::board::serve_http(addr, &state_dir)?;
-        crate::dlog::line("info", &format!("overseer daemon: board on {url}"));
+        crate::board::serve_http(addr, &state_dir);
     }
     let sd = state_dir.clone();
     std::thread::spawn(move || crate::install::on_daemon_start(&sd));
@@ -1754,7 +1764,7 @@ fn supervised() -> bool {
 }
 
 pub fn running(state_dir: &Path) -> bool {
-    std::fs::create_dir_all(state_dir).is_ok() && lock(state_dir).is_err()
+    crate::mkdir_private(state_dir).is_ok() && lock(state_dir).is_err()
 }
 
 // DETACHED_PROCESS leaves the daemon without a console, so Windows opens a new
@@ -1765,7 +1775,7 @@ const WINDOWS_DETACH_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
 
 pub fn detach(args: &[String]) -> Result<PathBuf, String> {
     let state_dir = crate::default_state_dir();
-    crate::mkdir_private(&state_dir).map_err(|e| e.to_string())?;
+    crate::private_state_dir(&state_dir).map_err(|e| e.to_string())?;
     let path = socket_path(&state_dir);
     if args.iter().any(|a| a == "--replace") && running(&state_dir) {
         replace(&state_dir, &path)?;

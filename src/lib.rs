@@ -223,6 +223,25 @@ pub fn mkdir_private(p: &Path) -> std::io::Result<()> {
         .create(p)
 }
 
+#[cfg(unix)]
+fn is_dedicated(state_dir: &Path, home: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    !real(home).starts_with(real(state_dir))
+}
+
+pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
+    mkdir_private(p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p)?.permissions().mode();
+        if mode & 0o077 != 0 && mode & 0o1000 == 0 && is_dedicated(p, &home()) {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
+    Ok(())
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -1773,6 +1792,42 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_dir_is_closed_only_when_it_is_overseers_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("ov-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let after = |name: &str, files: &[&str], mode: u32| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for f in files {
+                std::fs::write(d.join(f), "").unwrap();
+            }
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+            private_state_dir(&d).unwrap();
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o7777
+        };
+        assert_eq!(after("empty", &[], 0o755), 0o700);
+        assert_eq!(
+            after("enrolled", &["config.json", "sync.log"], 0o755),
+            0o700
+        );
+        assert_eq!(after("used", &["overseer.db"], 0o775), 0o700);
+        assert_eq!(after("sticky", &[], 0o1777), 0o1777);
+        private_state_dir(&base.join("new/state")).unwrap();
+        let made = std::fs::metadata(base.join("new/state")).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o700);
+        let (user, link) = (base.join("user"), base.join("user-link"));
+        std::fs::create_dir_all(user.join("state")).unwrap();
+        std::os::unix::fs::symlink(&user, &link).unwrap();
+        for above in [&user, &link, &base] {
+            assert!(!is_dedicated(above, &user) && !is_dedicated(above, &link));
+        }
+        assert!(is_dedicated(&user.join("state"), &link));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_leading_tilde_slash_expands_to_the_home_directory() {
