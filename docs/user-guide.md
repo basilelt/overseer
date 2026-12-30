@@ -933,7 +933,7 @@ On first launch, once the app is connected (immediately in local mode, after the
 connection on a phone), a welcome card offers **Take the tour** or **Skip**. The tour dims the
 window and highlights the real controls one at a time: host chip, workspaces sidebar, tabs and the
 new-session menu, the Terminal/Chat toggle, the side panel, Tasks, Review, the usage, system and ports
-chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette), and images in terminals (on Settings, Terminal, else on the Settings button). Steps whose control is not on
+chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 agents calling other agents (on the side panel's **Delegated** list, else on the side panel), and the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette), and images in terminals (on Settings, Terminal, else on the Settings button). Steps whose control is not on
 screen (no session selected, a feature the server lacks, phone layout) are skipped. On a phone the
 card is a sheet at the bottom (or top, when the control sits low) and points at the bottom
 navigation, the session strip and the menu.
@@ -1377,13 +1377,31 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   same files, Overseer messages both agents by itself (`[Overseer] Overlap: task #A ... and
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted
   again unless the set of shared files changes.
-- **Agent messaging control**: agents only message tasks of their own project; a message to a
-  task of another project is refused (403, "belongs to another project"), and `list_tasks`
-  lists the agent's own project unless it names another. **Settings → Defaults → Agents
-  message each other** (on by default, `GET`/`PUT /v1/tasks/agent-messaging {"enabled": bool}`)
-  turns agent-to-agent messages off: a task's agent can then still message its own subtasks
-  and its parent (quorum keeps working), your messages and Overseer's own messages still
-  arrive, overlap alerts stop, and the organizer no longer messages agents.
+- **Agent messaging**: agents only message tasks of their own project; a message to a task of
+  another project is refused (403, "belongs to another project"), and `list_tasks` lists the
+  agent's own project unless it names another. There is no switch for it (the old **Agents
+  message each other** setting is gone: a stored value is dropped on upgrade).
+- **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
+  installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
+  you name, in its own worktree and in the caller's project, started at once; the same as
+  `create_task` with `status: auto` and the caller as parent), `await_task` (wait up to 50 s,
+  30 s by default, for it to reach Review, Merged or Closed, or to fail to start, and return its
+  status, error, cost and last message; call it again to keep waiting), `cancel_task` (stop a task
+  you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
+  `send_session_message` (type a message into another running session of the project that is not
+  waiting for an answer, `POST /v1/lines/{id}/agent-message {"from": "<task>", "body": "..."}`).
+  Agents without MCP can run the same tools with `overseer tool <name> '<json>'`. Limits, enforced
+  by the daemon with a 429: 3 levels of delegation, 8 running delegations per task, 16 running
+  agent-made tasks per project (finished, pending and quorum tasks do not count); a task can only
+  cancel its own descendants (403). A task that waits on running delegations does not hold an
+  auto-concurrency slot, so its delegations can start. A delegated agent never runs with a more
+  permissive approval mode than the agent that delegated to it (the stricter of the two, down the
+  whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
+  off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with an explicit approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. The cap only knows each CLI's approval switches: a stricter mode of the delegating agent (for example plan mode) is not carried over to a different CLI, the delegated agent then asks for approval as usual. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
+  until you remove the dependency or reopen the cancelled task. The side panel's
+  **Delegated** section lists the delegations of the selected session (agent, status, cost).
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
   agent does with a bug or improvement it finds outside its task while working, merging or
@@ -1858,6 +1876,9 @@ The same server has two review tools (§14.8): `list_review_comments {status?, w
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
 
+Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
+height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.
+
 Organize tools (14.7b), read-only: `list_sessions {project?, sinceDays?, limit?}` (up to 300),
 `get_session_brief {id}` (goal, todos, edited files, last message), `list_projects`,
 `list_worktrees {project}` (with merged and dirty), `list_layout` (workspaces, folders, groups).
@@ -2178,6 +2199,36 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
 - Every agent gets the typed instruction; agents with the Overseer MCP server can also list the
   threads and answer each one.
 
+### 14.8b Visual proof
+
+An agent shows that its change works by leaving evidence on its task. Two MCP tools (14.5) do it:
+
+- `capture_proof` takes a screenshot of a page of the running app. The address must be on this
+  computer (`localhost`, `127.0.0.1`, `[::1]` or `*.localhost`), for example the dev server. The
+  daemon checks that something is listening, then runs a headless Chromium, Chrome, Chromium-based
+  Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
+  viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
+- `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
+  8 MB, which is how a screen recording is added.
+
+Each proof records its caption, note, the page address and the commit the task's worktree was at.
+They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
+for the full size, with its note, age and commit, and **Delete**. **Copy as markdown** puts a
+"Visual proof" section on the clipboard. When you approve with **Approve the PR** or **Merge the
+PR**, an agent whose task has proof is told to paste that section into the pull request description
+(GitHub cannot take images from the command line, so the pull request carries the captions and
+commits, and the pictures stay in the review).
+
+Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
+64 MB in all, the oldest removed first; it is deleted with the task, and proof of a task that no
+longer exists or untouched for 30 days is swept. Errors tell the agent what to do: no browser found,
+nothing listening on that port (start the dev server first), the page did not finish loading, the
+file is too big.
+
+Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
+(`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
+`/v1/tasks/<id>/proofs/<proof id>` (the file as base64).
+
 ### 14.8a PR reviews (GitHub)
 
 The **PR reviews** tab lists the open pull requests where your GitHub account is a requested
@@ -2393,6 +2444,24 @@ choice is remembered per tab. Other agents always show the terminal.
   button reminds you of Win+H. Linux has no OS dictation, so the button is hidden; on phones use
   the keyboard's mic. OS dictation also works straight in a terminal (Fn twice on macOS, Win+H
   on Windows): the text is typed into the agent's prompt as you speak.
+- **Hands-free voice**: talk to the open session like in a conversation. Palette >
+  **Start hands-free voice** (or Settings > Agents > Voice > **Start voice when Overseer opens**)
+  opens the microphone; a pill at the bottom shows the state (**Listening**, **Hearing you**,
+  **Transcribing**, **Agent is working**, **Speaking**) with **Mute** and **Stop**. When you pause
+  (900 ms by default, adjustable), what you said is sent to the session like a typed message
+  (queued when the agent is busy), and when the agent finishes, a short summary of its last
+  message is read aloud; code, tables and links stay on screen and are only mentioned. Start
+  talking while it speaks to interrupt it; the reply playing through your speakers does not count
+  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once
+  and drops what it was hearing. Voice is off until you start it; while it waits for you it only
+  measures the sound level (no recognition, no network), and it pauses when the window is hidden
+  or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
+  recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
+  transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
+  endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
+  server. With speakers, echo cancellation keeps the assistant from hearing itself; headphones
+  are the most reliable. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
   `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback.

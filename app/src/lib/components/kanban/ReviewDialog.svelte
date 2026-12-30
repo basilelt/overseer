@@ -1,9 +1,11 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import Check from '@lucide/svelte/icons/check';
   import X from '@lucide/svelte/icons/x';
   import GitCommit from '@lucide/svelte/icons/git-commit-horizontal';
   import Maximize2 from '@lucide/svelte/icons/maximize-2';
   import Modal from '../ui/Modal.svelte';
+  import ProofStrip from './ProofStrip.svelte';
   import { openReview } from '../../review/open';
   import { projectName, app } from '../../state.svelte';
   import { t, type Key } from '../../i18n.svelte';
@@ -55,6 +57,7 @@
         {/if}
       </div>
     </div>
+    <ProofStrip taskId={task.id} />
     {#if !reviewable}
       <div class="state faint">{t('review.noLine')}</div>
     {:else}

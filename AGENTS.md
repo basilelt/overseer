@@ -110,7 +110,7 @@ Clutter is not a feature: every extra chip, badge or number makes the UI uglier 
 
 ## UI strings
 
-- Write every user-visible string in English only, in `app/src/lib/i18n/parts/core.ts` (or the module's namespace there, such as `usage.*`), and read it with `t()` or the module helper. Never hand-write other languages. `settings.*` and `tour.*` live in `parts/settings.ts` and `parts/tour.ts` and load with their views: a file that reads them imports `parts/settings.use` or `parts/tour.use` (`parts.test.ts` fails otherwise). `en.ts` only aggregates the parts for the i18n scripts and tests.
+- Write every user-visible string in English only, in `app/src/lib/i18n/parts/core.ts` (or the module's namespace there, such as `usage.*`), and read it with `t()` or the module helper. Never hand-write other languages. Strings the first screen does not need live in lazy parts that load with their views (`parts/settings.ts`, `tour.ts`, `review.ts`, `mobile.ts`, `dialogs.ts`, ...; the namespaces of each are listed in `LAZY` in `parts.test.ts`): a file that reads them imports the matching `parts/<part>.use`, and a new key in one of those namespaces goes in its part, not in `core.ts` (`parts.test.ts` fails otherwise). Put a new view's strings in a lazy part too: `core.ts` counts against the startup bundle budget. `en.ts` only aggregates the parts for the i18n scripts and tests.
 - Other languages live in `app/src/lib/i18n/<locale>.ts` and may lag behind: a missing key shows in English. `pnpm i18n` (in `app/`) translates the missing keys of every locale with `claude -p`; `pnpm i18n --dry` only counts them; `pnpm i18n <locale>` adds a new language, which then appears in Settings without code changes.
 
 ## Keep the README current

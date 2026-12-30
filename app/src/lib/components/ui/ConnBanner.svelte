@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import { untrack } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -136,7 +137,7 @@
   }
   :global(:root.phone) .banner {
     gap: 8px;
-    padding: 4px 8px;
+    padding: 8px;
   }
   :global(:root.phone) .msg.wrap {
     display: block;
@@ -144,7 +145,13 @@
     line-clamp: none;
   }
   :global(:root.phone) .btn {
-    min-height: 36px;
+    position: relative;
+    min-height: 28px;
     padding: 0 10px;
+  }
+  :global(:root.phone) .btn::after {
+    content: '';
+    position: absolute;
+    inset: -9px 0;
   }
 </style>

@@ -119,7 +119,7 @@ export function depCandidates(tasks: Task[], query: string, opts: { project?: st
     .slice(0, opts.limit ?? 8);
 }
 
-export type CardStatus = { kind: 'starting' | 'next' | 'blocked' | 'progress' | 'working' | 'input' | 'paused' | 'none'; pct?: number; note?: string; waiting?: number[] };
+export type CardStatus = { kind: 'starting' | 'next' | 'blocked' | 'progress' | 'working' | 'input' | 'paused' | 'none'; pct?: number; note?: string; waiting?: number[]; cancelled?: number[] };
 
 const pctOf = (p: { done: number; total: number }) => Math.round((Math.min(p.done, p.total) / p.total) * 100);
 
@@ -136,7 +136,10 @@ export function cardStatus(task: Task, next: Set<string>, tasks: Map<string, Tas
   if (isRunning(task.status) && (!p || p.done === 0)) return { kind: task.termId ? 'working' : 'starting', note: p?.note };
   if (isUnstarted(task.status)) {
     const waiting = blockers(task, tasks);
-    if (waiting.length) return { kind: 'blocked', waiting: waiting.map((d) => d.number) };
+    if (waiting.length) {
+      const cancelled = waiting.filter((d) => d.error === 'cancelled').map((d) => d.number);
+      return { kind: 'blocked', waiting: waiting.map((d) => d.number), cancelled: cancelled.length ? cancelled : undefined };
+    }
   }
   if (isQueued(task.status) && next.has(task.id)) return { kind: 'next' };
   if (p && p.total > 0 && isRunning(task.status)) {

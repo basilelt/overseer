@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import CircleCheck from '@lucide/svelte/icons/circle-check';
   import { untrack } from 'svelte';
   import Pencil from '@lucide/svelte/icons/pencil';

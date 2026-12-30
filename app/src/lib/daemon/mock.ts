@@ -7,7 +7,8 @@ import { MockScm } from '../git/mockScm';
 import { bigDiff, bigPatch, MockReview } from '../review/mock';
 import { MockExtensions } from '../extensions/mock';
 import { chatPage, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
-import type { Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
+import type { Proof, Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
+import { PROOF_DARK, PROOF_LIGHT } from '../proof/mock-images';
 import { mockSystem } from '../system/mock';
 import { resolveProfile, TASK_TYPES } from '../profiles/profiles';
 import { fileKind } from '../files';
@@ -397,7 +398,7 @@ function seedTasks(now: number): Task[] {
     if (q) [t.urgent, t.important] = q;
     t.dependsOn = deps[t.id] ?? [];
   }
-  return own.concat(seedAgentTasks(now), seedSessionTasks(now), seedQuorumTasks(now));
+  return own.concat(seedAgentTasks(now), seedDelegatedTasks(now), seedSessionTasks(now), seedQuorumTasks(now));
 }
 
 const AGENT_TASK_SEEDS: [string, string, string, boolean | null, boolean | null][] = [
@@ -426,6 +427,31 @@ function seedAgentTasks(now: number): Task[] {
     createdAt: iso(40 - i * 7, now),
     updatedAt: iso(40 - i * 7, now),
   }));
+}
+
+function seedDelegatedTasks(now: number): Task[] {
+  const base = (id: string, n: number, title: string, agent: Agent, model: string, extra: Partial<Task>): Task => ({
+    id,
+    number: n,
+    title,
+    description: '',
+    project: repoPath('overseer'),
+    status: 'in_progress',
+    agent,
+    model,
+    effort: 'medium',
+    rank: 300 + n,
+    station: 'atlas',
+    origin: 'agent',
+    parentId: 'tk_07',
+    createdAt: iso(20, now),
+    updatedAt: iso(3, now),
+    ...extra,
+  });
+  return [
+    base('tk_d1', 130, 'Sidebar drag tests', 'codex', 'gpt-5-codex', { progress: { done: 2, total: 4, note: 'Writing tests' }, cost: taskCost(mockCost('codex', 1)) }),
+    base('tk_d2', 131, 'Review the sidebar markup', 'gemini', 'gemini-2.5-pro', { status: 'completed', cost: taskCost(mockCost('gemini', 2)) }),
+  ];
 }
 
 function seedQuorumTasks(now: number): Task[] {
@@ -812,12 +838,12 @@ export class MockDaemon implements DaemonClient {
   terms: Term[];
   tasks: Task[];
   autoOrganize = false;
-  agentMessaging = true;
   agentTasks = true;
   autoConcurrencyValue = 2;
   lidPower = { enabled: false, active: false, supported: true, error: null as string | null };
   autoApprove: Record<string, boolean> = Object.fromEntries(Object.keys(AUTO_APPROVE_ARGS).map((id) => [id, true]));
   messages: TaskMessage[];
+  proofs = new Map<string, { meta: Proof; data: string }[]>();
   activity: Record<string, Activity>;
   projects: Project[] = structuredClone(MOCK_PROJECTS);
   taskSources: (TaskSource & { project: string })[] = [];
@@ -866,6 +892,7 @@ export class MockDaemon implements DaemonClient {
     this.detected = seedPorts(this.terms);
     this.tasks = [...seedTasks(now), ...scaledTasks(scale, now)];
     this.messages = seedMessages(this.tasks, now);
+    for (const t of this.tasks.filter((x) => x.status === 'in_testing').slice(0, 2)) this.seedProofs(t, now);
     this.activity = seedActivity();
     ({ workspaces: this.workspaces, folders: this.folders, groups: this.groups } = seedWs(now));
     this.workspaces.push(...scaledSpaces(spaces, now, this.workspaces.length));
@@ -1018,14 +1045,9 @@ export class MockDaemon implements DaemonClient {
       this.agentTasks = body.enabled;
       return { enabled: this.agentTasks };
     }
-    if (method === 'GET' && path === '/v1/tasks/agent-messaging') return { enabled: this.agentMessaging };
-    if (method === 'PUT' && path === '/v1/tasks/agent-messaging') {
-      if (typeof body?.enabled !== 'boolean') throw new DaemonError(400, 'enabled must be a boolean');
-      this.agentMessaging = body.enabled;
-      return { enabled: this.agentMessaging };
-    }
     if (method === 'POST' && path === '/v1/tasks/organize') return this.organize(body);
     if (path.startsWith('/v1/organize/')) return this.organizeRoute(method, path, body);
+    if ((r = m(/^\/v1\/tasks\/([^/]+)\/proofs(?:\/([^/]+))?$/))) return this.proofsRoute(method, decodeURIComponent(r[1]), r[2] ? decodeURIComponent(r[2]) : undefined);
     if ((r = m(/^\/v1\/tasks\/([^/]+)\/messages$/))) return this.messagesRoute(method, decodeURIComponent(r[1]), body);
     if ((r = m(/^\/v1\/tasks\/([^/]+)(?:\/(start|review))?$/))) return this.taskAction(method, decodeURIComponent(r[1]), r[2], body);
     const sc = this.scm.route(method, path, new URLSearchParams(qs), body);
@@ -1918,6 +1940,40 @@ export class MockDaemon implements DaemonClient {
     }
   }
 
+  private seedProofs(t: Task, now: number) {
+    const rows: [string, 'capture' | 'attach', string | undefined, string | undefined, string][] = [
+      ['Settings page', 'capture', 'http://localhost:5173/settings', 'The new toggle sits under Connection', PROOF_LIGHT],
+      ['Settings page, dark', 'capture', 'http://localhost:5173/settings', 'Same screen in the dark theme', PROOF_DARK],
+      ['e2e run', 'attach', undefined, 'Playwright screenshot of the passing test', PROOF_LIGHT],
+    ];
+    this.proofs.set(
+      t.id,
+      rows.map(([name, source, url, note, data], i) => ({
+        meta: { id: `pf_${t.id}_${i}`, taskId: t.id, name, kind: 'image', mime: 'image/png', size: data.length, source, createdAt: new Date(now - (3 - i) * 60000).toISOString(), note, url, commit: 'a1b2c3d' },
+        data,
+      })),
+    );
+  }
+
+  private proofsRoute(method: string, id: string, proof?: string): unknown {
+    this.findTask(id);
+    const all = this.proofs.get(id) ?? [];
+    if (!proof) {
+      if (method !== 'GET') throw new DaemonError(404, 'not found');
+      const proofs = all.map((p) => structuredClone(p.meta));
+      const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}`);
+      return { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
+    }
+    const hit = all.find((p) => p.meta.id === proof);
+    if (!hit) throw new DaemonError(404, 'no such proof');
+    if (method === 'DELETE') {
+      this.proofs.set(id, all.filter((p) => p !== hit));
+      this.emit('task.updated', { task: this.findTask(id) });
+      return { deleted: proof };
+    }
+    return { id: proof, mime: hit.meta.mime, kind: hit.meta.kind, data: hit.data };
+  }
+
   private messagesRoute(method: string, id: string, body: any): unknown {
     const t = this.findTask(id);
     if (method === 'GET') return structuredClone(this.messages.filter((m) => m.taskId === id || m.from === id));
@@ -1925,7 +1981,6 @@ export class MockDaemon implements DaemonClient {
     if (!text || text.length > 8000) throw new DaemonError(400, 'body must be 1 to 8000 characters');
     const sender = body?.from ? this.findTask(body.from) : null;
     if (sender && sender.project !== t.project) throw new DaemonError(403, `task ${t.id} belongs to another project (${t.project}): agents may only message tasks of their own project. Do not retry.`);
-    if (sender && !this.agentMessaging && sender.parentId !== t.id && t.parentId !== sender.id) throw new DaemonError(403, "messages between agents are turned off in Overseer's settings. Do not retry; carry on without them.");
     const live = isRunning(t.status) && !!t.termId;
     const m: TaskMessage = {
       id: `msg_${Math.random().toString(36).slice(2, 8)}`,
@@ -2104,6 +2159,7 @@ export class MockDaemon implements DaemonClient {
     const t = this.findTask(id);
     if (!action && method === 'DELETE') {
       this.tasks = this.tasks.filter((x) => x.id !== id);
+      this.proofs.delete(id);
       this.emit('task.deleted', { id });
       for (const x of this.tasks) if (x.dependsOn?.includes(id)) {
         x.dependsOn = x.dependsOn.filter((d) => d !== id);

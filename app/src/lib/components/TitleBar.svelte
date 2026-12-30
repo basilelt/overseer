@@ -5,7 +5,7 @@
   import Play from '@lucide/svelte/icons/play';
   import Settings from '@lucide/svelte/icons/settings';
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
-  import { feedback, ft } from '../feedback/feedback.svelte';
+  import { feedback } from '../feedback/feedback.svelte';
   import { t } from '../i18n.svelte';
   import { command } from '../commands/commands';
   import { hint } from '../commands/keyboard';
@@ -80,7 +80,7 @@
     onclick={() => command('panel').run()}><PanelRight size={15} /></button
   >
   <NotificationBell />
-  <button class="icon-btn" data-tour="feedback" title={ft('title')} aria-label={ft('title')} onclick={() => feedback.show()}><MessageSquarePlus size={15} /></button>
+  <button class="icon-btn" data-tour="feedback" title={t('feedback.title')} aria-label={t('feedback.title')} onclick={() => feedback.show()}><MessageSquarePlus size={15} /></button>
   <button class="icon-btn" data-tour="settings" title={t('title.settings')} aria-label={t('title.settings')} onclick={() => command('settings').run()}
     ><Settings size={15} /></button
   >

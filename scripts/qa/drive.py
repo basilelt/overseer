@@ -42,6 +42,9 @@ def newest_chromium():
 
 def launch_chromium(p):
     args = ["--disable-web-security"]
+    wav = os.environ.get("QA_FAKE_AUDIO")
+    if wav:
+        args += ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", f"--use-file-for-fake-audio-capture={wav}"]
     exe = os.environ.get("QA_CHROME")
     if exe:
         return p.chromium.launch(executable_path=exe, args=args)
@@ -64,6 +67,8 @@ def launch(p, viewport=DESKTOP, mode=None):
         b = launch_chromium(p)
         APP = WEB
     ctx = b.new_context(**p.devices[device]) if device else b.new_context(viewport=viewport)
+    if os.environ.get("QA_FAKE_AUDIO") and engine == "chromium":
+        ctx.grant_permissions(["microphone"], origin=APP.rstrip("/"))
     ctx.add_init_script(path=f"{D}/shim.js")
     pg = ctx.new_page()
     errors = []
