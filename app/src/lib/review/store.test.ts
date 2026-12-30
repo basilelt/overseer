@@ -8,7 +8,7 @@ import type { Draft } from './draft';
 import { MOCK_ROOT, MOCK_WORKTREE } from './mock';
 import { ReviewStore } from './store.svelte';
 import { suggestionsOf } from './threads';
-import type { Delivery, ReviewTarget, Thread } from './types';
+import type { Delivery, ReviewFile, ReviewTarget, Thread } from './types';
 
 let d: MockDaemon;
 let notify: ReturnType<typeof vi.spyOn>;
@@ -469,6 +469,22 @@ describe('ReviewStore file context', () => {
 });
 
 describe('ReviewStore viewed files', () => {
+  it('unfolds a viewed file again when its content changes', async () => {
+    const s = await loaded();
+    const f = s.diff!.files[0];
+    await s.toggleViewed(f.path);
+    await s.reloadDiff();
+    expect(s.isCollapsed(f.path)).toBe(true);
+    delete d.review.viewed[f.path];
+    const route = d.review.route.bind(d.review);
+    vi.spyOn(d.review, 'route').mockImplementation((method, path, body) => {
+      const r = route(method, path, body) as { files?: ReviewFile[] };
+      return r?.files ? { ...r, files: r.files.map((x) => (x.path === f.path ? { ...x, hash: 'changed' } : x)) } : r;
+    });
+    await s.reloadDiff();
+    expect(s.isCollapsed(f.path)).toBe(false);
+  });
+
   it('marks a file viewed, collapses it and tells the daemon', async () => {
     const s = await loaded();
     const f = s.diff!.files.find((x) => !x.viewed)!;

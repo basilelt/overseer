@@ -229,7 +229,7 @@ fn git_log_and_refs_parse_in_linear_time() {
         (0..n)
             .map(|i| {
                 format!(
-                    "{i:040x}\x1f{:040x}\x1fDev\x1fdev@example.com\x1f1700000000\x1fcommit {i}\x1e\n",
+                    "{i:040x}\0{:040x}\0Dev\0dev@example.com\x001700000000\0commit {i}\0",
                     i + 1
                 )
             })

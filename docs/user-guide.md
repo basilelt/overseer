@@ -2282,7 +2282,7 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   branch only shows the entry, and one with only uncommitted changes is skipped. A folder counts
   as a submodule when `.gitmodules` names it, git tracks it as one and it is checked out there.
   File tree, unified or split diff, syntax highlighting, unchanged lines folded
-  (click to expand), a Viewed box per file (unticked again when anything in the file changes, binary content, the part
+  (click to expand), a Viewed box per file (unticked and unfolded again when anything in the file changes, binary content, the part
   past the size limit and the file kind included). A file that became executable or a symbolic link
   says so above its diff; an untracked symbolic link shows where it points. Past about a
   million characters in one file the rest is shown without colours. A comment or string that spans tens of
