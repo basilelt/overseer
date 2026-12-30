@@ -146,6 +146,7 @@
   .plan,
   .info {
     flex-shrink: 1;
+    min-height: 40px;
     max-height: 40vh;
     overflow-y: auto;
     overscroll-behavior: contain;

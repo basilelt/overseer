@@ -376,6 +376,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
     min-height: 36px;
     padding: 2px 8px 2px 12px;
     border-bottom: 1px solid var(--border);
@@ -515,7 +516,7 @@
     place-items: center;
   }
   .asks {
-    flex-shrink: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     max-height: 75%;
