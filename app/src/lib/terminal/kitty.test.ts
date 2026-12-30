@@ -392,8 +392,26 @@ describe('transmission', () => {
     expect(decodes).toBe(1);
   });
 
-  it('refuses more queued data than the payload cap', async () => {
-    const r = rig({ ...DESKTOP_LIMITS, payload: 200 });
+  it('accepts two images back to back that are each near the payload cap', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, payload: 150, waiting: 400 });
+    r.feed(apc('a=t,f=32,s=5,v=4,i=1', rgba(5, 4)));
+    r.feed(apc('a=t,f=32,s=5,v=4,i=2', rgba(5, 4)));
+    r.feed(apc('a=t,f=32,s=5,v=4,i=3', rgba(5, 4)));
+    expect(r.replies.some((x) => x.includes('ENOMEM'))).toBe(false);
+    await settle();
+    expect([...r.g.images.keys()]).toEqual([1, 2, 3]);
+  });
+
+  it('keeps the waiting data bounded in total', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, payload: 150, waiting: 250 });
+    for (let i = 1; i <= 4; i++) r.feed(apc(`a=t,f=32,s=5,v=4,i=${i}`, rgba(5, 4)));
+    expect(r.replies.filter((x) => x.includes('ENOMEM')).length).toBe(2);
+    await settle();
+    expect([...r.g.images.keys()]).toEqual([1, 2]);
+  });
+
+  it('refuses more queued data than the waiting cap', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, payload: 200, waiting: 200 });
     r.feed(apc('a=t,f=32,s=5,v=4,i=1', rgba(5, 4)));
     r.feed(apc('a=t,f=32,s=5,v=4,i=2', rgba(5, 4)));
     expect(r.replies.some((x) => x.includes('ENOMEM'))).toBe(true);

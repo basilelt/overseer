@@ -1,4 +1,5 @@
-const REPORT = /^\x1b\[(?:\d+;\d+R|0n|\?[\d;]*c)$/;
+const CURSOR = /^\x1b\[\d+;\d+R$/;
+const DAEMON_ANSWERED = /^\x1b\[(?:0n|[?>][\d;]*c)$/;
 
 export interface ReplayGuard {
   begin(): void;
@@ -33,7 +34,7 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now): Repla
     chunk() {
       if (replaying) last = now();
     },
-    allow: (input) => !(replaying && REPORT.test(input)),
+    allow: (input) => !DAEMON_ANSWERED.test(input) && !(replaying && CURSOR.test(input)),
     replaying: () => replaying,
     dispose() {
       clearTimeout(timer);

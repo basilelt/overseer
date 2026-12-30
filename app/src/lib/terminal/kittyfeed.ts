@@ -56,8 +56,11 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   return {
     reset: () => gfx?.reset(),
     dispose() {
+      const shown = gfx?.hasPlacements();
       gfx?.reset();
       gfx = null;
+      bindImages(tm.renderer, null);
+      if (shown) changed();
       tm.write = orig;
       if (sm && copy) sm.copyToClipboard = copy;
       if (select) tm.getSelection = select;

@@ -81,11 +81,20 @@ describe('paintImages', () => {
     expect(canvas.calls).toContainEqual({ op: 'set fillStyle', args: ['#101010'] });
   });
 
-  it('fills but does not draw a hidden placement or unknown key', () => {
+  it('does not draw an unknown key', () => {
     const { canvas, renderer, gfx } = setup();
-    seed(gfx, 5, 3, 2, true);
-    paintImages(renderer as never, gfx, buf([line(cell(MARKER, 5), cell(MARKER, 9))]), 0, null);
+    seed(gfx, 5);
+    paintImages(renderer as never, gfx, buf([line(cell(MARKER, 9))]), 0, null);
     expect(canvas.calls.some((c) => c.op === 'drawImage')).toBe(false);
+  });
+
+  it('neither scans nor draws once every placement is hidden', () => {
+    const { renderer, gfx } = setup();
+    seed(gfx, 5, 3, 2, true);
+    const b = buf([line(cell(MARKER, 5))]);
+    const spy = vi.spyOn(b, 'getLine');
+    paintImages(renderer as never, gfx, b, 0, null);
+    expect(spy).not.toHaveBeenCalled();
   });
 
   it('splits a run when the placement columns stop being consecutive', () => {

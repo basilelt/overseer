@@ -27,6 +27,16 @@ describe('replayGuard', () => {
     expect(g.allow('\x1b[?62;4c')).toBe(false);
   });
 
+  it('never forwards the replies the daemon already gives', () => {
+    const g = replayGuard(100);
+    expect(g.allow('\x1b[?62;22c')).toBe(false);
+    expect(g.allow('\x1b[>1;10;0c')).toBe(false);
+    expect(g.allow('\x1b[0n')).toBe(false);
+    expect(g.allow(CPR)).toBe(true);
+    expect(g.allow('\x1b[1;2R')).toBe(true);
+    expect(g.allow('c')).toBe(true);
+  });
+
   it('lets typed input through during the replay', () => {
     const g = replayGuard(100);
     g.begin();
@@ -40,6 +50,7 @@ describe('replayGuard', () => {
     g.begin();
     vi.advanceTimersByTime(100);
     expect(g.allow(CPR)).toBe(true);
+    expect(g.allow('\x1b[?62;22c')).toBe(false);
   });
 
   it('stays closed while replay chunks keep arriving', () => {
