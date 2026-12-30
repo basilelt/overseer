@@ -477,6 +477,37 @@ pub fn task_agent(id: &str) -> bool {
     get(id).is_some_and(Agent::coding)
 }
 
+pub const REPO_CONFIG: &[&str] = &[
+    ".claude",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".codex",
+    ".agents",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    ".gemini",
+    "GEMINI.md",
+    ".env",
+    ".agent",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    ".amp",
+    "AGENT.md",
+    ".copilot",
+    ".github/copilot-instructions.md",
+    ".github/instructions",
+    ".github/agents",
+    ".github/hooks",
+    ".github/copilot",
+    ".github/mcp.json",
+    ".vscode/mcp.json",
+    ".cursor",
+    ".cursorrules",
+    ".vibe",
+];
+
 fn base(arg: &str) -> &str {
     arg.rsplit(['/', '\\']).next().unwrap_or(arg)
 }

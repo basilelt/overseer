@@ -2,7 +2,7 @@ use crate::exec::RunError;
 use crate::http::Request;
 use crate::Ctx;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -83,11 +83,18 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
             list(ctx, "gh", r.is_one("refresh")).map(|v| (200, v))
         }
         ("POST", ["v1", "github", "review-requests", owner, repo, number, "review"]) => {
-            review(ctx, owner, repo, number, body)
+            return Some(match review(ctx, owner, repo, number, body) {
+                Ok(v) => v,
+                Err(v) => v,
+            })
         }
         _ => return None,
     };
-    Some(res.unwrap_or_else(|(c, e, code)| (c, json!({ "error": e, "code": code }))))
+    Some(res.unwrap_or_else(answer))
+}
+
+fn answer((c, e, code): (u16, String, &str)) -> (u16, Value) {
+    (c, json!({ "error": e, "code": code }))
 }
 
 pub fn run(bin: &str, dir: Option<&Path>, args: &[&str], timeout: Duration) -> Res<String> {
@@ -421,17 +428,123 @@ Only after my explicit go-ahead, post exactly what I agreed to: the summary with
     )
 }
 
-fn review(ctx: &Ctx, owner: &str, name: &str, number: &str, b: &Value) -> Res<(u16, Value)> {
+#[derive(Debug, PartialEq)]
+pub struct AgentConfig {
+    pub head: String,
+    pub files: Vec<String>,
+}
+
+fn in_tree(wt: &Path, link: &Path) -> Option<String> {
+    let target = std::fs::read_link(wt.join(link)).ok()?;
+    let mut out = PathBuf::new();
+    for c in link.parent()?.join(target).components() {
+        match c {
+            Component::ParentDir => out.pop().then_some(())?,
+            Component::Normal(n) => out.push(n),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(out.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
+}
+
+pub fn agent_config(wt: &str, base: Option<&str>) -> Res<AgentConfig> {
+    let base = base.filter(|b| crate::git::valid_branch(wt, b).is_ok());
+    if let Some(b) = base {
+        let spec = format!("+refs/heads/{b}:refs/remotes/origin/{b}");
+        let _ = git(
+            wt,
+            &["fetch", "--quiet", "--no-tags", "origin", &spec],
+            FETCH_TIMEOUT,
+        );
+    }
+    let head = git(wt, &["rev-parse", "HEAD"], GH_TIMEOUT)?
+        .trim()
+        .to_string();
+    let mut paths: Vec<String> = crate::agents::REPO_CONFIG
+        .iter()
+        .flat_map(|p| {
+            [
+                format!(":(icase,glob)**/{p}"),
+                format!(":(icase,glob)**/{p}/**"),
+            ]
+        })
+        .collect();
+    let listed = |first: &[&str], paths: &[String]| {
+        let mut args = first.to_vec();
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+        git(wt, &args, FETCH_TIMEOUT)
+    };
+    let tracked = listed(&["ls-files", "-s", "-z"], &paths)?;
+    let entries: Vec<(&str, &str)> = tracked
+        .split('\0')
+        .filter_map(|e| e.split_once('\t'))
+        .collect();
+    paths.extend(
+        entries
+            .iter()
+            .filter(|(meta, _)| meta.starts_with("120000 "))
+            .filter_map(|(_, p)| in_tree(Path::new(wt), Path::new(p)))
+            .map(|p| format!(":(literal){p}")),
+    );
+    let from = match base {
+        Some(b) => format!("refs/remotes/origin/{b}"),
+        None => "refs/remotes/origin/HEAD".into(),
+    };
+    let range = format!("{from}...{head}");
+    let files = match listed(
+        &["diff", "--name-only", "--no-renames", "-z", &range],
+        &paths,
+    ) {
+        Ok(out) => out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(String::from)
+            .collect(),
+        Err(_) => entries.iter().map(|(_, p)| p.to_string()).collect(),
+    };
+    Ok(AgentConfig { head, files })
+}
+
+fn unconfirmed(job: &Value, worktree: &str) -> Result<(), (u16, Value)> {
+    let base = job["pr"]["baseRefName"].as_str();
+    let found = agent_config(worktree, base).map_err(answer)?;
+    if found.files.is_empty() || job["body"]["acceptConfig"] == found.head.as_str() {
+        return Ok(());
+    }
+    Err((
+        409,
+        json!({
+            "error": format!(
+                "the pull request changes files that agents load: {}",
+                found.files.join(", ")
+            ),
+            "code": "agent_config",
+            "files": found.files,
+            "head": found.head,
+        }),
+    ))
+}
+
+fn review(
+    ctx: &Ctx,
+    owner: &str,
+    name: &str,
+    number: &str,
+    b: &Value,
+) -> Result<(u16, Value), (u16, Value)> {
+    let bad = |e: &str| answer((400, e.into(), "bad"));
     let repo = format!("{owner}/{name}");
     if !crate::feedback::valid_repo(&repo) {
-        return Err((400, "repo must look like owner/name".into(), "bad"));
+        return Err(bad("repo must look like owner/name"));
     }
-    let number: u64 = number.parse().ok().filter(|n| *n > 0).ok_or((
-        400,
-        "number must be a positive integer".into(),
-        "bad",
-    ))?;
-    let agent = crate::feedback::agent_for(b).map_err(|(c, e)| (c, e, "bad"))?;
+    let number: u64 = number
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| bad("number must be a positive integer"))?;
+    let agent = crate::feedback::agent_for(b).map_err(|(c, e)| answer((c, e, "bad")))?;
     let pr = cached(&repo, number);
     let local = pr
         .as_ref()
@@ -439,11 +552,11 @@ fn review(ctx: &Ctx, owner: &str, name: &str, number: &str, b: &Value) -> Res<(u
         .or_else(|| local_for(&projects(ctx), &repo));
     let title = format!("PR #{number} {repo}");
     let Some(slot) = Pending::take() else {
-        return Err((
+        return Err(answer((
             429,
             "too many PR reviews are being prepared; try again shortly".into(),
             "busy",
-        ));
+        )));
     };
     let job = json!({
         "title": title,
@@ -470,16 +583,29 @@ fn journal_path(dir: &Path, repo: &str, number: u64) -> PathBuf {
     dir.join(format!("{}-{number}.json", repo.replace('/', "__")))
 }
 
-fn failed(job: &Value, e: &str) {
+fn failed(job: &Value, why: &Value) {
     let title = job["title"].as_str().unwrap_or("PR review");
+    let e = why["error"].as_str().unwrap_or_default();
     crate::dlog::line("warn", &format!("review {title}: {e}"));
     crate::board::publish(
         "review.failed",
-        json!({"title": title, "repo": job["repo"], "number": job["number"], "error": e}),
+        json!({
+            "title": title,
+            "repo": job["repo"],
+            "number": job["number"],
+            "error": e,
+            "code": why["code"],
+            "files": why["files"],
+            "head": why["head"],
+        }),
     );
 }
 
-fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res<Value> {
+fn run_job(
+    dir: &Path,
+    job: &Value,
+    agent: &'static crate::agents::Agent,
+) -> Result<Value, (u16, Value)> {
     let repo = job["repo"].as_str().unwrap_or_default().to_string();
     let number = job["number"].as_u64().unwrap_or_default();
     let title = job["title"].as_str().unwrap_or_default().to_string();
@@ -505,7 +631,9 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
                 &repo,
                 number,
             )
+            .map_err(answer)
             .and_then(|p| {
+                unconfirmed(job, &p.worktree)?;
                 let pr = Some(&job["pr"]).filter(|v| !v.is_null());
                 let prompt = prompt(&repo, number, pr);
                 crate::feedback::launch(
@@ -516,7 +644,7 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
                     prompt,
                     &title,
                 )
-                .map_err(|(c, e)| (c, e, "failed"))
+                .map_err(|(c, e)| answer((c, e, "failed")))
                 .map(|term| {
                     json!({
                         "term": term,
@@ -529,8 +657,8 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
         }
     };
     let _ = std::fs::remove_file(&path);
-    if let Err((_, e, _)) = &r {
-        failed(job, e);
+    if let Err((_, why)) = &r {
+        failed(job, why);
     }
     r
 }
@@ -556,11 +684,11 @@ pub fn resume_pending(state_dir: &Path) {
             .is_some_and(|t| now - t <= RESUME_MAX_MS);
         let agent = crate::feedback::agent_for(&job["body"]).ok();
         let (Some(agent), true) = (agent, fresh) else {
-            failed(&job, LOST);
+            failed(&job, &json!({ "error": LOST }));
             continue;
         };
         let Some(slot) = Pending::take() else {
-            failed(&job, LOST);
+            failed(&job, &json!({ "error": LOST }));
             continue;
         };
         let mut job = job;

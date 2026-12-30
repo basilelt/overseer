@@ -665,8 +665,10 @@ class AppState {
     }
     if (e.type === 'review.failed') {
       const d = e.data ?? {};
-      void import('./github/strings').then(({ gt }) =>
-        this.notice({ kind: 'error', title: gt('startFailed', { error: String(d.error ?? '') }), source: d.repo && d.number ? `${d.repo}#${d.number}` : d.title }),
+      void Promise.all([import('./github/strings'), import('./github/ask.svelte')]).then(
+        ([{ gt }, { askConfig }]) =>
+          askConfig(d) ||
+          this.notice({ kind: 'error', title: gt('startFailed', { error: String(d.error ?? '') }), source: d.repo && d.number ? `${d.repo}#${d.number}` : d.title }),
       );
       return null;
     }

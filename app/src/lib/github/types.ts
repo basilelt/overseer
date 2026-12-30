@@ -34,4 +34,11 @@ export interface StartedReview {
   branch: string;
 }
 
+export interface ConfigAsk {
+  pr: ReviewRequest;
+  files: string[];
+  head: string;
+  autoApprove: boolean;
+}
+
 export type GhErrorCode = 'missing' | 'auth' | 'failed' | 'timeout' | 'bad';

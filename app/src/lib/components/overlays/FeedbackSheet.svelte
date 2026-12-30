@@ -58,6 +58,7 @@
   let recordingPath = $state<string | null>(null);
   let replaying = $state(false);
   let recUploading = $state(false);
+  let autoApprove = $state(false);
 
   const actions = $derived(recording ? { log: formatLog(recording.events), duration: recording.duration } : null);
   const form = $derived({ kind, title, description, attachments: attachments.map((a) => a.path), diagnostics: includeDiag ? diagText : null, actions });
@@ -221,6 +222,7 @@
         attachments,
         prompt: buildPrompt({ repo, kind, title: fullTitle, attachments: form.attachments, investigate, inClone: !!cwd }),
         body: sentBody,
+        ...(autoApprove ? { autoApprove } : {}),
       });
       const term = res.term;
       app.followSession(term);
@@ -390,6 +392,10 @@
       <label class="check">
         <input type="checkbox" class="switch" bind:checked={investigate} disabled={!canAgent} />
         <span>{ft('investigate')}<small>{ft('investigateHint')}</small></span>
+      </label>
+      <label class="check">
+        <input type="checkbox" class="switch" bind:checked={autoApprove} disabled={!canAgent} />
+        <span>{ft('autoApprove')}<small>{ft('autoApproveHint')}</small></span>
       </label>
 
       <button class="linkish preview-toggle" onclick={() => (showPreview = !showPreview)}>{showPreview ? ft('hidePreview') : ft('preview')}</button>

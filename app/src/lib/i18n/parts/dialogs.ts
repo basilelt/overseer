@@ -214,6 +214,8 @@ export const dialogsEn = {
   'feedback.preview': 'Preview what will be sent',
   'feedback.hidePreview': 'Hide preview',
   'feedback.loading': 'Collecting diagnostics…',
+  'feedback.autoApprove': 'Let the agent run commands without asking',
+  'feedback.autoApproveHint': 'For this report only. Otherwise it asks before each command.',
   'feedback.via': 'Filed by {agent} in a new tab on {host}. You can follow and answer it there.',
   'feedback.noAgent': 'No agent CLI is installed on this host. Use Send directly (needs gh) or open the issue on GitHub.',
   'feedback.offline': 'Not connected. Open the issue on GitHub instead.',

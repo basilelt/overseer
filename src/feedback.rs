@@ -174,8 +174,18 @@ pub fn launch(
     } else {
         &[]
     };
-    let reg = crate::registry::db(ctx)?;
-    let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
+    let auto_approve =
+        b["autoApprove"] == true && crate::agents::auto_approve_args(agent.id).is_some();
+    let (mut asked, mut env) = (vec![], vec![]);
+    let kept;
+    let extra: &[String] = if auto_approve {
+        extra
+    } else {
+        kept = crate::agents::capped_args(agent.id, extra, false);
+        asked = crate::approval_cfg::enforce_ask(agent.id, &kept, Path::new(&cwd));
+        env = crate::agents::capped_env(agent.id, env);
+        &[kept, asked.clone()].concat()
+    };
     let mut cmd = agent.launch(&crate::agents::Launch {
         model,
         effort,
@@ -192,6 +202,7 @@ pub fn launch(
         by_flag.then(|| crate::agents::redact(&cmd, agent, Some(&prompt)))
     };
     let mut flags = agent.flags(model, effort);
+    flags.extend(asked);
     if auto_approve {
         flags.extend(crate::agents::auto_approve_flags(agent.id, extra));
     }
@@ -199,6 +210,7 @@ pub fn launch(
         cwd,
         shown,
         cmd,
+        env,
         cols,
         rows,
         title: Some(title.into()),

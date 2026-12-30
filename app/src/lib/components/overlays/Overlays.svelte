@@ -5,6 +5,7 @@
   import { feedback } from '../../feedback/feedback.svelte';
   import { organizer } from '../../workspace/organize.svelte';
   import { mainOverlay, parentOverlay, type MainOverlay } from '../../overlay-route';
+  import { review as prReview } from '../../github/ask.svelte';
   import { rec } from '../../record/record-state.svelte';
   import type { Component } from 'svelte';
   import { phoneOrMobile } from '../../mobile/phone.svelte';
@@ -16,6 +17,7 @@
   const organizeDialog = () => import('./OrganizeDialog.svelte');
   const planReview = () => import('./PlanReview.svelte');
   const pickUp = () => import('./PickUp.svelte');
+  const reviewConfig = () => import('../github/ConfigDialog.svelte');
   const recordSetup = () => import('../record/RecordSetup.svelte');
   const recordPill = () => import('../record/RecordPill.svelte');
 
@@ -69,6 +71,9 @@
   {#await recordSetup() then { default: RecordSetup }}<RecordSetup />{/await}
 {:else if rec.phase === 'recording'}
   {#await recordPill() then { default: RecordPill }}<RecordPill />{/await}
+{/if}
+{#if prReview.ask}
+  {#await reviewConfig() then { default: ConfigDialog }}<ConfigDialog ask={prReview.ask} />{/await}
 {/if}
 {#if feedback.open}
   {#await feedbackSheet() then { default: FeedbackSheet }}{#key feedback.prefill}<FeedbackSheet />{/key}{/await}

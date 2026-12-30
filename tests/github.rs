@@ -333,3 +333,82 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!clones.join("acme/api.partial").exists());
 }
+
+#[test]
+fn agent_configuration_changed_by_a_pull_request_is_named() {
+    let d = setup();
+    let (bare, _) = origin(&d);
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let work = d.join("work");
+    git(&d, &["clone", "-q", &s(&bare), &s(&work)]);
+    git(&work, &["config", "user.email", "t@example.com"]);
+    git(&work, &["config", "user.name", "t"]);
+    let write = |p: &str, text: &str| {
+        let f = work.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    };
+    let commit = || {
+        git(&work, &["add", "-A", "-f"]);
+        git(&work, &["commit", "-q", "-m", "c"]);
+    };
+    let found = |base: Option<&str>| github::agent_config(&s(&work), base).unwrap().files;
+
+    write("docs/rules.md", "one\n");
+    write(".claude/settings.json", "{}\n");
+    std::os::unix::fs::symlink("../docs/rules.md", work.join(".claude/rules.md")).unwrap();
+    commit();
+    git(&work, &["push", "-q", "origin", "main"]);
+
+    git(&work, &["switch", "-q", "-c", "pr"]);
+    write("src/a.txt", "code\n");
+    commit();
+    assert!(found(Some("main")).is_empty());
+    assert!(found(None).is_empty());
+    let clean = git(&work, &["rev-parse", "HEAD"]);
+
+    for p in overseer::agents::REPO_CONFIG {
+        for at in [format!("{p}/x"), p.to_string(), format!("sub/dir/{p}")] {
+            if at == ".claude" {
+                continue;
+            }
+            git(&work, &["reset", "-q", "--hard", &clean]);
+            write(&at, "changed\n");
+            commit();
+            assert_eq!(found(Some("main")), [at]);
+        }
+    }
+
+    git(&work, &["reset", "-q", "--hard", &clean]);
+    write(".CLAUDE/hooks.json", "x\n");
+    commit();
+    assert_eq!(found(Some("main")), [".CLAUDE/hooks.json"]);
+
+    git(&work, &["reset", "-q", "--hard", &clean]);
+    write("docs/rules.md", "two\n");
+    commit();
+    assert_eq!(found(Some("main")), ["docs/rules.md"]);
+
+    git(&work, &["reset", "-q", "--hard", &clean]);
+    git(&work, &["rm", "-q", ".claude/settings.json"]);
+    git(&work, &["commit", "-q", "-m", "gone"]);
+    assert_eq!(found(Some("main")), [".claude/settings.json"]);
+
+    git(&work, &["reset", "-q", "--hard", &clean]);
+    let other = d.join("other");
+    git(&d, &["clone", "-q", &s(&bare), &s(&other)]);
+    git(&other, &["config", "user.email", "t@example.com"]);
+    git(&other, &["config", "user.name", "t"]);
+    std::fs::write(other.join("AGENTS.md"), "base\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "base moves"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    git(&work, &["pull", "-q", "--no-rebase", "origin", "main"]);
+    git(&work, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+    assert!(found(Some("main")).is_empty());
+
+    assert_eq!(
+        found(Some("no-such-branch")),
+        [".claude/rules.md", ".claude/settings.json", "AGENTS.md"]
+    );
+}

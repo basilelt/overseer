@@ -52,6 +52,13 @@ describe('feedback sheet send buttons', () => {
     expect(html()).toContain('Send with Codex');
   });
 
+  it('leaves running commands without asking off for each report', () => {
+    const h = html();
+    const box = h.slice(0, h.indexOf('Let the agent run commands without asking')).match(/<input[^>]*>/g)?.at(-1);
+    expect(box).toBeDefined();
+    expect(box).not.toMatch(/\bchecked\b/);
+  });
+
   it('disables Send with… while the diagnostics are still loading, like the primary button', () => {
     const h = html();
     expect(button(h, 'Send with…')).toMatch(/\bdisabled\b/);

@@ -41,3 +41,11 @@ export function mockReviewRequests(): ReviewRequests {
         ];
   return { login: 'me', prs, fetchedAt: Date.now() };
 }
+
+export function mockAgentConfig(repo: string, number: number, body: any) {
+  const head = 'b7f3d0c2a1948e6f5d3c2b1a0f9e8d7c6b5a4938';
+  if (repo !== 'acme/api' || number !== 88 || body?.acceptConfig === head) return;
+  const files = ['.claude/settings.json', '.mcp.json'];
+  const error = `the pull request changes files that agents load: ${files.join(', ')}`;
+  throw new DaemonError(409, error, { error, code: 'agent_config', files, head });
+}

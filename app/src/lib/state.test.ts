@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { asked, review } from './github/ask.svelte';
 import { FALLBACK_AGENTS } from './agents';
 import { DaemonError, setClient } from './daemon/client';
 import { t } from './i18n.svelte';
@@ -738,6 +739,18 @@ describe('daemon events', () => {
     await vi.waitFor(() => expect(center.entries).toHaveLength(1));
     expect(center.entries[0]).toMatchObject({ kind: 'error', source: 'o/r#5' });
     expect(center.entries[0].title).toContain('no token');
+  });
+
+  it('asks about agent files when the review it started stops on them, and records it otherwise', async () => {
+    const data = { repo: 'o/r', number: 5, error: 'the pull request changes files', code: 'agent_config', files: ['.mcp.json'], head: 'abc' };
+    app.onEvent(event('review.failed', data));
+    await vi.waitFor(() => expect(center.entries).toHaveLength(1));
+    const pr = { repo: 'o/r', number: 5 } as never;
+    asked.set('o/r#5', { pr, autoApprove: true });
+    app.onEvent(event('review.failed', data));
+    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], head: 'abc' }));
+    expect(center.entries).toHaveLength(1);
+    review.ask = null;
   });
 
   it('names a failed review by its title when it has no PR number', async () => {

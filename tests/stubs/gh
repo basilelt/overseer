@@ -5,6 +5,13 @@ case "$1 $2" in
     case "${SB_GH_PRIVATE:-}" in true|false) echo "$SB_GH_PRIVATE"; exit 0 ;; garbage) echo "[]"; exit 0 ;; esac
     exit 1
     ;;
+  "repo clone")
+    src="${SB_GH_DIR:-/nonexistent}/$(printf '%s' "$3" | tr / _).git"
+    [ -d "$src" ] && exec git clone -q "$src" "$4"
+    ;;
+  "api graphql")
+    [ -f "${SB_GH_DIR:-/nonexistent}/graphql.json" ] && exec cat "$SB_GH_DIR/graphql.json"
+    ;;
   "issue create")
     if [ "$3" = --help ]; then
       [ -f "${SB_GH_DIR:-/nonexistent}/old" ] || echo "      --attach file[#alt]   Attach a file"

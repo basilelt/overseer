@@ -908,7 +908,8 @@ connection mode, the last 200 app and 100 server log lines, secrets masked and y
 and addresses replaced by labels (`host-1`, `user-1`, `address-1`; a host named after an ordinary
 word, such as `server`, keeps its name); once you switch it off it stays
 off for later reports. **Preview what will be sent** shows the exact text. **Let the agent investigate first** asks the agent to read the
-logs and code, read-only, and add a likely cause.
+logs and code, read-only, and add a likely cause. The agent asks before it runs a command; **Let the
+agent run commands without asking** lifts that for this report only.
 
 **Send with <agent>** opens a new tab on the active host running the CLI you chose for feedback
 (Settings > Feedback > **Send issues with**; your default agent unless you pick another one), in a
@@ -1286,7 +1287,8 @@ then Overseer rescans, so the agent is ready to start. On a phone the palette li
 **Auto-approve** in Settings → Agents chooses which supported CLIs Overseer starts with their
 native automatic permission mode. It is on by default for Claude Code, Codex, Gemini CLI,
 Antigravity, opencode, Copilot CLI, Cursor Agent and Mistral Vibe (`--auto-approve`). The settings are stored on the connected
-daemon host and apply to new sessions, task agents and feedback agents; changing a setting does
+daemon host and apply to new sessions and task agents; PR review and feedback agents always ask,
+unless you opt in for that run where you start it. Changing a setting does
 not change sessions that are already running. Amp currently auto-approves by default unless its
 own permission configuration enables a policy, so it has no Overseer toggle. The switch on the
 **Auto approve agent requests** row turns it on or off for every agent at once; it shows a mixed
@@ -2399,6 +2401,13 @@ PR reviews") or, on the phone, More → PR reviews.
   first clone of a large repository can take a while: the tab says it is preparing and the agent
   opens by itself when it is ready. Running it again on the same PR reuses the worktree and
   fast-forwards it to the latest head.
+- The agent asks before it runs a command, whatever **Auto-approve** says in Settings. To let one
+  review run them on its own, open the arrow next to the button and pick **Review, run commands
+  without asking**.
+- When the pull request changes files that agents load at start (`.claude/`, `.mcp.json`,
+  `CLAUDE.md`, `AGENTS.md`, `.codex/`, `.gemini/`, `.cursor/` and the like), nothing starts yet: a
+  dialog names the files, and **Start the review** goes on. It asks again if the author changes
+  the pull request in between.
 - The agent reads the description and the diff, reviews correctness, security and tests, and
   writes its findings in the chat. It is told never to post, approve, request changes, commit or
   push on its own: it waits for you to say what to post, then uses `gh pr review` for the summary
