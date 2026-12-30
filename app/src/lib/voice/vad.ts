@@ -2,14 +2,18 @@ export const FRAME_MS = 20;
 export const WARM_FRAMES = 25;
 export const LOW_FRAMES = 100;
 export const ECHO_LAG = 10;
+/** Later in a reply a sound has this long to turn out to be a voice before it is taken for the echo. */
+export const ECHO_DOUBT = 40;
+/** What a pause between two syllables takes off the sound heard so far. */
+const DIP = 0.5;
 export const ECHO_GRACE = 25;
-export const ECHO_JUMP = 2.5;
+export const ECHO_JUMP = 1.8;
 /** Speakers sound through most of a reply; a cough or a word over headphones does not. */
 export const LOUD_SHARE = 0.2;
 export const ECHO_ONSET = 75;
 export const ECHO_TAIL = 30;
 /** Speakers are heard this soon after an engine says it starts to speak. */
-export const ECHO_DUE = 30;
+export const ECHO_DUE = 50;
 const SOUND = 3;
 
 export interface VadOptions {
@@ -37,6 +41,11 @@ export const VAD_DEFAULTS: VadOptions = {
   echoDecay: 0.995,
   preFrames: 2,
 };
+
+export interface HeardBack {
+  silent: boolean;
+  known: number;
+}
 
 export type VadEvent = 'start' | 'end' | 'pre' | 'drop' | null;
 
@@ -164,6 +173,16 @@ export class Vad {
     this.before = null;
   }
 
+  /** What the last reply sounded like, for the first one after a reload. */
+  get heardBack(): HeardBack {
+    return { silent: this.silent, known: this.known };
+  }
+
+  set heardBack({ silent, known }: HeardBack) {
+    this.silent = silent;
+    this.known = known;
+  }
+
   setHang(ms: number) {
     this.o.hangMs = ms;
   }
@@ -201,7 +220,7 @@ export class Vad {
     this.listen(rms);
     const tailing = this.tail > 0;
     if (tailing && --this.tail === 0) this.leave();
-    const k = this.strict ? this.o.strictRatio : 1;
+    const k = this.strict && !this.silent ? this.o.strictRatio : 1;
     if (tailing && this.tail > 0 && !this.on) {
       this.echo *= this.o.echoDecay;
     } else if (this.strict && !this.on) {
@@ -215,7 +234,7 @@ export class Vad {
       if (this.sound >= SOUND) this.due = false;
       if (this.due && this.age >= ECHO_DUE) this.silent = true;
       this.echo *= this.o.echoDecay;
-      if (this.lagged.length > ECHO_LAG) {
+      if (this.lagged.length > (this.age < ECHO_ONSET ? ECHO_LAG : ECHO_DOUBT)) {
         const v = this.lagged.shift()!;
         if (!this.silent && ((this.age < ECHO_ONSET && (this.echo < this.base * this.o.onRatio || v <= this.known)) || v <= this.echo * ECHO_JUMP)) this.echo = Math.max(this.echo, v);
       }
@@ -246,7 +265,7 @@ export class Vad {
           return 'pre';
         }
       } else {
-        this.run = 0;
+        this.run = this.strict && !tailing ? Math.max(0, this.run - (rms >= lo ? 0 : DIP)) : 0;
         if (this.pre) {
           this.pre = false;
           return 'drop';

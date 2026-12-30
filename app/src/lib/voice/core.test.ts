@@ -879,6 +879,28 @@ describe('VoiceSession', () => {
     expect(r.states.length).toBe(n);
   });
 
+  it('remembers when voice stops whether the speakers are heard back', async () => {
+    const save = vi.fn();
+    const r = rig({ heardBack: { load: () => null, save } });
+    await r.start();
+    await r.say();
+    await settle();
+    await settle();
+    r.frames(QUIET, 3000);
+    r.endSpeech();
+    r.frames(QUIET, 1000);
+    r.v.dispatch({ type: 'disable' });
+    expect(save).toHaveBeenLastCalledWith({ silent: true, known: QUIET });
+    const next = rig({ heardBack: { load: () => ({ silent: true, known: QUIET }), save } });
+    await next.start();
+    await next.say();
+    await settle();
+    await settle();
+    expect(next.v.state.phase).toBe('speaking');
+    next.frames(0.03, 400);
+    expect(next.v.state.phase).toBe('hearing');
+  });
+
   describe('echo of the spoken reply', () => {
     const REPLY = 'I added the regression test in the login test file. It fails on the old code and passes with the fix.';
 

@@ -6,7 +6,7 @@ import type { Stt, SttError, SttSession, Utterance } from './stt';
 import { INITIAL, step, type Effect, type SttFailure, type TurnEvent, type TurnState, type Unsent } from './turn';
 import { errorText } from '../error-text';
 import type { Speaker } from './tts';
-import { FRAME_MS, Vad } from './vad';
+import { FRAME_MS, Vad, type HeardBack } from './vad';
 
 export interface Ticket {
   lineId: string;
@@ -58,6 +58,8 @@ export interface VoiceDeps {
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
   saved?: KeptStore;
+  /** Keeps how the speakers were heard for the next time. */
+  heardBack?: { load(): HeardBack | null; save(h: HeardBack): void };
   config: () => VoiceConfig;
   words: () => SpokenWords;
   onState: (s: TurnState) => void;
@@ -130,6 +132,8 @@ export class VoiceSession {
 
   constructor(private d: VoiceDeps) {
     this.echo = new EchoGuard(d.now);
+    const heard = d.heardBack?.load();
+    if (heard) this.vad.heardBack = heard;
   }
 
   dispatch(e: TurnEvent) {
@@ -221,6 +225,7 @@ export class VoiceSession {
         this.mic = null;
         this.dropEarly();
         this.vad.reset(true);
+        this.d.heardBack?.save(this.vad.heardBack);
         return;
       case 'startCapture': {
         if (!this.early) this.stt = this.d.stt();

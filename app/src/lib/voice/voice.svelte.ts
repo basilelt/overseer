@@ -14,6 +14,8 @@ import { openMic, type MicHandlers } from './mic';
 import { pickStt } from './stt';
 import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
+import type { HeardBack } from './vad';
+import { KEY_VOICE_ECHO, readJson, writeJson } from '../storage';
 import { vstate } from './voice-state.svelte';
 
 export const port: AgentPort = {
@@ -113,6 +115,13 @@ class Voice {
       return true;
     },
     saved,
+    heardBack: {
+      load: () => {
+        const h = readJson(KEY_VOICE_ECHO) as Partial<HeardBack> | null;
+        return typeof h?.silent === 'boolean' && typeof h.known === 'number' ? { silent: h.silent, known: h.known } : null;
+      },
+      save: (h) => void writeJson(KEY_VOICE_ECHO, h),
+    },
     config,
     words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
     onState: publish,

@@ -93,6 +93,22 @@ pub async fn voice_probe(url: String) -> bool {
     probe(&url, 800).await
 }
 
+/// The name of a microphone that does not hear the speakers: only on Linux with PipeWire, other
+/// engines cancel the echo themselves.
+#[tauri::command]
+pub async fn voice_echo_free(window: tauri::WebviewWindow, on: bool) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if on {
+            return crate::echo_cancel::start(window.label());
+        }
+        crate::echo_cancel::stop(window.label());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (window, on);
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

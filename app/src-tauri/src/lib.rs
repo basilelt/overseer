@@ -20,6 +20,8 @@ pub mod diag;
 mod direct;
 #[cfg(test)]
 mod distribution;
+#[cfg(target_os = "linux")]
+mod echo_cancel;
 mod forward;
 mod http;
 mod install;
@@ -90,7 +92,10 @@ pub fn run() {
                 && wv.label() == wv.window().label()
             {
                 #[cfg(target_os = "linux")]
-                mediaperm::allow_microphone(wv);
+                {
+                    mediaperm::allow_microphone(wv);
+                    echo_cancel::stop(wv.label());
+                }
                 if let Some(state) = tauri::Manager::try_state::<commands::AppState>(wv) {
                     state.page_reloaded(wv.label());
                 }
@@ -108,7 +113,10 @@ pub fn run() {
             }
             tauri::WindowEvent::Destroyed => {
                 #[cfg(target_os = "linux")]
-                mediaperm::forget(w.label());
+                {
+                    mediaperm::forget(w.label());
+                    echo_cancel::stop(w.label());
+                }
                 if w.label() == MAIN {
                     diag::focus(false);
                     diag::visibility(false);
@@ -147,6 +155,7 @@ pub fn run() {
             commands::conn_drop_slots,
             voice_http::voice_post,
             voice_http::voice_probe,
+            voice_http::voice_echo_free,
             commands::conn_wake,
             commands::conn_restart_server,
             commands::ssh_hosts,
@@ -224,6 +233,7 @@ pub fn run() {
         commands::conn_answer,
         voice_http::voice_post,
         voice_http::voice_probe,
+        voice_http::voice_echo_free,
         commands::conn_wake,
         commands::conn_restart_server,
         commands::upload_file,
