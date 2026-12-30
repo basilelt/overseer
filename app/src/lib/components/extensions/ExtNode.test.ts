@@ -8,7 +8,7 @@ const html = (node: UiNode, inputs: Record<string, string> = {}) => render(ExtNo
 describe('ExtNode', () => {
   it('escapes the text an extension sends, never rendering it as HTML', () => {
     const out = html({ type: 'stack', children: [{ type: 'text', text: '<img src=x onerror=alert(1)>' }, { type: 'heading', text: '<b>x</b>' }, { type: 'code', text: '</pre><script>1</script>' }] });
-    expect(out).not.toMatch(/<img|<b>|<script/);
+    expect(out).not.toMatch(/<(img|b|script)[\s>\/]/i);
     expect(out).toContain('&lt;img');
   });
 
