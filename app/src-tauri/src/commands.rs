@@ -602,6 +602,7 @@ pub async fn term_write(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn term_resize(
     window: Window,
     state: State<'_, AppState>,
