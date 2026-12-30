@@ -126,7 +126,7 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
       at += hop.length + 3;
     }
   }
-  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|(?=[0-9a-f:]{0,39}::)[0-9a-f:]{2,39}(?:%\w{1,16})?|[\w.-]+)(:\d+\b|: Permission denied)/gi)) {
+  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{2,39}(?:%\w{1,16})?|[\w.-]+)(:\d+\b|: Permission denied)/gi)) {
     const user = wordBefore(known, m.index, /[\w.-]/);
     if (!user) continue;
     add('user', user);

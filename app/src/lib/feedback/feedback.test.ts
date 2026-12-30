@@ -97,6 +97,7 @@ describe('machine names', () => {
     expect(hideMachines('INFO conn: ws resolved: ws → 2001:db8::1:22 as carol\nssh: connect to host 2001:db8::1 port 22: refused\nfrom fe80::2%eth0 at 16:28:57')).toBe('INFO conn: host-1 resolved: host-1 → address-1:22 as user-1\nssh: connect to host address-1 port 22: refused\nfrom address-2 at 16:28:57');
     expect(hideMachines('--- App log\nthe server is up', [ssh('app'), ssh('server')])).toBe('--- App log\nthe server is up');
     expect(hideMachines('direct carol@fd00::5:22 connecting\nConnection closed by fdab::cafe port 22')).toBe('direct user-1@address-1:22 connecting\nConnection closed by address-2 port 22');
+    expect(hideMachines('direct carol@2001:db8:1:2:3:4:5:6:22 connecting')).toBe('direct user-1@address-1:22 connecting');
     const code = 'use a::b::c, dead::beef and src/a.ts → b.ts:12';
     expect(hideMachines(code)).toBe(code);
     expect(hideMachines('C:\\Users\\Alice Smith\\x')).toBe('C:\\Users\\user-1\\x');
