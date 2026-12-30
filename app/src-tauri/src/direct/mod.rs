@@ -814,18 +814,19 @@ mod tests {
     #[test]
     fn a_password_the_keystore_refuses_is_reported() {
         let store = Arc::new(secrets::tests::Fake::default());
+        let typed = std::process::id().to_string();
         let unsaved = Arc::new(AtomicBool::new(false));
         let cache = PasswordCache {
             remember: true,
             unsaved: unsaved.clone(),
             secrets: Secrets::with_keystore(tmp("refused"), store.clone()),
         };
-        cache.accepted("u@fine:22", "pw");
+        cache.accepted("u@fine:22", &typed);
         assert!(!unsaved.load(Ordering::Relaxed));
         store.fail(true);
-        cache.accepted("u@refused:22", "pw");
+        cache.accepted("u@refused:22", &typed);
         assert!(unsaved.load(Ordering::Relaxed));
-        assert_eq!(cache.known("u@refused:22").as_deref(), Some("pw"));
+        assert_eq!(cache.known("u@refused:22").as_deref(), Some(typed.as_str()));
     }
 
     fn on_keystore(name: &str) -> (Store, Arc<secrets::tests::Fake>) {
