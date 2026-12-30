@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest';
+import { MockDaemon } from '../daemon/mock';
+import type { DaemonEvent } from '../types';
+
+const make = () => new MockDaemon({ live: false, delayMs: 0 });
+const err = (p: Promise<unknown>) => p.catch((e) => e);
+
+describe('mock /v1/extensions answers like the daemon', () => {
+  it('lists the example extension, off and asleep', async () => {
+    const [e] = await make().request<Record<string, unknown>[]>('GET', '/v1/extensions');
+    expect(e).toMatchObject({ id: 'hello', enabled: false, running: false, runtime: 'native', capabilities: ['notify', 'lines.read'] });
+  });
+
+  it('refuses everything on a disabled extension with 409', async () => {
+    const m = make();
+    expect(await err(m.request('POST', '/v1/extensions/hello/commands/greet', {}))).toMatchObject({ status: 409, message: 'extension hello is not enabled' });
+    expect(await err(m.request('POST', '/v1/extensions/hello/panels/main/render', {}))).toMatchObject({ status: 409 });
+  });
+
+  it('404s an unknown extension, command and panel, and 400s a bad id', async () => {
+    const m = make();
+    await m.request('POST', '/v1/extensions/hello/enable');
+    expect(await err(m.request('POST', '/v1/extensions/ghost/enable'))).toMatchObject({ status: 404, message: 'no extension ghost' });
+    expect(await err(m.request('POST', '/v1/extensions/hello/commands/nope', {}))).toMatchObject({ status: 404 });
+    expect(await err(m.request('POST', '/v1/extensions/hello/panels/nope/render', {}))).toMatchObject({ status: 404 });
+    expect(await err(m.request('POST', '/v1/extensions/Bad..id/enable'))).toMatchObject({ status: 400 });
+    expect(await err(m.request('POST', '/v1/extensions/hello/panels/main/action', {}))).toMatchObject({ status: 400, message: 'action is required' });
+  });
+
+  it('runs a command, notifies and publishes the change', async () => {
+    const m = make();
+    const seen: DaemonEvent[] = [];
+    m.subscribe((e) => seen.push(e));
+    await m.request('POST', '/v1/extensions/hello/enable');
+    expect(await m.request('POST', '/v1/extensions/hello/commands/greet', {})).toEqual({ result: { greeted: true } });
+    expect(seen.map((e) => e.type)).toContain('extension.notice');
+    expect(seen.map((e) => e.type)).toContain('extensions.changed');
+  });
+
+  it('keeps a note added from the panel', async () => {
+    const m = make();
+    await m.request('POST', '/v1/extensions/hello/enable');
+    const r = await m.request<{ ui: { children: { items?: string[] }[] } }>('POST', '/v1/extensions/hello/panels/main/action', { action: 'add', inputs: { note: 'milk' } });
+    expect(r.ui.children[3].items).toEqual(['milk']);
+  });
+
+  it('installs from a folder, refuses a missing one and removes', async () => {
+    const m = make();
+    await m.request('DELETE', '/v1/extensions/hello');
+    expect(await m.request('GET', '/v1/extensions')).toEqual([]);
+    expect(await err(m.request('POST', '/v1/extensions/install', {}))).toMatchObject({ status: 400, message: 'path is required' });
+    expect(await err(m.request('POST', '/v1/extensions/install', { path: '/nowhere' }))).toMatchObject({ status: 404 });
+    expect(await m.request('POST', '/v1/extensions/install', { path: '/src/hello' })).toMatchObject({ id: 'hello', enabled: false });
+    expect(await err(m.request('DELETE', '/v1/extensions/ghost'))).toMatchObject({ status: 404 });
+  });
+
+  it('stops being enabled after disable', async () => {
+    const m = make();
+    await m.request('POST', '/v1/extensions/hello/enable');
+    await m.request('POST', '/v1/extensions/hello/disable');
+    expect(await m.request('GET', '/v1/extensions')).toMatchObject([{ enabled: false }]);
+  });
+});

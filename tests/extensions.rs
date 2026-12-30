@@ -1,0 +1,447 @@
+mod common;
+
+use common::{wait, App};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+fn example_bin() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(build_example).clone()
+}
+
+fn build_example() -> PathBuf {
+    let exe = Path::new(env!("CARGO_BIN_EXE_overseer"));
+    let p = exe.parent().unwrap().join("examples/hello_extension");
+    if !p.is_file() {
+        let ok = Command::new(env!("CARGO"))
+            .args(["build", "--offline", "--example", "hello_extension"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "cannot build the example extension");
+    }
+    p
+}
+
+fn source(app: &App, name: &str, edit: impl Fn(&mut Value)) -> String {
+    let dir = app.fx.base.join(format!("src-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("ext/examples/hello/overseer-extension.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
+    edit(&mut m);
+    std::fs::write(dir.join("overseer-extension.json"), m.to_string()).unwrap();
+    std::fs::copy(example_bin(), dir.join("hello")).unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+fn installed(app: &App) -> String {
+    let src = source(app, "hello", |_| {});
+    let v = app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    assert_eq!(v["id"], "hello");
+    src
+}
+
+fn state_of(app: &App) -> Value {
+    app.ok("GET", "/v1/extensions", Value::Null)[0].clone()
+}
+
+#[test]
+fn no_extension_means_an_empty_list_and_no_tools() {
+    let app = App::new("ext-none", json!({"autoConcurrency": 0}));
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    assert_eq!(
+        app.ok("GET", "/v1/extensions/tools", Value::Null),
+        json!([])
+    );
+}
+
+#[test]
+fn an_installed_extension_stays_off_and_asleep_until_enabled_and_used() {
+    let app = App::new("ext-lazy", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let e = state_of(&app);
+    assert_eq!(e["enabled"], false);
+    assert_eq!(e["running"], false);
+    assert_eq!(e["capabilities"], json!(["notify", "lines.read"]));
+    let (code, v) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("not enabled"));
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let e = state_of(&app);
+    assert_eq!(
+        (e["enabled"].clone(), e["running"].clone()),
+        (json!(true), json!(false))
+    );
+}
+
+#[test]
+fn a_command_runs_in_the_extension_and_can_notify_through_its_capability() {
+    let app = App::new("ext-cmd", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let (mut s, mut buf) = app.events(Duration::from_secs(20));
+    let v = app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(v["result"]["greeted"], true);
+    common::read_events(
+        &mut s,
+        &mut buf,
+        &["event: extension.notice", "Greetings from"],
+        Duration::from_secs(20),
+    );
+    assert_eq!(state_of(&app)["running"], true);
+    let (code, _) = app.req("POST", "/v1/extensions/hello/commands/missing", json!({}));
+    assert_eq!(code, 404);
+    let (code, _) = app.req("POST", "/v1/extensions/ghost/commands/greet", json!({}));
+    assert_eq!(code, 404);
+    let (code, _) = app.req("POST", "/v1/extensions/Bad..id/commands/greet", json!({}));
+    assert_eq!(code, 400);
+}
+
+#[test]
+fn a_denied_capability_is_refused_inside_the_extension() {
+    let app = App::new("ext-deny", json!({"autoConcurrency": 0}));
+    let src = source(&app, "hello", |m| m["capabilities"] = json!([]));
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let (code, v) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(code, 502, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("not granted"), "{v}");
+}
+
+#[test]
+fn a_panel_renders_a_validated_tree_and_answers_actions() {
+    let app = App::new("ext-panel", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let v = app.ok("POST", "/v1/extensions/hello/panels/main/render", json!({}));
+    assert_eq!(v["ui"]["type"], "stack");
+    let v = app.ok(
+        "POST",
+        "/v1/extensions/hello/panels/main/action",
+        json!({"action": "add", "inputs": {"note": "buy milk"}}),
+    );
+    assert_eq!(v["ui"]["children"][3]["items"], json!(["buy milk"]));
+    let (code, _) = app.req("POST", "/v1/extensions/hello/panels/nope/render", json!({}));
+    assert_eq!(code, 404);
+    let (code, _) = app.req("POST", "/v1/extensions/hello/panels/main/action", json!({}));
+    assert_eq!(code, 400);
+}
+
+#[test]
+fn a_tool_is_listed_for_agents_and_callable() {
+    let app = App::new("ext-tool", json!({"autoConcurrency": 0}));
+    installed(&app);
+    assert_eq!(
+        app.ok("GET", "/v1/extensions/tools", Value::Null),
+        json!([])
+    );
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let tools = app.ok("GET", "/v1/extensions/tools", Value::Null);
+    assert_eq!(tools[0]["name"], "ext_hello_echo");
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["text"]));
+    let v = app.ok(
+        "POST",
+        "/v1/extensions/hello/tools/echo",
+        json!({"arguments": {"text": "abc"}}),
+    );
+    assert_eq!(v["text"], "ABC");
+}
+
+#[test]
+fn matching_events_reach_the_extension_and_start_it_lazily() {
+    let app = App::new("ext-events", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    assert_eq!(state_of(&app)["running"], false);
+    let dir = app.fx.base.join("ws");
+    std::fs::create_dir_all(&dir).unwrap();
+    app.ok("POST", "/v1/workspaces", json!({"name": "w", "path": dir}));
+    wait(|| state_of(&app)["running"] == true);
+    wait(|| {
+        let v = app.ok("POST", "/v1/extensions/hello/panels/main/render", json!({}));
+        v["ui"]["children"][1]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("1 workspace events"))
+    });
+}
+
+#[test]
+fn a_crashed_extension_fails_that_call_and_restarts_on_the_next() {
+    let app = App::new("ext-crash", json!({"autoConcurrency": 0}));
+    let src =
+        source(
+            &app,
+            "hello",
+            |m| {
+                m["commands"] =
+                    json!([{"id": "greet", "title": "Greet"}, {"id": "die", "title": "Die"}])
+            },
+        );
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    let (code, v) = app.req("POST", "/v1/extensions/hello/commands/die", json!({}));
+    assert_eq!(code, 502, "{v}");
+    wait(|| state_of(&app)["running"] == false);
+    let v = app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(v["result"]["greeted"], true);
+}
+
+#[test]
+fn disabling_stops_the_process_and_uninstalling_removes_everything() {
+    let app = App::new("ext-off", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(state_of(&app)["running"], true);
+    app.ok("POST", "/v1/extensions/hello/disable", Value::Null);
+    let e = state_of(&app);
+    assert_eq!(
+        (e["enabled"].clone(), e["running"].clone()),
+        (json!(false), json!(false))
+    );
+    let (code, _) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(code, 409);
+    app.ok("DELETE", "/v1/extensions/hello", Value::Null);
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    let (code, _) = app.req("DELETE", "/v1/extensions/hello", Value::Null);
+    assert_eq!(code, 404);
+}
+
+#[test]
+fn enabled_extensions_survive_a_daemon_restart_but_not_new_capabilities() {
+    let mut app = App::new("ext-restart", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.crash_and_restart();
+    assert_eq!(state_of(&app)["enabled"], true);
+    let v = app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(v["result"]["greeted"], true);
+    let more = source(&app, "hello", |m| m["capabilities"] = json!(["notify"]));
+    app.ok("POST", "/v1/extensions/install", json!({"path": more}));
+    let e = state_of(&app);
+    assert_eq!(e["enabled"], false);
+    assert_eq!(e["needsApproval"], true);
+}
+
+#[test]
+fn bad_installs_are_refused_with_the_reason() {
+    let app = App::new("ext-bad", json!({"autoConcurrency": 0}));
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({}));
+    assert_eq!(code, 400, "{v}");
+    let (code, _) = app.req(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": "/nowhere/at/all"}),
+    );
+    assert_eq!(code, 404);
+    let bad = source(&app, "bad", |m| m["api"] = json!(99));
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": bad}));
+    assert_eq!(code, 400);
+    assert!(v["error"].as_str().unwrap().contains("API"), "{v}");
+    let bad = source(&app, "bad2", |m| m["entry"] = json!("../../bin/sh"));
+    let (code, _) = app.req("POST", "/v1/extensions/install", json!({"path": bad}));
+    assert_eq!(code, 400);
+}
+
+#[test]
+fn a_broken_extension_on_disk_is_listed_with_its_error_and_cannot_be_enabled() {
+    let app = App::new("ext-broken", json!({"autoConcurrency": 0}));
+    let dir = app.fx.base.join("home/.overseer/extensions/oops");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("overseer-extension.json"), "{not json").unwrap();
+    let e = state_of(&app);
+    assert_eq!(e["id"], "oops");
+    assert!(e["error"].as_str().unwrap().contains("invalid"));
+    let (code, _) = app.req("POST", "/v1/extensions/oops/enable", Value::Null);
+    assert_eq!(code, 409);
+}
+
+#[test]
+fn an_extension_that_never_answers_times_out_and_is_stopped_after_three_strikes() {
+    let app = App::with_env(
+        "ext-hang",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_EXT_CALL_MS", "300")],
+    );
+    let dir = app.fx.base.join("src-hang");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("overseer-extension.json"),
+        json!({"id": "hang", "name": "Hang", "version": "1", "api": 1, "entry": "run.sh",
+               "commands": [{"id": "x", "title": "X"}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("run.sh"),
+        "#!/bin/sh\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nexec sleep 600\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.ok("POST", "/v1/extensions/install", json!({"path": dir}));
+    app.ok("POST", "/v1/extensions/hang/enable", Value::Null);
+    for _ in 0..3 {
+        let (code, v) = app.req("POST", "/v1/extensions/hang/commands/x", json!({}));
+        assert_eq!(code, 504, "{v}");
+    }
+    wait(|| state_of(&app)["running"] == false);
+    assert!(app.ok("GET", "/v1/version", Value::Null).is_object());
+}
+
+#[test]
+fn an_extension_that_cannot_start_reports_why() {
+    let app = App::new("ext-nostart", json!({"autoConcurrency": 0}));
+    let dir = app.fx.base.join("src-nostart");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("overseer-extension.json"),
+        json!({"id": "nostart", "name": "No start", "version": "1", "api": 1, "entry": "run",
+               "commands": [{"id": "x", "title": "X"}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("run"), "not an executable").unwrap();
+    app.ok("POST", "/v1/extensions/install", json!({"path": dir}));
+    app.ok("POST", "/v1/extensions/nostart/enable", Value::Null);
+    let (code, v) = app.req("POST", "/v1/extensions/nostart/commands/x", json!({}));
+    assert_eq!(code, 500, "{v}");
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not be started"),
+        "{v}"
+    );
+}
+
+fn cli(app: &App, args: &[&str]) -> (bool, String, String) {
+    let mut c = Command::new(common::bin());
+    app.fx.env(&mut c);
+    let o = c.args(args).output().unwrap();
+    (
+        o.status.success(),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn the_cli_installs_enables_lists_and_removes_through_the_daemon() {
+    let app = App::new("ext-cli", json!({"autoConcurrency": 0}));
+    let src = source(&app, "hello", |_| {});
+    let (ok, out, err) = cli(&app, &["ext", "check", &src]);
+    assert!(ok, "{err}");
+    assert!(out.contains("hello 0.1.0 is valid"));
+    let (ok, out, err) = cli(&app, &["ext", "install", &src]);
+    assert!(ok, "{err}");
+    assert!(out.contains("stays off until"));
+    let (_, out, _) = cli(&app, &["ext", "list"]);
+    assert!(out.contains("hello") && out.contains("off"), "{out}");
+    let (ok, out, err) = cli(&app, &["ext", "enable", "hello"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("notify, lines.read"), "{out}");
+    assert_eq!(state_of(&app)["enabled"], true);
+    let (_, out, _) = cli(&app, &["ext", "list"]);
+    assert!(out.contains("enabled"), "{out}");
+    let (ok, _, err) = cli(&app, &["ext", "enable", "ghost"]);
+    assert!(!ok);
+    assert!(err.contains("no extension ghost"), "{err}");
+    let (ok, _, _) = cli(&app, &["ext", "remove", "hello"]);
+    assert!(ok);
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    let (ok, _, err) = cli(&app, &["ext", "bogus"]);
+    assert!(!ok);
+    assert!(err.contains("usage"));
+}
+
+#[test]
+fn an_extension_tool_is_an_mcp_tool_for_agents() {
+    let app = App::new("ext-mcp", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let (ok, out, err) = cli(&app, &["tool", "ext_hello_echo", r#"{"text":"abc"}"#]);
+    assert!(ok, "{err}");
+    assert!(out.contains("ABC"), "{out}");
+    let mut c = Command::new(common::bin());
+    app.fx.env(&mut c);
+    use std::io::Write;
+    let mut child = c
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<&str> = v["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"ext_hello_echo") && names.contains(&"list_tasks"),
+        "{names:?}"
+    );
+    let (ok, _, err) = cli(&app, &["tool", "ext_hello_missing", "{}"]);
+    assert!(!ok);
+    assert!(err.contains("no tool missing"), "{err}");
+}
+
+fn wasi_source(app: &App, name: &str, caps: Value) -> String {
+    let dir = app.fx.base.join(format!("src-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("overseer-extension.json"),
+        json!({"id": name, "name": name, "version": "1", "api": 1, "runtime": "wasi", "entry": "m.wasm",
+               "capabilities": caps, "commands": [{"id": "x", "title": "X"}]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("m.wasm"), "\0asm").unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_wasi_extension_runs_under_wasmtime_with_no_network_unless_granted() {
+    let app = App::new("ext-wasi", json!({"autoConcurrency": 0}));
+    for (name, caps) in [("sealed", json!([])), ("online", json!(["net"]))] {
+        let src = wasi_source(&app, name, caps);
+        app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+        app.ok(
+            "POST",
+            &format!("/v1/extensions/{name}/enable"),
+            Value::Null,
+        );
+        let v = app.ok(
+            "POST",
+            &format!("/v1/extensions/{name}/commands/x"),
+            json!({}),
+        );
+        assert_eq!(v["result"]["sandboxed"], true);
+    }
+    let argv = |n: &str| {
+        std::fs::read_to_string(app.fx.state.join(format!("extension-data/{n}/argv.log"))).unwrap()
+    };
+    let (sealed, online) = (argv("sealed"), argv("online"));
+    assert!(
+        sealed.contains("max-memory-size=")
+            && sealed.contains("::/data")
+            && sealed.trim().ends_with("m.wasm"),
+        "{sealed}"
+    );
+    assert!(!sealed.contains("inherit-network"), "{sealed}");
+    assert!(online.contains("-S inherit-network"), "{online}");
+}

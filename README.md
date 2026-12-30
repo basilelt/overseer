@@ -153,6 +153,9 @@ connect.
 
 ### And also
 
+- **Extensions** written in Rust: add your own commands, panels and agent tools. Nothing runs
+  until you use it, and a sandboxed (wasmtime) runtime is available for code you do not trust.
+  `overseer ext new` scaffolds one ([docs/extensions.md](docs/extensions.md)).
 - **Phone and tablet apps** for Android and iOS (iPhone and iPad), synced with the desktop: follow
   and answer your agents from anywhere ([docs/mobile.md](docs/mobile.md)). Tablets get the phone
   layout in portrait and the full desktop layout, with touch, in landscape. Each phone signs in
@@ -409,6 +412,7 @@ and `scripts/qa/sandbox.sh` do.
 ## Documentation
 
 - [User guide](docs/user-guide.md): setup per station, every command, Board, API, desktop app, troubleshooting.
+- [Writing extensions](docs/extensions.md): the extension framework, protocol and SDK.
 - [Brief](BRIEF.md): the original build brief, kept for history.
 - [Architecture decisions](docs/adr/).
 - [CI and releases](docs/ci.md).

@@ -33,9 +33,10 @@ import { browsers, openOutside } from './browsers.svelte';
 import { isPhone, isPhoneOr, ui } from './mobile/ui.svelte';
 import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
+import { reloadExtensions } from './extensions/extensions.svelte';
 
 export type View = 'agents' | 'kanban' | 'browser';
-export type Overlay = null | 'taskDetail' | 'palette' | 'connect' | 'settings' | 'task' | 'project' | 'review' | 'ports' | 'system' | 'usage' | 'broadcast' | 'holdAll' | 'name' | 'workspaceNew' | 'profiles' | 'shortcuts' | 'file' | 'notifications' | 'closeTab' | 'switchboardImport' | 'uninstall';
+export type Overlay = null | 'taskDetail' | 'palette' | 'connect' | 'settings' | 'task' | 'project' | 'review' | 'ports' | 'extensions' | 'extension' | 'system' | 'usage' | 'broadcast' | 'holdAll' | 'name' | 'workspaceNew' | 'profiles' | 'shortcuts' | 'file' | 'notifications' | 'closeTab' | 'switchboardImport' | 'uninstall';
 
 export interface FileArg {
   path: string;
@@ -335,6 +336,7 @@ class AppState {
     if (!this.connected) return;
     const a = this.api;
     this.loadProfiles();
+    void reloadExtensions(this.client);
     this.refreshing++;
     const epoch = this.epoch;
     const since = this.eventSeq;
@@ -631,6 +633,15 @@ class AppState {
   private reduceEvent(prev: Snapshot, e: DaemonEvent, after: (() => void)[]): Snapshot | null {
     if (e.type === 'profiles.changed') {
       this.loadProfiles();
+      return null;
+    }
+    if (e.type === 'extensions.changed') {
+      void reloadExtensions(this.client);
+      return null;
+    }
+    if (e.type === 'extension.notice') {
+      const d = e.data ?? {};
+      this.notice({ kind: 'extension', title: String(d.title ?? ''), body: d.body ? String(d.body) : undefined, source: String(d.name ?? d.extension ?? '') });
       return null;
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {

@@ -1,0 +1,229 @@
+<script lang="ts">
+  import Modal from '../ui/Modal.svelte';
+  import { extensionsApi } from '../../extensions/api';
+  import { extensions, reloadExtensions } from '../../extensions/extensions.svelte';
+  import type { ExtInfo } from '../../extensions/types';
+  import { xt } from '../../extensions/strings';
+  import { t } from '../../i18n.svelte';
+  import { app } from '../../state.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
+
+  let path = $state('');
+  let busy = $state(false);
+  let error = $state('');
+  let granting = $state<string | null>(null);
+  let removing = $state<string | null>(null);
+  let logOf = $state<string | null>(null);
+  let logText = $state('');
+
+  const msg = (e: unknown) => String((e as Error)?.message ?? e);
+  const api = () => extensionsApi(app.requireClient());
+  const capLabel = (c: string) => xt(`cap.${c.replace('.', '_')}` as Parameters<typeof xt>[0]);
+  const stateOf = (e: ExtInfo) => (e.error ? 'invalid' : e.enabled ? (e.running ? 'running' : 'idle') : e.needsApproval ? 'needsApproval' : 'off');
+
+  async function guard(job: () => Promise<unknown>) {
+    busy = true;
+    error = '';
+    try {
+      await job();
+      await reloadExtensions(app.requireClient());
+    } catch (e) {
+      error = msg(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  const install = () =>
+    guard(async () => {
+      const e = await api().install(path.trim());
+      path = '';
+      app.notify(xt('installed', { name: e.name }));
+    });
+
+  const enable = (id: string) =>
+    guard(async () => {
+      await api().enable(id);
+      granting = null;
+    });
+
+  const disable = (id: string) => guard(() => api().disable(id));
+
+  const remove = (id: string) =>
+    guard(async () => {
+      await api().remove(id);
+      removing = null;
+    });
+
+  async function toggleLog(id: string) {
+    if (logOf === id) return void (logOf = null);
+    logOf = id;
+    logText = '';
+    try {
+      logText = (await api().log(id)).log;
+    } catch (e) {
+      logText = msg(e);
+    }
+  }
+</script>
+
+<Modal title={xt('title')} {onclose} width={680}>
+  <form
+    class="install"
+    onsubmit={(e) => {
+      e.preventDefault();
+      void install();
+    }}
+  >
+    <input class="mono" bind:value={path} placeholder={xt('installPath')} aria-label={xt('installPath')} spellcheck="false" />
+    <button class="btn primary" type="submit" disabled={busy || !path.trim()}>{xt('install')}</button>
+  </form>
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+  {#if !extensions.list.length}
+    <p class="empty">{xt('empty')}</p>
+  {/if}
+  <ul>
+    {#each extensions.list as e (e.id)}
+      <li>
+        <div class="head">
+          <strong>{e.name}</strong>
+          {#if e.version}<span class="faint mono">{e.version}</span>{/if}
+          <span class="state {stateOf(e)}">{xt(`state.${stateOf(e)}`)}</span>
+        </div>
+        {#if e.error}
+          <p class="failed">{e.error}</p>
+        {:else}
+          {#if e.description}<p class="desc">{e.description}</p>{/if}
+          <p class="faint">{xt('provides', { commands: e.commands?.length ?? 0, panels: e.panels?.length ?? 0, tools: e.tools?.length ?? 0 })}</p>
+          <p class="faint">{e.runtime ? xt(`runtime.${e.runtime}`) : ''}</p>
+        {/if}
+        {#if granting === e.id}
+          <div class="grant">
+            <span>{xt('grant', { name: e.name })}</span>
+            <ul class="caps">
+              {#each e.capabilities ?? [] as c}<li>{capLabel(c)}</li>{:else}<li>{xt('noCaps')}</li>{/each}
+            </ul>
+            <div class="row">
+              <button class="btn primary" disabled={busy} onclick={() => enable(e.id)}>{xt('confirmEnable')}</button>
+              <button class="btn" onclick={() => (granting = null)}>{xt('cancel')}</button>
+            </div>
+          </div>
+        {:else}
+          <div class="row">
+            {#if !e.error}
+              {#if e.enabled}
+                <button class="btn" disabled={busy} onclick={() => disable(e.id)}>{xt('disable')}</button>
+              {:else}
+                <button class="btn primary" disabled={busy} onclick={() => (granting = e.id)}>{xt('enable')}</button>
+              {/if}
+            {/if}
+            {#if removing === e.id}
+              <button class="btn danger" disabled={busy} onclick={() => remove(e.id)}>{xt('removeConfirm')}</button>
+              <button class="btn" onclick={() => (removing = null)}>{xt('cancel')}</button>
+            {:else}
+              <button class="btn" onclick={() => (removing = e.id)}>{xt('remove')}</button>
+            {/if}
+            {#if e.log}<button class="btn" onclick={() => toggleLog(e.id)}>{logOf === e.id ? xt('hideLog') : xt('log')}</button>{/if}
+          </div>
+        {/if}
+        {#if logOf === e.id}<pre class="mono log">{logText || xt('logEmpty')}</pre>{/if}
+      </li>
+    {/each}
+  </ul>
+</Modal>
+
+<style>
+  .install {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .install input {
+    flex: 1;
+    height: 28px;
+    color: var(--text);
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 12px;
+  }
+  li {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .state {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+  .state.running {
+    color: var(--st-active, var(--accent));
+  }
+  .state.invalid,
+  .state.needsApproval {
+    color: var(--st-failed);
+  }
+  p {
+    margin: 4px 0 0;
+    font-size: 12px;
+  }
+  .desc {
+    color: var(--text-2);
+  }
+  .failed,
+  .error {
+    color: var(--st-failed);
+    white-space: pre-wrap;
+  }
+  .empty {
+    padding: 18px 0;
+    color: var(--text-3);
+    text-align: center;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .grant {
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: 12px;
+  }
+  .caps {
+    margin: 4px 0;
+    display: block;
+    list-style: disc;
+    padding-left: 18px;
+    color: var(--text-2);
+  }
+  .caps li {
+    border: 0;
+    padding: 0;
+  }
+  .log {
+    margin: 8px 0 0;
+    padding: 8px;
+    max-height: 200px;
+    overflow: auto;
+    font-size: 11px;
+    background: var(--surface-2);
+    border-radius: var(--radius);
+    white-space: pre-wrap;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+</style>

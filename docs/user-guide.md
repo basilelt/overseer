@@ -289,6 +289,7 @@ overseer socket-path
 overseer version [--json]
 overseer mcp                       (stdio MCP server for agents, section 14.5)
 overseer hooks install|uninstall [AGENT...] [--apply]
+overseer ext list|new|check|install|enable|disable|remove|log   (extensions, section 14.12)
 overseer enroll --api URL          (station token on stdin)
 overseer sync [--once]
 overseer login --api URL           (user token on stdin)
@@ -932,7 +933,7 @@ On first launch, once the app is connected (immediately in local mode, after the
 connection on a phone), a welcome card offers **Take the tour** or **Skip**. The tour dims the
 window and highlights the real controls one at a time: host chip, workspaces sidebar, tabs and the
 new-session menu, the Terminal/Chat toggle, the side panel, Tasks, Review, the usage, system and ports
-chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only). Steps whose control is not on
+chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 extensions (centred, on the command palette). Steps whose control is not on
 screen (no session selected, a feature the server lacks, phone layout) are skipped. On a phone the
 card is a sheet at the bottom (or top, when the control sits low) and points at the bottom
 navigation, the session strip and the menu.
@@ -2237,6 +2238,39 @@ curl --unix-socket "$S" -X POST -d '{"dryRun":false}' "http://unix/v1/worktrees/
 `POST /v1/worktrees/<id>/merge-base` merges the base into a worktree and
 `POST /v1/worktrees/<id>/cherry-pick {"sha"}` picks a commit into it; both refuse uncommitted
 changes and abort on conflicts (the error names the files).
+
+### 14.12 Extensions (ADR 0043)
+
+Extensions add commands, panels and agent tools to Overseer. They are written in Rust, run next to
+the daemon on the machine you are connected to, and cost nothing until used. The authoring guide is
+[extensions.md](extensions.md); this section is for the person who installs them.
+
+- **Command palette > Extensions** lists what is installed. Type the path of an extension folder
+  (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
+  and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, use
+  the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
+  **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
+- An enabled extension adds its commands to the palette as "Name: command", and its panels as
+  "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
+  (text, tables, lists, buttons, inputs), never as web content. Its agent tools appear next to the
+  built-in ones for every agent that uses the Overseer MCP server, as `ext_<id>_<tool>`.
+- Nothing runs until you use it: the extension's program starts the first time you run one of its
+  commands, open its panel, an agent calls its tool or an event it subscribed to happens, and stops
+  after two minutes without use. With no extension installed Overseer starts no thread or process
+  for them.
+- An extension that changes the access it asks for is switched off until you enable it again.
+- A `native` extension runs as a program with your user rights, like any program you install: only
+  install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
+  daemon's `PATH`) with no file access beyond its own data folder and no network unless it was
+  granted.
+- From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
+  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
+  `POST /v1/extensions/{id}/enable|disable`, `DELETE /v1/extensions/{id}`,
+  `POST /v1/extensions/{id}/commands/{command}`,
+  `POST /v1/extensions/{id}/panels/{panel}/render|action`,
+  `POST /v1/extensions/{id}/tools/{tool}`, `GET /v1/extensions/tools`,
+  `GET /v1/extensions/{id}/log`; events `extensions.changed` and `extension.notice`.
 
 ### 14.10 Live review and the Git tab
 
