@@ -73,7 +73,7 @@ export const settingsEn = {
   'settings.agentTasks': 'Agents file what they find as tasks',
   'settings.agentTasksHint': 'On, an agent that finds a bug or improvement outside its task while working, merging or reviewing creates a pending task for it in Overseer. Off, it fixes what it finds itself, in its own task, and only creates tasks when you ask. Applies to agents started after the change.',
   'settings.proofImages': 'Show visual proof images in pull requests',
-  'settings.proofImagesHint': 'Off by default. On, a task\'s proof images are pushed to the overseer-proofs branch of the pull request repository and embedded in the pull request. They stay there if you delete the proof. Anyone who can read the repository sees them, and on a public repository that is everyone. On a private repository they are left out.',
+  'settings.proofImagesHint': 'Off by default. On, a task\'s proof images are pushed to the overseer-proofs branch of the pull request repository when you approve or merge the pull request from the review, and embedded in it. They stay there if you delete the proof. Anyone who can read the repository sees them, and on a public repository that is everyone. On a private repository they are left out.',
   'settings.hosts': 'Hosts',
   'settings.serverBinDir': 'Server binaries folder',
   'settings.hostWindows': 'Windows and hosts',

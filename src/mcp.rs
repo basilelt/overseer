@@ -75,7 +75,7 @@ fn tools(file_tasks: bool) -> Value {
         tool("attach_proof", "Keep an image or video file you made yourself (a png, jpg, gif, webp, webm or mp4 of at most 8 MB, for example a test run's screenshot or a screen recording) as visual proof on your task.",
             json!({"path": s("Absolute path of the file"), "name": s("Short caption"), "note": s("What it proves")}),
             json!(["path"])),
-        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description.",
+        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description. Images are embedded in it once the reviewer approved the pull request and the user turned that on.",
             json!({"id": s("Task id, defaults to your own task")}),
             json!([])),
         tool("update_task_progress", "Report progress on a task (defaults to your own task).",

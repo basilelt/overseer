@@ -1,6 +1,6 @@
 mod common;
 
-use common::{mcp, App};
+use common::{mcp, read_until, App};
 use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -380,10 +380,99 @@ fn app_with_env(
     (app, id, url, bare)
 }
 
+fn start_in_place(app: &App, id: &str) -> String {
+    let t = app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/start"),
+        json!({"inPlace": true}),
+    );
+    t["termId"].as_str().unwrap().to_string()
+}
+
+fn approve(app: &App, id: &str) {
+    let r = app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/review"),
+        json!({"action": "approve", "approvePr": true, "merge": false}),
+    );
+    assert_eq!(r["task"]["status"], "completed", "{r}");
+}
+
+fn branches(bare: &Path) -> String {
+    git(bare, &["branch", "--list"]).trim().to_string()
+}
+
+#[test]
+fn listing_proofs_publishes_nothing_and_approving_the_pr_does() {
+    let d = tempfile_dir("proof-pr-list");
+    let (app, id, base, bare) = app_with_remote("proof-pr-list", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let list = || {
+        let out = mcp(
+            &app,
+            Some(&id),
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "list_proofs", "arguments": {}}})],
+        );
+        out[0]["result"]["structuredContent"].clone()
+    };
+    let v = list();
+    assert!(!v["markdown"].as_str().unwrap().contains("!["), "{v}");
+    assert!(
+        v["imageError"].as_str().unwrap().contains("approves"),
+        "{v}"
+    );
+    app.ok("GET", &base, Value::Null);
+    assert_eq!(branches(&bare), "");
+
+    let review = format!("/v1/tasks/{id}/review");
+    let ask = json!({"action": "approve", "approvePr": true, "merge": false});
+    assert_eq!(app.req("POST", &review, ask).0, 409);
+    assert_eq!(branches(&bare), "");
+
+    let term = start_in_place(&app, &id);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    approve(&app, &id);
+    read_until(&mut ws, "call list_proofs");
+    assert_ne!(branches(&bare), "");
+    let v = list();
+    assert!(v["markdown"].as_str().unwrap().contains("![home]("), "{v}");
+    assert!(v.get("imageError").is_none(), "{v}");
+
+    app.ok("POST", &base, json!({"path": f, "name": "later"}));
+    let v = list();
+    assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 1);
+    assert!(v["imageError"].is_string(), "{v}");
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+}
+
+#[test]
+fn approving_without_a_pull_request_step_publishes_nothing() {
+    let d = tempfile_dir("proof-pr-plain");
+    let (app, id, base, bare) = app_with_remote("proof-pr-plain", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/review"),
+        json!({"action": "approve", "approvePr": false, "merge": false}),
+    );
+    assert_eq!(branches(&bare), "");
+}
+
 #[test]
 fn proof_images_stay_off_the_forge_until_the_user_opts_in() {
     let d = tempfile_dir("proof-pr-off");
-    let (app, _id, base, bare) = app_with_remote("proof-pr-off", &shooter(&d), true);
+    let (app, id, base, bare) = app_with_remote("proof-pr-off", &shooter(&d), true);
     assert_eq!(
         app.ok("GET", "/v1/proofs/pr-images", Value::Null)["value"],
         false
@@ -391,6 +480,8 @@ fn proof_images_stay_off_the_forge_until_the_user_opts_in() {
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    approve(&app, &id);
     let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
     assert!(!v["markdown"].as_str().unwrap().contains("!["), "{v}");
     assert!(v["proofs"][0].get("rawUrl").is_none());
@@ -413,6 +504,8 @@ fn opted_in_proof_images_are_pushed_to_the_orphan_branch_and_embedded() {
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     let first = app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    approve(&app, &id);
     let plain = app.ok("GET", &base, Value::Null);
     assert!(!plain["markdown"].as_str().unwrap().contains("!["));
     let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
@@ -440,14 +533,14 @@ fn opted_in_proof_images_are_pushed_to_the_orphan_branch_and_embedded() {
         ""
     );
 
-    app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    approve(&app, &id);
     assert_eq!(
         git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
         "1"
     );
 
     let second = app.ok("POST", &base, json!({"path": f, "name": "again"}));
-    app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    approve(&app, &id);
     assert_eq!(
         git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
         "2"
@@ -474,10 +567,12 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
         .join(&id)
         .join(format!("{}.json", p["id"].as_str().unwrap()));
     let url = format!("{base}?pr=1");
-    app.ok("GET", &url, Value::Null);
+    start_in_place(&app, &id);
+    approve(&app, &id);
     let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
     m.as_object_mut().unwrap().remove("published");
     std::fs::write(&meta, m.to_string()).unwrap();
+    approve(&app, &id);
     let v = app.ok("GET", &url, Value::Null);
     assert!(v.get("imageError").is_none(), "{v}");
     assert!(v["markdown"].as_str().unwrap().contains("!["));
@@ -487,16 +582,14 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
     );
 
     app.ok("POST", &base, json!({"path": f, "name": "next"}));
-    let outs: Vec<Value> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..2)
-            .map(|_| s.spawn(|| app.ok("GET", &url, Value::Null)))
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| approve(&app, &id));
+        }
     });
-    for v in outs {
-        assert!(v.get("imageError").is_none(), "{v}");
-        assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
-    }
+    let v = app.ok("GET", &url, Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
     assert_eq!(
         git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
         "2"
@@ -506,7 +599,7 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
 #[test]
 fn publishing_uses_the_git_config_of_the_task_repository() {
     let d = tempfile_dir("proof-pr-cfg");
-    let (app, _id, base, bare) = app_with_remote("proof-pr-cfg", &shooter(&d), true);
+    let (app, id, base, bare) = app_with_remote("proof-pr-cfg", &shooter(&d), true);
     let proj = app.fx.base.join("proj");
     git(
         &proj,
@@ -524,6 +617,8 @@ fn publishing_uses_the_git_config_of_the_task_repository() {
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    approve(&app, &id);
     let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
     assert!(v.get("imageError").is_none(), "{v}");
     assert_eq!(
@@ -538,16 +633,18 @@ fn publishing_uses_the_git_config_of_the_task_repository() {
 #[test]
 fn a_remote_that_cannot_host_images_leaves_a_text_only_markdown_and_says_why() {
     let d = tempfile_dir("proof-pr-bad");
-    let (app, _id, base, _bare) = app_with_remote("proof-pr-bad", &shooter(&d), false);
+    let (app, id, base, _bare) = app_with_remote("proof-pr-bad", &shooter(&d), false);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let term = start_in_place(&app, &id);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    approve(&app, &id);
+    read_until(&mut ws, "no origin remote");
     let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
-    assert!(
-        v["imageError"].as_str().unwrap().contains("origin remote"),
-        "{v}"
-    );
+    assert!(v["imageError"].is_string(), "{v}");
     assert!(v["markdown"].as_str().unwrap().contains("- **home**"));
     assert!(!v["markdown"].as_str().unwrap().contains("!["));
 }
@@ -843,13 +940,15 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
 
 fn publish_with(tag: &str, private: Option<&str>, opted_in: bool) -> (Value, Value, PathBuf) {
     let d = tempfile_dir(tag);
-    let (app, _id, base, bare) = app_with_gh(tag, &shooter(&d), true, private);
+    let (app, id, base, bare) = app_with_gh(tag, &shooter(&d), true, private);
     if opted_in {
         app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     }
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    approve(&app, &id);
     let pr = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
     let plain = app.ok("GET", &base, Value::Null);
     (plain, pr, bare)

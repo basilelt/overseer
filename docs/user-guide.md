@@ -2307,12 +2307,15 @@ To put the pictures in the pull request too, turn on **Show visual proof images 
 in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
-can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+can read the repository can see them, and on a public repository that is everyone. The images are
+published when you approve with **Approve the PR** or **Merge the PR**, never when an agent only
+lists its proof. The images stay on that branch when you later delete the proof or the task; delete the branch to
 remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
 the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
 repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
 pushes nothing and shows a warning above the proof strip while the setting is on. If the push
-fails, or the repository is private, the agent still gets the text-only markdown, with the reason.
+fails, or the repository is private, the instruction the agent gets says why and the markdown is
+text only.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
 64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
@@ -2326,8 +2329,8 @@ file is too big.
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
 `/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
-as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
-embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (embeds the published
+images when the setting is on; `imageError` says why some are missing) and `GET`/`PUT /v1/proofs/pr-images`
 (`{value}`).
 
 ### 14.8a PR reviews (GitHub)

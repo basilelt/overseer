@@ -109,24 +109,43 @@ pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
     let on = crate::registry::Registry::open(&ctx.state_dir)
         .map(|r| pr_images(&r))
         .unwrap_or(false);
-    if on && proofs.iter().any(|p| p["kind"] == "image") {
-        if pr {
-            match publish_images(ctx, task) {
-                Ok(p) => proofs = p,
-                Err((code, e)) => {
-                    out["imageError"] = json!(e);
-                    if code == PRIVATE_CODE {
-                        out["privateRepo"] = json!(true);
-                    }
-                }
-            }
-        } else if task_repo_private(ctx, task) {
-            out["privateRepo"] = json!(true);
+    let images = on && proofs.iter().any(|p| p["kind"] == "image");
+    let private = images && task_repo_private(ctx, task);
+    if private {
+        out["privateRepo"] = json!(true);
+    }
+    if !(pr && images && !private) {
+        for p in proofs.iter_mut().filter_map(Value::as_object_mut) {
+            p.remove("rawUrl");
         }
+    }
+    if pr && private {
+        out["imageError"] = json!(PRIVATE_TEXT);
+    } else if pr
+        && images
+        && proofs
+            .iter()
+            .any(|p| p["kind"] == "image" && p["rawUrl"].is_null())
+    {
+        out["imageError"] = json!(UNPUBLISHED_TEXT);
     }
     out["markdown"] = json!(markdown(&proofs));
     out["proofs"] = json!(proofs);
     Ok(out)
+}
+
+pub fn publish_approved(ctx: &Ctx, task: &str) -> Option<String> {
+    let on = crate::registry::Registry::open(&ctx.state_dir).is_ok_and(|r| pr_images(&r));
+    let images = || {
+        meta_files(&task_dir(ctx, task))
+            .iter()
+            .any(|p| p["kind"] == "image")
+    };
+    if !on || !images() {
+        return None;
+    }
+    let (_, e) = publish_images(ctx, task).err()?;
+    Some(e.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 pub fn count(ctx: &Ctx, task: &str) -> usize {
@@ -741,7 +760,8 @@ fn write_meta(dir: &Path, v: &Value) -> bool {
 
 static PUBLISH: Mutex<()> = Mutex::new(());
 
-const PRIVATE_CODE: u16 = 423;
+const PRIVATE_TEXT: &str = "the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only";
+const UNPUBLISHED_TEXT: &str = "some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR";
 const PRIVATE_TTL: Duration = Duration::from_secs(600);
 const UNKNOWN_TTL: Duration = Duration::from_secs(300);
 const PRIVATE_LIMIT: Duration = Duration::from_secs(15);
@@ -845,7 +865,7 @@ fn task_repo_private(ctx: &Ctx, task: &str) -> bool {
         .is_some_and(|t| repo_private_soon(&t, &ctx.config.station_id) == Some(true))
 }
 
-pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
+fn publish_images(ctx: &Ctx, task: &str) -> Res<()> {
     let t = task_exists(ctx, task)?;
     let repo = proof_repo(&t);
     let remote = git_in(Path::new(&repo), &["remote", "get-url", "origin"])
@@ -863,10 +883,7 @@ pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
         )
     })?;
     if repo_private(&repo) == Some(true) {
-        return Err((
-            PRIVATE_CODE,
-            "the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only".to_string(),
-        ));
+        return Err((423, PRIVATE_TEXT.to_string()));
     }
     let dir = task_dir(ctx, task);
     let _g = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
@@ -882,15 +899,18 @@ pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
         result.map_err(|e| (502, format!("could not publish the proof images: {e}")))?;
         for i in fresh {
             proofs[i]["published"] = json!(true);
-            write_meta(&dir, &proofs[i]);
         }
     }
     for p in proofs.iter_mut().filter(|p| p["published"] == true) {
         if let (Some(f), true) = (p["file"].as_str(), plain_id(task)) {
-            p["rawUrl"] = json!(format!("{base}/{task}/{f}"));
+            let url = json!(format!("{base}/{task}/{f}"));
+            if p["rawUrl"] != url {
+                p["rawUrl"] = url;
+                write_meta(&dir, p);
+            }
         }
     }
-    Ok(proofs)
+    Ok(())
 }
 
 fn git_env_in(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String> {

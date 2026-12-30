@@ -1399,7 +1399,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .filter(|m| !m.is_empty());
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
-    let was = t.status.clone();
+    let mut was = t.status.clone();
     let mut out = json!({});
     match action {
         "reject" if t.from_session() => {
@@ -1412,17 +1412,24 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.status = status::IN_PROGRESS.into();
         }
         "approve" => {
-            if let Some(text) = pr_followup(
+            if let Some(mut text) = pr_followup(
                 b["merge"] == true,
                 b["approvePr"] == true,
                 crate::proof::count(ctx, id),
             ) {
-                let term = t.live_term().ok_or_else(|| {
+                let stopped = || {
                     (
                         409,
                         "the agent is not running; start the task again".to_string(),
                     )
-                })?;
+                };
+                t.live_term().ok_or_else(stopped)?;
+                if let Some(e) = crate::proof::publish_approved(ctx, id) {
+                    text.push_str(&format!(" The proof images are not published: {e}."));
+                }
+                t = get(&reg, id)?;
+                was = t.status.clone();
+                let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
                 crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
                     .map_err(|e| (500, e))?;

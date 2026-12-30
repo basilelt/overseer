@@ -850,6 +850,7 @@ export class MockDaemon implements DaemonClient {
   messages: TaskMessage[];
   proofs = new Map<string, { meta: Proof; data: string }[]>();
   proofImagesInPr = false;
+  private publishedProofs = new Set<string>();
   proofRepoPrivate = false;
   proofSeq = 0;
   proofFiles: Record<string, number> = { '/tmp/e2e/run.png': 48_000, '/tmp/e2e/clip.webm': 3_000_000, '/tmp/e2e/empty.png': 0, '/tmp/e2e/huge.png': 9_000_000 };
@@ -1998,7 +1999,7 @@ export class MockDaemon implements DaemonClient {
       const on = qs.get('pr') === '1' && this.proofImagesInPr && !priv;
       const proofs = all.map((p) => {
         const meta = structuredClone(p.meta);
-        if (on && meta.kind === 'image') meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
+        if (on && this.publishedProofs.has(meta.id)) meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
         return meta;
       });
       const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}${p.rawUrl ? `\n\n  ![${p.name}](${p.rawUrl})` : ''}`);
@@ -2006,6 +2007,8 @@ export class MockDaemon implements DaemonClient {
       if (priv) {
         out.privateRepo = true;
         if (qs.get('pr') === '1') out.imageError = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+      } else if (on && proofs.some((p) => p.kind === 'image' && !p.rawUrl)) {
+        out.imageError = 'some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR';
       }
       return out;
     }
@@ -2290,6 +2293,9 @@ export class MockDaemon implements DaemonClient {
     }
     if (action === 'review') {
       if (body?.action === 'approve' && (body.merge === true || body.approvePr === true) && !t.termId) throw new DaemonError(409, 'the agent is not running; start the task again');
+      if (body?.action === 'approve' && (body.merge === true || body.approvePr === true) && this.proofImagesInPr && !this.proofRepoPrivate) {
+        for (const p of this.proofs.get(t.id) ?? []) if (p.meta.kind === 'image') this.publishedProofs.add(p.meta.id);
+      }
       t.status = body?.action === 'reject' ? 'in_progress' : 'completed';
       if (body?.action === 'reject') t.progress = { done: 1, total: 5, note: 'Addressing review' };
       const task = this.touch(t);
