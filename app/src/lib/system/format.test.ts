@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadLocale, setLocale } from '../i18n.svelte';
-import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, gpuPct, mergeHistory, niceMax, systemMetrics, toggleSystemHidden, vramPct } from './format';
+import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, allSystemHidden, gpuPct, mergeHistory, niceMax, systemMetrics, toggleSystemHidden, vramPct } from './format';
 import { level } from '../severity';
 import { mockSystem } from './mock';
 import { systemSession } from './session';
@@ -171,6 +171,19 @@ describe('gpu metrics', () => {
   it('lists the metrics a sample can show', () => {
     expect(systemMetrics(sample(1, 1))).toEqual(['cpu', 'ram']);
     expect(systemMetrics(withGpus([gpu(1, 1, 2)]), ['ram'])).toEqual(['cpu', 'gpu', 'vram']);
+  });
+
+  it('offers a gpu or vram row only when the host reports a reading for it', () => {
+    expect(systemMetrics(withGpus([gpu(null, 1, 2)]), [])).toEqual(['cpu', 'ram', 'vram']);
+    expect(systemMetrics(withGpus([gpu(5, null, null)]), [])).toEqual(['cpu', 'ram', 'gpu']);
+    expect(systemMetrics(withGpus([gpu(null, null, null)]), [])).toEqual(['cpu', 'ram']);
+    expect(systemMetrics(sample(1, 1), [])).toEqual(['cpu', 'ram']);
+  });
+
+  it('tells when every metric is hidden so the chip does not poll', () => {
+    expect(allSystemHidden(['cpu', 'ram', 'gpu', 'vram'])).toBe(true);
+    expect(allSystemHidden(['cpu', 'ram', 'gpu'])).toBe(false);
+    expect(allSystemHidden(undefined)).toBe(false);
   });
 
   it('toggles a metric in the hidden list, sorted and without mutating', () => {

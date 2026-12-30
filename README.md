@@ -196,7 +196,7 @@ connect.
 
   <img src="app/docs/screenshots/sticky-notes-dark.png" width="720" alt="Sticky notes on a session">
 
-- **Usage and system monitor**: agent quotas, token usage, CPU, RAM and, when the host has a GPU (NVIDIA, AMD, Intel, Apple), GPU load and VRAM in the title bar. A **Metrics** dropdown in the System view picks which ones show. The usage
+- **Usage and system monitor**: agent quotas, token usage, CPU, RAM, and GPU load and VRAM when the host reports them, in the title bar. A **Metrics** dropdown in the System view picks which ones show. The usage
   view lists every supported agent, with an **Agents** dropdown to show or hide each CLI. Plan
   limit bars (Claude Code, Codex) carry a tick at the even pace and turn amber when you spend a
   window faster than it resets; the side panel shows them for the selected session's CLI.

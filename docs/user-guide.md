@@ -1704,7 +1704,7 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
 
 - CPU (total, per-core bars, load average, Linux pressure), memory (used, cached, swap), network
   (in/out per interface) and disk I/O (read/write per physical disk) as 10-minute charts;
-- GPU load and video memory (VRAM) charts when a GPU is detected, with the top processes by
+- GPU load and video memory (VRAM) charts when the host reports them, with the top processes by
   GPU memory when the driver reports them;
 - filesystems with a usage bar per real mount;
 - Overseer sessions: each terminal's process tree summed, e.g. "Claude in overseer:

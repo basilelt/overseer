@@ -51,11 +51,16 @@ describe('system view metrics', () => {
     expect(h).toMatch(/<span>Memory<\/span><span class="val/);
   });
 
-  it('hides the cards of hidden metrics and the top gpu table with the gpu card', async () => {
+  it('shows the top gpu memory with the vram metric, not the gpu one', async () => {
+    expect(await rendered({ hidden: ['gpu'] })).toContain('Top GPU memory');
+    expect(await rendered({ hidden: ['vram'] })).not.toContain('Top GPU memory');
+  });
+
+  it('hides the cards of hidden metrics', async () => {
     const h = await rendered({ hidden: ['cpu', 'gpu'] });
     expect(h).not.toMatch(/<span>CPU<\/span><span class="val/);
     expect(h).not.toMatch(/<span>GPU<\/span><span class="val/);
-    expect(h).not.toContain('Top GPU memory');
+    expect(h).toContain('Top GPU memory');
     expect(h).toMatch(/<span>VRAM<\/span><span class="val/);
     expect(h).toMatch(/<span>Memory<\/span><span class="val/);
   });

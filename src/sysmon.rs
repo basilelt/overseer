@@ -391,7 +391,11 @@ pub fn finish(s: Snap, now: i64, roots: &[Root]) -> (Value, Point) {
     by_cpu.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.rss.cmp(&a.rss)));
     let mut by_mem: Vec<&Proc> = s.procs.iter().collect();
     by_mem.sort_by_key(|p| std::cmp::Reverse(p.rss));
-    let mut by_gpu: Vec<&GpuProc> = s.gpu_procs.iter().collect();
+    let mut by_gpu: Vec<&GpuProc> = s
+        .gpu_procs
+        .iter()
+        .filter(|g| s.procs.iter().any(|p| p.pid == g.pid))
+        .collect();
     by_gpu.sort_by_key(|p| std::cmp::Reverse(p.vram));
     let gpu_top: Vec<Value> = by_gpu
         .iter()
@@ -402,7 +406,7 @@ pub fn finish(s: Snap, now: i64, roots: &[Root]) -> (Value, Point) {
                 .iter()
                 .find(|p| p.pid == g.pid)
                 .map(|p| p.name.as_str());
-            json!({"pid": g.pid, "name": name.unwrap_or("?"), "vram": g.vram})
+            json!({"pid": g.pid, "name": name.unwrap_or(""), "vram": g.vram})
         })
         .collect();
     let pressure = s
@@ -1569,19 +1573,13 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     }
 
     #[test]
-    fn gpu_reads_scale_with_samples_not_with_gpu_data_size() {
-        let (hub, n) = gpu_hub(1, 0);
-        let (rx, _) = hub.subscribe();
-        assert!(until(|| n.load(Ordering::SeqCst) >= 10));
-        drop(rx);
-        assert!(until(|| !hub.running()));
-        let v = hub.snapshot(None, Duration::ZERO);
-        let samples = v["history"].as_array().unwrap().len();
-        let reads = n.load(Ordering::SeqCst);
-        assert!(
-            reads > samples && reads <= samples + 2,
-            "{reads} vs {samples}"
-        );
+    fn gpu_backend_is_read_once_per_sample() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let mut src = GpuSource(gpumon::Gpus::with(vec![Box::new(CountingGpu(n.clone()))]));
+        for i in 1..=10 {
+            src.sample(i);
+            assert_eq!(n.load(Ordering::SeqCst), i as usize);
+        }
     }
 
     #[test]
@@ -1615,7 +1613,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         assert_eq!(v["gpus"][1]["util"], 70.6);
         assert_eq!(v["top"]["gpu"][0]["pid"], 1);
         assert_eq!(v["top"]["gpu"][0]["vram"], 90);
-        assert_eq!(v["top"]["gpu"][2]["name"], "?");
+        assert_eq!(v["top"]["gpu"].as_array().unwrap().len(), 2);
         let j = pt.to_json();
         assert_eq!(j["gpu"], 70.6);
         assert_eq!(j["vramTotal"], 1500);

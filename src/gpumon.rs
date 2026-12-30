@@ -61,10 +61,15 @@ impl Gpus {
     }
 
     pub fn probe() -> Self {
+        #[allow(unused_mut)]
         let mut backends: Vec<Box<dyn Backend>> = vec![];
         #[cfg(unix)]
-        if let Some(n) = nvml::Nvml::open() {
-            backends.push(Box::new(n));
+        let native = nvml::Nvml::open().map(|n| Box::new(n) as Box<dyn Backend>);
+        #[cfg(not(unix))]
+        let native: Option<Box<dyn Backend>> = None;
+        match native {
+            Some(n) => backends.push(n),
+            None => backends.extend(Smi::detect().map(|s| Box::new(s) as Box<dyn Backend>)),
         }
         #[cfg(target_os = "linux")]
         {
@@ -176,21 +181,6 @@ impl Sysfs {
     }
 }
 
-fn intel_freq(dir: &Path) -> Option<f64> {
-    let pairs = [
-        ("gt_act_freq_mhz", "gt_max_freq_mhz"),
-        (
-            "device/tile0/gt0/freq0/act_freq",
-            "device/tile0/gt0/freq0/max_freq",
-        ),
-    ];
-    pairs.iter().find_map(|(a, m)| {
-        let act = num(&dir.join(a))? as f64;
-        let max = num(&dir.join(m))? as f64;
-        (max > 0.0).then(|| (act / max * 100.0).clamp(0.0, 100.0))
-    })
-}
-
 impl Backend for Sysfs {
     fn read(&mut self) -> Reading {
         let gpus = self
@@ -208,7 +198,7 @@ impl Backend for Sysfs {
                     let total = num(&c.dir.join("lmem_total_bytes"));
                     let avail = num(&c.dir.join("lmem_avail_bytes"));
                     (
-                        intel_freq(&c.dir),
+                        None,
                         total.zip(avail).map(|(t, a)| t.saturating_sub(a)),
                         total,
                     )
@@ -226,6 +216,89 @@ impl Backend for Sysfs {
         Reading {
             gpus,
             procs: vec![],
+        }
+    }
+}
+
+pub fn parse_smi_gpus(text: &str) -> Vec<Gpu> {
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            if f.len() < 5 {
+                return None;
+            }
+            let mib = |v: &str| v.parse::<u64>().ok().map(|m| m * 1024 * 1024);
+            Some(Gpu {
+                id: format!("nvidia{}", f[0]),
+                vendor: "nvidia",
+                name: f[1].to_string(),
+                util: f[2].parse::<f64>().ok().map(|u| u.min(100.0)),
+                vram_used: mib(f[3]),
+                vram_total: mib(f[4]),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_smi_procs(text: &str) -> Vec<GpuProc> {
+    let mut out: Vec<GpuProc> = vec![];
+    for l in text.lines() {
+        let mut it = l.split(',').map(str::trim);
+        let (Some(pid), Some(mem)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let (Ok(pid), Ok(mib)) = (pid.parse::<u32>(), mem.parse::<u64>()) else {
+            continue;
+        };
+        let vram = mib * 1024 * 1024;
+        match out.iter_mut().find(|o| o.pid == pid) {
+            Some(o) => o.vram += vram,
+            None => out.push(GpuProc { pid, vram }),
+        }
+    }
+    out
+}
+
+pub struct Smi;
+
+impl Smi {
+    fn run(args: &[&str]) -> Option<String> {
+        let o = std::process::Command::new("nvidia-smi")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    fn gpus() -> Vec<Gpu> {
+        Self::run(&[
+            "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .map(|t| parse_smi_gpus(&t))
+        .unwrap_or_default()
+    }
+
+    pub fn detect() -> Option<Self> {
+        (!Self::gpus().is_empty()).then_some(Smi)
+    }
+}
+
+impl Backend for Smi {
+    fn read(&mut self) -> Reading {
+        let procs = Self::run(&[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ])
+        .map(|t| parse_smi_procs(&t))
+        .unwrap_or_default();
+        Reading {
+            gpus: Self::gpus(),
+            procs,
         }
     }
 }
@@ -444,7 +517,10 @@ mod nvml {
             if unsafe { f(h, &mut n, buf.as_mut_ptr()) } != 0 {
                 return;
             }
-            for p in &buf[..(n as usize).min(buf.len())] {
+            for p in buf[..(n as usize).min(buf.len())]
+                .iter()
+                .filter(|p| p.used != u64::MAX)
+            {
                 if let Some(o) = out.iter_mut().find(|o| o.pid == p.pid) {
                     o.vram = o.vram.max(p.used);
                 } else {
@@ -552,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn intel_uses_frequency_ratio_and_lmem() {
+    fn intel_reports_lmem_but_no_utilisation() {
         let r = tmp("intel");
         card(
             &r,
@@ -567,25 +643,8 @@ mod tests {
         );
         let g = Sysfs::detect(&r).read().gpus.remove(0);
         assert_eq!(g.vendor, "intel");
-        assert_eq!(g.util, Some(25.0));
+        assert_eq!(g.util, None);
         assert_eq!((g.vram_used, g.vram_total), (Some(600), Some(1000)));
-    }
-
-    #[test]
-    fn intel_xe_layout_and_integrated_without_vram() {
-        let r = tmp("xe");
-        card(
-            &r,
-            "card0",
-            "0x8086",
-            &[
-                ("device/tile0/gt0/freq0/act_freq", "600\n"),
-                ("device/tile0/gt0/freq0/max_freq", "1200\n"),
-            ],
-        );
-        let g = Sysfs::detect(&r).read().gpus.remove(0);
-        assert_eq!(g.util, Some(50.0));
-        assert_eq!(g.vram_used, None);
     }
 
     #[test]
@@ -594,6 +653,27 @@ mod tests {
         card(&r, "card0", "0x10de", &[]);
         card(&r, "card1", "0x1af4", &[]);
         assert!(Sysfs::detect(&r).cards.is_empty());
+    }
+
+    #[test]
+    fn smi_csv_parses_gpus_and_aggregates_processes() {
+        let g = parse_smi_gpus(
+            "0, NVIDIA GeForce RTX 4090, 12, 1024, 24564\n1, Tesla T4, [N/A], 0, 15360\nbad\n",
+        );
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].id, "nvidia0");
+        assert_eq!(g[0].util, Some(12.0));
+        assert_eq!(g[0].vram_used, Some(1024 * 1048576));
+        assert_eq!(g[1].util, None);
+        let p = parse_smi_procs("123, 500\n123, 100\n77, [N/A]\nx, 1\n");
+        assert_eq!(
+            p,
+            vec![GpuProc {
+                pid: 123,
+                vram: 600 * 1048576
+            }]
+        );
+        assert!(parse_smi_gpus("").is_empty());
     }
 
     #[test]

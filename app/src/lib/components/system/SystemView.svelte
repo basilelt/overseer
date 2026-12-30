@@ -29,11 +29,8 @@
   const shown = $derived(new Set(systemMetrics(cur, settings.systemHidden)));
   const hidden = $derived(settings.systemHidden ?? []);
   let metricsOpen = $state(false);
-  const metricRows = $derived([
-    { id: 'cpu', label: st('cpu') },
-    { id: 'ram', label: st('memory') },
-    ...(gpus.length ? [{ id: 'gpu', label: st('gpu') }, { id: 'vram', label: st('vram') }] : []),
-  ]);
+  const metricLabels: Record<string, string> = { cpu: st('cpu'), ram: st('memory'), gpu: st('gpu'), vram: st('vram') };
+  const metricRows = $derived(systemMetrics(cur, []).map((id) => ({ id, label: metricLabels[id] })));
   const vramTotal = $derived(gpus.reduce((a, g) => a + (g.vramTotal ?? 0), 0) || (hist.length ? (hist[hist.length - 1].vramTotal ?? 0) : 0));
   const vramUsed = $derived(gpus.reduce((a, g) => a + (g.vramUsed ?? 0), 0));
   const memTotal = $derived(cur?.mem?.total ?? (hist.length ? hist[hist.length - 1].memTotal : 0));
@@ -229,7 +226,7 @@
       </table>
     </section>
 
-    {#if shown.has('gpu') && cur.top?.gpu?.length}
+    {#if shown.has('vram') && cur.top?.gpu?.length}
       <section class="block">
         <h3>{st('topGpu')}</h3>
         <table>

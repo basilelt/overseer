@@ -93,6 +93,12 @@ export function chipLevel(s: SysSample | null | undefined, hidden?: readonly str
   return worst(systemMetrics(s, hidden).map((m) => level(metricValue(s, m))));
 }
 
+export const SYSTEM_METRICS: readonly SysMetric[] = ['cpu', 'ram', 'gpu', 'vram'];
+
+export function allSystemHidden(hidden?: readonly string[] | null): boolean {
+  return SYSTEM_METRICS.every((m) => (hidden ?? []).includes(m));
+}
+
 export function toggleSystemHidden(hidden: string[] | null | undefined, id: string): string[] {
   const next = new Set(hidden ?? []);
   if (!next.delete(id)) next.add(id);
