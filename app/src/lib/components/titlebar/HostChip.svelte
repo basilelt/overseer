@@ -42,7 +42,7 @@
     <ChevronDown size={12} />
   </button>
   {#if open}
-    {#await menu() then { default: HostMenu }}<HostMenu {tip} onclose={() => ((open = false), chip.focus())} />{/await}
+    {#await menu() then { default: HostMenu }}<HostMenu {tip} onclose={(refocus) => ((open = false), refocus && chip.focus())} />{/await}
   {/if}
 </div>
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { dialogFocus } from './focus';
+import { settings } from './settings/settings.svelte';
 import { app } from './state.svelte';
 import HostChip from './components/titlebar/HostChip.svelte';
 
@@ -113,6 +114,27 @@ describe('the host menu', () => {
       expect(document.activeElement).toBe(document.querySelector('.chip'));
     } finally {
       unmount(chip);
+    }
+  });
+
+  it('leaves the focus to the session of the host picked in it', async () => {
+    vi.spyOn(app, 'connect').mockImplementation(() => undefined as never);
+    settings.recentHosts = [{ kind: 'ssh', host: 'a', label: 'a' }];
+    const chip = mount(HostChip, { target: document.body });
+    try {
+      document.querySelector<HTMLElement>('.chip')!.click();
+      await vi.waitFor(() => expect(document.querySelector('[role="menuitem"]')).not.toBeNull());
+      const host = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((b) => b.textContent === 'a')!;
+      host.focus();
+      host.click();
+      flushSync();
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+      expect(document.activeElement === document.querySelector('.chip')).toBe(app.overlay === 'connect');
+      expect(app.overlay).toBeNull();
+    } finally {
+      unmount(chip);
+      settings.recentHosts = [];
+      vi.restoreAllMocks();
     }
   });
 });

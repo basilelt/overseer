@@ -4,6 +4,7 @@ import { app } from '../state.svelte';
 import { pages } from '../session/session-pages.svelte';
 import type { LocalLine, Task } from '../types';
 import TaskCard from './kanban/TaskCard.svelte';
+import KanbanView from './kanban/KanbanView.svelte';
 import TabBar from './workspace/TabBar.svelte';
 import SessionWeb from './browser/SessionWeb.svelte';
 
@@ -37,6 +38,19 @@ describe('keys pressed on a button inside a row', () => {
     press(button, 'ArrowDown');
     press(card, 'Enter');
     expect(onkeydown).toHaveBeenCalledTimes(2);
+  });
+
+  it('put down a card picked up with the keyboard', () => {
+    const task = { id: 't1', number: 1, title: 'T', description: '', status: 'pending', project: '/p', agent: 'claude', model: '', effort: 'medium', rank: 1, station: '', createdAt: '2026-11-05T10:00:00Z', updatedAt: '2026-11-05T10:00:00Z' } as Task;
+    app.data = { ...app.data, tasks: [task] };
+    show(KanbanView, {});
+    const card = document.querySelector('[data-task="t1"]')!;
+    press(card, ' ');
+    flushSync();
+    expect(card.getAttribute('aria-grabbed')).toBe('true');
+    card.querySelector<HTMLElement>('button')!.click();
+    flushSync();
+    expect(document.querySelector('[aria-grabbed="true"]')).toBeNull();
   });
 
   it('press the close button of a session tab without selecting it', () => {
