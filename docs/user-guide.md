@@ -2636,17 +2636,34 @@ choice is remembered per tab. Other agents always show the terminal.
   **Transcribing**, **Agent is working**, **Speaking**) with **Mute** and **Stop**. When you pause
   (900 ms by default, adjustable), what you said is sent to the session like a typed message
   (queued when the agent is busy), and when the agent finishes, a short summary of its last
-  message is read aloud; code, tables and links stay on screen and are only mentioned. Start
+  message is read aloud; code, tables and links stay on screen and are only mentioned. When the
+  agent asks for something on the way (a permission, a choice), that is read too, and so is the
+  reply that follows your answer. A reply that arrives while you talk, while voice is muted or
+  while the app is hidden is read as soon as that ends. What you say goes to the session that was
+  open when you started the sentence, even if you open another one before the end. Start
   talking while it speaks to interrupt it; the reply playing through your speakers does not count
-  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once
-  and drops what it was hearing. Voice is off until you start it; while it waits for you it only
+  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once;
+  the sentence it was hearing goes to the message box of the session's chat instead of being sent, and
+  so do the last words when you stop voice.
+  Nothing you say is lost: you can talk for minutes, and what could not be sent stays. If the
+  transcription server does not answer, the pill keeps the recording and shows **Retry** (your
+  next sentence sends it too); if the agent refuses a message, it is in the message box of the
+  session's chat; with no session open, or an agent without a chat view, press **Retry** once the
+  right session is open. The browser's own recognition keeps no recording, so when that service
+  fails only the words it already gave are saved. A kept recording lasts until you close or reload
+  Overseer. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
   transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
-  endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
-  server. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
-  Overseer compares what it hears with the text it is speaking and drops the part that is its own voice, so a reply is never sent back to the session, while your own words spoken over it still go through. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  endpoint, such as a local whisper.cpp server); the phone apps and the Linux desktop app need
+  that server. The web version (section 15) can only use the browser's recognition, since browsers
+  do not let a web page reach such a server; Firefox has none, so voice does not work there. On
+  macOS the first start asks for the microphone and, without a server, for speech recognition;
+  if you refused, allow Overseer in System Settings > Privacy & Security > **Microphone** and
+  **Speech Recognition**. When **Start voice when Overseer opens** is on and the browser wants a
+  click before it listens, the pill says so and voice starts on your first click. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
+  Overseer compares what it hears with the text it is speaking. It only holds back a sound that ends within about half a second of cutting the reply and that sounds like it: some of its words, or anything but an answer in its first second and a half. A longer sentence is always sent, so you can answer with the reply's own words, and so is a short answer ("yes", "okay", "go ahead") said over it. An order as short as "merge it" is sent right after some of the reply's words, but alone in its first second and a half it waits in the pill. Any other new word said that fast right after the reply's ("use staging") can't be told from the reply misheard. What is held back is shown in the pill with **Send**, in case it was you, and goes to the message box when you go on talking or stop voice (unless it is a stock phrase recognizers make up, such as "Thank you"); the cross discards it. Now and then a badly misheard scrap of the reply is still sent. With a transcription server the second before Overseer noticed you is sent along, so your first words are not cut; the browser's own recognition can miss the first word you say over a reply. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,

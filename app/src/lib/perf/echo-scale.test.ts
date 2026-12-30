@@ -1,42 +1,30 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_ALIGN_WORDS, MAX_SPOKEN_WORDS, stripEcho } from '../voice/echo';
+import { EchoGuard, MAX_SPOKEN_WORDS } from '../voice/echo';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => vi.restoreAllMocks());
 
 const words = (n: number, tag: string) => Array.from({ length: n }, (_, i) => `${tag}${i}x`).join(' ');
 
-function cells(transcript: string, spoken: string): number {
-  let total = 0;
-  const Real = Uint16Array;
-  vi.stubGlobal(
-    'Uint16Array',
-    new Proxy(Real, {
-      construct(target, args) {
-        total += Number(args[0]);
-        return Reflect.construct(target, args);
-      },
-    }),
-  );
-  stripEcho(transcript, spoken);
-  vi.unstubAllGlobals();
-  return total;
+function normalized(transcript: string, after: number): number {
+  const g = new EchoGuard(() => 0);
+  g.begin(words(MAX_SPOKEN_WORDS, 's'));
+  const spy = vi.spyOn(String.prototype, 'normalize');
+  g.judge(transcript, { from: 3000, after });
+  const n = spy.mock.calls.length;
+  spy.mockRestore();
+  return n;
 }
 
-describe('echo stripping work is bounded', () => {
-  const spoken = words(MAX_SPOKEN_WORDS * 4, 's');
-  const bound = 2 * (MAX_ALIGN_WORDS + 1) * (3 * MAX_SPOKEN_WORDS + 1);
-
-  it('grows with a short transcript but stays under the cap bound for 10x and 100x input', () => {
-    const one = cells(words(40, 't'), spoken);
-    const ten = cells(words(400, 't'), spoken);
-    const hundred = cells(words(4000, 't'), spoken);
-    expect(one).toBeLessThan(ten);
-    expect(ten).toBeLessThanOrEqual(bound);
-    expect(hundred).toBe(ten);
+describe('echo filter work is bounded', () => {
+  it('compares nothing when the user goes on talking, whatever the length', () => {
+    expect(normalized(words(4000, 't'), 1000)).toBe(0);
   });
 
-  it('does not grow with the length of the spoken reply past its cap', () => {
-    const t = words(100, 't');
-    expect(cells(t, words(MAX_SPOKEN_WORDS * 10, 's'))).toBe(cells(t, words(MAX_SPOKEN_WORDS, 's')));
+  it('grows with the length of a transcript, not faster, 1x vs 10x', () => {
+    const base = normalized('', 100);
+    const one = normalized(words(100, 't'), 100) - base;
+    const ten = normalized(words(1000, 't'), 100) - base;
+    expect(one).toBeGreaterThan(0);
+    expect(ten).toBeLessThanOrEqual(one * 11);
   });
 });
