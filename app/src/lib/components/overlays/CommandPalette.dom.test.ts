@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import CommandPalette from './CommandPalette.svelte';
+import { dialogFocus } from '../../focus';
 import TitleBar from '../TitleBar.svelte';
 
 let terminal: HTMLTextAreaElement;
@@ -25,6 +26,7 @@ beforeEach(() => {
 afterEach(() => {
   open.splice(0).forEach((c) => unmount(c));
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
 describe('command palette focus', () => {
@@ -43,6 +45,19 @@ describe('command palette focus', () => {
     expect(document.activeElement).toBe(url);
   });
 
+  it('gives it back to what had it before the dialog it replaced', () => {
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('role', 'dialog');
+    const release = dialogFocus()(dialog);
+    const field = dialog.appendChild(document.createElement('input'));
+    field.focus();
+    const close = show(CommandPalette);
+    dialog.remove();
+    release();
+    close();
+    expect(document.activeElement).toBe(terminal);
+  });
+
   it('closes on a click outside without the click taking the focus away', () => {
     show(CommandPalette);
     const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
@@ -55,5 +70,13 @@ describe('command palette focus', () => {
     const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
     document.querySelector('[data-tour="palette"]')!.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
+  });
+
+  it('is opened by touch as before, so that closing it does not raise the keyboard', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    show(TitleBar);
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    document.querySelector('[data-tour="palette"]')!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
   });
 });

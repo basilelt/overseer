@@ -27,7 +27,7 @@
   import { extensions } from '../../extensions/extensions.svelte';
   import { runExtCommand } from '../../extensions/run';
   import { errorText } from '../../error-text';
-  import { captureFocus } from '../../focus';
+  import { dialogFocus } from '../../focus';
 
   registerMore();
 
@@ -172,10 +172,8 @@
 
   const focus = (el: HTMLInputElement) => el.focus();
   let palette: HTMLElement;
-  const restore = captureFocus();
-  $effect(() => () => {
-    if (!document.activeElement || document.activeElement === document.body || palette.contains(document.activeElement)) restore();
-  });
+  const held = dialogFocus();
+  $effect(() => held(palette));
 </script>
 
 <div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && (e.preventDefault(), onclose())}>

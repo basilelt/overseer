@@ -43,6 +43,7 @@
   import { nativeMenu } from './lib/commands/native-menu';
   import Copy from '@lucide/svelte/icons/copy';
   import { hidesSidePanel } from './lib/tabs/tabs';
+  import { commitField } from './lib/focus';
 
   let sidebarW = $state(clampWidth(settings.sidebarWidth, SIDEBAR));
   let panelW = $state(clampWidth(settings.panelWidth, PANEL));
@@ -182,7 +183,7 @@
       const top = escapeTarget({ key: e.key, defaultPrevented: e.defaultPrevented, feedback: feedback.open, recording: rec.phase !== 'idle', diag: !!diag.mode, overlay: !!app.overlay });
       if (top === 'feedback') feedback.close();
       else if (top === 'diag') diag.close();
-      else if (top === 'overlay' && !(app.os === 'web' && !app.connected && app.overlay === 'connect')) app.closeOverlay();
+      else if (top === 'overlay' && !(app.os === 'web' && !app.connected && app.overlay === 'connect')) (commitField(), app.closeOverlay());
     }
   }
   const connBanner = preload(() => import('./lib/components/ui/ConnBanner.svelte'), 1000);

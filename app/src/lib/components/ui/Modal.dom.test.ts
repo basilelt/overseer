@@ -134,3 +134,56 @@ describe('Modal closed by a click outside', () => {
     expect(onclose).not.toHaveBeenCalled();
   });
 });
+
+describe('Modal and the focus', () => {
+  const field = createRawSnippet(() => ({ render: () => '<div><input class="field"></div>', setup: (el) => el.querySelector('input')!.focus() }));
+  const terminal = () => {
+    const el = document.body.appendChild(document.createElement('textarea'));
+    el.focus();
+    return el;
+  };
+  const dialog = (content: typeof children, onclose: () => void = () => {}) => {
+    const c = mount(Modal, { target: document.body, props: { title: 'T', onclose, closeOnEscape: true, children: content } });
+    open.push(c);
+    flushSync();
+    return () => {
+      open.splice(open.indexOf(c), 1);
+      unmount(c);
+      flushSync();
+    };
+  };
+
+  it('gives the focus back when one of its fields took it by itself', () => {
+    const el = terminal();
+    const close = dialog(field);
+    expect(document.activeElement).toBe(document.querySelector('.field'));
+    close();
+    expect(document.activeElement).toBe(el);
+  });
+
+  it('gives it back to what had it before the dialog it replaced', () => {
+    const el = terminal();
+    const closeFirst = dialog(field);
+    const closeSecond = dialog(field);
+    closeFirst();
+    closeSecond();
+    expect(document.activeElement).toBe(el);
+  });
+
+  it('leaves it alone when something outside took it meanwhile', () => {
+    terminal();
+    const close = dialog(field);
+    const other = terminal();
+    close();
+    expect(document.activeElement).toBe(other);
+  });
+
+  it.each(['Escape', 'a click outside'])('sends the edit in progress before it closes on %s', (how) => {
+    const seen: string[] = [];
+    dialog(field, () => seen.push('close'));
+    document.querySelector('.field')!.addEventListener('blur', () => seen.push('blur'));
+    if (how === 'Escape') press('Escape');
+    else document.querySelector('.backdrop')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    expect(seen).toEqual(['blur', 'close']);
+  });
+});
