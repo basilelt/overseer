@@ -13,6 +13,10 @@ fn live(t: &Task) -> bool {
     !status::is_done(&t.status)
 }
 
+fn active(t: &Task) -> bool {
+    t.status == status::AUTO || t.status == status::IN_PROGRESS
+}
+
 pub fn depth(all: &[Task], t: &Task) -> usize {
     let mut n = 0;
     let mut cur = t.parent_id.as_deref();
@@ -40,7 +44,7 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     }
     let children = all
         .iter()
-        .filter(|t| t.parent_id.as_deref() == Some(parent.id.as_str()) && live(t))
+        .filter(|t| t.parent_id.as_deref() == Some(parent.id.as_str()) && active(t))
         .count();
     if children >= MAX_LIVE_CHILDREN {
         return Err((
@@ -52,7 +56,16 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     }
     let in_project = all
         .iter()
-        .filter(|t| t.project == project && t.origin.as_deref() == Some("agent") && live(t))
+        .filter(|t| {
+            t.project == project
+                && t.origin.as_deref() == Some("agent")
+                && active(t)
+                && !t
+                    .parent_id
+                    .as_deref()
+                    .and_then(|p| all.iter().find(|x| x.id == p))
+                    .is_some_and(|p| p.quorum.is_some())
+        })
         .count();
     if in_project >= MAX_LIVE_PER_PROJECT {
         return Err((
@@ -69,8 +82,7 @@ pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
     all.iter().any(|k| {
         k.parent_id.as_deref() == Some(t.id.as_str())
             && k.origin.as_deref() == Some("agent")
-            && k.status != status::PENDING
-            && live(k)
+            && active(k)
     })
 }
 
@@ -102,22 +114,6 @@ pub fn is_ancestor(all: &[Task], ancestor: &str, t: &Task) -> bool {
     descendants(all, ancestor).iter().any(|(_, d)| d.id == t.id)
 }
 
-pub fn tree(ctx: &Ctx, id: &str) -> Res<Value> {
-    let reg = db(ctx)?;
-    tasks::get(&reg, id)?;
-    let all = tasks::all(&reg)?;
-    let st = ctx.config.station_id.as_str();
-    let kids: Vec<Value> = descendants(&all, id)
-        .into_iter()
-        .map(|(d, t)| {
-            let mut v = t.to_json(st);
-            v["depth"] = json!(d);
-            v
-        })
-        .collect();
-    Ok(json!({"id": id, "delegations": kids}))
-}
-
 fn db(ctx: &Ctx) -> Res<Registry> {
     crate::registry::db(ctx)
 }
@@ -126,31 +122,36 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let reg = db(ctx)?;
     let t = tasks::get(&reg, id)?;
     let all = tasks::all(&reg)?;
-    if let Some(from) = b["from"].as_str() {
-        let sender =
-            tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
-        if sender.id == t.id {
-            return Err(bad("a task cannot cancel itself"));
+    match &b["from"] {
+        Value::Null => {}
+        Value::String(from) => {
+            let sender =
+                tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
+            if sender.id == t.id {
+                return Err(bad("a task cannot cancel itself"));
+            }
+            if !is_ancestor(&all, &sender.id, &t) {
+                return Err((
+                    403,
+                    format!(
+                        "task {id} is not one of your delegated tasks: you may only cancel what you started. Do not retry."
+                    ),
+                ));
+            }
         }
-        if !is_ancestor(&all, &sender.id, &t) {
-            return Err((
-                403,
-                format!(
-                    "task {id} is not one of your delegated tasks: you may only cancel what you started. Do not retry."
-                ),
-            ));
-        }
+        _ => return Err(bad("from must be a task id")),
     }
-    if status::is_done(&t.status) {
-        return Ok(json!({"id": id, "cancelled": false, "status": t.status}));
+    let mut stopped: Vec<Task> = descendants(&all, id)
+        .into_iter()
+        .filter(|(_, d)| live(d))
+        .map(|(_, d)| d.clone())
+        .collect();
+    if live(&t) {
+        stopped.push(t);
     }
-    let mut stopped = vec![];
-    for (_, d) in descendants(&all, id) {
-        if live(d) {
-            stopped.push(d.clone());
-        }
+    if stopped.is_empty() {
+        return Ok(json!({"id": id, "cancelled": false}));
     }
-    stopped.push(t);
     for s in &stopped {
         if let Some(term) = s.live_term() {
             if let Err(e) = term.kill() {
@@ -158,6 +159,9 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             }
         }
         tasks::patch(ctx, &s.id, &json!({"status": status::COMPLETED}))?;
+        let mut n = tasks::get(&reg, &s.id)?;
+        n.error = Some("cancelled".into());
+        tasks::save(ctx, &reg, &mut n)?;
     }
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len()}))
 }
@@ -198,6 +202,22 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     }
     let ch = crate::deliver::channel(l)
         .ok_or_else(|| (409, format!("line {} has no live terminal", l.id)))?;
+    if l.needs_input
+        || crate::deliver::not_idle(
+            Some(l),
+            &ch,
+            ctx.tmux.as_ref(),
+            crate::deliver::Rules::default(),
+        ) == Some(crate::deliver::NotIdle::NeedsInput)
+    {
+        return Err((
+            409,
+            format!(
+                "session {} is waiting for the user to answer a prompt: try later",
+                l.id
+            ),
+        ));
+    }
     let reply = sender
         .line_id
         .as_deref()
@@ -283,6 +303,35 @@ mod tests {
     }
 
     #[test]
+    fn finished_and_quorum_tasks_do_not_count_against_the_limits() {
+        let mut all = vec![task("a", None, "in_progress", "/p", None)];
+        for i in 0..MAX_LIVE_CHILDREN {
+            all.push(task(
+                &format!("k{i}"),
+                Some("a"),
+                "in_testing",
+                "/p",
+                Some("agent"),
+            ));
+        }
+        assert!(check_spawn(&all, &all[0], "/p").is_ok());
+        let mut quorum = task("q", None, "in_progress", "/p", None);
+        quorum.quorum = Some(json!({}));
+        let mut all = vec![quorum];
+        for i in 0..MAX_LIVE_PER_PROJECT {
+            all.push(task(
+                &format!("w{i}"),
+                Some("q"),
+                "in_progress",
+                "/p",
+                Some("agent"),
+            ));
+        }
+        let parent = task("a", None, "in_progress", "/p", None);
+        assert!(check_spawn(&all, &parent, "/p").is_ok());
+    }
+
+    #[test]
     fn spawn_is_capped_per_project() {
         let mut all = vec![];
         for i in 0..MAX_LIVE_PER_PROJECT {
@@ -304,6 +353,8 @@ mod tests {
         all[1].status = "pending".into();
         assert!(!waits_on_delegates(&all, &parent));
         all[1].status = "completed".into();
+        assert!(!waits_on_delegates(&all, &parent));
+        all[1].status = "in_testing".into();
         assert!(!waits_on_delegates(&all, &parent));
         all[1].status = "in_progress".into();
         all[1].origin = Some("user".into());

@@ -11,7 +11,7 @@ fn child(app: &App, wt: &str, parent: &str, title: &str, agent: &str) -> (u16, V
     app.req(
         "POST",
         "/v1/tasks",
-        json!({"title": title, "project": wt, "parentId": parent, "origin": "agent", "agent": agent}),
+        json!({"title": title, "project": wt, "parentId": parent, "origin": "agent", "agent": agent, "status": "auto"}),
     )
 }
 
@@ -62,25 +62,6 @@ fn a_task_cannot_run_more_than_eight_delegations_at_once() {
         json!({"title": "u", "project": wt, "parentId": root}),
     );
     assert_eq!(user.0, 201, "user-made subtasks are not limited");
-}
-
-#[test]
-fn the_delegation_tree_lists_every_level_with_its_depth() {
-    let app = App::new("xa-tree", json!({"autoConcurrency": 0}));
-    let wt = app.fx.wt.to_string_lossy().into_owned();
-    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
-    let a = id(&child(&app, &wt, &root, "a", "codex").1);
-    let b = id(&child(&app, &wt, &a, "b", "gemini").1);
-    let v = app.ok("GET", &format!("/v1/tasks/{root}/delegations"), Value::Null);
-    let d: Vec<(String, i64)> = v["delegations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| (id(t), t["depth"].as_i64().unwrap()))
-        .collect();
-    assert_eq!(d, vec![(a.clone(), 1), (b, 2)]);
-    let (code, _) = app.req("GET", "/v1/tasks/nope/delegations", Value::Null);
-    assert_eq!(code, 404);
 }
 
 #[test]
@@ -213,4 +194,80 @@ fn a_delegation_starts_even_when_its_parent_holds_the_only_slot() {
         "auto",
         "unrelated work still waits for a slot"
     );
+}
+
+#[test]
+fn cancelling_a_finished_task_still_stops_what_it_delegated() {
+    let app = App::new("xa-cascade", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let a = id(&child(&app, &wt, &root, "a", "codex").1);
+    let b = id(&child(&app, &wt, &a, "b", "gemini").1);
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{a}"),
+        json!({"status": "completed"}),
+    );
+    let v = app.ok(
+        "POST",
+        &format!("/v1/tasks/{a}/cancel"),
+        json!({"from": root}),
+    );
+    assert_eq!(
+        (v["cancelled"].clone(), v["stopped"].clone()),
+        (json!(true), json!(1))
+    );
+    assert_eq!(task(&app, &b)["status"], "completed");
+}
+
+#[test]
+fn filing_side_tasks_is_never_limited_and_finished_delegations_do_not_count() {
+    let app = App::new("xa-filing", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    for i in 0..20 {
+        let (code, v) = app.req(
+            "POST",
+            "/v1/tasks",
+            json!({"title": format!("f{i}"), "project": wt, "parentId": root, "origin": "agent"}),
+        );
+        assert_eq!(code, 201, "{v}");
+    }
+    for i in 0..9 {
+        let (code, v) = child(&app, &wt, &root, &format!("k{i}"), "gemini");
+        assert_eq!(code, 201, "{i}: {v}");
+        app.ok(
+            "PATCH",
+            &format!("/v1/tasks/{}", id(&v)),
+            json!({"status": "in_testing"}),
+        );
+    }
+}
+
+#[test]
+fn a_delegation_stays_in_the_callers_project_and_needs_an_installed_agent() {
+    let app = App::new("xa-scope", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let other = app.fx.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    common::git(&other, &["init", "-q", "-b", "main"]);
+    common::git(&other, &["config", "user.email", "d@e.com"]);
+    common::git(&other, &["config", "user.name", "D"]);
+    std::fs::write(other.join("a"), "1").unwrap();
+    common::git(&other, &["add", "-A"]);
+    common::git(&other, &["commit", "-q", "-m", "i"]);
+    let (code, v) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "x", "project": other.canonicalize().unwrap(), "parentId": root, "origin": "agent", "agent": "codex"}),
+    );
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("own project"), "{v}");
+    let (code, v) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "x", "project": wt, "parentId": root, "origin": "agent", "agent": "nope", "status": "auto"}),
+    );
+    assert_eq!(code, 400, "{v}");
 }

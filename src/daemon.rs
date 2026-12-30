@@ -545,7 +545,6 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
             201,
             crate::task_agents::send_message(ctx, id, body).map(|m| m.to_json()),
         ),
-        ("GET", ["v1", "tasks", id, "delegations"]) => res(200, crate::delegation::tree(ctx, id)),
         ("POST", ["v1", "tasks", id, "cancel"]) => {
             mark(Effect::Rescan);
             res(200, crate::delegation::cancel(ctx, id, body))

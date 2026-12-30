@@ -98,9 +98,9 @@ fn tools(file_tasks: bool) -> Value {
                    "project": s("Absolute path of the project's main worktree root (default your own task's project)"),
                    "dependsOn": deps()}),
             json!(["title", "description", "agent"])),
-        tool("await_task", "Wait for a task you delegated to finish (in review, merged or completed) and return its status, error, cost and last message. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
+        tool("await_task", "Wait for a task you delegated to finish (in review, merged, closed or failed to start) and return its status, error, cost and last message. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
             json!({"id": s("Task id"),
-                   "timeoutSeconds": n("How long to wait, 0 to 300 (default 90)")}),
+                   "timeoutSeconds": n("How long to wait, 0 to 300 (default 30)")}),
             json!(["id"])),
         tool("cancel_task", "Stop a task you delegated, and everything it delegated. You cannot cancel other tasks.",
             json!({"id": s("Task id")}), json!(["id"])),
@@ -462,12 +462,13 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         }
         "await_task" => {
             let id = s("id").ok_or("id is required")?;
-            let wait = a["timeoutSeconds"].as_u64().unwrap_or(90).min(300);
+            let wait = a["timeoutSeconds"].as_u64().unwrap_or(30).min(300);
             let began = std::time::Instant::now();
             loop {
                 let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;
                 let status = t["status"].as_str().unwrap_or_default();
-                let done = matches!(status, "in_testing" | "merged" | "completed");
+                let failed = status == "pending" && !t["error"].is_null();
+                let done = failed || matches!(status, "in_testing" | "merged" | "completed");
                 if done || began.elapsed().as_secs() >= wait {
                     let mut out = pick(
                         &t,
@@ -1730,6 +1731,25 @@ not json\n";
         assert_eq!(v["lastMessage"], "done");
         assert_eq!(v["cost"], 0.5);
         assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn await_task_reports_a_task_that_failed_to_start_as_done() {
+        let (out, _) = with_fake(
+            tool("await_task", json!({"id": "C"})),
+            Some("OWN"),
+            |_, _| {
+                (
+                    200,
+                    json!({"id": "C", "status": "pending", "error": "boom"}),
+                )
+            },
+        );
+        let v = &out.unwrap()["result"]["structuredContent"];
+        assert_eq!(
+            (v["done"].clone(), v["error"].clone()),
+            (json!(true), json!("boom"))
+        );
     }
 
     #[test]
