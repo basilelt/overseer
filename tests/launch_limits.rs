@@ -387,7 +387,7 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
             .unwrap()
             .iter()
             .find(|l| l["line"]["id"] == line.as_str())
-            .and_then(|l| l["line"]["resumeCommand"].as_str().map(String::from))
+            .and_then(|l| l["local"]["resumeCommand"].as_str().map(String::from))
     });
     assert_eq!(shown, format!("overseer resume {line}"));
     let term = resume_here(&app, &codex);
