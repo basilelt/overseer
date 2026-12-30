@@ -40,7 +40,7 @@ describe('ProofStrip', () => {
   });
 
   it('draws small thumbnails and loads the full file only when one is opened', () => {
-    expect(source).toContain('loadProofFile(call, base(taskId), p, thumb)');
+    expect(source).toContain('loadProofFile(call, base(mine), p, thumb)');
     expect(source).toContain('void fetchFile(p, false, true);');
     expect(source.match(/fetchFile\(p, false/g)?.length).toBe(1);
   });
