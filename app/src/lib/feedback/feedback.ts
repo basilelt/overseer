@@ -126,13 +126,13 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
       at += hop.length + 3;
     }
   }
-  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|[\w.-]+)(:\d+\b|: Permission denied)/g)) {
+  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|(?=[0-9a-f:]{0,39}::)[0-9a-f:]{2,39}(?:%\w{1,16})?|[\w.-]+)(:\d+\b|: Permission denied)/gi)) {
     const user = wordBefore(known, m.index, /[\w.-]/);
     if (!user) continue;
     add('user', user);
     add(m[2].startsWith(': ') ? 'host' : 'address', m[1]);
   }
-  for (const m of known.matchAll(/connect to (?:host|address) (\S{1,255}) port \d/g)) add('address', m[1]);
+  for (const m of known.matchAll(/(?:connect to (?:host|address)|closed by|reset by|timed out with) (\S{1,255}) port \d/g)) add('address', m[1]);
   for (const m of known.matchAll(/\\Users\\+([^.\\/:"'\r\n][^\\/:"'\r\n]{0,63})(?=\\)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]+([^.\\/\s:"'][^\\/\s:"']*)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\w)/g)) add('address', m[0]);
