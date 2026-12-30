@@ -50,6 +50,7 @@ pub fn totals(gpus: &[Gpu]) -> (Option<f64>, u64, u64) {
 
 pub trait Backend: Send {
     fn read(&mut self) -> Reading;
+    fn release(&mut self) {}
 }
 
 #[derive(Default)]
@@ -70,9 +71,12 @@ impl Gpus {
         #[cfg(not(target_os = "linux"))]
         let pci: Vec<PathBuf> = vec![];
         if pci.is_empty() {
-            backends.extend(open_nvidia());
+            backends.extend(open_nvidia(&[]));
         } else {
-            backends.push(Box::new(Gated::new(pci, Box::new(open_nvidia))));
+            backends.push(Box::new(Gated::new(
+                pci,
+                Box::new(|b: &[String]| open_nvidia(b)),
+            )));
         }
         #[cfg(target_os = "linux")]
         {
@@ -105,6 +109,19 @@ impl Gpus {
 
     pub fn is_empty(&self) -> bool {
         self.backends.is_empty()
+    }
+
+    pub fn release(&mut self) {
+        for b in &mut self.backends {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.release()));
+        }
+    }
+
+    pub fn release_shared() {
+        Self::shared()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release()
     }
 
     pub fn read(&mut self) -> Reading {
@@ -151,79 +168,112 @@ pub fn nvidia_pci(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-pub fn open_nvidia() -> Option<Box<dyn Backend>> {
+pub fn open_nvidia(bus: &[String]) -> Option<Box<dyn Backend>> {
     #[cfg(unix)]
-    if let Some(n) = nvml::Nvml::open() {
+    if let Some(n) = nvml::Nvml::open(bus) {
         return Some(Box::new(n));
     }
-    Smi::detect().map(|s| Box::new(s) as Box<dyn Backend>)
+    Smi::detect(bus).map(|s| Box::new(s) as Box<dyn Backend>)
 }
 
 const RETRY_TICKS: u32 = 30;
 
-type Opener = Box<dyn FnMut() -> Option<Box<dyn Backend>> + Send>;
+type Opener = Box<dyn FnMut(&[String]) -> Option<Box<dyn Backend>> + Send>;
 
 pub struct Gated {
     devs: Vec<PathBuf>,
     open: Opener,
     inner: Option<Box<dyn Backend>>,
+    open_set: Vec<usize>,
     wait: u32,
-    last: Vec<(String, String)>,
+    names: Vec<Option<String>>,
 }
 
 impl Gated {
     pub fn new(devs: Vec<PathBuf>, open: Opener) -> Self {
+        let names = vec![None; devs.len()];
         Gated {
             devs,
             open,
             inner: None,
+            open_set: vec![],
             wait: 0,
-            last: vec![],
+            names,
+        }
+    }
+
+    fn bus_id(&self, i: usize) -> String {
+        self.devs[i]
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn sleeping(&self, i: usize) -> Gpu {
+        Gpu {
+            id: format!("nvidia{i}"),
+            vendor: "nvidia",
+            name: self.names[i]
+                .clone()
+                .unwrap_or_else(|| "NVIDIA GPU".to_string()),
+            util: Some(0.0),
+            asleep: true,
+            ..Gpu::default()
         }
     }
 }
 
 impl Backend for Gated {
     fn read(&mut self) -> Reading {
-        if self.devs.iter().any(|d| runtime_asleep(d)) {
-            let names = if self.last.is_empty() {
-                vec![("nvidia0".to_string(), "NVIDIA GPU".to_string())]
-            } else {
-                self.last.clone()
-            };
-            let gpus = names
-                .into_iter()
-                .map(|(id, name)| Gpu {
-                    id,
-                    vendor: "nvidia",
-                    name,
-                    util: Some(0.0),
-                    asleep: true,
-                    ..Gpu::default()
-                })
-                .collect();
-            return Reading {
-                gpus,
-                procs: vec![],
-            };
+        let awake: Vec<usize> = (0..self.devs.len())
+            .filter(|&i| !runtime_asleep(&self.devs[i]))
+            .collect();
+        if self.inner.is_some() && self.open_set != awake {
+            self.inner = None;
+            self.open_set.clear();
         }
-        if self.inner.is_none() {
+        if self.inner.is_none() && !awake.is_empty() {
             if self.wait == 0 {
-                self.inner = (self.open)();
-                self.wait = RETRY_TICKS;
+                let bus: Vec<String> = awake.iter().map(|&i| self.bus_id(i)).collect();
+                match (self.open)(&bus) {
+                    Some(b) => {
+                        self.inner = Some(b);
+                        self.open_set = awake.clone();
+                    }
+                    None => self.wait = RETRY_TICKS,
+                }
             }
             self.wait = self.wait.saturating_sub(1);
         }
-        let Some(inner) = self.inner.as_mut() else {
-            return Reading::default();
+        let mut inner = match self.inner.as_mut() {
+            Some(b) => b.read(),
+            None => Reading::default(),
         };
-        let r = inner.read();
-        self.last = r
-            .gpus
-            .iter()
-            .map(|g| (g.id.clone(), g.name.clone()))
-            .collect();
-        r
+        if inner.gpus.len() == self.open_set.len() {
+            for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
+                g.id = format!("nvidia{i}");
+                self.names[i] = Some(g.name.clone());
+            }
+        }
+        let mut gpus = vec![];
+        let mut live = inner.gpus.into_iter();
+        for i in 0..self.devs.len() {
+            if awake.contains(&i) {
+                gpus.extend(live.next());
+            } else {
+                gpus.push(self.sleeping(i));
+            }
+        }
+        gpus.extend(live);
+        Reading {
+            gpus,
+            procs: inner.procs,
+        }
+    }
+
+    fn release(&mut self) {
+        self.inner = None;
+        self.open_set.clear();
     }
 }
 
@@ -372,11 +422,17 @@ pub fn parse_smi_procs(text: &str) -> Vec<GpuProc> {
     out
 }
 
-pub struct Smi;
+pub struct Smi {
+    bus: Vec<String>,
+}
 
 impl Smi {
-    fn run(args: &[&str]) -> Option<String> {
-        let o = std::process::Command::new("nvidia-smi")
+    fn run(&self, args: &[&str]) -> Option<String> {
+        let mut c = std::process::Command::new("nvidia-smi");
+        if !self.bus.is_empty() {
+            c.arg("-i").arg(self.bus.join(","));
+        }
+        let o = c
             .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -387,8 +443,8 @@ impl Smi {
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
-    fn gpus() -> Vec<Gpu> {
-        Self::run(&[
+    fn gpus(&self) -> Vec<Gpu> {
+        self.run(&[
             "--query-gpu=index,name,utilization.gpu,memory.used,memory.total",
             "--format=csv,noheader,nounits",
         ])
@@ -396,21 +452,23 @@ impl Smi {
         .unwrap_or_default()
     }
 
-    pub fn detect() -> Option<Self> {
-        (!Self::gpus().is_empty()).then_some(Smi)
+    pub fn detect(bus: &[String]) -> Option<Self> {
+        let s = Smi { bus: bus.to_vec() };
+        (!s.gpus().is_empty()).then_some(s)
     }
 }
 
 impl Backend for Smi {
     fn read(&mut self) -> Reading {
-        let procs = Self::run(&[
-            "--query-compute-apps=pid,used_memory",
-            "--format=csv,noheader,nounits",
-        ])
-        .map(|t| parse_smi_procs(&t))
-        .unwrap_or_default();
+        let procs = self
+            .run(&[
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ])
+            .map(|t| parse_smi_procs(&t))
+            .unwrap_or_default();
         Reading {
-            gpus: Self::gpus(),
+            gpus: self.gpus(),
             procs,
         }
     }
@@ -557,6 +615,7 @@ mod nvml {
     type MemInfo = unsafe extern "C" fn(*mut c_void, *mut Mem) -> c_int;
     type MemInfo2 = unsafe extern "C" fn(*mut c_void, *mut MemV2) -> c_int;
     type Procs = unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcInfo) -> c_int;
+    type ByBus = unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> c_int;
     type Shutdown = unsafe extern "C" fn() -> c_int;
 
     struct Dev {
@@ -585,14 +644,14 @@ mod nvml {
     }
 
     impl Nvml {
-        pub fn open() -> Option<Self> {
+        pub fn open(bus: &[String]) -> Option<Self> {
             for name in ["libnvidia-ml.so.1", "libnvidia-ml.so", "libnvidia-ml.dylib"] {
                 let c = CString::new(name).ok()?;
                 let lib = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
                 if lib.is_null() {
                     continue;
                 }
-                if let Some(n) = unsafe { Self::init(lib) } {
+                if let Some(n) = unsafe { Self::init(lib, bus) } {
                     return Some(n);
                 }
                 unsafe { libc::dlclose(lib) };
@@ -600,7 +659,7 @@ mod nvml {
             None
         }
 
-        unsafe fn init(lib: *mut c_void) -> Option<Self> {
+        unsafe fn init(lib: *mut c_void, bus: &[String]) -> Option<Self> {
             let init: Init = sym(lib, "nvmlInit_v2").or_else(|| sym(lib, "nvmlInit"))?;
             let count: Count = sym(lib, "nvmlDeviceGetCount_v2")?;
             let handle: Handle = sym(lib, "nvmlDeviceGetHandleByIndex_v2")?;
@@ -608,15 +667,31 @@ mod nvml {
             let rates: Rates = sym(lib, "nvmlDeviceGetUtilizationRates")?;
             let mem: MemInfo = sym(lib, "nvmlDeviceGetMemoryInfo")?;
             let shutdown: Option<Shutdown> = sym(lib, "nvmlShutdown");
+            let by_bus: Option<ByBus> = sym(lib, "nvmlDeviceGetHandleByPciBusId_v2");
+            if !bus.is_empty() && by_bus.is_none() {
+                return None;
+            }
             if init() != 0 {
                 return None;
             }
             let mut n: c_uint = 0;
             let mut devs = vec![];
-            if count(&mut n) == 0 {
-                for i in 0..n.min(16) {
+            if bus.is_empty() && count(&mut n) == 0 {
+                n = n.min(16);
+            } else {
+                n = bus.len().min(16) as c_uint;
+            }
+            if n > 0 {
+                for i in 0..n {
                     let mut h: *mut c_void = std::ptr::null_mut();
-                    if handle(i, &mut h) != 0 || h.is_null() {
+                    let rc = match (by_bus, bus.get(i as usize)) {
+                        (Some(f), Some(b)) => match CString::new(b.as_str()) {
+                            Ok(c) => f(c.as_ptr(), &mut h),
+                            Err(_) => continue,
+                        },
+                        _ => handle(i, &mut h),
+                    };
+                    if rc != 0 || h.is_null() {
                         continue;
                     }
                     let mut buf = [0 as c_char; 96];
@@ -1134,7 +1209,7 @@ mod tests {
         let (o, rd) = (opens.clone(), reads.clone());
         let mut g = Gated::new(
             vec![d.clone()],
-            Box::new(move || {
+            Box::new(move |_b: &[String]| {
                 o.fetch_add(1, SeqCst);
                 Some(Box::new(Count(rd.clone())) as Box<dyn Backend>)
             }),
@@ -1157,26 +1232,126 @@ mod tests {
         assert_eq!(reads.load(SeqCst), 2);
     }
 
-    #[test]
-    fn one_suspended_gpu_among_several_is_never_opened_or_read() {
+    struct Tracked {
+        live: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        shut: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        names: Vec<String>,
+    }
+    impl Backend for Tracked {
+        fn read(&mut self) -> Reading {
+            Reading {
+                gpus: self
+                    .names
+                    .iter()
+                    .map(|n| Gpu {
+                        id: "x".into(),
+                        vendor: "nvidia",
+                        name: n.clone(),
+                        util: Some(10.0),
+                        vram_used: Some(1),
+                        vram_total: Some(2),
+                        ..Gpu::default()
+                    })
+                    .collect(),
+                procs: vec![],
+            }
+        }
+    }
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            self.shut.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    type Opened = std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>;
+
+    fn tracked_gate(
+        devs: Vec<PathBuf>,
+    ) -> (
+        Gated,
+        Opened,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::sync::Arc;
+        use std::sync::{Arc, Mutex};
+        let opened: Opened = Arc::new(Mutex::new(vec![]));
+        let live = Arc::new(AtomicUsize::new(0));
+        let shut = Arc::new(AtomicUsize::new(0));
+        let (o, l, sh) = (opened.clone(), live.clone(), shut.clone());
+        let g = Gated::new(
+            devs,
+            Box::new(move |b: &[String]| {
+                o.lock().unwrap().push(b.to_vec());
+                l.fetch_add(1, SeqCst);
+                Some(Box::new(Tracked {
+                    live: l.clone(),
+                    shut: sh.clone(),
+                    names: b.iter().map(|x| format!("card {x}")).collect(),
+                }) as Box<dyn Backend>)
+            }),
+        );
+        (g, opened, shut)
+    }
+
+    #[test]
+    fn a_suspended_gpu_is_skipped_while_its_awake_sibling_is_queried_by_bus_id() {
         let r = tmp("gate2");
         let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "suspended\n");
         let b = pci(&r, "0000:02:00.0", "0x10de\n", "0x030200\n", "active\n");
-        let opens = Arc::new(AtomicUsize::new(0));
-        let o = opens.clone();
-        let mut g = Gated::new(
-            vec![a, b],
-            Box::new(move || {
-                o.fetch_add(1, SeqCst);
-                None
-            }),
-        );
+        let (mut g, opened, _) = tracked_gate(vec![a, b]);
         for _ in 0..3 {
-            assert!(g.read().gpus[0].asleep);
+            let x = g.read().gpus;
+            assert_eq!(x.len(), 2);
+            assert!((x[0].id.as_str(), x[0].asleep) == ("nvidia0", true));
+            assert!((x[1].id.as_str(), x[1].asleep) == ("nvidia1", false));
+            assert_eq!(x[1].name, "card 0000:02:00.0");
+            assert_eq!(x[1].util, Some(10.0));
         }
-        assert_eq!(opens.load(SeqCst), 0);
+        assert_eq!(
+            *opened.lock().unwrap(),
+            vec![vec!["0000:02:00.0".to_string()]]
+        );
+    }
+
+    #[test]
+    fn a_card_falling_asleep_closes_the_handle_and_reopens_without_it() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let r = tmp("gate4");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let b = pci(&r, "0000:02:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let (mut g, opened, shut) = tracked_gate(vec![a.clone(), b.clone()]);
+        assert!(g.read().gpus.iter().all(|x| !x.asleep));
+        assert_eq!(opened.lock().unwrap()[0].len(), 2);
+        fs::write(a.join("power/runtime_status"), "suspended\n").unwrap();
+        let x = g.read().gpus;
+        assert!(x[0].asleep && !x[1].asleep);
+        assert_eq!(shut.load(SeqCst), 1);
+        assert_eq!(opened.lock().unwrap()[1], vec!["0000:02:00.0".to_string()]);
+        fs::write(b.join("power/runtime_status"), "suspended\n").unwrap();
+        assert!(g.read().gpus.iter().all(|x| x.asleep));
+        assert_eq!(shut.load(SeqCst), 2);
+        assert_eq!(opened.lock().unwrap().len(), 2);
+        fs::write(b.join("power/runtime_status"), "active\n").unwrap();
+        assert!(!g.read().gpus[1].asleep);
+        assert_eq!(opened.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn release_closes_the_handle_and_the_next_awake_read_reopens_it() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let r = tmp("gate5");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let (mut g, opened, shut) = tracked_gate(vec![a]);
+        g.read();
+        g.read();
+        assert_eq!((opened.lock().unwrap().len(), shut.load(SeqCst)), (1, 0));
+        g.release();
+        assert_eq!(shut.load(SeqCst), 1);
+        g.release();
+        assert_eq!(shut.load(SeqCst), 1);
+        assert!(!g.read().gpus[0].asleep);
+        assert_eq!(opened.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -1190,7 +1365,7 @@ mod tests {
         let (o, rd) = (opens.clone(), reads.clone());
         let mut g = Gated::new(
             vec![a],
-            Box::new(move || {
+            Box::new(move |_b: &[String]| {
                 if o.fetch_add(1, SeqCst) == 0 {
                     None
                 } else {
