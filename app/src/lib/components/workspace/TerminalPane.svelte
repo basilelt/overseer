@@ -401,8 +401,9 @@
           scrolledBack = term.getViewportY() > 0;
           if (!scrolledBack) unseen = false;
         });
-        const typed = (d: string) => {
-          if (!replay.allow(d)) return;
+        const typed = (raw: string) => {
+          const d = replay.strip(raw);
+          if (!d) return;
           if (!writing) toBottom();
           if (mods.ctrl === 'off' && mods.alt === 'off') return replies.send(d);
           const p = applyMods(d, mods);
