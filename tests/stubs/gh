@@ -1,5 +1,10 @@
 #!/bin/sh
 case "$1 $2" in
+  "repo view")
+    [ -n "${SB_GH_SLOW:-}" ] && sleep "$SB_GH_SLOW"
+    case "${SB_GH_PRIVATE:-}" in true|false) echo "$SB_GH_PRIVATE"; exit 0 ;; garbage) echo "[]"; exit 0 ;; esac
+    exit 1
+    ;;
   "issue create")
     if [ "$3" = --help ]; then
       [ -f "${SB_GH_DIR:-/nonexistent}/old" ] || echo "      --attach file[#alt]   Attach a file"

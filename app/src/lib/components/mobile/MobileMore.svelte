@@ -16,6 +16,8 @@
   import Compass from '@lucide/svelte/icons/compass';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
   import Bell from '@lucide/svelte/icons/bell';
+  import Blocks from '@lucide/svelte/icons/blocks';
+  import { xt } from '../../extensions/strings';
   import { center } from '../../notify/notifications.svelte';
   import { tt } from '../../tour/strings';
   import { ft } from '../../feedback/strings';
@@ -50,6 +52,7 @@
     { id: 'usage', icon: Gauge, label: () => ust('title') },
     { id: 'acp-new', icon: Compass, label: () => t('palette.acpNew') },
     { id: 'acp-open', icon: Compass, label: () => t('palette.acpOpen') },
+    { id: 'extensions', icon: Blocks, label: () => xt('title') },
     { id: 'graph', icon: GitBranch, label: () => t('tabs.gitGraph') },
     { id: 'prs', icon: GitPullRequestArrow, label: () => gt('title') },
     { id: 'settings', icon: Settings, label: () => t('title.settings') },

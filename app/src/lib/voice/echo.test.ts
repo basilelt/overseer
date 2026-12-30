@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ECHO_TAIL_MS, EchoGuard, ONSET_MS, stripEcho } from './echo';
+import { ECHO_TAIL_MS, EchoGuard, MAX_ALIGN_WORDS, ONSET_MS, stripEcho } from './echo';
 
 const LOGIN = 'I added the regression test in the login test file. It fails on the old code and passes with the fix. Do you want me to open a pull request for this change?';
 const CI = 'Sure. The slowest step is the dependency install, which takes about four minutes because the cache key changes on every commit. I will pin the lock file hash so the cache is reused.';
@@ -171,5 +171,33 @@ describe('EchoGuard', () => {
     g.begin(PR);
     expect(g.overlaps(4900, 5100)).toBe(true);
     vi.useRealTimers();
+  });
+});
+
+describe('stripEcho on very long transcripts', () => {
+  const words = (n: number, tag = 'w') => Array.from({ length: n }, (_, i) => `${tag}${i}x`).join(' ');
+
+  it('keeps every word of a long utterance that has no echo', () => {
+    const text = words(MAX_ALIGN_WORDS * 3);
+    expect(stripEcho(text, LOGIN)).toBe(text);
+  });
+
+  it('still removes an echo that sits in the aligned head and keeps the tail', () => {
+    const tail = words(MAX_ALIGN_WORDS, 'tail');
+    expect(stripEcho(`${PR} ${tail}`.replace(/\s+/g, ' '), PR)).toBe(tail);
+  });
+
+  it('removes an echo that sits in the tail of a long utterance and keeps the rest', () => {
+    const head = words(MAX_ALIGN_WORDS * 2, 'head');
+    expect(stripEcho(`${head} ${PR}`.replace(/\s+/g, ' '), PR)).toBe(head);
+  });
+
+  it('removes echoes at both ends of a long utterance and keeps the middle', () => {
+    const mid = words(MAX_ALIGN_WORDS, 'mid');
+    expect(stripEcho(`${PR} ${mid} ${PR}`.replace(/\s+/g, ' '), PR)).toBe(mid);
+  });
+
+  it('keeps a normal short utterance untouched', () => {
+    expect(stripEcho('Open the settings page please', LOGIN)).toBe('Open the settings page please');
   });
 });

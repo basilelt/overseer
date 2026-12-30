@@ -890,7 +890,6 @@ export const dict: Partial<Dict> = {
   'mobile.key.previousBody': 'Er funktioniert weiterhin für Verbindungen. Sobald der neue Schlüssel auf jedem Server funktioniert, entferne den alten dort und vergiss ihn dann auf diesem Telefon.',
   'mobile.key.forgetPrevious': 'Alten Schlüssel auf diesem Telefon vergessen',
   'mobile.key.mldsaNote': 'Post-Quanten. Benötigt OpenSSH 10.6 auf dem Server; enthält einen RSA-3072-Schlüssel als Fallback für ältere Server.',
-  'mobile.key.fallbackTitle': 'Fallback für Server vor OpenSSH 10.6',
   'mobile.key.expand': 'Ganzen Schlüssel anzeigen',
   'mobile.key.collapse': 'Ganzen Schlüssel ausblenden',
   'mobile.key.forgetConfirm': 'Erneut tippen, um den alten Schlüssel zu vergessen',

@@ -68,10 +68,19 @@ interface Link {
   session: SshSession;
 }
 
+const SSH_CODES: Record<Exclude<SshError['code'], 'auth'>, WebErrorCode> = {
+  'host-key': 'hostKeyDeclined',
+  protocol: 'sshProtocol',
+  closed: 'sshClosed',
+  unsupported: 'sshUnsupported',
+  channel: 'sshChannel',
+};
+
 export function describeSshError(host: SavedHost, e: unknown): { message: string; fatal: boolean; code?: WebErrorCode } {
   if (e instanceof SshError) {
-    if (e.code === 'auth') return { message: new WebError('deviceKey', { host: host.host, detail: e.message }).message, fatal: true, code: 'deviceKey' };
-    if (e.code === 'host-key') return { message: e.message, fatal: true };
+    const code: WebErrorCode = e.code === 'auth' ? 'deviceKey' : SSH_CODES[e.code];
+    const message = new WebError(code, { host: e.code === 'auth' ? host.host : `${host.host}:${host.port}`, detail: e.message }).message;
+    return { message, fatal: FATAL_CODES.includes(code), code };
   }
   const code = errorCode(e);
   return { message: String((e as Error)?.message ?? e), fatal: e instanceof Fatal || (code !== undefined && FATAL_CODES.includes(code)), code };

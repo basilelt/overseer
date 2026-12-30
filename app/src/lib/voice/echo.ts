@@ -5,6 +5,8 @@ export const LONG_WORD = 4;
 export const LONG_ECHO = 6;
 export const SHORT_TRANSCRIPT = 6;
 export const ONSET_MS = 1500;
+export const MAX_ALIGN_WORDS = 200;
+export const MAX_SPOKEN_WORDS = 200;
 
 const INTERJECTION = new Set(['yes', 'no', 'stop', 'wait', 'please', 'cancel', 'hold', 'okay', 'ok', 'yeah', 'nope', 'sure', 'thanks', 'now', 'again']);
 
@@ -69,7 +71,13 @@ function align(t: string[], s: string[]): { hit: boolean[]; at: number[] } {
 
 export function stripEcho(transcript: string, spoken: string): string {
   const words = split(transcript);
-  const once = split(spoken).map(norm);
+  if (words.length > MAX_ALIGN_WORDS) {
+    const tailAt = Math.max(MAX_ALIGN_WORDS, words.length - MAX_ALIGN_WORDS);
+    const head = stripEcho(words.slice(0, MAX_ALIGN_WORDS).join(' '), spoken);
+    const tail = stripEcho(words.slice(tailAt).join(' '), spoken);
+    return [head, ...words.slice(MAX_ALIGN_WORDS, tailAt), tail].filter(Boolean).join(' ');
+  }
+  const once = split(spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
   const ref = [...once, ...once, ...once];
   if (!words.length || !once.length) return transcript.trim();
   const keys = words.map(norm);

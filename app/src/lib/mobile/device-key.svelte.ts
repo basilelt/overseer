@@ -80,6 +80,11 @@ export class DeviceKeyModel {
     return h.oldRemoved ? 'removed' : h.sent ? 'sent' : 'idle';
   }
 
+  get shown(): DeviceKey['keys'] {
+    const keys = this.key?.keys ?? [];
+    return [...keys.filter((k) => !isMldsa(k.kind)), ...keys.filter((k) => isMldsa(k.kind))];
+  }
+
   fallbackOnly(id: string): boolean {
     const h = this.hostState(id);
     return !!this.key && isMldsa(this.key.keys[0]?.kind ?? '') && h.sent && !h.accepted.some(isMldsa);

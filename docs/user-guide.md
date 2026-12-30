@@ -2227,13 +2227,15 @@ in Settings, Defaults. It is off by default because the images get published: Ov
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
 can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
-remove them. Only GitHub remotes are supported, and a private repository's raw addresses need a
-login, so the pictures may not render there; if the push fails the agent still gets the text-only markdown, with the
-reason.
+remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
+the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
+repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
+pushes nothing and shows a warning above the proof strip while the setting is on. If the push
+fails, or the repository is private, the agent still gets the text-only markdown, with the reason.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
-64 MB in all, the oldest removed first. Each image also gets a small thumbnail (made once, with the
-same headless browser) so the strip loads a few kilobytes per proof; the full file is only read when
+64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
+same headless browser; thumbnails made by older versions stay PNG) so the strip loads a few kilobytes per proof; the full file is only read when
 you open it. Proof is deleted with its task however the task goes, and proof of a task that no
 longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
 still exists is never swept). Errors tell the agent what to do: no browser found,

@@ -33,6 +33,11 @@ check "QA_DIR falls back to ~/.cache without XDG_CACHE_HOME" "$work/h/.cache/sbq
 check "QA_DIR overrides the default" "$work/qa" "$(QA_DIR="$work/qa" "$root/scripts/qa/sandbox.sh" dir)"
 check "drive.py defaults to the same dir" "$work/xdg/sbqa" \
   "$(cd "$root/scripts/qa" && env -u QA_DIR XDG_CACHE_HOME="$work/xdg" python3 -c 'import sys, types; sys.modules["playwright"] = types.ModuleType("playwright"); m = types.ModuleType("playwright.sync_api"); m.sync_playwright = None; sys.modules["playwright.sync_api"] = m; import drive; print(drive.D)')"
+stub_pw='import sys, types; sys.modules["playwright"] = types.ModuleType("playwright"); m = types.ModuleType("playwright.sync_api"); m.sync_playwright = None; sys.modules["playwright.sync_api"] = m; import drive'
+check "drive.py explains a WebKit cross-origin error as a harness problem" 1 \
+  "$(cd "$root/scripts/qa" && python3 -c "$stub_pw; print(int('QA harness' in drive.annotate('Fetch API cannot load http://127.0.0.1:1/v1/folders due to access control checks.')))")"
+check "drive.py leaves other errors alone" "boom" \
+  "$(cd "$root/scripts/qa" && python3 -c "$stub_pw; print(drive.annotate('boom'))")"
 check "QA_DISPLAY accepts a bare number" 97 "$(QA_DISPLAY=97 "$root/scripts/qa/sandbox.sh" display)"
 check "QA_DISPLAY accepts a leading colon" 97 "$(QA_DISPLAY=:97 "$root/scripts/qa/sandbox.sh" display)"
 check "QA_PATH_FIRST puts a directory before the stubs on the daemon PATH" "$work/mybin:$root/tests/stubs" \

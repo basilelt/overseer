@@ -70,8 +70,8 @@ describe('connect', () => {
     const r = rig(base);
     await r.d.saveHost(HOST);
     const states: ConnState[] = [];
-    await expect(r.d.connect(T, (s) => (states.push(s), s.prompt && void r.d.answerPrompt(s.prompt.id, null)))).rejects.toThrow('host key rejected');
-    expect(states.at(-1)).toMatchObject({ phase: 'error' });
+    await expect(r.d.connect(T, (s) => (states.push(s), s.prompt && void r.d.answerPrompt(s.prompt.id, null)))).rejects.toThrow('was not accepted');
+    expect(states.at(-1)).toMatchObject({ phase: 'error', errorCode: 'hostKeyDeclined' });
   });
 
   it('refuses a changed host key with the OpenSSH warning', async () => {
@@ -176,8 +176,22 @@ describe('a setup that stalls', () => {
 describe('describeSshError', () => {
   it('marks authentication and host key failures as final and others as retryable', () => {
     expect(describeSshError(HOST, new SshError('auth', 'publickey'))).toMatchObject({ fatal: true });
-    expect(describeSshError(HOST, new SshError('host-key', 'changed'))).toEqual({ message: 'changed', fatal: true });
-    expect(describeSshError(HOST, new Error('reset'))).toEqual({ message: 'reset', fatal: false });
+    expect(describeSshError(HOST, new SshError('host-key', 'changed'))).toMatchObject({ fatal: true, code: 'hostKeyDeclined' });
+    expect(describeSshError(HOST, new Error('reset'))).toEqual({ message: 'reset', fatal: false, code: undefined });
+  });
+
+  it.each([
+    ['auth', 'deviceKey', true],
+    ['host-key', 'hostKeyDeclined', true],
+    ['protocol', 'sshProtocol', false],
+    ['closed', 'sshClosed', false],
+    ['unsupported', 'sshUnsupported', false],
+    ['channel', 'sshChannel', false],
+  ] as const)('gives the %s failure the stable code %s, fatal %s', (ssh, code, fatal) => {
+    const r = describeSshError(HOST, new SshError(ssh, 'because'));
+    expect(r).toMatchObject({ code, fatal });
+    expect(r.message).toContain('because');
+    expect(r.message).not.toMatch(/\{\w+\}|webssh\.err/);
   });
 });
 

@@ -890,7 +890,6 @@ export const dict: Partial<Dict> = {
   'mobile.key.previousBody': "Elle permet toujours de se connecter. Une fois que la nouvelle clé fonctionne sur tous les serveurs, supprimez-y l'ancienne, puis oubliez-la sur ce téléphone.",
   'mobile.key.forgetPrevious': "Oublier l'ancienne clé sur ce téléphone",
   'mobile.key.mldsaNote': 'Post-quantique. Nécessite OpenSSH 10.6 sur le serveur ; inclut une clé RSA 3072 de secours pour les serveurs plus anciens.',
-  'mobile.key.fallbackTitle': 'Secours pour les serveurs antérieurs à OpenSSH 10.6',
   'mobile.key.expand': 'Afficher la clé complète',
   'mobile.key.collapse': 'Masquer la clé complète',
   'mobile.key.forgetConfirm': "Touchez à nouveau pour oublier l'ancienne clé",

@@ -40,7 +40,13 @@
     color: var(--text-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
     transition: background var(--ease);
+  }
+  .mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .chip:hover {
     background: var(--surface-hover);

@@ -222,7 +222,8 @@ def run_more():
         pg.wait_for_timeout(500)
         check("Renamed box" not in text(pg), "O9 deleting a server removes it from the list")
 
-        print("page errors:", [e for e in errors if "404" in e or "Content Security" in e][:5])
+        print("page errors:", errors[:5])
+        w.o12(errors)
         browser.close()
     sys.exit(1 if check.failed else 0)
 

@@ -32,7 +32,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/tour.gif" width="880" alt="The guided tour of the desktop app">
+  <img src="docs/media/tour.gif" width="760" alt="The guided tour of the desktop app">
 </p>
 
 Overseer is a desktop app (Linux, macOS, Windows), a phone and tablet app (Android, iOS) and a small

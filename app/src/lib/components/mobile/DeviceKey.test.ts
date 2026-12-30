@@ -144,13 +144,21 @@ describe('DeviceKey', () => {
   it('collapses a long ML-DSA public key and shows the RSA fallback as a secondary line', () => {
     const out = html((m) => (m.key = ml()));
     expect(out).toContain('ML-DSA-44 + Ed25519');
-    expect(out).toContain('Fallback for servers before OpenSSH 10.6');
+    expect(out).toContain('Post-quantum key, accepted by OpenSSH 10.6 and later');
     expect(out).toContain('ssh-mldsa44-ed25519 AAAA');
     expect(out).not.toContain('A'.repeat(200));
     expect(out).toContain('TAIL overseer');
     expect(out).toContain('Show full key');
     expect(out).toContain('ssh-rsa AAAAB3fallback overseer');
     expect(out).toContain('Copy public keys');
+  });
+
+  it('lists the RSA key stock OpenSSH accepts before the ML-DSA key', () => {
+    const out = html((m) => (m.key = ml()));
+    expect(out.indexOf('ssh-rsa AAAAB3fallback')).toBeGreaterThan(-1);
+    expect(out.indexOf('ssh-rsa AAAAB3fallback')).toBeLessThan(out.indexOf('ssh-mldsa44-ed25519'));
+    expect(out.indexOf('RSA 3072')).toBeLessThan(out.indexOf('ML-DSA-44 + Ed25519'));
+    expect(out.match(/accepted by OpenSSH 10\.6/g)).toHaveLength(1);
   });
 
   it('shows the whole key once expanded', () => {

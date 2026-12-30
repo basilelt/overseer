@@ -214,6 +214,13 @@ describe('DeviceKeyModel paired servers', () => {
     expect(m.hostState('h2').accepted).toEqual(['rsa-3072']);
   });
 
+  it('lists the keys stock OpenSSH accepts before the ML-DSA key', async () => {
+    const m = await rotated();
+    expect(m.key!.keys[0].kind).toBe('mldsa44-ed25519');
+    expect(m.shown.map((k) => k.kind)).toEqual(['rsa-3072', 'mldsa44-ed25519']);
+    expect(model(null).shown).toEqual([]);
+  });
+
   it('is never a fallback when the new key is not ML-DSA', async () => {
     const m = await rotated('ecdsa-p384');
     await m.send('h2');

@@ -62,7 +62,13 @@ def open_page(p):
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.on("response", lambda r: errors.append(f"404 {r.url}") if r.status == 404 else None)
     return browser, ctx, pg, errors
+
+
+def o12(errors):
+    bad = [e for e in errors if "404" in e or "Content Security" in e or "Content-Security" in e or "Refused to" in e]
+    check(not bad, "O12 no 404 and no CSP violation: %s" % bad[:5])
 
 
 def setup(pg):
@@ -182,6 +188,7 @@ def main():
         check(True, "O7 a relay that is down is reported")
 
         print("page errors:", errors[:5])
+        o12(errors)
         browser.close()
     sys.exit(1 if check.failed else 0)
 
