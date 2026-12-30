@@ -66,7 +66,7 @@
   const hiddenLocal = $derived(chat.entries.length - visibleEntries.length);
   const model = $derived(chat.model);
   const progress = $derived(deriveProgress(chat.entries, chat.plan));
-  const showProgress = $derived(progressVisible(progress, !!local?.busy));
+  const showProgress = $derived(progressVisible(progress, !!local?.busy, view?.state === 'running' || view?.state === 'attention'));
 
   setContext('chat-line', () => lineId);
 

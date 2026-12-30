@@ -89,7 +89,8 @@ export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null)
   return { steps, done, current, activity, agents, running, failed, startedAt };
 }
 
-export function visible(p: RunProgress, busy: boolean): boolean {
+export function visible(p: RunProgress, busy: boolean, live = true): boolean {
+  if (!live) return false;
   if (p.running > 0) return true;
   return busy && p.steps.length > 0 && p.done < p.steps.length;
 }

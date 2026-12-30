@@ -97,6 +97,7 @@ describe('visible', () => {
     expect(visible(deriveProgress([todos('completed', 'pending')]), false)).toBe(false);
     expect(visible(deriveProgress([todos('completed', 'completed')]), true)).toBe(false);
     expect(visible(NO_PROGRESS, true)).toBe(false);
+    expect(visible(deriveProgress([agentEntry()]), false, false)).toBe(false);
   });
 });
 
