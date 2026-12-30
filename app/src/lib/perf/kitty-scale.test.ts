@@ -7,7 +7,7 @@ const rgba = (w: number, h: number) => btoa('\x01'.repeat(w * h * 4));
 const apc = (keys: string, data: string) => `\x1b_G${keys};${data}\x1b\\`;
 
 function host(over: Partial<KittyHost> = {}): KittyHost {
-  return { cell: () => ({ width: 8, height: 16 }), cols: () => 80, cursorX: () => 0, write: () => {}, reply: () => {}, changed: () => {}, ...over };
+  return { cell: () => ({ width: 8, height: 16 }), cols: () => 80, cursorX: () => 0, write: () => {}, reply: () => {}, replaying: () => false, changed: () => {}, ...over };
 }
 
 let decodes = 0;
@@ -39,7 +39,7 @@ describe('kitty graphics work', () => {
     }
   });
 
-  it('decodes each image once and keeps memory under the cap as the number of images grows', async () => {
+  it('decodes each kept image once and keeps memory under the cap as the number of images grows', async () => {
     const limits = { ...DESKTOP_LIMITS, total: 64 * 64 * 4 * 8 };
     const peaks: number[] = [];
     for (const n of [20, 200]) {
@@ -50,7 +50,8 @@ describe('kitty graphics work', () => {
         g.feed(enc.encode(apc(`a=T,f=32,s=64,v=64,i=${i},q=2`, rgba(64, 64))), () => {});
         peak = Math.max(peak, g.totalBytes());
       }
-      await vi.waitFor(() => expect(decodes).toBe(n));
+      await vi.waitFor(() => expect([...g.images.values()].every((i) => i.bitmap)).toBe(true));
+      expect(decodes).toBeLessThanOrEqual(n);
       peaks.push(peak);
       expect(g.images.size).toBeLessThanOrEqual(8);
       expect(g.placements.size).toBe(n);
@@ -102,5 +103,23 @@ describe('kitty graphics work', () => {
     const ratio = sizes[1] / sizes[0];
     expect(ratio).toBeLessThan(100 * 1.5);
     expect(ratio).toBeGreaterThan(100 * 0.5);
+  });
+
+  it('reads the screen once per paint, not once per row', () => {
+    const g = new KittyGraphics(host());
+    g.images.set(1, { id: 1, width: 8, height: 16, bytes: 512, bitmap: null, used: 0 });
+    g.placements.set(1, { image: 1, cols: 1, rows: 1, fw: 1, fh: 1, hidden: true });
+    const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+    vi.stubGlobal('document', { createElement: () => ({ style: {}, getContext: () => ctx, after() {} }) });
+    vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));
+    const renderer = { canvas: { parentElement: { style: {} }, after() {} }, metrics: { width: 8, height: 16 } };
+    const cell = { codepoint: 32, fg_r: 0, fg_g: 0, fg_b: 0, bg_r: 0, bg_g: 0, bg_b: 0 };
+    for (const rows of [20, 200]) {
+      const getViewport = vi.fn(() => Array.from({ length: 80 * rows }, () => cell));
+      const getLine = vi.fn();
+      paintImages(renderer as never, g, { getViewport, getLine, getDimensions: () => ({ cols: 80, rows }) } as never, 0, null);
+      expect(getViewport).toHaveBeenCalledTimes(1);
+      expect(getLine).not.toHaveBeenCalled();
+    }
   });
 });

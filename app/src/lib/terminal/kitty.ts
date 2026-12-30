@@ -1,8 +1,12 @@
-export const MARKER = 0x10fffc;
+import { reserve } from './kittycells';
+
+export { MARKER, markerKey, reserve } from './kittycells';
 const ESC = 0x1b;
 const UNDERSCORE = 0x5f;
 const BACKSLASH = 0x5c;
 const G = 0x47;
+const CAN = 0x18;
+const SUB = 0x1a;
 const MAX_DIM = 16384;
 const MAX_ROWS = 255;
 
@@ -22,6 +26,7 @@ export interface KittyHost {
   cursorX(): number;
   write(data: Uint8Array): void;
   reply(data: string): void;
+  replaying(): boolean;
   changed(): void;
 }
 
@@ -108,19 +113,19 @@ function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 async function inflate(data: Uint8Array<ArrayBuffer>, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).getReader();
-  const out = new Uint8Array(limit);
+  const parts: Uint8Array[] = [];
   let n = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    if (n + value.length > limit) {
+    n += value.length;
+    if (n > limit) {
       void reader.cancel();
       throw new Error('too much data');
     }
-    out.set(value, n);
-    n += value.length;
+    parts.push(value);
   }
-  return out.subarray(0, n);
+  return concat(parts, n) as Uint8Array<ArrayBuffer>;
 }
 
 function toRgba(raw: Uint8Array<ArrayBuffer>, width: number, height: number, depth: number): Uint8ClampedArray<ArrayBuffer> {
@@ -147,6 +152,9 @@ export class KittyGraphics {
   private nextImage = 0x7fff0000;
   private total = 0;
   private epoch = 0;
+  private dropped = 0;
+  private queue: Promise<void> = Promise.resolve();
+  private queued = 0;
 
   constructor(
     private host: KittyHost,
@@ -165,12 +173,20 @@ export class KittyGraphics {
     image.used = ++this.tick;
   }
 
-  reset(): void {
+  clear(): void {
     this.epoch++;
     this.state = S.Normal;
-    this.parts = [];
-    this.size = 0;
-    this.pending = null;
+    this.abort();
+    for (const img of this.images.values()) img.bitmap?.close();
+    this.images.clear();
+    for (const p of this.placements.values()) p.hidden = true;
+    this.total = 0;
+  }
+
+  reset(): void {
+    this.epoch++;
+    this.abort();
+    this.state = S.Normal;
     for (const img of this.images.values()) img.bitmap?.close();
     this.images.clear();
     this.placements.clear();
@@ -227,11 +243,22 @@ export class KittyGraphics {
           break;
         case S.Body:
         case S.Discard: {
-          const e = bytes.indexOf(ESC, i);
-          const end = e < 0 ? n : e;
-          if (this.state === S.Body) this.take(bytes.subarray(run, end));
-          if (e < 0) return;
-          this.state = this.state === S.Body ? S.BodyEsc : S.DiscardEsc;
+          let e = i;
+          while (e < n && bytes[e] !== ESC && bytes[e] !== CAN && bytes[e] !== SUB) e++;
+          if (this.state === S.Body) this.take(bytes.subarray(run, e));
+          else this.dropped += e - i;
+          if (this.state === S.Discard && this.dropped > this.limits.payload * 2) {
+            this.abort();
+            this.state = S.Normal;
+            i = run = e;
+            break;
+          }
+          if (e >= n) return;
+          if (bytes[e] === ESC) this.state = this.state === S.Body ? S.BodyEsc : S.DiscardEsc;
+          else {
+            this.abort();
+            this.state = S.Normal;
+          }
           i = run = e + 1;
           break;
         }
@@ -241,10 +268,11 @@ export class KittyGraphics {
           if (bytes[i] === BACKSLASH) {
             this.state = S.Normal;
             if (body) this.finish();
+            else this.abort();
             i = run = i + 1;
           } else {
-            if (body) this.take(Uint8Array.of(ESC));
-            this.state = body ? S.Body : S.Discard;
+            this.abort();
+            this.state = S.Esc;
             run = i;
           }
           break;
@@ -254,13 +282,18 @@ export class KittyGraphics {
     if (this.state === S.Normal) flush(n);
   }
 
+  private abort(): void {
+    this.parts = [];
+    this.size = 0;
+    this.pending = null;
+    this.dropped = 0;
+  }
+
   private take(chunk: Uint8Array): void {
     if (!chunk.length) return;
     this.size += chunk.length;
     if (this.size > this.limits.payload) {
-      this.parts = [];
-      this.size = 0;
-      this.pending = null;
+      this.abort();
       this.state = S.Discard;
       return;
     }
@@ -282,6 +315,7 @@ export class KittyGraphics {
     const semi = body.indexOf(';');
     const keys = parseKeys(semi < 0 ? body : body.slice(0, semi));
     const data = semi < 0 ? '' : body.slice(semi + 1);
+    if (keys.a === undefined && (data === 'OK' || /^E[A-Z]+:/.test(data))) return;
     const p = this.pending;
     if (p && keys.a === undefined && keys.f === undefined) {
       p.size += data.length;
@@ -312,17 +346,17 @@ export class KittyGraphics {
     if (action === 'd') return this.remove(keys);
   }
 
-  private answer(keys: Keys, id: number, message: string, ok: boolean): void {
+  private answer(keys: Keys, id: number, message: string, ok: boolean, muted = this.host.replaying()): void {
     const q = num(keys.q);
-    if (q === 2 || (ok && q === 1)) return;
+    if (muted || q === 2 || (ok && q === 1)) return;
     const number = num(keys.I);
     if (!id && !number) return;
     const ids = number ? `i=${id},I=${number}` : `i=${id}`;
     this.host.reply(`\x1b_G${ids};${message}\x1b\\`);
   }
 
-  private fail(keys: Keys, code: string, message: string, id = num(keys.i)): void {
-    this.answer(keys, id, `${code}:${message}`, false);
+  private fail(keys: Keys, code: string, message: string, id = num(keys.i), muted?: boolean): void {
+    this.answer(keys, id, `${code}:${message}`, false, muted);
   }
 
   private check(keys: Keys, data: string): { width: number; height: number; format: number; depth: number } | string {
@@ -376,19 +410,29 @@ export class KittyGraphics {
     this.total += image.bytes;
     this.evict(image);
     const epoch = this.epoch;
-    this.decode(keys, data, r).then(
-      (bitmap) => {
-        if (epoch !== this.epoch || this.images.get(id) !== image) return bitmap.close();
+    const muted = this.host.replaying();
+    const live = () => epoch === this.epoch && this.images.get(id) === image;
+    if (this.queued + data.length > this.limits.payload) {
+      this.discard(image);
+      return this.fail(keys, 'ENOMEM', 'too many images waiting to be decoded', given, muted);
+    }
+    this.queued += data.length;
+    this.queue = this.queue.then(async () => {
+      try {
+        if (!live()) return;
+        const bitmap = await this.decode(keys, data, r);
+        if (!live()) return bitmap.close();
         image.bitmap = bitmap;
         this.host.changed();
-        this.answer(keys, given, 'OK', true);
-      },
-      () => {
-        if (epoch !== this.epoch || this.images.get(id) !== image) return;
+        this.answer(keys, given, 'OK', true, muted);
+      } catch {
+        if (!live()) return;
         this.discard(image);
-        this.fail(keys, 'EBADF', 'could not decode the image', given);
-      },
-    );
+        this.fail(keys, 'EBADF', 'could not decode the image', given, muted);
+      } finally {
+        this.queued -= data.length;
+      }
+    });
     if (display) this.place(keys, image);
   }
 
@@ -455,7 +499,9 @@ export class KittyGraphics {
     const cell = this.host.cell();
     const termCols = this.host.cols();
     if (!cell || !(cell.width > 0) || !(cell.height > 0) || termCols < 1) return;
-    const avail = Math.max(1, termCols - this.host.cursorX());
+    if (keys.U === '1') return;
+    const x0 = Math.min(Math.max(0, this.host.cursorX()), termCols - 1);
+    const avail = Math.max(1, termCols - x0);
     let dw = image.width;
     let dh = image.height;
     const c = num(keys.c);
@@ -480,27 +526,9 @@ export class KittyGraphics {
     this.placements.delete(key);
     this.placements.set(key, { image: image.id, cols, rows, fw: Math.min(1, dw / (cols * cell.width)), fh: Math.min(1, dh / (rows * cell.height)), hidden: false });
     while (this.placements.size > this.limits.placements) this.placements.delete(this.placements.keys().next().value as number);
-    this.host.write(encoder.encode(reserve(key, cols, rows, keys.C === '1')));
+    this.host.write(encoder.encode(reserve(key, cols, rows, keys.C === '1', x0)));
     this.host.changed();
   }
-}
-
-export function reserve(key: number, cols: number, rows: number, still: boolean): string {
-  const fg = `\x1b[38;2;${(key >> 16) & 255};${(key >> 8) & 255};${key & 255}m`;
-  const mark = String.fromCodePoint(MARKER);
-  let s = '';
-  for (let row = 0; row < rows; row++) {
-    s += `\x1b7${fg}`;
-    for (let col = 0; col < cols; col++) s += `\x1b[48;2;${row};${col >> 8};${col & 255}m${mark}`;
-    s += '\x1b8';
-    if (row < rows - 1) s += '\x1bD';
-  }
-  if (still) return rows > 1 ? `${s}\x1b[${rows - 1}A` : s;
-  return `${s}\x1b[${cols}C`;
-}
-
-export function markerKey(cell: { fg_r: number; fg_g: number; fg_b: number }): number {
-  return (cell.fg_r << 16) | (cell.fg_g << 8) | cell.fg_b;
 }
 
 function hasApc(bytes: Uint8Array): boolean {

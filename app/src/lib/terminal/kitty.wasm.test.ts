@@ -27,7 +27,7 @@ const enc = new TextEncoder();
 describe('kitty graphics against the real terminal', () => {
   it('keeps marker cells with their placement colours', async () => {
     const t = await term(20, 6);
-    t.write(reserve(0x010203, 3, 2, false));
+    t.write(reserve(0x010203, 3, 2, false, 0));
     const cells = row(t, 0);
     expect(cells.slice(0, 3).every((c) => c.codepoint === MARKER && c.width === 1)).toBe(true);
     expect(markerKey(cells[1])).toBe(0x010203);
@@ -41,7 +41,7 @@ describe('kitty graphics against the real terminal', () => {
   it('moves the cursor after the last row and keeps the pen', async () => {
     const t = await term(20, 6);
     t.write('ab\x1b[31m');
-    t.write(reserve(7, 4, 3, false));
+    t.write(reserve(7, 4, 3, false, 2));
     t.write('X');
     t.update();
     expect(t.getCursor().y).toBe(2);
@@ -56,7 +56,7 @@ describe('kitty graphics against the real terminal', () => {
   it('scrolls the text and the rows into scrollback together', async () => {
     const t = await term(20, 4);
     t.write('\r\n\r\n\r\n');
-    t.write(reserve(9, 2, 3, false));
+    t.write(reserve(9, 2, 3, false, 0));
     t.write('\r\n');
     t.update();
     expect(t.getScrollbackLength()).toBeGreaterThan(0);
@@ -70,7 +70,7 @@ describe('kitty graphics against the real terminal', () => {
   it('leaves the cursor in place for a still image', async () => {
     const t = await term(20, 6);
     t.write('\x1b[2;3H');
-    t.write(reserve(5, 3, 2, true));
+    t.write(reserve(5, 3, 2, true, 2));
     t.update();
     expect(t.getCursor()).toMatchObject({ x: 2, y: 1 });
   });
@@ -90,6 +90,7 @@ describe('kitty graphics against the real terminal', () => {
         t.write(b);
       },
       reply: () => {},
+      replaying: () => false,
       changed: () => {},
     };
     const g = new KittyGraphics(host);
@@ -104,5 +105,32 @@ describe('kitty graphics against the real terminal', () => {
     expect(row(t, 1)[4].codepoint).toBe('o'.codePointAt(0));
     expect(t.getCursor().y).toBe(1);
     g.reset();
+  });
+
+  it('leaves the application saved cursor alone', async () => {
+    const t = await term(20, 10);
+    t.write('\x1b[3;5H\x1b7\x1b[6;1H');
+    t.write(reserve(5, 4, 3, false, 0));
+    t.write('\x1b8');
+    t.update();
+    expect(t.getCursor()).toMatchObject({ x: 4, y: 2 });
+  });
+
+  it('lays rows out in one column when the cursor is at the end of a full line', async () => {
+    const t = await term(10, 6);
+    t.write('0123456789');
+    t.write(reserve(5, 1, 2, false, 9));
+    t.update();
+    expect(row(t, 0)[9].codepoint).toBe(MARKER);
+    expect(row(t, 1)[9].codepoint).toBe(MARKER);
+    expect(row(t, 1)[0].codepoint).not.toBe(MARKER);
+  });
+
+  it('lays rows out below a scroll region', async () => {
+    const t = await term(10, 10);
+    t.write('\x1b[1;4r\x1b[6;1H');
+    t.write(reserve(5, 2, 3, false, 0));
+    t.update();
+    for (const y of [5, 6, 7]) expect(row(t, y)[0].codepoint).toBe(MARKER);
   });
 });

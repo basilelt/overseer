@@ -39,7 +39,7 @@ function setup() {
   vi.stubGlobal('document', { createElement: vi.fn(() => canvas.el) });
   vi.stubGlobal('getComputedStyle', () => ({ position: 'static' }));
   const renderer = { canvas: { parentElement: parent, after: vi.fn() }, metrics: { width: 8, height: 16 }, devicePixelRatio: 2, theme: { background: '#101010' } };
-  const host: KittyHost = { cell: () => ({ width: 8, height: 16 }), cols: () => 10, cursorX: () => 0, write: () => {}, reply: () => {}, changed: () => {} };
+  const host: KittyHost = { cell: () => ({ width: 8, height: 16 }), cols: () => 10, cursorX: () => 0, write: () => {}, reply: () => {}, replaying: () => false, changed: () => {} };
   const gfx = new KittyGraphics(host);
   return { canvas, parent, renderer, gfx };
 }
@@ -134,6 +134,22 @@ describe('paintImages', () => {
     seed(gfx, 5);
     (renderer.canvas as { parentElement: unknown }).parentElement = null;
     expect(() => paintImages(renderer as never, gfx, buf([line(cell(MARKER, 5))]), 0, null)).not.toThrow();
+  });
+});
+
+describe('paintImages with a viewport', () => {
+  it('reads the screen rows from one viewport copy', () => {
+    const { canvas, renderer, gfx } = setup();
+    seed(gfx, 5);
+    const rows = [line(), line(cell(MARKER, 5, 1, 0))];
+    const getViewport = vi.fn(() => rows.flat());
+    const update = vi.fn();
+    const getLine = vi.fn();
+    paintImages(renderer as never, gfx, { getViewport, update, getLine, getDimensions: () => ({ cols: 10, rows: 2 }) } as never, 0, null);
+    expect(getViewport).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(getLine).not.toHaveBeenCalled();
+    expect(canvas.calls.filter((c) => c.op === 'drawImage')).toHaveLength(1);
   });
 });
 

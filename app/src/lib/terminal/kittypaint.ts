@@ -1,9 +1,12 @@
-import { MARKER, markerKey, type KittyGraphics } from './kitty';
+import { MARKER, markerKey } from './kittycells';
+import type { KittyGraphics } from './kitty';
 
 type Cells = ReadonlyArray<{ codepoint: number; fg_r: number; fg_g: number; fg_b: number; bg_r: number; bg_g: number; bg_b: number }>;
 
 interface Buffer {
   getLine(y: number): Cells | null;
+  getViewport?(): Cells;
+  update?(): unknown;
   getDimensions(): { cols: number; rows: number };
 }
 
@@ -101,8 +104,16 @@ export function paintImages(r: Painter, gfx: KittyGraphics, buf: Buffer, viewpor
   const length = sb ? sb.getScrollbackLength() : 0;
   const background = r.theme?.background ?? '#000';
   let any = false;
+  let viewport: Cells | null = null;
+  if (top < rows && buf.getViewport) {
+    buf.update?.();
+    viewport = buf.getViewport();
+  }
   for (let y = 0; y < rows; y++) {
-    const line = y < top ? (sb ? sb.getScrollbackLine(length - top + y) : null) : buf.getLine(y - top);
+    let line: Cells | null;
+    if (y < top) line = sb ? sb.getScrollbackLine(length - top + y) : null;
+    else if (viewport) line = viewport.slice((y - top) * cols, (y - top + 1) * cols);
+    else line = buf.getLine(y - top);
     if (!line) continue;
     for (let x = 0; x < line.length; x++) {
       if (line[x].codepoint !== MARKER) continue;

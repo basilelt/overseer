@@ -21,6 +21,8 @@ interface Rig {
   feed: (s: string | Uint8Array) => void;
 }
 
+let replaying = false;
+
 function rig(limits: KittyLimits = DESKTOP_LIMITS, over: Partial<KittyHost> = {}): Rig {
   const written: string[] = [];
   const replies: string[] = [];
@@ -31,6 +33,7 @@ function rig(limits: KittyLimits = DESKTOP_LIMITS, over: Partial<KittyHost> = {}
     cursorX: () => 0,
     write: (b) => written.push(dec.decode(b)),
     reply: (s) => replies.push(s),
+    replaying: () => replaying,
     changed,
     ...over,
   };
@@ -50,6 +53,7 @@ const closed: ImageBitmap[] = [];
 
 beforeEach(() => {
   closed.length = 0;
+  replaying = false;
   vi.stubGlobal('createImageBitmap', async (src: unknown) => {
     const bm = { width: (src as { width?: number }).width ?? 0, height: (src as { height?: number }).height ?? 0, close: () => closed.push(bm as unknown as ImageBitmap) };
     if (src instanceof Blob) {
@@ -104,12 +108,15 @@ describe('helpers', () => {
   });
 
   it('builds the reserved cells', () => {
-    const s = reserve(0x010203, 2, 2, false);
+    const s = reserve(0x010203, 2, 2, false, 4);
     expect(s.split(String.fromCodePoint(MARKER))).toHaveLength(5);
     expect(s).toContain('38;2;1;2;3');
-    expect(s.endsWith('\x1b[2C')).toBe(true);
-    expect(reserve(1, 2, 2, true).endsWith('\x1b[1A')).toBe(true);
-    expect(reserve(1, 2, 1, true).endsWith('\x1b8')).toBe(true);
+    expect(s.match(/\x1b\[5G/g)).toHaveLength(2);
+    expect(s).toContain('\n');
+    expect(s.endsWith('\x1b[39;49m')).toBe(true);
+    expect(s).not.toContain('\x1b7');
+    expect(reserve(1, 2, 2, true, 0).endsWith('\x1b[1G\x1b[1A')).toBe(true);
+    expect(reserve(1, 2, 1, true, 0).endsWith('\x1b[1G')).toBe(true);
   });
 });
 
@@ -171,14 +178,52 @@ describe('stream filter', () => {
     expect(r.plain()).toBe('a\x1b[0m');
   });
 
-  it('keeps an escape that is part of the data', () => {
+  it('aborts the sequence at an escape that does not end it and hands the escape to the terminal', () => {
     const r = rig();
-    r.feed('\x1b_Ga=t,i=9;ab\x1bc\x1b\\z');
-    expect(r.plain()).toBe('z');
+    r.feed('\x1b_Ga=t,i=9;ab\x1b[31mred');
+    expect(r.plain()).toBe('\x1b[31mred');
+    expect(r.g.images.size).toBe(0);
+  });
+
+  it('aborts at CAN and SUB', () => {
+    for (const c of ['\x18', '\x1a']) {
+      const r = rig();
+      r.feed(`\x1b_Ga=t,i=9;ab${c}after`);
+      expect(r.plain()).toBe('after');
+    }
+  });
+
+  it('starts a new sequence right after an aborted one', () => {
+    const r = rig();
+    r.feed(`\x1b_Ga=t;ab${apc('a=t,f=32,s=1,v=1,i=3', rgba(1, 1))}x`);
+    expect(r.g.images.has(3)).toBe(true);
+    expect(r.plain()).toBe('x');
+  });
+
+  it('never swallows output after an unterminated sequence', () => {
+    const r = rig();
+    r.feed('before\x1b_G');
+    for (let i = 0; i < 50; i++) r.feed(`prompt ${i}\x1b[0m\r\n`);
+    expect(r.plain()).toContain('prompt 49');
+  });
+
+  it('gives up on a sequence that never ends once it is far past the cap', () => {
+    const r = rig({ ...DESKTOP_LIMITS, payload: 100 });
+    r.feed(`\x1b_G${'A'.repeat(150)}`);
+    for (let i = 0; i < 4; i++) r.feed('A'.repeat(100));
+    r.feed('visible');
+    expect(r.plain()).toContain('visible');
+  });
+
+  it('ignores replies echoed back as output', () => {
+    const r = rig();
+    r.feed('\x1b_Gi=1;OK\x1b\\\x1b_Gi=1;ENOENT:image not found\x1b\\');
+    expect(r.replies).toEqual([]);
+    expect(r.plain()).toBe('');
   });
 
   it('drops an oversized sequence up to its terminator and goes on', () => {
-    const r = rig({ ...DESKTOP_LIMITS, payload: 64 });
+    const r = rig({ ...DESKTOP_LIMITS, payload: 400 });
     r.feed(`a\x1b_Ga=t,f=32,s=1,v=1,i=1;${'A'.repeat(500)}`);
     r.feed(`${'A'.repeat(500)}\x1b\\b`);
     expect(r.plain()).toBe('ab');
@@ -305,6 +350,71 @@ describe('transmission', () => {
     expect(silent.replies).toEqual([]);
   });
 
+  it('stays silent about images replayed from history, even when the decode ends after the replay', async () => {
+    const r = rig();
+    replaying = true;
+    r.feed(apc('a=T,f=32,s=1,v=1,i=1', rgba(1, 1)));
+    r.feed(apc('a=t,f=7,i=2', rgba(1, 1)));
+    replaying = false;
+    await settle();
+    expect(r.replies).toEqual([]);
+    expect(r.g.images.get(1)?.bitmap).not.toBeNull();
+  });
+
+  it('decodes one image at a time and skips images that were replaced while waiting', async () => {
+    let live = 0;
+    let peak = 0;
+    let decodes = 0;
+    vi.stubGlobal('createImageBitmap', async () => {
+      decodes++;
+      peak = Math.max(peak, ++live);
+      await Promise.resolve();
+      live--;
+      return { width: 1, height: 1, close() {} };
+    });
+    const r = rig();
+    for (let i = 0; i < 10; i++) r.feed(apc('a=t,f=32,s=1,v=1,i=1', rgba(1, 1)));
+    await vi.waitFor(() => expect(r.g.images.get(1)?.bitmap).not.toBeNull());
+    expect(peak).toBe(1);
+    expect(decodes).toBe(1);
+  });
+
+  it('refuses more queued data than the payload cap', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, payload: 200 });
+    r.feed(apc('a=t,f=32,s=5,v=4,i=1', rgba(5, 4)));
+    r.feed(apc('a=t,f=32,s=5,v=4,i=2', rgba(5, 4)));
+    expect(r.replies.some((x) => x.includes('ENOMEM'))).toBe(true);
+    await settle();
+    expect(r.g.images.has(1)).toBe(true);
+    expect(r.g.images.has(2)).toBe(false);
+  });
+
+  it('keeps placement keys when cleared, hiding what was drawn', async () => {
+    const r = rig();
+    r.feed(apc('a=T,f=32,s=8,v=16,i=1,q=2', rgba(8, 16)));
+    r.g.clear();
+    expect([...r.g.placements.values()].every((p) => p.hidden)).toBe(true);
+    expect(r.g.images.size).toBe(0);
+    r.feed(apc('a=T,f=32,s=8,v=16,i=2,q=2', rgba(8, 16)));
+    expect([...r.g.placements.keys()]).toEqual([1, 2]);
+  });
+
+  it('drops a parser state left over when it is cleared', () => {
+    const r = rig();
+    r.feed('\x1b_Ga=t;ab');
+    r.g.clear();
+    r.feed('plain');
+    expect(r.plain()).toBe('plain');
+  });
+
+  it('places an image at the cursor column and ignores unicode placeholder placements', () => {
+    const r = rig(DESKTOP_LIMITS, { cursorX: () => 5 });
+    r.feed(apc('a=T,f=32,s=8,v=16,i=1,q=2', rgba(8, 16)));
+    expect(r.written[0]).toContain('\x1b[6G');
+    r.feed(apc('a=T,f=32,s=8,v=16,i=2,U=1,q=2', rgba(8, 16)));
+    expect(r.written).toHaveLength(1);
+  });
+
   it('stays silent without an image id and numbers images on request', async () => {
     const r = rig();
     r.feed(apc('a=t,f=32,s=1,v=1', rgba(1, 1)));
@@ -370,7 +480,6 @@ describe('transmission', () => {
     r.g.reset();
     await settle();
     expect(r.g.images.size).toBe(0);
-    expect(closed).toHaveLength(1);
     expect(r.replies).toEqual([]);
   });
 
@@ -391,7 +500,7 @@ describe('placement', () => {
     const r = rig();
     r.feed(apc('a=T,f=32,s=16,v=32,i=1', rgba(16, 32)));
     expect(r.written).toHaveLength(1);
-    expect(r.written[0]).toBe(reserve(1, 2, 2, false));
+    expect(r.written[0]).toBe(reserve(1, 2, 2, false, 0));
     const pl = [...r.g.placements.values()][0];
     expect(pl).toMatchObject({ image: 1, cols: 2, rows: 2, fw: 1, fh: 1, hidden: false });
   });

@@ -165,9 +165,10 @@
       scrolledBack = writeAnchored(tm, chunk);
     };
     if (!settings.kittyGraphics) {
-      if (gfx?.hasPlacements() || gfx?.images.size) {
-        gfx.reset();
-        scheduler.invalidate(tm as unknown as PaintTarget);
+      if (gfx) {
+        const shown = gfx.images.size > 0;
+        gfx.clear();
+        if (shown) scheduler.invalidate(tm as unknown as PaintTarget);
       }
       return put(bytes);
     }
@@ -183,9 +184,8 @@
           cols: () => tm.cols,
           cursorX: () => wasm()?.getCursor().x ?? 0,
           write: put,
-          reply: (data) => {
-            if (!replaying()) io?.write(data);
-          },
+          reply: (data) => void io?.write(data),
+          replaying: () => replaying(),
           changed: () => scheduler.invalidate(tm as unknown as PaintTarget),
         },
         phone ? kitty.kitty.PHONE_LIMITS : kitty.kitty.DESKTOP_LIMITS,
