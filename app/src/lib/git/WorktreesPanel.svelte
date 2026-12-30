@@ -128,12 +128,12 @@
     </div>
     <span class="sync mono">
       {#if w.state !== 'missing' && (w.kind !== 'main' || w.ahead || w.behind)}
-        <span class:faint={!w.ahead}>↑{w.ahead ?? 0}</span>
+        <span class:faint={!w.ahead}>↑{w.ahead === null ? '?' : (w.ahead ?? 0)}</span>
         <span class:faint={!w.behind}>↓{w.behind ?? 0}</span>
       {/if}
       {#if w.merged}<span class="merged">{gt('merged')}</span>{:else if w.unpushed}<span class="warn">{gt('unpushed', { n: w.unpushed })}</span>{/if}
     </span>
-    <span class="dirty" class:is={w.dirty}>{w.dirty ? gt('dirty', { n: w.changes }) : w.state === 'missing' ? '—' : gt('clean')}</span>
+    <span class="dirty" class:is={w.dirty}>{w.dirty ? gt('dirty', { n: w.changes ?? 0 }) : w.state === 'missing' ? '—' : w.dirty === null ? '?' : gt('clean')}</span>
     <span class="num mono faint">{formatSize(w.sizeBytes)}</span>
     <span class="num faint" title={w.lastActivityAt ? new Date(w.lastActivityAt).toLocaleString() : ''}>{w.lastActivityAt ? age(w.lastActivityAt) : '—'}</span>
     <span class="acts">

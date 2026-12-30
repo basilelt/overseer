@@ -99,13 +99,13 @@ export interface Worktree {
   kind: WorktreeKind;
   base: string;
   state: WorktreeState;
-  dirty: boolean;
-  changes: number;
-  ahead?: number;
-  behind?: number;
+  dirty: boolean | null;
+  changes: number | null;
+  ahead?: number | null;
+  behind?: number | null;
   merged: boolean;
   pushed: boolean;
-  unpushed: number;
+  unpushed: number | null;
   lines: WorktreeLine[];
   termIds: string[];
   task?: { id: string; number: number; title: string; status: string };

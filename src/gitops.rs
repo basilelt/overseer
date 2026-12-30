@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::git::{git, git_out};
+use crate::git::{all_or_nothing, git, git_out, Attempt};
 use crate::http::{bad, conflict, res, Request, Res};
 use crate::worktrees::{self, valid_sha};
 use crate::Ctx;
@@ -218,24 +218,6 @@ fn log(wt: &str, range: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-fn operation(wt: &str) -> Value {
-    let Some(dir) = git(wt, &["rev-parse", "--absolute-git-dir"]) else {
-        return Value::Null;
-    };
-    let d = Path::new(&dir);
-    if d.join("rebase-merge").exists() || d.join("rebase-apply").exists() {
-        json!("rebase")
-    } else if d.join("MERGE_HEAD").exists() {
-        json!("merge")
-    } else if d.join("CHERRY_PICK_HEAD").exists() {
-        json!("cherry-pick")
-    } else if d.join("REVERT_HEAD").exists() {
-        json!("revert")
-    } else {
-        Value::Null
-    }
-}
-
 fn project_of(wt: &str) -> String {
     worktrees::project(wt)
         .map(|(root, _)| root)
@@ -244,6 +226,24 @@ fn project_of(wt: &str) -> String {
 
 fn head(wt: &str) -> Option<String> {
     git(wt, &["rev-parse", "-q", "--verify", "HEAD"]).filter(|s| !s.is_empty())
+}
+
+fn unborn(wt: &str) -> Res<bool> {
+    let args = ["rev-parse", "-q", "--verify", "HEAD"];
+    let out = crate::git::run_in("git", wt, &args, crate::git::limit_for(&args))
+        .map_err(|e| conflict(format!("git rev-parse: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(conflict(format!(
+            "git rev-parse: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
+}
+
+fn no_operation(wt: &str) -> Res<()> {
+    crate::git::no_operation(wt).map_err(conflict)
 }
 
 fn upstream(wt: &str) -> Option<String> {
@@ -339,7 +339,7 @@ pub fn status(wt: &str) -> Res<Value> {
         "stashes": stashes,
         "branches": branches,
         "submodules": submodules(wt),
-        "operation": operation(wt),
+        "operation": crate::git::operation(wt).ok().flatten(),
     }))
 }
 
@@ -360,12 +360,6 @@ fn with_files<'a>(base: &[&'a str], f: &'a [String]) -> Vec<&'a str> {
     args.push("--");
     args.extend(f.iter().map(String::as_str));
     args
-}
-
-fn conflicted(wt: &str) -> String {
-    git(wt, &["diff", "--name-only", "--diff-filter=U"])
-        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
-        .unwrap_or_default()
 }
 
 fn clean_tree(wt: &str) -> Res<()> {
@@ -402,9 +396,8 @@ pub fn stage(wt: &str, f: &Files) -> Res<Value> {
 
 pub fn unstage(wt: &str, f: &Files) -> Res<Value> {
     let all = vec![".".to_string()];
-    let unborn = head(wt).is_none();
-    match (f, unborn) {
-        (Files::All, false) => run(wt, &["reset", "-q"])?,
+    match (f, unborn(wt)?) {
+        (Files::All, false) => run(wt, &["reset", "-q", "--", "."])?,
         (Files::Some(f), false) => run(wt, &with_files(&["reset", "-q"], f))?,
         (Files::All, true) => run(
             wt,
@@ -419,9 +412,10 @@ pub fn unstage(wt: &str, f: &Files) -> Res<Value> {
 }
 
 pub fn discard(wt: &str, f: &Files) -> Res<Value> {
-    let unborn = head(wt).is_none();
+    let unborn = unborn(wt)?;
     let list = match f {
         Files::All => {
+            no_operation(wt)?;
             if unborn {
                 run(wt, &["rm", "-r", "-f", "-q", "--ignore-unmatch", "--", "."])?;
             } else {
@@ -444,7 +438,7 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
             paths.push(o);
         }
         for one in paths {
-            let in_head = !unborn && git(wt, &["cat-file", "-e", &format!("HEAD:{one}")]).is_some();
+            let in_head = !unborn && !run(wt, &["ls-tree", "HEAD", "--", &one])?.is_empty();
             if in_head {
                 run(
                     wt,
@@ -560,16 +554,12 @@ pub fn pull(wt: &str) -> Res<Value> {
     if upstream(wt).is_none() {
         return Err(conflict(format!("{b} has no upstream branch")));
     }
-    if let Err(e) = run(wt, &["pull", "--no-rebase", "--no-edit", "-q"]) {
-        let files = conflicted(wt);
-        if files.is_empty() {
-            return Err(e);
-        }
-        let _ = git_out(wt, &["merge", "--abort"]);
-        return Err(conflict(format!(
-            "merge conflicts in {files}; the pull was aborted"
-        )));
-    }
+    let attempt = Attempt {
+        name: "pull",
+        operation: "merge",
+        from: "FETCH_HEAD",
+    };
+    all_or_nothing(wt, &["pull", "--no-rebase", "--no-edit", "-q"], &attempt).map_err(conflict)?;
     reply(wt, None)
 }
 
@@ -603,16 +593,12 @@ pub fn merge(wt: &str, b: &Value) -> Res<Value> {
         return Err((404, format!("unknown revision {rev}")));
     }
     clean_tree(wt)?;
-    if let Err(e) = run(wt, &["merge", "--no-edit", rev]) {
-        let files = conflicted(wt);
-        let _ = git_out(wt, &["merge", "--abort"]);
-        if files.is_empty() {
-            return Err(e);
-        }
-        return Err(conflict(format!(
-            "merge conflicts in {files}; the merge was aborted"
-        )));
-    }
+    let attempt = Attempt {
+        name: "merge",
+        operation: "merge",
+        from: rev,
+    };
+    all_or_nothing(wt, &["merge", "--no-edit", rev], &attempt).map_err(conflict)?;
     reply(wt, None)
 }
 
@@ -630,6 +616,7 @@ pub fn stash(wt: &str, b: &Value) -> Res<Value> {
         if entries(wt)?.is_empty() {
             return Err(conflict("nothing to stash"));
         }
+        no_operation(wt)?;
         run(wt, &["stash", "push", "-u", "-q"])?;
     }
     reply(wt, None)
@@ -650,16 +637,12 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    if let Err(e) = run(wt, &args) {
-        let files = conflicted(wt);
-        let _ = git_out(wt, &["revert", "--abort"]);
-        if files.is_empty() {
-            return Err(e);
-        }
-        return Err(conflict(format!(
-            "conflicts in {files}; the revert was aborted"
-        )));
-    }
+    let attempt = Attempt {
+        name: "revert",
+        operation: "revert",
+        from: &full,
+    };
+    all_or_nothing(wt, &args, &attempt).map_err(conflict)?;
     reply(wt, head(wt))
 }
 

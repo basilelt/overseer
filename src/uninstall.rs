@@ -366,8 +366,19 @@ fn owned_branch(b: &str) -> bool {
         .any(|p| b.starts_with(p))
 }
 
-fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Vec<PathBuf> {
-    let mut kept_roots = vec![];
+fn keep_root(kept: &mut Option<Vec<PathBuf>>, worktree: &str) {
+    match worktrees::project(worktree) {
+        Ok((root, _)) => {
+            if let Some(k) = kept {
+                k.push(PathBuf::from(root));
+            }
+        }
+        Err(_) => *kept = None,
+    }
+}
+
+fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Option<Vec<PathBuf>> {
+    let mut kept_roots = Some(vec![]);
     for store in stores(ctx) {
         for project in subdirs(&store) {
             for wt in subdirs(&project) {
@@ -378,16 +389,12 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Vec<PathBuf> {
                 match worktrees::cleanup_where(ctx, &id, !apply, Some(&id), &owned_branch) {
                     Err((_, why)) => {
                         rep.kept("worktree", &wt, why);
-                        if let Ok((root, _)) = worktrees::project(&id) {
-                            kept_roots.push(PathBuf::from(root));
-                        }
+                        keep_root(&mut kept_roots, &id);
                     }
                     Ok(p) => {
                         if let Some(why) = p["refused"].as_str() {
                             rep.kept("worktree", &wt, why);
-                            if let Ok((root, _)) = worktrees::project(&id) {
-                                kept_roots.push(PathBuf::from(root));
-                            }
+                            keep_root(&mut kept_roots, &id);
                             continue;
                         }
                         for r in p["remove"].as_array().into_iter().flatten() {
@@ -413,11 +420,15 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Vec<PathBuf> {
     kept_roots
 }
 
-fn home_dirs(rep: &mut Report, kept_roots: &[PathBuf], apply: bool) {
+fn keeps_reviews(kept_roots: Option<&[PathBuf]>, reviews: &Path) -> bool {
+    kept_roots.is_none_or(|k| k.iter().any(|r| r.starts_with(reviews)))
+}
+
+fn home_dirs(rep: &mut Report, kept_roots: Option<&[PathBuf]>, apply: bool) {
     let base = crate::paths::overseer_home();
     for d in crate::paths::HOME_DIRS {
         let p = base.join(d);
-        if d == crate::paths::REVIEWS_DIR && kept_roots.iter().any(|r| r.starts_with(&p)) {
+        if d == crate::paths::REVIEWS_DIR && keeps_reviews(kept_roots, &p) {
             rep.kept("dir", &p, "holds the repository of a kept worktree");
             continue;
         }
@@ -530,7 +541,7 @@ pub fn run(ctx: &Ctx, apply: bool) -> Report {
     config_backups(ctx, &mut rep, apply);
     owned_dirs(&mut rep, apply);
     let kept_roots = worktree_dirs(ctx, &mut rep, apply);
-    home_dirs(&mut rep, &kept_roots, apply);
+    home_dirs(&mut rep, kept_roots.as_deref(), apply);
     empty_stores(ctx, &mut rep, apply);
     app_data(&mut rep, apply);
     if exists(state_dir) {
@@ -699,6 +710,17 @@ mod tests {
         remove_tree(&mut rep, "dir", &d.join("file"), true);
         assert_eq!(rep.removed.len(), 3);
         assert!(!d.join("dir").exists() && !d.join("file").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_kept_worktree_whose_repository_is_unknown_leaves_the_review_clones() {
+        let mut kept = Some(vec![]);
+        let d = tmp("no-repo");
+        keep_root(&mut kept, &d.to_string_lossy());
+        assert_eq!(kept, None);
+        assert!(keeps_reviews(None, Path::new("/h/reviews")));
+        assert!(!keeps_reviews(Some(&[]), Path::new("/h/reviews")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -186,6 +186,82 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub fn operation(dir: &str) -> Result<Option<&'static str>, String> {
+    let git_dir = git_out(dir, &["rev-parse", "--absolute-git-dir"])?;
+    let d = Path::new(git_dir.trim_end_matches(['\r', '\n']));
+    let has = |n: &str| d.join(n).exists();
+    Ok(if has("rebase-merge") || has("rebase-apply") {
+        Some("rebase")
+    } else if has("MERGE_HEAD") {
+        Some("merge")
+    } else if has("CHERRY_PICK_HEAD") {
+        Some("cherry-pick")
+    } else if has("REVERT_HEAD") {
+        Some("revert")
+    } else if has("sequencer") {
+        Some(match std::fs::read_to_string(d.join("sequencer/todo")) {
+            Ok(t) if t.starts_with("revert") => "revert",
+            _ => "cherry-pick",
+        })
+    } else {
+        None
+    })
+}
+
+pub fn no_operation(dir: &str) -> Result<(), String> {
+    match operation(dir)? {
+        None => Ok(()),
+        Some(op) => Err(format!(
+            "a {op} is in progress in this worktree: finish or abort it first"
+        )),
+    }
+}
+
+pub fn conflicted(dir: &str) -> String {
+    git(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+pub struct Attempt<'a> {
+    pub name: &'a str,
+    pub operation: &'a str,
+    pub from: &'a str,
+}
+
+pub fn all_or_nothing(dir: &str, args: &[&str], a: &Attempt) -> Result<(), String> {
+    no_operation(dir)?;
+    let Err(e) = git_out(dir, args) else {
+        return Ok(());
+    };
+    let head = match a.operation {
+        "merge" => "MERGE_HEAD",
+        "cherry-pick" => "CHERRY_PICK_HEAD",
+        _ => "REVERT_HEAD",
+    };
+    let commit = |r: &str| {
+        let spec = format!("{r}^{{commit}}");
+        git(dir, &["rev-parse", "-q", "--verify", &spec])
+    };
+    let ours = commit(head).is_some_and(|h| commit(a.from).as_deref() == Some(&h));
+    if !ours {
+        return Err(e);
+    }
+    let files = conflicted(dir);
+    let why = match (files.is_empty(), a.operation) {
+        (true, _) => e,
+        (false, "merge") => format!("merge conflicts in {files}"),
+        (false, _) => format!("conflicts in {files}"),
+    };
+    Err(match git_out(dir, &[a.operation, "--abort"]) {
+        Ok(_) => format!("{why}; the {} was aborted", a.name),
+        Err(left) => format!(
+            "{why}; the {} could not be aborted, so the {} is still unfinished: {left}",
+            a.name, a.operation
+        ),
+    })
+}
+
 pub fn current_branch(dir: &str) -> Option<String> {
     git(dir, &["symbolic-ref", "-q", "--short", "HEAD"]).filter(|b| !b.is_empty())
 }

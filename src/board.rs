@@ -519,12 +519,15 @@ fn change(ctx: &Ctx, r: &Request, id: &str, kind: &str) -> Result<Value, (u16, S
                 .and_then(|_| git_out(wt, &["rev-parse", "HEAD"]))
                 .map(|sha| v["commit"] = json!(sha.trim()))
         } else {
-            git_out(
-                wt,
-                &["stash", "push", "-u", "-m", &format!("overseer {}", l.id)],
-            )
-            .and_then(|_| git_out(wt, &["stash", "list", "-1", "--format=%gd %s"]))
-            .map(|s| v["stash"] = json!(s.trim()))
+            crate::git::no_operation(wt)
+                .and_then(|_| {
+                    git_out(
+                        wt,
+                        &["stash", "push", "-u", "-m", &format!("overseer {}", l.id)],
+                    )
+                })
+                .and_then(|_| git_out(wt, &["stash", "list", "-1", "--format=%gd %s"]))
+                .map(|s| v["stash"] = json!(s.trim()))
         };
         log_action(
             ctx,
