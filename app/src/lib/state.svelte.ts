@@ -148,6 +148,7 @@ class AppState {
   private wsAttempt = 0;
   private refreshing = 0;
   private epoch = 0;
+  private attempt = 0;
   /** @internal */
   added = new Map<string, Term>();
   private eventSeq = 0;
@@ -219,6 +220,7 @@ class AppState {
     if (key !== hostKey(this.conn.target) && (this.others.some((l) => l.key === key) || (how === 'add' && (this.connected || this.others.length)))) {
       return hostOps().then((m) => (this.others.some((l) => l.key === key) ? m.switchHost(this, key) : m.addHost(this, target, true)));
     }
+    const attempt = ++this.attempt;
     const c = this.client ?? (this.client = await getClient());
     const link = this.linkOf?.get(c);
     if (!link && !this.others.length) this.link = null;
@@ -238,14 +240,15 @@ class AppState {
     this.localNet = null;
     this.conn = { phase: 'connecting', target };
     if (target.kind === 'ssh') await this.askLocalNetwork(target.host);
+    if (attempt !== this.attempt) return;
     try {
       const onState = (st: ConnState) => {
         const l = this.linkOf?.get(c);
         if (l) l.onState(st);
-        else if (this.client === c) this.onActiveState(st, this.conn);
+        else if (this.client === c && attempt === this.attempt) this.onActiveState(st, this.conn);
       };
       await c.connect(target, onState, connectOptions(target));
-      if (this.client !== c) return;
+      if (this.client !== c || attempt !== this.attempt) return;
       if (link) link.ready = true;
       this.connected = true;
       rememberHost(target, isMainWindow());
@@ -256,7 +259,7 @@ class AppState {
       );
       await this.refresh();
     } catch (err) {
-      if (this.client !== c) return;
+      if (this.client !== c || attempt !== this.attempt) return;
       const error = this.conn.phase === 'error' && this.conn.error ? this.conn.error : errorText(err);
       this.conn = { phase: 'error', target, error, errorCode: this.conn.phase === 'error' ? this.conn.errorCode : undefined, resolved: this.conn.resolved };
       if (target.kind === 'ssh' && isNoRoute(error)) this.localNet = await this.probeLocalNetwork(target.host);
@@ -286,6 +289,7 @@ class AppState {
   async disconnect() {
     if (this.others.length && this.link) return this.removeHost(this.link.key);
     if (isMainWindow()) saveSettings({ explicitlyDisconnected: true });
+    this.attempt++;
     this.connected = false;
     this.synced = false;
     this.unsubscribe?.();

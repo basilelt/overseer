@@ -1,9 +1,11 @@
+use crate::serve::{closing, Slot};
 use crate::util::sha256;
 use crate::{bearer, fail, lock, App, Out, Policy, MAX_LINES, MAX_LINE_BYTES, UNDELIVERED};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Extension;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -17,14 +19,19 @@ pub async fn upgrade(
     State(app): State<Arc<App>>,
     Path(station): Path<String>,
     h: HeaderMap,
+    slot: Option<Extension<Arc<Slot>>>,
     ws: WebSocketUpgrade,
 ) -> Response {
     match bearer(&h).map(sha256) {
-        Some(hash) if app.station_token_ok(&station, &hash) => ws
-            .max_message_size(MAX_MESSAGE_BYTES)
-            .max_frame_size(MAX_MESSAGE_BYTES)
-            .on_upgrade(move |s| session(app, station, hash, s))
-            .into_response(),
+        Some(hash) if app.station_token_ok(&station, &hash) => {
+            if slot.is_some_and(|Extension(s)| !s.admit()) {
+                return closing();
+            }
+            ws.max_message_size(MAX_MESSAGE_BYTES)
+                .max_frame_size(MAX_MESSAGE_BYTES)
+                .on_upgrade(move |s| session(app, station, hash, s))
+                .into_response()
+        }
         _ => fail(StatusCode::UNAUTHORIZED, "unknown or revoked station token").into_response(),
     }
 }

@@ -180,9 +180,7 @@ impl Sink {
     }
 
     fn open(&mut self, dir: &Path) {
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        self.file = private(OpenOptions::new().create(true).append(true))
             .open(dir.join(LOG))
             .ok();
         self.size = self
@@ -191,6 +189,27 @@ impl Sink {
             .and_then(|f| f.metadata().ok())
             .map(|m| m.len())
             .unwrap_or(0);
+    }
+}
+
+fn private(opts: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(opts, 0o600);
+    opts
+}
+
+/// Also covers what an earlier version wrote with the default permissions.
+#[cfg(unix)]
+fn restrict(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |p: &Path, mode| {
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
+    };
+    set(dir, 0o700);
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            set(&e.path(), 0o600);
+        }
     }
 }
 
@@ -331,7 +350,7 @@ pub fn previous_from(
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    let mut f = File::create(&tmp)?;
+    let mut f = private(OpenOptions::new().create(true).write(true).truncate(true)).open(&tmp)?;
     f.write_all(data)?;
     f.sync_all()?;
     drop(f);
@@ -483,6 +502,8 @@ pub fn init(dir: PathBuf, version: &str) {
         eprintln!("overseer: log folder {}: {e}", dir.display());
         return;
     }
+    #[cfg(unix)]
+    restrict(&dir);
     let now = now_ms();
     let mut previous: Option<Previous> = fs::read(dir.join(PREVIOUS))
         .ok()
@@ -1076,7 +1097,10 @@ pub fn diag_save(app: AppHandle, text: String) -> Result<String, String> {
         .ok_or("no folder to save into")?;
     let stamp = rfc3339(now_ms()).replace([':', '.'], "-");
     let path = dir.join(format!("overseer-logs-{stamp}.txt"));
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    private(OpenOptions::new().create(true).write(true).truncate(true))
+        .open(&path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     info(
         "diag",
         format!("diagnostic bundle saved to {}", path.display()),
@@ -1107,6 +1131,33 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_are_for_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("modes");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        let old = d.join("app.log.1");
+        fs::write(&old, "a").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        restrict(&d);
+        let mut sink = Sink {
+            dir: None,
+            file: None,
+            size: 0,
+            ring: VecDeque::new(),
+            pending: Vec::new(),
+        };
+        sink.open(&d);
+        write_atomic(&d.join(PREVIOUS), b"{}").unwrap();
+        assert_eq!(mode(&d), 0o700);
+        for f in [&old, &d.join(LOG), &d.join(PREVIOUS)] {
+            assert_eq!(mode(f), 0o600, "{}", f.display());
+        }
+        let _ = fs::remove_dir_all(d);
     }
 
     #[cfg(all(unix, desktop))]

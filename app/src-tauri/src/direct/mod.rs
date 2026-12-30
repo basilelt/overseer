@@ -280,9 +280,9 @@ pub fn asker(rep: Arc<Reporter>) -> Asker {
         Box::pin(async move {
             let (kind, text, fp, host) = prompt_for(&ask);
             let (id, p, rx) = askpass::ask_as(kind, text, fp, host);
+            let _waiting = askpass::Waiting(id);
             rep.prompt(Some(p));
             let answer = rx.await.ok().flatten();
-            askpass::forget(id);
             rep.prompt(None);
             answer
         })

@@ -82,6 +82,7 @@ export const core = {
   'agents.rescanning': 'Rescanning…',
   'agents.pathSource': 'Daemon PATH from {source}',
   'term.empty': 'Select a session in the sidebar or start a new one',
+  'term.linkRefused': 'Only web and mail links open from a terminal: {url}',
   'term.exited': 'Process exited with code {code}',
   'term.attaching': 'Attaching…',
   'term.newOutput': 'New output',

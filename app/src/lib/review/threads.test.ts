@@ -65,7 +65,7 @@ describe('thread states', () => {
   it('counts unresolved threads per worktree and per file', () => {
     const ts = [thread(), thread({ id: 't2', status: 'resolved' }), thread({ id: 't3', status: 'addressed', worktree: '/v', path: 'b.rs' })];
     expect(unresolvedByWorktree(ts)).toEqual({ '/w': 1, '/v': 1 });
-    expect(countByFile(ts)).toEqual({ 'a.rs': 1, 'b.rs': 1 });
+    expect([...countByFile(ts)]).toEqual([['a.rs', 1], ['b.rs', 1]]);
   });
 });
 

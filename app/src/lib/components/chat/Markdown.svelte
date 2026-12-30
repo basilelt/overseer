@@ -5,7 +5,12 @@
   import CodeBlock from './CodeBlock.svelte';
 
   let { text }: { text: string } = $props();
-  const blocks = $derived(parseMarkdownCached(text));
+  let before = '';
+  const blocks = $derived.by(() => {
+    const out = parseMarkdownCached(text, before);
+    before = text;
+    return out;
+  });
   const lineOf = getContext<(() => string) | undefined>('chat-line');
 
   function onclick(e: MouseEvent) {

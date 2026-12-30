@@ -499,6 +499,8 @@ dependencies = [
  "axum",
  "futures-util",
  "hmac",
+ "hyper",
+ "hyper-util",
  "rusqlite",
  "serde_json",
  "sha2",

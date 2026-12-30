@@ -7,6 +7,8 @@
   import { fileTree, type TreeNode } from '../../review/rows';
   import { byRisk } from '../../review/triage';
   import type { ReviewFile } from '../../review/types';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { visible } from '../../chat/visible';
   import Self from './FileTree.svelte';
 
   let {
@@ -17,31 +19,31 @@
     depth = 0,
     flat = false,
     onselect,
-  }: { files?: ReviewFile[]; nodes?: TreeNode[]; counts: Record<string, number>; selected: string | null; depth?: number; flat?: boolean; onselect: (path: string) => void } = $props();
+  }: { files?: ReviewFile[]; nodes?: TreeNode[]; counts: Map<string, number>; selected: string | null; depth?: number; flat?: boolean; onselect: (path: string) => void } = $props();
 
   const STATUS: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', submodule: 'S' };
   const list = $derived(nodes ?? (flat ? byRisk(files ?? []).map((f) => ({ name: f.path, path: f.path, dir: false, file: f, children: [] })) : fileTree(files ?? [])));
   const level = (r: number) => (r >= 60 ? 'hi' : r >= 25 ? 'mid' : 'lo');
-  let closed = $state<Record<string, boolean>>({});
+  const closed = new SvelteSet<string>();
 </script>
 
 <ul class="tree" class:root={depth === 0}>
   {#each list as n (n.path + (n.dir ? '/' : ''))}
     <li>
       {#if n.dir}
-        <button class="row dir" style:padding-left="{8 + depth * 12}px" onclick={() => (closed[n.path] = !closed[n.path])} aria-expanded={!closed[n.path]}>
-          <span class="chev" class:open={!closed[n.path]}><ChevronRight size={12} /></span>
-          <span class="name">{n.name}</span>
+        <button class="row dir" style:padding-left="{8 + depth * 12}px" onclick={() => closed.delete(n.path) || closed.add(n.path)} aria-expanded={!closed.has(n.path)}>
+          <span class="chev" class:open={!closed.has(n.path)}><ChevronRight size={12} /></span>
+          <span class="name">{visible(n.name)}</span>
         </button>
-        {#if !closed[n.path]}
+        {#if !closed.has(n.path)}
           <Self nodes={n.children} {counts} {selected} depth={depth + 1} {onselect} />
         {/if}
       {:else if n.file}
-        <button class="row" class:active={selected === n.path} class:viewed={n.file.viewed} style:padding-left="{22 + depth * 12}px" title={n.path} onclick={() => onselect(n.path)}>
+        <button class="row" class:active={selected === n.path} class:viewed={n.file.viewed} style:padding-left="{22 + depth * 12}px" title={visible(n.path)} onclick={() => onselect(n.path)}>
           <span class="st st-{n.file.status}">{STATUS[n.file.status]}</span>
-          <span class="name">{n.name}</span>
+          <span class="name">{visible(n.name)}</span>
           {#if n.file.risk !== undefined && (n.file.residual ?? 0) > 0}<span class="risk {level(n.file.risk)}" title={t('review.risk', { n: n.file.risk })}>{n.file.risk}</span>{/if}
-          {#if counts[n.path]}<span class="cc"><MessageSquare size={11} />{counts[n.path]}</span>{/if}
+          {#if counts.get(n.path)}<span class="cc"><MessageSquare size={11} />{counts.get(n.path)}</span>{/if}
           {#if n.file.viewed}<span class="ok"><Check size={12} /></span>{/if}
         </button>
       {/if}

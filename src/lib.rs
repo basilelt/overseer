@@ -26,6 +26,7 @@ pub mod feedback;
 pub mod files;
 pub mod forge;
 pub mod fsdirs;
+mod gate;
 pub mod gemini;
 pub mod gh;
 pub mod git;

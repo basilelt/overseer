@@ -86,6 +86,13 @@ describe('kitty graphics against the real terminal', () => {
     expect(all.filter((r) => r === 2)).toHaveLength(2);
   });
 
+  it('leaves the rest of the rows it scrolls in without a colour', async () => {
+    const t = await term(8, 4);
+    t.write('\r\n\r\n\r\n');
+    t.write(reserve(9, 2, 3, false, 0));
+    for (const y of [1, 2, 3]) expect(row(t, y).slice(2).map((c) => [c.bg_r, c.bg_g, c.bg_b])).toEqual(row(t, 0).slice(2).map((c) => [c.bg_r, c.bg_g, c.bg_b]));
+  });
+
   it('leaves the cursor in place for a still image', async () => {
     const t = await term(20, 6);
     t.write('\x1b[2;3H');

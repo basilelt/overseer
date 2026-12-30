@@ -28,15 +28,15 @@ describe('terminal path links', () => {
 
 describe('terminal URL routing', () => {
   function fakeWindow() {
-    let down: ((e: Event) => void) | null = null;
+    const on: Record<string, ((e: Event) => void) | undefined> = {};
     const open = vi.fn((..._: unknown[]) => null);
     const w = {
       open,
-      addEventListener: (_: string, f: (e: Event) => void) => void (down = f),
-      removeEventListener: () => void (down = null),
+      addEventListener: (type: string, f: (e: Event) => void) => void (on[type] = f),
+      removeEventListener: (type: string) => void delete on[type],
     } as unknown as Window;
-    const press = (termId: string | null, shiftKey = false) => down?.({ shiftKey, target: { closest: () => (termId ? { getAttribute: () => termId } : null) } } as unknown as Event);
-    return { w, open, press };
+    const press = (termId: string | null, shiftKey = false) => on.pointerdown?.({ shiftKey, target: { closest: () => (termId ? { getAttribute: () => termId } : null) } } as unknown as Event);
+    return { w, open, press, release: () => on.pointerup?.({} as Event) };
   }
 
   it('sends a URL opened right after a click in a terminal to that terminal’s session', () => {
@@ -66,11 +66,46 @@ describe('terminal URL routing', () => {
     now += 5000;
     w.open('https://a.dev/');
     press('t1');
-    w.open('/?window=w-2', '_blank');
+    w.open('mailto:a@b.dev', '_blank');
     expect(route).not.toHaveBeenCalled();
     w.open('https://a.dev/');
     expect(route).toHaveBeenCalledTimes(1);
     expect(open).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['https://a.dev/', true],
+    ['mailto:a@b.dev', true],
+    ['file:///etc/hosts', false],
+    ['vscode://file/x', false],
+    ['VSCODE:x', false],
+    [' javascript:alert(1)', false],
+    ['http://[bad', false],
+    ['notes.txt', false],
+    ['//a.dev/x', false],
+    ['/?window=w-2', false],
+  ])('opens %s from a terminal: %s', (url, opens) => {
+    const { w, open, press } = fakeWindow();
+    const refused = vi.fn();
+    routeTermUrls(w, () => false, () => 0, refused);
+    press('t1');
+    w.open(url, '_blank');
+    expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(refused).toHaveBeenCalledTimes(opens ? 0 : 1);
+    press(null);
+    w.open(url, '_blank');
+    expect(open).toHaveBeenCalledTimes(opens ? 2 : 1);
+  });
+
+  it('counts from the release, however long the button was held', () => {
+    const { w, open, press, release } = fakeWindow();
+    let now = 0;
+    routeTermUrls(w, () => false, () => now);
+    press('t1');
+    now += 9000;
+    release();
+    w.open('file:///etc/hosts');
+    expect(open).not.toHaveBeenCalled();
   });
 
   it('passes Shift from the click so the link picker can open', () => {

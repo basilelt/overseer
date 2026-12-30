@@ -500,3 +500,55 @@ fn a_daemon_start_closes_the_state_dir_and_logs_the_board_without_its_token() {
     wait(|| made.exists());
     assert_eq!(mode(&made), 0o644);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_connections_are_closed_for_new_ones_and_open_streams_are_kept() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    let fx = Fx::new("idle-conns", 1);
+    let d = fx.daemon(true);
+    let info = js(&std::fs::read_to_string(fx.state.join("board.json")).unwrap());
+    let url = info["url"].as_str().unwrap().to_string();
+    let (addr, token) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once("/board?token=")
+        .unwrap();
+    let mut events = TcpStream::connect(addr).unwrap();
+    write!(
+        events,
+        "GET /v1/events?token={token} HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+    )
+    .unwrap();
+    events
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let mut first = [0u8; 12];
+    events.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200");
+
+    let before = common::threads(d.0.id());
+    let mut idle: Vec<TcpStream> = (0..100)
+        .map(|_| TcpStream::connect(addr).unwrap())
+        .collect();
+    let version = format!("/v1/version?token={token}");
+    let s = TcpStream::connect(addr).unwrap();
+    assert_eq!(exchange(s, "GET", &version, "", addr).0, 200);
+    let during = common::threads(d.0.id());
+    assert!(during < before + 80, "{before} threads, then {during}");
+    let mut b = [0u8; 256];
+    idle[0]
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    while matches!(idle[0].read(&mut b), Ok(1..)) {}
+    drop(idle);
+    wait(|| common::threads(d.0.id()) <= before + 3);
+
+    fx.station("vm-new", 1, now_ms(), "idle");
+    events
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let e = events.read(&mut b);
+    assert!(!matches!(e, Ok(0)), "the open event stream was closed");
+}

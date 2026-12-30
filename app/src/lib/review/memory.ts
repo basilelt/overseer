@@ -9,7 +9,7 @@ export interface ReviewMemory {
   sortRisk: boolean;
   scrollTop: number;
   folded: Record<string, boolean>;
-  collapsed: Record<string, boolean>;
+  collapsed: [string, boolean][];
 }
 
 export const MEMORY_MAX = 30;

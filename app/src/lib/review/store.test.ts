@@ -420,8 +420,8 @@ describe('ReviewStore file context', () => {
     await s.expand('src/term.rs', 'g1');
     await s.expand('src/term.rs', 'g1');
     await s.expand('src/term.rs', 'g2');
-    expect(s.expanded['src/term.rs']).toEqual(['g1', 'g2']);
-    expect(s.fileLines['src/term.rs'].length).toBeGreaterThan(30);
+    expect(s.expanded.get('src/term.rs')).toEqual(['g1', 'g2']);
+    expect(s.fileLines.get('src/term.rs')!.length).toBeGreaterThan(30);
     expect(fileCalls()).toBe(1);
     await s.reloadDiff(['other.rs']);
     expect(fileCalls()).toBe(1);
@@ -441,7 +441,7 @@ describe('ReviewStore file context', () => {
     const s = await loaded();
     await s.fetchLines('nope.rs');
     expect(notify).toHaveBeenCalledWith('no file nope.rs', 'error');
-    expect(s.fileLines['nope.rs']).toBeUndefined();
+    expect(s.fileLines.get('nope.rs')).toBeUndefined();
   });
 
   it('does nothing before the worktree is known', async () => {
@@ -464,7 +464,7 @@ describe('ReviewStore file context', () => {
     s.unfold('a', 1);
     s.unfold('a', 1);
     s.unfold('a', 2);
-    expect(s.unfolded.a).toEqual([1, 2]);
+    expect(s.unfolded.get('a')).toEqual([1, 2]);
   });
 });
 
