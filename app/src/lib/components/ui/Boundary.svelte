@@ -9,7 +9,6 @@
   function report(error: unknown) {
     console.error(`[${name}] view crashed`, error);
   }
-
 </script>
 
 <svelte:boundary onerror={report}>
