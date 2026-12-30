@@ -28,6 +28,7 @@
   import { attachRetryMs } from '../../conn';
   import { termLink, type TermLink } from '../../terminal/termlink';
   import { replayGuard, replayPaint } from '../../terminal/termreplay';
+  import type { KittyTap } from '../../terminal/kittyfeed';
   import { LONG_PRESS_MS, pinchFontSize, pressTimer, touchDistance } from '../../mobile/gestures';
   import { canResize, fitTo, isAgentTerm, shouldReassert, sizedElsewhere, startSize } from '../../mobile/termsize';
   import { ui, isPhone } from '../../mobile/ui.svelte';
@@ -60,6 +61,8 @@
   let scheduler!: FrameScheduler;
   let io: TermIO | null = null;
   let link: TermLink | null = null;
+  let kitty: Promise<KittyTap> | null = null;
+  const replay = replayGuard();
   let refit: (() => void) | null = null;
   let pickFiles: ((files: File[]) => void) | null = null;
   let pastePath: ((path: string) => Promise<void>) | null = null;
@@ -147,6 +150,13 @@
     });
   }
 
+  let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
+  function tapKitty() {
+    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => io?.write(d), replaying: replay.replaying } as never));
+  }
+
+  $effect(() => void tapKitty());
+
   function toBottom() {
     term?.scrollToBottom();
   }
@@ -172,7 +182,6 @@
     document.addEventListener('visibilitychange', onVisibility);
     const stopTouch = touchGestures();
     const modes = new ModeTracker();
-    const replay = replayGuard();
     const painting = replayPaint(
       () => term && scheduler.hold(term as unknown as PaintTarget),
       () => term && scheduler.release(term as unknown as PaintTarget),
@@ -271,7 +280,8 @@
 
     (async () => {
       try {
-        const { mod: g, ghostty, scheduler: frames } = await loadGhostty();
+        const { mod: g, ghostty, scheduler: frames, tapKitty: tap } = await loadGhostty();
+        tapper = tap;
         scheduler = frames;
         await loadFonts(settings.terminalFont, fontSize);
         if (disposed) return;
@@ -329,6 +339,7 @@
             scrolledBack = false;
             unseen = false;
             modes.reset();
+            void kitty?.then((k) => k.reset());
             closed = false;
             replay.begin();
             painting.begin();
@@ -409,6 +420,8 @@
           mine = { cols, rows };
           link?.reattach();
         });
+        await tapKitty();
+        if (disposed) return;
         await link.attach();
         ro = new ResizeObserver(([e]) => {
           if (!phone) refit?.();
