@@ -35,7 +35,7 @@ else
       contract/*) app=true rust=true ;;
     esac
     case $f in
-      app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
+      src/peer.rs | app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
     esac
     case $f in
       app/src-tauri/*) windows=true ;;

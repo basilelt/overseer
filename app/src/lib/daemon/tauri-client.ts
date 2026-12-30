@@ -78,10 +78,11 @@ export class TauriDaemon implements DaemonClient {
     };
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
-    const channel = new Channel<string | number[]>();
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
+    const channel = new Channel<string | number | number[]>();
     channel.onmessage = (m) => {
       if (typeof m === 'string') onData(fromBase64(m));
+      else if (typeof m === 'number') onReplay?.(m);
       else if (m.length === 0) onClose?.();
     };
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));

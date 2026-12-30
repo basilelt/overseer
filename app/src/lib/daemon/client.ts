@@ -27,7 +27,8 @@ export interface DaemonClient {
   // A client that receives events in bursts hands each burst to onBatch, when given, instead of
   // calling onEvent once per event.
   subscribe(onEvent: (e: DaemonEvent) => void, onBatch?: (events: DaemonEvent[]) => void): () => void;
-  attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO>;
+  /** `onReplay` says how many bytes of history come first, before any data. A daemon before 1.0 does not say. */
+  attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO>;
   connect(target: HostTarget, onState: (s: ConnState) => void, opts?: ConnectOptions): Promise<void>;
   disconnect(): Promise<void>;
   dropSlots?(): Promise<void>;

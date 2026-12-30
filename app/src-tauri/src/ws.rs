@@ -51,14 +51,17 @@ pub fn resize_frame(cols: u16, rows: u16, cell: Option<(u16, u16)>) -> Message {
     )
 }
 
-pub async fn connect<S>(stream: S, path: &str) -> Result<WebSocketStream<S>, String>
+/// Also gives how many bytes of history come first, which a daemon before 1.0 does not say.
+pub async fn connect<S>(stream: S, path: &str) -> Result<(WebSocketStream<S>, Option<u64>), String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (ws, _) = client_async(format!("ws://localhost{path}"), stream)
+    let (ws, res) = client_async(format!("ws://localhost{path}"), stream)
         .await
         .map_err(|e| format!("websocket handshake failed: {e}"))?;
-    Ok(ws)
+    let replay = res.headers().get("x-overseer-replay");
+    let replay = replay.and_then(|v| v.to_str().ok()?.parse().ok());
+    Ok((ws, replay))
 }
 
 pub async fn pump<S, F>(

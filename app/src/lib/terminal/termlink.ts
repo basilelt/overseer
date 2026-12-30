@@ -2,8 +2,9 @@ import type { TermIO } from '../daemon/client';
 import { attemptAfterDetach } from '../conn';
 
 export interface LinkDeps {
-  open(onData: (bytes: Uint8Array) => void, onClose: () => void): Promise<TermIO>;
+  open(onData: (bytes: Uint8Array) => void, onClose: () => void, onReplay: (bytes: number) => void): Promise<TermIO>;
   reset(): void;
+  replay?(bytes: number): void;
   data(bytes: Uint8Array): void;
   up(io: TermIO): void;
   down(): void;
@@ -84,9 +85,15 @@ export function termLink(deps: LinkDeps): TermLink {
     };
     let conn: TermIO;
     try {
-      conn = await deps.open((bytes) => {
-        if (g === gen) deps.data(bytes);
-      }, onClose);
+      conn = await deps.open(
+        (bytes) => {
+          if (g === gen) deps.data(bytes);
+        },
+        onClose,
+        (bytes) => {
+          if (g === gen) deps.replay?.(bytes);
+        },
+      );
     } catch (e) {
       if (g !== gen || disposed) return;
       pending = false;

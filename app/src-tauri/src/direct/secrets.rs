@@ -80,14 +80,18 @@ impl Secrets {
 
     pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
         let _guard = erasing();
-        if let Some(k) = &self.keystore {
-            k.set(name, value)?;
-            let _ = std::fs::remove_file(self.file(name));
-        } else {
-            self.write_file(name, value)?;
+        // Off the list first: a later try would erase what is saved here.
+        let was_listed = self.mark(name, false)?;
+        let saved = match &self.keystore {
+            Some(k) => k.set(name, value).inspect(|()| {
+                let _ = std::fs::remove_file(self.file(name));
+            }),
+            None => self.write_file(name, value),
+        };
+        if saved.is_err() && was_listed {
+            self.note(name, true);
         }
-        self.mark(name, false);
-        Ok(())
+        saved
     }
 
     fn write_file(&self, name: &str, value: &str) -> Result<(), String> {
@@ -131,7 +135,7 @@ impl Secrets {
         let done = self.erase(name).inspect_err(|e| {
             crate::diag::warn("direct", format!("{name} not erased: {e}"));
         });
-        self.mark(name, done.is_err());
+        self.note(name, done.is_err());
         done
     }
 
@@ -139,51 +143,63 @@ impl Secrets {
     pub fn forget(&self, name: &str) {
         let _guard = erasing();
         if self.erase(name).is_ok() {
-            self.mark(name, false);
+            self.note(name, false);
         }
     }
 
-    fn not_erased(&self) -> Vec<String> {
-        let list = self.read_file(NOT_ERASED).ok().flatten();
-        list.and_then(|l| serde_json::from_str(&l).ok())
-            .unwrap_or_default()
+    fn not_erased(&self) -> Result<Vec<String>, String> {
+        let list = self.read_file(NOT_ERASED)?;
+        Ok(list
+            .and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or_default())
     }
 
-    fn mark(&self, name: &str, listed: bool) {
-        let mut all = self.not_erased();
-        if all.iter().any(|n| n == name) == listed {
-            return;
+    /// Whether the entry was listed before.
+    fn mark(&self, name: &str, listed: bool) -> Result<bool, String> {
+        let mut all = self.not_erased()?;
+        let was = all.iter().any(|n| n == name);
+        if was == listed {
+            return Ok(was);
         }
         if listed {
             all.push(name.to_string());
         } else {
             all.retain(|n| n != name);
         }
-        self.write_not_erased(&all);
+        self.write_not_erased(&all).map(|()| was)
     }
 
-    fn write_not_erased(&self, all: &[String]) {
+    fn note(&self, name: &str, listed: bool) {
+        if let Err(e) = self.mark(name, listed) {
+            crate::diag::warn("direct", e);
+        }
+    }
+
+    fn write_not_erased(&self, all: &[String]) -> Result<(), String> {
         let done = if all.is_empty() {
             std::fs::remove_file(self.file(NOT_ERASED)).map_err(|e| e.to_string())
         } else {
             self.write_file(NOT_ERASED, &serde_json::json!(all).to_string())
         };
-        if let Err(e) = done {
-            crate::diag::warn("direct", format!("list of entries to erase: {e}"));
-        }
+        done.map_err(|e| format!("list of entries to erase: {e}"))
     }
 
     /// Tries again every entry that could not be erased, and gives the names of those still there.
     pub fn retry_erase(&self) -> Vec<String> {
         let _guard = erasing();
-        let all = self.not_erased();
+        let all = self.not_erased().unwrap_or_else(|e| {
+            crate::diag::warn("direct", e);
+            vec![]
+        });
         let left: Vec<String> = all
             .iter()
             .filter(|n| self.erase(n).is_err())
             .cloned()
             .collect();
         if left.len() != all.len() {
-            self.write_not_erased(&left);
+            if let Err(e) = self.write_not_erased(&left) {
+                crate::diag::warn("direct", e);
+            }
         }
         left
     }
@@ -410,6 +426,53 @@ pub mod tests {
         s.set("password:a", "new").unwrap();
         assert!(s.retry_erase().is_empty());
         assert_eq!(s.get("password:a").unwrap().as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_secret_is_not_saved_while_a_later_try_would_erase_it() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Fake::default());
+        let s = Secrets::with_keystore(&dir, store.clone());
+        for name in ["device-key-previous-0", "password:a"] {
+            s.set(name, "old").unwrap();
+            store.refuse(Some(name));
+            s.delete(name).unwrap_err();
+        }
+        store.refuse(None);
+        let list = dir.join("secrets/not-erased.json");
+        let full = std::fs::read(&list).unwrap();
+        let tmp = list.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        s.set("device-key-previous-0", "in use").unwrap_err();
+        std::fs::remove_dir(&tmp).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        std::fs::create_dir(&list).unwrap();
+        s.set("device-key-previous-0", "in use").unwrap_err();
+        assert!(s.retry_erase().is_empty());
+        std::fs::remove_dir(&list).unwrap();
+        std::fs::write(&list, full).unwrap();
+
+        s.set("device-key-previous-0", "in use").unwrap();
+        assert!(s.retry_erase().is_empty());
+        let kept = s.get("device-key-previous-0").unwrap();
+        assert_eq!(kept.as_deref(), Some("in use"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_that_could_not_be_saved_again_stays_listed() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-stay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Fake::default());
+        let s = Secrets::with_keystore(&dir, store.clone());
+        s.set("password:a", "old").unwrap();
+        store.refuse(Some("password:a"));
+        s.delete("password:a").unwrap_err();
+        s.set("password:a", "new").unwrap_err();
+        assert_eq!(s.retry_erase(), ["password:a"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -87,11 +87,45 @@ describe('replayGuard', () => {
     const g = replayGuard(100);
     g.begin();
     vi.advanceTimersByTime(80);
-    g.chunk();
+    g.chunk(1);
     vi.advanceTimersByTime(80);
     expect(g.strip(CPR)).toBe('');
     vi.advanceTimersByTime(30);
     expect(g.strip(CPR)).toBe(CPR);
+  });
+
+  it('lasts as long as the daemon said, however slowly the bytes come, and no longer', () => {
+    const g = replayGuard(100);
+    g.begin();
+    expect(g.more()).toBeUndefined();
+    g.expect(10);
+    vi.advanceTimersByTime(500);
+    expect(vi.getTimerCount()).toBe(0);
+    g.chunk(4);
+    expect([g.replaying(), g.more()]).toEqual([true, true]);
+    vi.advanceTimersByTime(500);
+    expect(g.strip(CPR)).toBe('');
+    g.chunk(8);
+    expect([g.replaying(), g.more()]).toEqual([true, false]);
+    vi.advanceTimersByTime(60);
+    g.chunk(50);
+    vi.advanceTimersByTime(40);
+    expect(g.replaying()).toBe(false);
+    g.begin();
+    expect(g.more()).toBeUndefined();
+  });
+
+  it('ends when the connection drops half way, and an empty replay ends like a quiet one', () => {
+    const g = replayGuard(100);
+    g.begin();
+    g.expect(10);
+    g.chunk(5);
+    g.stop();
+    expect([g.replaying(), g.more(), vi.getTimerCount()]).toEqual([false, false, 0]);
+    g.begin();
+    g.expect(0);
+    vi.advanceTimersByTime(100);
+    expect(g.replaying()).toBe(false);
   });
 
   it('allows everything before the first attach and after dispose', () => {
@@ -138,6 +172,22 @@ describe('replayPaint', () => {
     p.chunk(120);
     expect(log).toEqual(['hold', 'release']);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('waits for the end the daemon gave, whatever the size of the frames and the pauses', () => {
+    const { log, p } = setup();
+    p.begin();
+    p.up();
+    p.chunk(6000, true);
+    vi.advanceTimersByTime(300);
+    p.chunk(6000, true);
+    expect(log).toEqual(['hold']);
+    p.chunk(REPLAY_FRAME, false);
+    expect(log).toEqual(['hold', 'release']);
+    p.begin();
+    p.chunk(6000, true);
+    vi.advanceTimersByTime(1000);
+    expect(log).toEqual(['hold', 'release', 'hold', 'release']);
   });
 
   it('releases after a pause when the replay ends on a full frame or is empty', () => {

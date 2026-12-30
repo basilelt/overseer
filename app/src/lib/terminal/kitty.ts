@@ -1,6 +1,5 @@
 import { reserve } from './kittycells';
 import { Pen } from './kittypen';
-import { REPLAY_FRAME } from './termreplay';
 
 export { MARKER, markerKey, reserve } from './kittycells';
 const ESC = 0x1b;
@@ -38,6 +37,8 @@ export interface KittyHost {
   reply(data: string): void;
   slot?(): (data?: string) => void;
   replaying(): boolean;
+  /** Whether the replay goes on after these bytes; undefined when the daemon did not say. */
+  more?(): boolean | undefined;
   changed(): void;
 }
 
@@ -229,16 +230,17 @@ export class KittyGraphics {
   feed(bytes: Uint8Array, out: (chunk: Uint8Array) => void): void {
     this.out = out;
     const live = !this.host.replaying();
-    if (live || Date.now() - this.since > REPLAY_WINDOW) {
+    const more = this.host.more?.();
+    if (live || (more === undefined && Date.now() - this.since > REPLAY_WINDOW)) {
       this.release();
       this.drawn = 0;
       this.since = Date.now();
     }
     this.scan(bytes);
     if (!this.held) return;
-    if (bytes.length < REPLAY_FRAME || this.heldBytes > HOLD_BYTES) return this.release();
+    if (more === false || this.heldBytes > HOLD_BYTES) return this.release();
     clearTimeout(this.heldTimer);
-    this.heldTimer = setTimeout(() => this.release(), HOLD_QUIET);
+    if (more === undefined) this.heldTimer = setTimeout(() => this.release(), HOLD_QUIET);
   }
 
   private emit(bytes: Uint8Array): void {
@@ -258,16 +260,26 @@ export class KittyGraphics {
     clearTimeout(this.heldTimer);
     this.held = null;
     const sizes = new Map<number, { width: number; height: number }>();
-    const costs = held.map((h) => ('keys' in h ? this.cost(h.keys, h.data, sizes) : 0));
+    const costs = held.map((h) => {
+      try {
+        return 'keys' in h ? this.cost(h.keys, h.data, sizes) : 0;
+      } catch {
+        return 0;
+      }
+    });
     let room = this.limits.cells * REPLAY_CELLS - this.drawn;
     let first = held.length;
     while (first > 0 && costs[first - 1] <= room) room -= costs[--first];
     this.releasing = true;
     try {
       held.forEach((h, i) => {
-        if ('text' in h) this.emit(h.text);
-        else if (i >= first || !costs[i]) this.run(h.keys, h.data);
-        else if (h.keys.a === 'T') this.run({ ...h.keys, a: 't' }, h.data);
+        if ('text' in h) return this.emit(h.text);
+        try {
+          if (i >= first || !costs[i]) this.run(h.keys, h.data);
+          else if (h.keys.a === 'T') this.run({ ...h.keys, a: 't' }, h.data);
+        } catch (e) {
+          console.warn('kitty graphics: command failed', e);
+        }
       });
     } finally {
       this.releasing = false;

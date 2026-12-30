@@ -51,7 +51,7 @@ struct Attached {
 
 async fn attach(conn: &DaemonConn, id: &str) -> Attached {
     let io = conn.open().await.unwrap();
-    let socket = ws::connect(io, &format!("/v1/terms/{id}/io"))
+    let (socket, _) = ws::connect(io, &format!("/v1/terms/{id}/io"))
         .await
         .unwrap();
     let (input, rx) = mpsc::channel(8);

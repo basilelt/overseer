@@ -162,6 +162,16 @@ describe('TauriDaemon terminal output', () => {
     expect(closed).not.toHaveBeenCalled();
   });
 
+  it('says how much history comes first', async () => {
+    invoke.mockResolvedValue(3);
+    const replay = vi.fn();
+    const data = vi.fn();
+    await new TauriDaemon().attachTerm('t1', data, undefined, replay);
+    (invoke.mock.calls[0][1] as { onData: Ch }).onData.onmessage(12000);
+    expect(replay).toHaveBeenCalledWith(12000);
+    expect(data).not.toHaveBeenCalled();
+  });
+
   it('reports the end of the stream on an empty array', async () => {
     const { ch, got, closed } = await attached();
     ch.onmessage([]);

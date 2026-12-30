@@ -3,6 +3,7 @@ import type { TermIO } from '../daemon/client';
 import { termLink, type LinkDeps } from './termlink';
 
 interface Conn {
+  replay: (bytes: number) => void;
   io: TermIO;
   data(s: string): void;
   close(): void;
@@ -19,18 +20,20 @@ function harness(retry: number | null = 100) {
   let ended = 0;
   const failures: unknown[] = [];
   const deps: LinkDeps = {
-    open: (onData, onClose) =>
+    open: (onData, onClose, onReplay) =>
       new Promise((resolve, reject) => {
         const conn: Conn = {
           closed: false,
           io: { write() {}, resize() {}, close: () => void (conn.closed = true) },
           data: (s) => onData(new TextEncoder().encode(s)),
           close: onClose,
+          replay: onReplay,
         };
         conns.push(conn);
         opens.push({ resolve: () => resolve(conn.io), reject, conn });
       }),
     reset: () => void resets++,
+    replay: (n) => void seen.push(`replay ${n}`),
     data: (b) => void seen.push(new TextDecoder().decode(b)),
     up: (io) => void ups.push(io),
     down: () => void downs++,
@@ -270,4 +273,13 @@ describe('termLink', () => {
     expect(late.conns[0].closed).toBe(true);
     expect(late.ups).toEqual([]);
   });
+});
+
+it('passes on the size of the history of the current connection only', () => {
+  const h = harness();
+  void h.link.attach();
+  void h.link.attach();
+  h.conns[0].replay(5);
+  h.conns[1].replay(7);
+  expect(h.seen).toEqual(['replay 7']);
 });
