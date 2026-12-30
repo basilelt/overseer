@@ -3,9 +3,14 @@ import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetwo
 import { isDemo } from './demo';
 import { isTauri } from '../platform';
 
+export interface CellSize {
+  width: number;
+  height: number;
+}
+
 export interface TermIO {
   write(data: string): void;
-  resize(cols: number, rows: number): void;
+  resize(cols: number, rows: number, cell?: CellSize): void;
   background?(on: boolean): void;
   close(): void;
 }

@@ -52,6 +52,7 @@ describe('TauriDaemon slots', () => {
     const io = await d.attachTerm('t1', () => {});
     io.write('x');
     io.resize(80, 24);
+    io.resize(80, 24, { width: 9, height: 18 });
     io.close();
     const off = d.subscribe(() => {});
     off();
@@ -68,6 +69,7 @@ describe('TauriDaemon slots', () => {
     await d.dropSlots();
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledWith('conn_drop_slots');
+    expect(invoke).toHaveBeenCalledWith('term_resize', { slot: 'h2', attach: 7, cols: 80, rows: 24, cellWidth: 9, cellHeight: 18 });
     const scoped = invoke.mock.calls.filter(([cmd]) => cmd !== 'ssh_hosts' && cmd !== 'conn_drop_slots');
     expect(scoped.length).toBeGreaterThan(10);
     for (const [cmd, args] of scoped) expect([cmd, (args as { slot?: string })?.slot]).toEqual([cmd, 'h2']);

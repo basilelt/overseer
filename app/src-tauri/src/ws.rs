@@ -9,7 +9,7 @@ use tokio_tungstenite::{client_async, WebSocketStream};
 #[derive(Debug, Clone, PartialEq)]
 pub enum TermInput {
     Data(String),
-    Resize(u16, u16),
+    Resize(u16, u16, Option<(u16, u16)>),
     Background(bool),
 }
 
@@ -38,9 +38,14 @@ pub const CLIENT: &str = if cfg!(any(target_os = "android", target_os = "ios")) 
     "desktop"
 };
 
-pub fn resize_frame(cols: u16, rows: u16) -> Message {
+pub fn resize_frame(cols: u16, rows: u16, cell: Option<(u16, u16)>) -> Message {
+    let mut resize = serde_json::json!({"cols": cols, "rows": rows});
+    if let Some((w, h)) = cell {
+        resize["cellWidth"] = w.into();
+        resize["cellHeight"] = h.into();
+    }
     Message::Text(
-        serde_json::json!({"resize": {"cols": cols, "rows": rows}, "client": CLIENT})
+        serde_json::json!({"resize": resize, "client": CLIENT})
             .to_string()
             .into(),
     )
@@ -117,7 +122,7 @@ pub async fn pump<S, F>(
             inp = input.recv() => {
                 let msg = match inp {
                     Some(TermInput::Data(d)) => Message::Binary(d.into_bytes().into()),
-                    Some(TermInput::Resize(c, r)) => resize_frame(c, r),
+                    Some(TermInput::Resize(c, r, cell)) => resize_frame(c, r, cell),
                     Some(TermInput::Background(b)) => {
                         background = b;
                         if !b {
@@ -142,6 +147,19 @@ pub async fn pump<S, F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_frame_carries_the_cell_size_only_when_known() {
+        let text =
+            |m: Message| serde_json::from_str::<serde_json::Value>(m.to_text().unwrap()).unwrap();
+        let bare = text(resize_frame(80, 24, None));
+        assert_eq!(bare["resize"], serde_json::json!({"cols": 80, "rows": 24}));
+        let sized = text(resize_frame(80, 24, Some((9, 18))));
+        assert_eq!(
+            sized["resize"],
+            serde_json::json!({"cols": 80, "rows": 24, "cellWidth": 9, "cellHeight": 18})
+        );
+    }
     use tokio::io::duplex;
     use tokio_tungstenite::accept_hdr_async;
     use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -176,7 +194,7 @@ mod tests {
         let pumping = tokio::spawn(pump(ws, rx, move |b| out_tx.send(b).unwrap()));
         assert_eq!(out_rx.recv().await.unwrap(), b"scrollback");
         tx.send(TermInput::Data("ls\r".into())).await.unwrap();
-        tx.send(TermInput::Resize(100, 30)).await.unwrap();
+        tx.send(TermInput::Resize(100, 30, None)).await.unwrap();
         drop(tx);
         pumping.await.unwrap();
         let (path, seen) = srv.await.unwrap();

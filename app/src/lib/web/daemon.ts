@@ -491,7 +491,7 @@ export class WebDaemon implements DaemonClient {
     this.downs.add(dropped);
     return {
       write: (data) => ws.send(utf8(data)),
-      resize: (cols, rows) => ws.send(JSON.stringify({ resize: { cols, rows }, client: this.d.phone() ? 'phone' : 'desktop' })),
+      resize: (cols, rows, cell) => ws.send(JSON.stringify({ resize: { cols, rows, cellWidth: cell?.width, cellHeight: cell?.height }, client: this.d.phone() ? 'phone' : 'desktop' })),
       background: (on) => {
         background = on;
         if (!on) flush();

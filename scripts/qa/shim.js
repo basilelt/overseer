@@ -146,7 +146,7 @@
     daemon_events_stop: (a) => { subs.get(a.sub)?.abort(); subs.delete(a.sub); },
     term_attach: (a) => attach(a.termId, a.onData, a.slot),
     term_write: (a) => { terms.get(a.attach)?.send(new TextEncoder().encode(a.data)); },
-    term_resize: (a) => { terms.get(a.attach)?.send(JSON.stringify({ resize: { cols: a.cols, rows: a.rows }, client: 'desktop' })); },
+    term_resize: (a) => { terms.get(a.attach)?.send(JSON.stringify({ resize: { cols: a.cols, rows: a.rows, cellWidth: a.cellWidth, cellHeight: a.cellHeight }, client: 'desktop' })); },
     term_background: () => null,
     diag_tail: () => ({ path: 'app.log', lines: ['qa line'] }),
     diag_info: () => null,
