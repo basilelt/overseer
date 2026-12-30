@@ -25,16 +25,17 @@ function measure() {
   globalThis.document?.documentElement.classList.toggle('phone', ui.layout === 'phone');
 }
 
+let nativeKb = false;
+
 function trackKeyboard(): () => void {
   const vv = globalThis.visualViewport;
   const root = globalThis.document?.documentElement;
   if (!vv || !root) return () => {};
   let frame = 0;
   let last = -1;
-  let native = false;
   const apply = () => {
     frame = 0;
-    if (native) return;
+    if (nativeKb) return;
     const kb = document.activeElement?.matches('input,textarea') ? keyboardInset(globalThis.innerHeight, vv.height, vv.scale || 1) : 0;
     if (kb === last) return;
     last = kb;
@@ -46,21 +47,9 @@ function trackKeyboard(): () => void {
     if (!frame) frame = requestAnimationFrame(apply);
   };
   const pin = () => {
-    if ((native || last > 0) && vv.offsetTop > 0) globalThis.scrollTo?.(0, 0);
-  };
-  const shell = (e: Event) => {
-    const open = !!(e as CustomEvent<{ open?: boolean }>).detail?.open;
-    native = true;
-    root.style.setProperty('--kb', '0px');
-    root.classList.toggle('kb', open);
-    if (open) globalThis.scrollTo?.(0, 0);
+    if ((nativeKb || last > 0) && vv.offsetTop > 0) globalThis.scrollTo?.(0, 0);
   };
   apply();
-  addEventListener('overseer:keyboard', shell);
-  try {
-    const boot = (globalThis as { OverseerInsets?: { get(): string } }).OverseerInsets;
-    if (boot && JSON.parse(boot.get()).open === true) shell({ detail: { open: true } } as unknown as Event);
-  } catch {}
   vv.addEventListener('resize', schedule);
   vv.addEventListener('scroll', pin);
   addEventListener('resize', schedule);
@@ -69,7 +58,6 @@ function trackKeyboard(): () => void {
     vv.removeEventListener('resize', schedule);
     vv.removeEventListener('scroll', pin);
     removeEventListener('resize', schedule);
-    removeEventListener('overseer:keyboard', shell);
     stopResume();
     if (frame) cancelAnimationFrame(frame);
     root.style.removeProperty('--kb');
@@ -77,25 +65,25 @@ function trackKeyboard(): () => void {
   };
 }
 
-const SAFE = ['top', 'right', 'bottom', 'left'] as const;
-type Safe = Record<(typeof SAFE)[number], number>;
+const SAFE = ['top', 'right', 'bottom', 'left'];
 
 function trackInsets(): () => void {
-  const root = globalThis.document?.documentElement;
   const shell = (globalThis as { OverseerInsets?: { get(): string } }).OverseerInsets;
-  if (!root || !shell) return () => {};
-  const apply = (v: Partial<Safe>) => {
-    for (const k of SAFE) root.style.setProperty(`--safe-${k}`, `${Number(v[k]) || 0}px`);
+  if (!shell) return () => {};
+  const root = document.documentElement;
+  const apply = (v: Record<string, number | boolean>) => {
+    for (const k of SAFE) root.style.setProperty(`--safe-${k}`, `${v[k] ?? 0}px`);
+    nativeKb = true;
+    root.classList.toggle('kb', !!v.open);
   };
-  root.classList.add('native-insets');
   try {
     apply(JSON.parse(shell.get()));
   } catch {}
-  const on = (e: Event) => apply((e as CustomEvent<Partial<Safe>>).detail ?? {});
+  const on = (e: Event) => apply((e as CustomEvent).detail);
   addEventListener('overseer:insets', on);
   return () => {
     removeEventListener('overseer:insets', on);
-    root.classList.remove('native-insets');
+    nativeKb = false;
     for (const k of SAFE) root.style.removeProperty(`--safe-${k}`);
   };
 }

@@ -4,6 +4,6 @@ import css from '../../app.css?raw';
 
 describe('CSS guard: native Android insets', () => {
   it('pads the wide layout by the system bars the Android shell reported', () => {
-    expect(declOf(css, ':root.native-insets:not(.phone) #app', 'padding')).toBe('var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left)');
+    expect(declOf(css, ':root:not(.phone) #app', 'padding')).toBe('var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px) var(--safe-left, 0px)');
   });
 });

@@ -397,7 +397,7 @@
   :global(.phone) textarea {
     font-size: var(--fs-xl);
   }
-  @media (max-height: 500px) and (orientation: landscape) {
+  @media (max-height: 500px) and (min-width: 560px) {
     :global(:root.phone) textarea {
       min-height: 44px;
     }

@@ -166,14 +166,6 @@ describe('mobile layout', () => {
       stop();
     });
 
-    it('marks the page so the wide layout also keeps clear of the system bars', () => {
-      vi.stubGlobal('OverseerInsets', insets({ top: 24, right: 0, bottom: 60, left: 0 }));
-      const stop = startLayout();
-      expect(doc.classes.has('native-insets')).toBe(true);
-      stop();
-      expect(doc.classes.has('native-insets')).toBe(false);
-    });
-
     it('follows the shell when the insets change, as in landscape', () => {
       vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 24, left: 0 }));
       const stop = startLayout();
@@ -316,12 +308,13 @@ describe('mobile layout', () => {
     });
 
     it('follows the native keyboard event of the Android shell', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => '{}' });
       page.activeElement = el('body');
       const stop = startLayout();
-      win.fire('overseer:keyboard', { detail: { open: true } });
+      win.fire('overseer:insets', { detail: { open: true } });
       expect(doc.classes.has('kb')).toBe(true);
       expect(doc.props.get('--kb')).toBe('0px');
-      win.fire('overseer:keyboard', { detail: { open: false } });
+      win.fire('overseer:insets', { detail: { open: false } });
       expect(doc.classes.has('kb')).toBe(false);
       stop();
     });
@@ -334,18 +327,10 @@ describe('mobile layout', () => {
       stop();
     });
 
-    it('keeps the page at the top when the native keyboard opens', () => {
-      const stop = startLayout();
-      vi.mocked(globalThis.scrollTo).mockClear();
-      vv.offsetTop = 120;
-      win.fire('overseer:keyboard', { detail: { open: true } });
-      expect(globalThis.scrollTo).toHaveBeenCalledWith(0, 0);
-      stop();
-    });
-
     it('leaves the keyboard to the native shell once it reported', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => '{}' });
       const stop = startLayout();
-      win.fire('overseer:keyboard', { detail: { open: true } });
+      win.fire('overseer:insets', { detail: { open: true } });
       vv.height = 500;
       vv.fire('resize');
       flushFrames();

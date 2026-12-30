@@ -16,6 +16,6 @@ describe('Composer', () => {
   });
 
   it('shrinks the phone message box in a short landscape viewport so it fits above the keyboard', () => {
-    expect(declOf(composerSrc, ':global(:root.phone) textarea', 'min-height', '@media (max-height: 500px) and (orientation: landscape)')).toBe('44px');
+    expect(declOf(composerSrc, ':global(:root.phone) textarea', 'min-height', '@media (max-height: 500px) and (min-width: 560px)')).toBe('44px');
   });
 });
