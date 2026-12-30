@@ -38,7 +38,7 @@ class MainActivity : TauriActivity() {
         if (ready) queued?.invoke() else queued = null
       }.also {
         it.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-          override fun onStart(id: String?) {}
+          override fun onStart(id: String?) = event("start", id)
           override fun onDone(id: String?) = end(id)
           @Deprecated("Deprecated in Java")
           override fun onError(id: String?) = end(id)
@@ -49,10 +49,12 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    private fun end(id: String?) {
+    private fun event(kind: String, id: String?) {
       val n = id?.toIntOrNull() ?: return
-      webView?.post { webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:tts-end',{detail:{id:$n}}))", null) }
+      webView?.post { webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:tts-$kind',{detail:{id:$n}}))", null) }
     }
+
+    private fun end(id: String?) = event("end", id)
 
     @JavascriptInterface
     fun speak(id: Int, text: String, lang: String, rate: Float) {

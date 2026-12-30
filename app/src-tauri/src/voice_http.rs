@@ -97,10 +97,21 @@ mod tests {
     #[tokio::test]
     async fn posts_the_decoded_body_with_type_and_key() {
         let (base, reqs) = testhttp::serve_once(200, r#"{"text":"hello"}"#).await;
-        let r = post(&format!("{base}/v1/audio/transcriptions"), "multipart/form-data; boundary=x", Some("k"), B64)
-            .await
-            .unwrap();
-        assert_eq!(r, VoiceReply { status: 200, body: r#"{"text":"hello"}"#.into() });
+        let r = post(
+            &format!("{base}/v1/audio/transcriptions"),
+            "multipart/form-data; boundary=x",
+            Some("k"),
+            B64,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            r,
+            VoiceReply {
+                status: 200,
+                body: r#"{"text":"hello"}"#.into()
+            }
+        );
         let seen = reqs.await.unwrap();
         assert!(seen.starts_with("post /v1/audio/transcriptions"));
         assert!(seen.contains("content-type: multipart/form-data; boundary=x"));
@@ -131,7 +142,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_server_is_an_error() {
-        assert!(post("http://127.0.0.1:1/x", "a/b", None, B64).await.is_err());
+        assert!(post("http://127.0.0.1:1/x", "a/b", None, B64)
+            .await
+            .is_err());
     }
 
     #[tokio::test]

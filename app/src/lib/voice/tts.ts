@@ -1,5 +1,5 @@
 export interface Speaker {
-  speak(text: string, lang: string, rate: number, onEnd: () => void): void;
+  speak(text: string, lang: string, rate: number, onEnd: () => void, onStart?: () => void): void;
   stop(): void;
   readonly supported: boolean;
 }
@@ -26,7 +26,7 @@ export function browserSpeaker(synth: SpeechSynthesis | undefined = globalThis.s
     get supported() {
       return !!synth && !!Utter;
     },
-    speak(text, lang, rate, onEnd) {
+    speak(text, lang, rate, onEnd, onStart) {
       if (!synth || !Utter || !text.trim()) return onEnd();
       synth.cancel();
       const mine = ++gen;
@@ -37,6 +37,7 @@ export function browserSpeaker(synth: SpeechSynthesis | undefined = globalThis.s
         const u = new Utter(list[i]);
         if (lang) u.lang = lang;
         u.rate = rate;
+        if (i === 0 && onStart) u.onstart = () => mine === gen && onStart();
         u.onend = () => next(i + 1);
         u.onerror = () => {
           if (mine === gen) onEnd();
@@ -74,7 +75,7 @@ export function nativeSpeaker(bridge: NativeTts | undefined = (globalThis as { O
     get supported() {
       return !!bridge;
     },
-    speak(text, lang, rate, onEnd) {
+    speak(text, lang, rate, onEnd, onStart) {
       drop();
       if (!bridge || !text.trim()) return onEnd();
       const id = ++nextId;
@@ -83,8 +84,15 @@ export function nativeSpeaker(bridge: NativeTts | undefined = (globalThis as { O
         drop();
         onEnd();
       };
+      const s = (e: Event) => {
+        if ((e as CustomEvent<{ id: number }>).detail?.id === id) onStart?.();
+      };
       target.addEventListener('overseer:tts-end', h);
-      off = () => target.removeEventListener('overseer:tts-end', h);
+      target.addEventListener('overseer:tts-start', s);
+      off = () => {
+        target.removeEventListener('overseer:tts-end', h);
+        target.removeEventListener('overseer:tts-start', s);
+      };
       bridge.speak(id, text, lang, rate);
     },
     stop() {

@@ -5,6 +5,7 @@ class Utter {
   lang = '';
   rate = 1;
   onend: (() => void) | null = null;
+  onstart: (() => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(public text: string) {}
 }
@@ -62,6 +63,47 @@ describe('browserSpeaker', () => {
     sp.speak('Hello.', '', 1, done);
     sp.stop();
     expect(done).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('speech start announcement', () => {
+  it('browser speaker announces the start once, for the first chunk only', () => {
+    const s = synth();
+    const started = vi.fn();
+    browserSpeaker(s as unknown as SpeechSynthesis, Utter as never).speak(`${'a'.repeat(120)}. ${'b'.repeat(120)}.`, '', 1, vi.fn(), started);
+    s.spoken[0].onstart?.();
+    expect(started).toHaveBeenCalledTimes(1);
+    s.spoken[0].onend?.();
+    expect(s.spoken[1].onstart).toBeNull();
+  });
+
+  it('browser speaker stays quiet for an utterance that was cancelled before it started', () => {
+    const s = synth();
+    const started = vi.fn();
+    const sp = browserSpeaker(s as unknown as SpeechSynthesis, Utter as never);
+    sp.speak('First sentence here.', '', 1, vi.fn(), started);
+    sp.stop();
+    s.spoken[0].onstart?.();
+    expect(started).not.toHaveBeenCalled();
+  });
+
+  it('native speaker announces the start of its own utterance only', () => {
+    const b = { speak: vi.fn(), stop: vi.fn() };
+    const fns = new Map<string, Set<(e: Event) => void>>();
+    const t = {
+      addEventListener: (k: string, f: (e: Event) => void) => fns.set(k, (fns.get(k) ?? new Set()).add(f)),
+      removeEventListener: (k: string, f: (e: Event) => void) => fns.get(k)?.delete(f),
+    };
+    const fire = (k: string, id: number) => fns.get(k)?.forEach((f) => f({ detail: { id } } as unknown as Event));
+    const started = vi.fn();
+    nativeSpeaker(b, t).speak('Hello there.', '', 1, vi.fn(), started);
+    const id = b.speak.mock.calls[0][0] as number;
+    fire('overseer:tts-start', id + 1);
+    expect(started).not.toHaveBeenCalled();
+    fire('overseer:tts-start', id);
+    expect(started).toHaveBeenCalledTimes(1);
+    fire('overseer:tts-end', id);
+    expect(fns.get('overseer:tts-start')?.size).toBe(0);
   });
 });
 

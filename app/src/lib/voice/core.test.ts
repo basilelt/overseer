@@ -21,9 +21,36 @@ describe('VoiceSession', () => {
     expect(r.deps.reply).toHaveBeenCalled();
     await settle();
     expect(r.v.state.phase).toBe('speaking');
-    expect(r.speaker.speak).toHaveBeenCalledWith('All done.', 'en', 1, expect.any(Function));
+    expect(r.speaker.speak).toHaveBeenCalledWith('All done.', 'en', 1, expect.any(Function), expect.any(Function));
     r.endSpeech();
     expect(r.v.state.phase).toBe('listening');
+  });
+
+  it('keeps speaking over its own echo when the speech engine starts late and says so', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(0.003, 500);
+    await r.say();
+    await settle();
+    await settle();
+    expect(r.v.state.phase).toBe('speaking');
+    r.frames(0.003, 3000);
+    r.startSpeech();
+    r.frames(0.06, 800);
+    expect(r.v.state.phase).toBe('speaking');
+  });
+
+  it('takes the same late playback for the user when the engine never announced its start', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(0.003, 500);
+    await r.say();
+    await settle();
+    await settle();
+    expect(r.v.state.phase).toBe('speaking');
+    r.frames(0.003, 3000);
+    r.frames(0.06, 800);
+    expect(r.v.state.phase).not.toBe('speaking');
   });
 
   it('lets the user interrupt the spoken reply', async () => {

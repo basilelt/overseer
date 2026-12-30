@@ -44,7 +44,7 @@ describe('openMic', () => {
     await expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-unavailable' });
     expect(getUserMedia.mock.calls[0][0].audio).toMatchObject({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
     expect(stop).toHaveBeenCalled();
-    expect(addModule.mock.calls[0][0]).toMatch(/^https?:\/\/.*voice-worklet\.js$/);
+    expect((addModule.mock.calls as unknown as string[][])[0][0]).toMatch(/^https?:\/\/.*voice-worklet\.js$/);
   });
 
   it('refuses a suspended audio context instead of listening deaf', async () => {

@@ -168,7 +168,7 @@ export class VoiceSession {
           this.d.speaker.stop();
           end();
         }, speakBudgetMs(words));
-        this.d.speaker.speak(words, c.lang, c.rate, end);
+        this.d.speaker.speak(words, c.lang, c.rate, end, () => this.vad.anchorEcho());
         return;
       }
       case 'stopSpeech':

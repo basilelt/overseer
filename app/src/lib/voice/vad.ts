@@ -4,6 +4,7 @@ export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 2.5;
 export const ECHO_ONSET = 75;
+export const ECHO_TAIL = 50;
 
 export interface VadOptions {
   minRms: number;
@@ -46,6 +47,7 @@ export class Vad {
   private lagged: number[] = [];
   private age = 0;
   private pre = false;
+  private tail = 0;
 
   constructor(opts: Partial<VadOptions> = {}) {
     this.o = { ...VAD_DEFAULTS, ...opts };
@@ -64,8 +66,39 @@ export class Vad {
   }
 
   setStrict(strict: boolean) {
-    if (strict === this.strict) return;
-    this.strict = strict;
+    if (strict) {
+      this.tail = 0;
+      if (!this.strict) this.enter();
+      return;
+    }
+    if (!this.strict) return;
+    if (!this.on && this.echo > 0) this.tail = ECHO_TAIL;
+    else this.leave();
+  }
+
+  private enter() {
+    this.strict = true;
+    this.echo = 0;
+    this.base = this.floor;
+    this.lagged = [];
+    this.age = 0;
+    this.pre = false;
+    if (!this.on) this.run = 0;
+  }
+
+  private leave() {
+    this.tail = 0;
+    this.strict = false;
+    this.echo = 0;
+    this.base = this.floor;
+    this.lagged = [];
+    this.age = 0;
+    this.pre = false;
+    if (!this.on) this.run = 0;
+  }
+
+  anchorEcho() {
+    if (!this.strict) return;
     this.echo = 0;
     this.base = this.floor;
     this.lagged = [];
@@ -87,6 +120,7 @@ export class Vad {
   }
 
   push(rms: number): VadEvent {
+    if (this.tail > 0 && --this.tail === 0) this.leave();
     const k = this.strict ? this.o.strictRatio : 1;
     if (this.strict && !this.on) {
       this.lagged.push(rms);
