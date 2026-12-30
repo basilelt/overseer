@@ -117,7 +117,6 @@ fn unknown_command_prints_usage_and_fails() {
 
 #[test]
 fn the_checkout_launcher_builds_in_its_own_folder_and_runs_in_the_callers() {
-    use std::os::unix::fs::PermissionsExt;
     let base = std::env::temp_dir().join(format!("ov-launcher-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (root, caller) = (base.join("check out"), base.join("caller"));
@@ -125,8 +124,14 @@ fn the_checkout_launcher_builds_in_its_own_folder_and_runs_in_the_callers() {
         std::fs::create_dir_all(d).unwrap();
     }
     let script = |path: PathBuf, text: &str| {
-        std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another process: a parallel test that forks while this one has the file open
+        // for writing would make running it fail with ETXTBSY ("Text file busy").
+        let done = Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(&path)
+            .arg(text)
+            .status();
+        assert!(done.unwrap().success());
     };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/overseer");
     script(

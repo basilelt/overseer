@@ -9,13 +9,17 @@ const JOINS = /[\u0620-\u0dff]|(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyr
 const PICTURE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u20e3]/u;
 const VARIES = /(?![\u0000-\u00a8\u00aa-\u00ad\u00af-\u00ff])[\p{S}\p{Emoji}\p{Script=Han}\p{Script=Myanmar}\p{Script=Phags_Pa}\p{Script=Manichaean}\p{Script=Egyptian_Hieroglyphs}\p{Script=Khitan_Small_Script}\u2010-\u205e\u2100-\u214f\u3000-\u303f\uff01-\uff5e]/u;
 
-const last = (s: string, end: number): string => [...s.slice(Math.max(0, end - 2), end)].at(-1) ?? '';
 const next = (s: string, at: number): string => (at < s.length ? String.fromCodePoint(s.codePointAt(at)!) : '');
+
+function charBefore(s: string, at: number): string {
+  const two = s.slice(Math.max(0, at - 2), at);
+  return (two.codePointAt(0) ?? 0) > 0xffff ? two : two.slice(-1);
+}
 
 /** Joiners, variants and vowel separators are part of emoji and of some scripts: only where neither expects them are they out of place. */
 function expected(s: string, c: string, at: number): boolean {
   if (c.startsWith(FLAG)) return true;
-  const before = last(s, at);
+  const before = charBefore(s, at);
   const after = next(s, at + c.length);
   if (JOINER.test(c)) return !JOINER.test(before) && (JOINS.test(before) || JOINS.test(after) || (PICTURE.test(before) && PICTURE.test(after)));
   if (VARIANT.test(c)) return after === '\u20e3' || VARIES.test(before);

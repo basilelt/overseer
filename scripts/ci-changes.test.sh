@@ -36,6 +36,7 @@ expect "app source" "app " app/src/main.ts
 expect "daemon error golden runs rust and app" "rust app windows " tests/golden/daemon_errors.json
 expect "tauri source" "app windows android " app/src-tauri/src/lib.rs
 expect "backup exclusion" "app windows android macos_procs " app/src-tauri/src/backup.rs
+expect "android activity runs its app guard" "app windows android " app/src-tauri/gen/android/app/src/main/java/x/MainActivity.kt
 expect "setup action is wide" "rust app windows android actionlint store_guard tap ci_scripts " .github/actions/setup/action.yml
 expect "apt script is wide" "rust app windows android actionlint store_guard tap ci_scripts " scripts/ci-apt.sh
 expect "ci workflow is wide" "rust app windows android actionlint store_guard tap ci_scripts " .github/workflows/ci.yml

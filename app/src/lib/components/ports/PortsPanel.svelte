@@ -60,14 +60,7 @@
     app.openUrl(url, { termId });
   }
 
-  async function copy(url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      app.notify(t('ports.copied', { url }));
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
-  }
+  const copy = (url: string) => app.copyText(url, t('ports.copied', { url }));
 
   function saveIgnore() {
     if (ignoreText !== settings.portsIgnore) saveSettings({ portsIgnore: ignoreText.trim() });

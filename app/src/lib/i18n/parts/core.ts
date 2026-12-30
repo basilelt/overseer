@@ -114,6 +114,7 @@ export const core = {
   'mobile.term.paste': 'Paste',
   'mobile.term.upload': 'Upload a photo or file',
   'mobile.term.pasteFailed': 'Nothing to paste',
+  'clipboard.blocked': 'The browser blocks the clipboard here. Open Overseer over https or on localhost.',
   'mobile.term.clipboard': 'the clipboard image',
   'mobile.term.copy': 'Copy',
   'mobile.term.copied': 'Copied',
