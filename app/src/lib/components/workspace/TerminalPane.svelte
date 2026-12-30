@@ -150,10 +150,9 @@
     });
   }
 
+  let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
   function tapKitty() {
-    const tm = term;
-    if (tm && !kitty && settings.kittyGraphics)
-      return (kitty = import('../../terminal/kittyfeed').then((m) => m.attachKitty(tm as never, { reply: (d) => io?.write(d), replaying: replay.replaying })));
+    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => io?.write(d), replaying: replay.replaying } as never));
   }
 
   $effect(() => void tapKitty());
@@ -281,7 +280,8 @@
 
     (async () => {
       try {
-        const { mod: g, ghostty, scheduler: frames } = await loadGhostty();
+        const { mod: g, ghostty, scheduler: frames, tapKitty: tap } = await loadGhostty();
+        tapper = tap;
         scheduler = frames;
         await loadFonts(settings.terminalFont, fontSize);
         if (disposed) return;
@@ -460,7 +460,6 @@
       stopFocus?.();
       stopShown?.();
       link?.dispose();
-      void kitty?.then((k) => k.dispose());
       replay.dispose();
       painting.end();
       link = null;
