@@ -1,8 +1,28 @@
 use crate::Line;
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+static UNREADABLE: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
+pub fn unreadable(source: &'static str, e: &std::io::Error) {
+    if e.kind() != std::io::ErrorKind::NotFound {
+        partial(source);
+    }
+}
+
+pub fn partial(source: &'static str) {
+    UNREADABLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(source);
+}
+
+pub fn take_partial() -> BTreeSet<&'static str> {
+    std::mem::take(&mut *UNREADABLE.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 pub const COLD_WAIT: Duration = Duration::from_secs(3);
 

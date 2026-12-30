@@ -352,6 +352,7 @@
       const term = r.term as Term | undefined;
       if (term?.id) app.upsertTerm(term);
       if (r.notice) app.notify(t(r.notice));
+      if (r.gone) app.dropLine(lineId);
     } catch (e) {
       app.notify(t('chat.actionFailed', { reason: message(e) }), 'error');
     } finally {

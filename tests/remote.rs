@@ -31,7 +31,10 @@ fn remote_station(api: &Api, token: &str) -> Ws {
 fn synced_station(t: &T, api: &Api, accept: bool) -> (String, String, Reap) {
     config(
         t,
-        json!({"stationId": "st1", "owner": "dev@example.com", "acceptRemoteCommands": accept}),
+        json!({
+            "stationId": "st1", "owner": "dev@example.com", "acceptRemoteCommands": accept,
+            "trustedRequesters": ["bob"],
+        }),
     );
     let station_token = api.enrol("st1");
     let user = api.user("bob");
@@ -252,4 +255,89 @@ fn resume_attach_targets_the_running_pane() {
         text.contains("(running %") && text.contains("tmux attach -t main"),
         "{text}"
     );
+}
+
+#[test]
+fn the_station_config_decides_who_may_send_commands_and_the_refusal_says_what_to_set() {
+    let t = T::new();
+    let api = Api::start(&t.base);
+    t.start_agent("a", SID, "claude");
+    let (id, bob, _sync) = synced_station(&t, &api, true);
+    let carol = api.user("carol");
+    let owner = api.user("dev@example.com");
+    let hold = |token: &str, cmd: &str| {
+        api.http(
+            "POST",
+            &format!("/v1/lines/{id}/commands"),
+            token,
+            Some(json!({"id": cmd, "kind": "hold", "args": {}})),
+        )
+    };
+    for (token, cmd) in [(&owner, "c-owner"), (&bob, "c-bob")] {
+        let c = relay(&api, token, &id, cmd, json!({}));
+        assert_eq!(c["status"], "succeeded", "{c}");
+    }
+    let (code, v) = hold(&carol, "c-carol");
+    assert_eq!(code, 403, "{v}");
+    let e = v["error"].as_str().unwrap();
+    assert!(
+        e.contains("whose owner is \"dev@example.com\"")
+            && e.contains("add \"carol\" to \"trustedRequesters\""),
+        "{e}"
+    );
+    assert!(!std::fs::read_to_string(t.base.join("state/actions.log"))
+        .unwrap()
+        .contains("carol"));
+}
+
+#[test]
+fn plain_http_to_another_machine_needs_the_insecure_flag() {
+    let t = T::new();
+    config(&t, json!({"stationId": "st1", "owner": "dev@example.com"}));
+    let far = "http://192.0.2.1:8080";
+    for cmd in ["enroll", "login"] {
+        let o = sb_stdin(&t, &[cmd, "--api", far], "token\n");
+        assert!(!o.status.success());
+        assert!(
+            err(&o).contains("--insecure") && err(&o).contains("ssh -L"),
+            "{}",
+            err(&o)
+        );
+    }
+    assert!(!t.base.join("state/sync.json").exists());
+    let o = sb_stdin(&t, &["enroll", "--api", far, "--insecure"], "token\n");
+    assert!(o.status.success(), "{}", err(&o));
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(t.base.join("state/sync.json")).unwrap()).unwrap();
+    assert_eq!(saved["insecure"], true);
+    let o = sb_stdin(&t, &["enroll", "--api", "http://127.0.0.1:9"], "token\n");
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn an_enrolment_saved_without_the_flag_still_connects_with_a_warning() {
+    let t = T::new();
+    let api = Api::start(&t.base);
+    config(&t, json!({"stationId": "st1", "owner": "dev@example.com"}));
+    let far = api.url().replace("127.0.0.1", "0.0.0.0");
+    let user = api.user("bob");
+    for (file, token, args) in [
+        ("sync.json", api.enrol("st1"), &["sync", "--once"][..]),
+        ("user.json", user, &["ls"][..]),
+    ] {
+        let mut saved = json!({"api": far, "token": token});
+        let path = t.base.join("state").join(file);
+        std::fs::write(&path, saved.to_string()).unwrap();
+        let o = t.sb(args);
+        assert!(o.status.success(), "{}", err(&o));
+        assert!(!err(&o).contains("unreachable"), "{}", err(&o));
+        assert_eq!(err(&o).matches("keeps working").count(), 1, "{}", err(&o));
+
+        saved["insecure"] = json!(true);
+        std::fs::write(&path, saved.to_string()).unwrap();
+        let o = t.sb(args);
+        assert!(o.status.success(), "{}", err(&o));
+        assert!(!err(&o).contains("--insecure"), "{}", err(&o));
+        std::fs::remove_file(&path).unwrap();
+    }
 }

@@ -34,9 +34,9 @@ const USAGE: &str = "usage:
   overseer statusline-tap install|uninstall [--apply]   (Claude plan limits from its status line)
   overseer stub <line>                                  (runs in a held pane)
   overseer titles <line>                                (used by patch over ssh)
-  overseer enroll --api URL                             (station token on stdin)
+  overseer enroll --api URL [--insecure]                (station token on stdin)
   overseer sync [--once]
-  overseer login --api URL                              (user token on stdin)";
+  overseer login --api URL [--insecure]                 (user token on stdin)";
 
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");

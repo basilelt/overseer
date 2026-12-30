@@ -1188,8 +1188,10 @@ describe('sessions', () => {
       const term = await app.newSession('claude');
       const line = await lineFor();
       m.emit('term.updated', { term: { ...term, lineId: line.id } });
-      expect(app.items.some((i) => i.key === `term:${term.id}`)).toBe(false);
+      expect(app.items.some((i) => i.key === `term:${term.id}`)).toBe(true);
+      expect(app.selectedKey).toBe(`term:${term.id}`);
       m.emit('line.updated', { line });
+      expect(app.items.some((i) => i.key === `term:${term.id}`)).toBe(false);
       expect(app.items.find((i) => i.lineId === line.id)?.termId).toBe(term.id);
       expect(app.selectedKey).toBe(`line:${line.id}`);
       expect(app.selected?.lineId).toBe(line.id);

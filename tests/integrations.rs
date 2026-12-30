@@ -68,7 +68,7 @@ fn sync(t: &T, api: &Api, station: &str, kind: &str, cfg: Value) -> Reap {
         "POST",
         "/v1/stations",
         ADMIN,
-        Some(json!({"stationId": station, "kind": kind})),
+        Some(json!({"stationId": station, "kind": kind, "owner": "dev@example.com"})),
     );
     assert_eq!(code, 201, "{v}");
     let o = common::sb_stdin(
@@ -162,7 +162,10 @@ fn board_actions_on_another_station_go_through_the_api() {
         &api,
         "st1",
         "vm",
-        json!({"stationId": "st1", "owner": "dev@example.com", "acceptRemoteCommands": true}),
+        json!({
+            "stationId": "st1", "owner": "dev@example.com", "acceptRemoteCommands": true,
+            "trustedRequesters": ["bob"],
+        }),
     );
     let id = wait_for(|| {
         let (_, v) = api.http("GET", "/v1/lines?stationId=st1", ADMIN, None);
@@ -182,7 +185,7 @@ fn board_actions_on_another_station_go_through_the_api() {
         "POST",
         "/v1/stations",
         ADMIN,
-        Some(json!({"stationId": "st-a", "kind": "mac"})),
+        Some(json!({"stationId": "st-a", "kind": "mac", "owner": "dev@example.com"})),
     );
     let o = a.sb(
         &t,
@@ -281,6 +284,7 @@ fn feedback_hub_starts_and_relaunches_a_line_on_a_runner() {
     let t = T::new();
     commit(&t.wt);
     let api = Api::start(&t.base);
+    api.app.act_for_others(vec!["feedback-hub".into()]);
     let wt_root = t.base.join("worktrees");
     let _sync = sync(
         &t,
@@ -289,6 +293,7 @@ fn feedback_hub_starts_and_relaunches_a_line_on_a_runner() {
         "runner",
         json!({
             "stationId": "runner-1", "owner": "runner@example.com", "acceptRemoteCommands": true,
+            "trustedRequesters": ["feedback-hub"],
             "repos": {"github.com/acme/live": t.wt}, "worktreeDir": wt_root,
         }),
     );

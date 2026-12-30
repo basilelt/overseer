@@ -1139,8 +1139,13 @@ export class MockDaemon implements DaemonClient {
 
   private findLine(id: string) {
     const l = this.lines.find((x) => x.line.id === id);
-    if (!l) throw new DaemonError(404, `unknown line ${id}`);
+    if (!l) throw new DaemonError(404, `no line matches '${id}'`);
     return l;
+  }
+
+  vanish(id: string, announce = true) {
+    this.lines = this.lines.filter((l) => l.line.id !== id);
+    if (announce) this.emit('line.removed', { lineId: id });
   }
 
   private cancelHold(id: string) {

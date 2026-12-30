@@ -263,7 +263,8 @@ review work as in the apps; port forwarding does not. Details and the threat mod
 - **Organize my sessions**: a proposed workspace layout you approve before anything moves.
 - **Built-in browser** and port forwarding for the dev servers your agents start; the Ports panel
   lists them and stops any one an agent left running in the background.
-- **Team mode**: a shared API merges every station's lines, relays commands between stations,
+- **Team mode**: a shared API merges every station's lines, relays commands to a station for its
+  owner and the requesters it lists,
   and publishes events and signed webhooks for other tools.
 - **Updates** in the app, and a feedback button with optional diagnostics, filed as a GitHub issue by the agent CLI of your choice.
 - **Record a bug**: show a problem while Overseer logs your clicks, shortcuts, views and errors next to a screen video, then send both in one report. Replay plays the video and the timeline in sync; what you type is never logged.
@@ -410,9 +411,10 @@ overseer hooks install                    # dry run; add --apply to write
 overseer daemon --http 127.0.0.1:0 &      # daemon with the Board
 overseer board                            # prints the Board URL
 
-printf '%s\n' "$STATION_TOKEN" | overseer enroll --api http://api.example.com:8080
+ssh -fN -L 8080:127.0.0.1:8080 api.example.com       # tunnel to the shared API
+printf '%s\n' "$STATION_TOKEN" | overseer enroll --api http://127.0.0.1:8080
 overseer sync --once                      # push this station's lines to the API
-printf '%s\n' "$USER_TOKEN" | overseer login --api http://api.example.com:8080
+printf '%s\n' "$USER_TOKEN" | overseer login --api http://127.0.0.1:8080
 ```
 
 State lives in `~/.local/state/overseer` (Linux) or `~/Library/Application Support/overseer` (macOS); `OVERSEER_STATE_DIR` overrides it, and `bin/overseer` defaults it to `<checkout>/.state`.

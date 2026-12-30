@@ -15,6 +15,7 @@
         "line.updated",
         "line.state_changed",
         "line.hung_up",
+        "line.removed",
         "station.online",
         "station.offline",
         "command.requested",
@@ -37,6 +38,10 @@
     "data": { "type": "object" }
   },
   "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "line.removed" } } },
+      "then": { "properties": { "data": { "type": "object", "required": ["lineId"], "properties": { "lineId": { "type": "string" } } } } }
+    },
     {
       "if": { "properties": { "type": { "enum": ["line.created", "line.updated", "line.hung_up"] } } },
       "then": { "properties": { "data": { "type": "object", "required": ["line"], "properties": { "line": { "$ref": "line.schema.json" } } } } }

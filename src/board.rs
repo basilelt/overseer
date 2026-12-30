@@ -1,17 +1,18 @@
 use crate::actions::{find_line, log_action};
 use crate::git::git_out;
 use crate::http::{dry_run, q, respond_raw, Request};
+use crate::scanner::{partial, take_partial, unreadable};
 use crate::sys::OpenOptionsExt;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use crate::{scan, Ctx, Line, RECENT_MS};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INDEX: &str = include_str!("../board/index.html");
 const JS: &str = include_str!("../board/board.js");
@@ -28,8 +29,12 @@ struct Bus {
 }
 
 static BUS: Mutex<Option<Bus>> = Mutex::new(None);
-type Seen = (HashMap<String, (String, String)>, HashMap<String, bool>);
-static PREV: Mutex<Option<Seen>> = Mutex::new(None);
+type Prev = (
+    HashMap<String, Seen>,
+    HashMap<String, bool>,
+    BTreeSet<&'static str>,
+);
+static PREV: Mutex<Option<Prev>> = Mutex::new(None);
 
 pub fn subscribe(after: Option<u64>) -> (Receiver<Arc<String>>, Vec<Arc<String>>) {
     let (tx, rx) = channel();
@@ -81,14 +86,61 @@ struct Station {
     lines: Vec<Value>,
 }
 
+const REMOTE: &str = "remote";
+
+// A line has to be missing this long, over two scans, before it counts as gone: a file read
+// while its program rewrites it must not take the row away.
+const GONE_AFTER: Duration = Duration::from_secs(1);
+
+struct Seen {
+    state: String,
+    body: String,
+    source: String,
+    absent: bool,
+    missing: Option<Instant>,
+}
+
+fn carry_missing(
+    prev: &mut HashMap<String, Seen>,
+    seen: &mut HashMap<String, Seen>,
+    unsure: impl Fn(&str) -> bool,
+    now: Instant,
+) -> Vec<String> {
+    let mut gone = vec![];
+    for (id, mut old) in prev.drain() {
+        if seen.contains_key(&id) {
+            continue;
+        }
+        old.absent = true;
+        if unsure(&old.source) {
+            old.missing = None;
+        } else if now.duration_since(*old.missing.get_or_insert(now)) >= GONE_AFTER {
+            gone.push(id);
+            continue;
+        }
+        seen.insert(id, old);
+    }
+    gone.sort();
+    gone
+}
+
 fn stations(ctx: &Ctx) -> Vec<Station> {
-    let Ok(dir) = std::fs::read_dir(ctx.state_dir.join(crate::paths::STATIONS_DIR)) else {
+    let Ok(dir) = std::fs::read_dir(ctx.state_dir.join(crate::paths::STATIONS_DIR))
+        .map_err(|e| unreadable(REMOTE, &e))
+    else {
         return vec![];
     };
     let mut out: Vec<Station> = dir
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+        .filter_map(|e| {
+            let bytes = std::fs::read(e.path())
+                .map_err(|e| unreadable(REMOTE, &e))
+                .ok()?;
+            serde_json::from_slice::<Value>(&bytes)
+                .map_err(|_| partial(REMOTE))
+                .ok()
+        })
         .filter_map(|v| {
             let id = v["stationId"].as_str()?.to_string();
             (id != ctx.config.station_id).then(|| Station {
@@ -215,7 +267,10 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
     let (sts, entries) = entries(ctx, lines, false);
     let mut g = PREV.lock().unwrap_or_else(|e| e.into_inner());
     let first = g.is_none();
-    let (prev, prev_st) = g.get_or_insert_with(Default::default);
+    let (prev, prev_st, prev_partial) = g.get_or_insert_with(Default::default);
+    let partial = take_partial();
+    // A reader may have been told the line does not exist: tell it again once it is back.
+    let healed: BTreeSet<&str> = prev_partial.difference(&partial).copied().collect();
     let mut seen = HashMap::new();
     for e in &entries {
         let l = &e["line"];
@@ -223,10 +278,14 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
         let state = l["state"].as_str().unwrap_or_default().to_string();
         let body = change_key(e);
         let local = event_local(e);
+        let source = match e["remote"] == true {
+            true => REMOTE,
+            false => l["agent"].as_str().unwrap_or_default(),
+        };
         if !first {
             match prev.get(&id) {
                 None => publish("line.created", json!({"line": l, "local": local})),
-                Some((s, _)) if *s != state => {
+                Some(Seen { state: s, .. }) if *s != state => {
                     publish(
                         "line.state_changed",
                         json!({"line": l, "local": local, "from": s, "to": state}),
@@ -235,13 +294,25 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
                         publish("line.hung_up", json!({"line": l}));
                     }
                 }
-                Some((_, b)) if *b != body => {
+                Some(Seen {
+                    body: b, absent, ..
+                }) if *b != body || *absent || healed.contains(source) => {
                     publish("line.updated", json!({"line": l, "local": local}))
                 }
                 _ => {}
             }
         }
-        seen.insert(id, (state, body));
+        let source = source.to_string();
+        seen.insert(
+            id,
+            Seen {
+                state,
+                body,
+                source,
+                absent: false,
+                missing: None,
+            },
+        );
     }
     for s in &sts {
         let id = s["stationId"].as_str().unwrap_or_default().to_string();
@@ -259,7 +330,14 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
         }
         prev_st.insert(id, on);
     }
+    // An empty process list is a failed probe: a session known only by its process may still run.
+    let blind = prev.keys().any(|id| !seen.contains_key(id)) && ctx.probe.list().is_empty();
+    let unsure = |source: &str| blind || partial.contains(source);
+    for id in carry_missing(prev, &mut seen, unsure, Instant::now()) {
+        publish("line.removed", json!({"lineId": id}));
+    }
     *prev = seen;
+    *prev_partial = partial;
 }
 
 fn event_local(entry: &Value) -> Value {
@@ -614,6 +692,50 @@ pub fn cli(state_dir: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn one(source: &str) -> HashMap<String, Seen> {
+        let seen = Seen {
+            state: "idle".into(),
+            body: String::new(),
+            source: source.into(),
+            absent: false,
+            missing: None,
+        };
+        HashMap::from([("l1".to_string(), seen)])
+    }
+
+    fn scan_without_it(prev: &mut HashMap<String, Seen>, partial: &[&str], at: Instant) -> usize {
+        let mut next = HashMap::new();
+        let gone = carry_missing(prev, &mut next, |s| partial.contains(&s), at);
+        *prev = next;
+        gone.len()
+    }
+
+    #[test]
+    fn a_line_is_gone_only_after_two_scans_apart() {
+        let start = Instant::now();
+        let mut prev = one("claude");
+        assert_eq!(scan_without_it(&mut prev, &[], start), 0);
+        assert_eq!(scan_without_it(&mut prev, &[], start + GONE_AFTER / 2), 0);
+        assert_eq!(scan_without_it(&mut prev, &[], start + GONE_AFTER), 1);
+        assert!(prev.is_empty());
+    }
+
+    #[test]
+    fn a_partial_scan_of_its_agent_restarts_the_wait() {
+        let start = Instant::now();
+        let mut prev = one("claude");
+        scan_without_it(&mut prev, &[], start);
+        assert_eq!(
+            scan_without_it(&mut prev, &["claude"], start + GONE_AFTER * 2),
+            0
+        );
+        assert_eq!(scan_without_it(&mut prev, &[], start + GONE_AFTER * 3), 0);
+        assert_eq!(
+            scan_without_it(&mut prev, &["codex"], start + GONE_AFTER * 4),
+            1
+        );
+    }
 
     #[test]
     fn sse_frames_are_id_event_data_and_a_blank_line() {

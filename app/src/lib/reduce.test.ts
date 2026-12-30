@@ -132,3 +132,26 @@ describe('mergeFetched', () => {
     expect(mergeFetched(fetched, [{ id: 'b', v: 'old' }], 'line', key, touched, 1)).toEqual([fetched[1]]);
   });
 });
+
+describe('line.removed', () => {
+  const line = (id: string) => ({ line: { id, state: 'idle' } }) as Snapshot['lines'][number];
+
+  it('drops the line and its activity and keeps the terminals', () => {
+    const s: Snapshot = { ...empty, lines: [line('a'), line('b')], terms: [term], activity: { a: {} as Activity, b: {} as Activity } };
+    const next = applyEvent(s, ev('line.removed', { lineId: 'a' }));
+    expect(next.lines.map((l) => l.line.id)).toEqual(['b']);
+    expect(Object.keys(next.activity)).toEqual(['b']);
+    expect(next.terms).toBe(s.terms);
+  });
+
+  it('keeps the snapshot for a line it never had', () => {
+    const s: Snapshot = { ...empty, lines: [line('a')] };
+    expect(applyEvent(s, ev('line.removed', { lineId: 'zz' }))).toBe(s);
+    expect(applyEvent(s, ev('line.removed', {}))).toBe(s);
+  });
+
+  it('counts as a change to that line, so a fetch in flight does not bring it back', () => {
+    expect(touchedKey(ev('line.removed', { lineId: 'a' }))).toBe('line:a');
+    expect(touchedKey(ev('line.removed', {}))).toBeNull();
+  });
+});

@@ -1,4 +1,5 @@
 use crate::claude::mtime_ms;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use std::collections::HashMap;
 use std::io::Read;
@@ -32,18 +33,23 @@ fn field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
-fn head(path: &Path) -> Option<Head> {
+fn head(path: &Path) -> std::io::Result<Option<Head>> {
     let mut buf = vec![0u8; 4096];
-    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
-    let s = String::from_utf8_lossy(&buf[..n]);
-    let id = field(&s, "sessionId")?.to_string();
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .inspect_err(|e| unreadable(crate::agents::GEMINI, e))?;
+    Ok(parse_head(&String::from_utf8_lossy(&buf[..n])))
+}
+
+fn parse_head(s: &str) -> Option<Head> {
+    let id = field(s, "sessionId")?.to_string();
     if !crate::util::safe_session_id(&id) {
         return None;
     }
     Some(Head {
         id,
-        started_ms: field(&s, "startTime").and_then(parse_rfc3339),
-        main: field(&s, "kind").is_none_or(|k| k == "main"),
+        started_ms: field(s, "startTime").and_then(parse_rfc3339),
+        main: field(s, "kind").is_none_or(|k| k == "main"),
     })
 }
 
@@ -55,7 +61,7 @@ fn cached_head(path: &Path, mtime: i64) -> Option<Head> {
             return h.clone();
         }
     }
-    let h = head(path);
+    let h = head(path).ok()?;
     m.insert(path.to_path_buf(), (mtime, h.clone()));
     h
 }
@@ -80,14 +86,18 @@ fn is_session_file(name: &str) -> bool {
 }
 
 pub fn sessions(gemini_dir: &Path) -> Vec<Session> {
-    let Ok(projects) = std::fs::read_dir(gemini_dir.join("tmp")) else {
+    let Ok(projects) =
+        std::fs::read_dir(gemini_dir.join("tmp")).map_err(|_| partial(crate::agents::GEMINI))
+    else {
         return vec![];
     };
     let roots = project_roots(gemini_dir);
     let mut out: HashMap<String, Session> = HashMap::new();
     for p in projects.flatten() {
         let dir = p.path();
-        let Ok(files) = std::fs::read_dir(dir.join("chats")) else {
+        let Ok(files) =
+            std::fs::read_dir(dir.join("chats")).map_err(|e| unreadable(crate::agents::GEMINI, &e))
+        else {
             continue;
         };
         let slug = p.file_name().to_string_lossy().into_owned();

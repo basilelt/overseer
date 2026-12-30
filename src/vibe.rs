@@ -1,4 +1,5 @@
 use crate::claude::mtime_ms;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
@@ -68,6 +69,7 @@ static KINDS: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
 fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
     let mut buf = vec![];
     std::fs::File::open(path)
+        .map_err(|e| unreadable(crate::agents::VIBE, &e))
         .ok()?
         .take(cap)
         .read_to_end(&mut buf)
@@ -86,8 +88,7 @@ fn str_of(v: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn meta(path: &Path) -> Option<Meta> {
-    let v = json(path, MAX_META)?;
+fn meta(v: &Value) -> Option<Meta> {
     let id = v["session_id"]
         .as_str()
         .filter(|i| valid_id(i))?
@@ -112,7 +113,8 @@ fn cached_meta(path: &Path, mtime: i64) -> Option<Meta> {
             return h.clone();
         }
     }
-    let h = meta(path);
+    let v = serde_json::from_slice(&read_capped(path, MAX_META)?).ok();
+    let h = v.and_then(|v| meta(&v));
     m.insert(path.to_path_buf(), (mtime, h.clone()));
     h
 }
@@ -218,7 +220,8 @@ fn newest_journal(dir: &Path) -> Option<PathBuf> {
 
 pub fn sessions(home: &Path) -> Vec<Session> {
     let root = root(home);
-    let Ok(rd) = std::fs::read_dir(root.join("unified")) else {
+    let Ok(rd) = std::fs::read_dir(root.join("unified")).map_err(|_| partial(crate::agents::VIBE))
+    else {
         return vec![];
     };
     let leases = leases(&root);
@@ -232,6 +235,9 @@ pub fn sessions(home: &Path) -> Vec<Session> {
         let meta_path = dir.join("meta.json");
         let mtime = mtime_ms(&meta_path);
         if mtime == 0 {
+            if let Err(e) = std::fs::metadata(&meta_path) {
+                unreadable(crate::agents::VIBE, &e);
+            }
             continue;
         }
         let Some(m) = cached_meta(&meta_path, mtime).filter(|m| m.id == name) else {
@@ -282,7 +288,9 @@ pub fn usage(dir: &Path) -> Option<Usage> {
         cached: n("cachedInputTokens"),
         output: n("outputTokens"),
         at: s["updatedAt"].as_i64().unwrap_or(0),
-        model: meta(&dir.join("meta.json")).and_then(|m| m.model),
+        model: json(&dir.join("meta.json"), MAX_META)
+            .and_then(|v| meta(&v))
+            .and_then(|m| m.model),
     })
 }
 

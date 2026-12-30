@@ -188,6 +188,8 @@ struct Found {
     tmux: Option<String>,
     hook: Option<HookState>,
     shared: bool,
+    headless: bool,
+    resumed: bool,
 }
 
 impl Found {
@@ -208,6 +210,8 @@ impl Found {
             tmux: None,
             hook: None,
             shared: false,
+            headless: false,
+            resumed: false,
         }
     }
 }
@@ -494,13 +498,20 @@ fn claude_found_from(
     remembered: &HashMap<String, String>,
 ) -> Vec<Found> {
     let mut by_sid: BTreeMap<String, Found> = BTreeMap::new();
-    let mut seen: HashMap<String, (String, Option<String>, i64, Option<String>)> = HashMap::new();
+    type Seen = (String, Option<String>, i64, Option<String>, bool);
+    let mut seen: HashMap<String, Seen> = HashMap::new();
     for t in transcripts {
         let activity = t.mtime_ms.max(t.started_ms.unwrap_or(0));
         let cwd = t.cwd.unwrap_or_default();
         seen.insert(
             t.session_id.clone(),
-            (cwd.clone(), t.branch.clone(), activity, t.title.clone()),
+            (
+                cwd.clone(),
+                t.branch.clone(),
+                activity,
+                t.title.clone(),
+                t.headless,
+            ),
         );
         let f = by_sid
             .entry(t.session_id.clone())
@@ -509,6 +520,17 @@ fn claude_found_from(
         f.branch = t.branch;
         f.activity_ms = activity;
         f.title = t.title;
+        f.headless = t.headless;
+    }
+    let typed: HashSet<String> = live
+        .iter()
+        .filter(|l| l.alive.is_some() && !l.headless)
+        .map(|l| l.session_id.clone())
+        .collect();
+    live.retain(|l| !(l.headless && l.alive.is_some() && typed.contains(&l.session_id)));
+    // A headless fork names the session it copies, but it is a session of its own.
+    for l in live.iter_mut().filter(|l| l.headless) {
+        l.launch_id = None;
     }
     live.sort_by_key(|l| (l.launch_id.as_deref() != Some(l.session_id.as_str()), l.pid));
     let mut reported: HashMap<String, usize> = HashMap::new();
@@ -545,6 +567,9 @@ fn claude_found_from(
                 .or_insert_with(|| Found::new(agents::CLAUDE, l.session_id.clone()));
             f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);
             f.activity_ms = f.activity_ms.max(l.updated_ms);
+            if !seen.contains_key(&l.session_id) {
+                f.headless = l.headless;
+            }
             continue;
         };
         let key = l
@@ -567,13 +592,16 @@ fn claude_found_from(
             .or_insert_with(|| Found::new(agents::CLAUDE, key.clone()));
         if f.session_id != l.session_id {
             f.session_id = l.session_id.clone();
-            if let Some((cwd, branch, activity, title)) = seen.get(&l.session_id) {
+            if let Some((cwd, branch, activity, title, _)) = seen.get(&l.session_id) {
                 f.cwd = cwd.clone();
                 f.branch = branch.clone();
                 f.activity_ms = *activity;
                 f.title = title.clone();
             }
         }
+        let was_headless = seen.get(&l.session_id).map(|s| s.4);
+        f.resumed = !l.headless && was_headless == Some(true);
+        f.headless = l.headless && was_headless.unwrap_or(true);
         f.shared = reported.get(&l.session_id).copied().unwrap_or(0) > 1;
         f.duplicate = f.shared;
         f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);
@@ -589,7 +617,7 @@ fn claude_found_from(
         if taken.contains(key) || key == now {
             continue;
         }
-        let Some((cwd, branch, activity, title)) = by_sid
+        let Some((cwd, branch, activity, title, headless)) = by_sid
             .get(now)
             .filter(|f| f.alive.is_none())
             .map(|f| {
@@ -598,6 +626,7 @@ fn claude_found_from(
                     f.branch.clone(),
                     f.activity_ms,
                     f.title.clone(),
+                    f.headless,
                 )
             })
             .or_else(|| seen.get(now).cloned())
@@ -612,6 +641,7 @@ fn claude_found_from(
         f.branch = branch;
         f.activity_ms = activity;
         f.title = title;
+        f.headless = headless;
         claimed.insert(now.clone());
     }
     by_sid.retain(|k, f| {
@@ -702,6 +732,7 @@ fn codex_found(
     let open = |i: usize| {
         !threads[i].archived && threads[i].cwd.is_some() && !bound.contains(&threads[i].id)
     };
+    let exec: Vec<bool> = procs.iter().map(|p| codex::is_exec(&p.1)).collect();
     let names_other =
         |argv: &[String], id: &str| argv.iter().any(|a| a != id && ids.contains(a.as_str()));
     let mut newest: Vec<usize> = (0..threads.len()).filter(|i| open(*i)).collect();
@@ -725,7 +756,12 @@ fn codex_found(
         let t = &threads[i];
         let cwd = t.cwd.as_deref().unwrap_or_default();
         for (j, (pid, argv, start)) in procs.iter().enumerate() {
-            if names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            let other_kind = if codex::reopens(argv) {
+                t.headless && !argv.contains(&t.id)
+            } else {
+                t.headless != exec[j]
+            };
+            if other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
                 continue;
             }
             fits_new[i][j] = !codex::reopens(argv)
@@ -790,6 +826,8 @@ fn codex_found(
                 f.busy = b;
                 f.busy_known = true;
             }
+            f.resumed = t.headless && j.is_some_and(|j| !exec[j]);
+            f.headless = t.headless && !f.resumed;
             f.cwd = t.cwd.unwrap_or_default();
             f.branch = t.branch;
             f.title = t.title;
@@ -1232,6 +1270,50 @@ fn remember_upserts(done: Vec<(UpsertKey, Upsert)>) {
     m.extend(done);
 }
 
+// A headless run is a program's, not a session the user opened, unless Overseer started a
+// terminal for it, it was seen resumed in a terminal, or the user did something with its row. A
+// run that merely descends from a terminal (a script, an agent's shell tool) is still a program's.
+fn hide_headless(
+    ctx: &Ctx,
+    reg: &registry::Registry,
+    found: Vec<Found>,
+    probe_ok: bool,
+) -> Result<Vec<Found>, String> {
+    let kept = reg.kept_sessions()?;
+    let terms: Vec<term::Info> = term::all().iter().map(|t| t.info()).collect();
+    let launched = |f: &Found| {
+        terms.iter().any(|i| {
+            i.cmd.contains(&f.session_id)
+                || !i.exited && f.alive.as_ref().is_some_and(|a| i.pid > 0 && a.0 == i.pid)
+        })
+    };
+    let mut shown = Vec::with_capacity(found.len());
+    let mut hidden = HashSet::new();
+    for f in found {
+        let id = (f.agent.to_string(), f.key.clone());
+        if (f.headless || f.resumed) && !kept.contains(&id) {
+            if !f.resumed && !launched(&f) {
+                hidden.insert(id);
+                continue;
+            }
+            reg.keep_session(f.agent, &f.key)?;
+        }
+        shown.push(f);
+    }
+    if !probe_ok {
+        // Which runs are alive is unknown, so nothing is dropped for good.
+        scanner::partial(agents::CLAUDE);
+        scanner::partial(agents::CODEX);
+        return Ok(shown);
+    }
+    for (task, agent, session) in reg.session_tasks()? {
+        if hidden.contains(&(agent, session)) {
+            tasks::discard(ctx, reg, &task);
+        }
+    }
+    Ok(shown)
+}
+
 fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     mkdir_private(&ctx.state_dir)
         .map_err(|e| format!("cannot create {}: {e}", ctx.state_dir.display()))?;
@@ -1336,6 +1418,9 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         }
     }
     found.extend(term_found(&term_hooks, ctx.now_ms));
+    if found.iter().any(|f| f.headless || f.resumed) {
+        found = hide_headless(ctx, &reg, found, probe_ok())?;
+    }
     let probed: Vec<_> = found
         .into_iter()
         .map(|mut f| {

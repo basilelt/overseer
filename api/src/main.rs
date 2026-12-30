@@ -1,4 +1,4 @@
-use overseer_api::{router, util::now_ms, App};
+use overseer_api::{router, util::now_ms, App, ACT_FOR_OTHERS};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,6 +25,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    app.act_for_others(
+        env(ACT_FOR_OTHERS, "")
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .collect(),
+    );
     app.start(Some(Duration::from_secs(5)));
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(l) => l,
