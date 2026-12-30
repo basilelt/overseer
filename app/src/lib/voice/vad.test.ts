@@ -17,7 +17,7 @@ describe('Vad', () => {
   it('starts after a sustained burst and ends after the pause', () => {
     const v = new Vad();
     feed(v, 0.003, 500);
-    expect(feed(v, 0.1, 400)).toEqual(['start']);
+    expect(feed(v, 0.1, 400)).toEqual(['pre', 'start']);
     expect(v.speaking).toBe(true);
     expect(feed(v, 0.002, 600)).toEqual([]);
     expect(feed(v, 0.002, 400)).toEqual(['end']);
@@ -45,7 +45,7 @@ describe('Vad', () => {
     const v = new Vad();
     feed(v, 0.02, 3000);
     expect(feed(v, 0.03, 600)).toEqual([]);
-    expect(feed(v, 0.2, 400)).toEqual(['start']);
+    expect(feed(v, 0.2, 400)).toEqual(['pre', 'start']);
   });
 
   it('needs louder and longer speech while the assistant talks', () => {
@@ -66,5 +66,42 @@ describe('Vad', () => {
     feed(v, 0.1, 400);
     v.reset();
     expect(v.speaking).toBe(false);
+  });
+
+  it('does not mistake the assistant playback for the user, however long it plays', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    let events = 0;
+    for (let i = 0; i < 3000; i++) if (v.push(0.04 + 0.03 * Math.abs(Math.sin(i / 7)))) events++;
+    expect(events).toBe(0);
+    expect(v.echoLevel).toBeGreaterThan(0.05);
+  });
+
+  it('still lets a clearly louder user barge in over the playback level', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    for (let i = 0; i < 500; i++) v.push(0.05);
+    expect(feed(v, 0.3, 400)).toEqual(['start']);
+  });
+
+  it('forgets the playback level when the assistant stops talking', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 400);
+    v.setStrict(false);
+    expect(v.echoLevel).toBe(0);
+    feed(v, 0.003, 300);
+    expect(feed(v, 0.1, 300)).toContain('start');
+  });
+
+  it('warns early after two loud frames and drops it when the burst was only a click', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    expect(feed(v, 0.2, 40)).toEqual(['pre']);
+    expect(feed(v, 0.003, 40)).toEqual(['drop']);
+    expect(feed(v, 0.2, 400)).toEqual(['pre', 'start']);
   });
 });

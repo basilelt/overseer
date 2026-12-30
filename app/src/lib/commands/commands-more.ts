@@ -60,6 +60,7 @@ import { replayTour } from '../tour/replay';
 import { tt } from '../tour/strings';
 import { ust } from '../usage/strings';
 import { updater, ut } from '../updater.svelte';
+import '../i18n/parts/settings.use';
 import { vstate } from '../voice/voice-state.svelte';
 import { broadcastTo, createGroup, holdAll } from '../workspace/wsactions';
 
@@ -150,8 +151,8 @@ export const more = [
   { id: 'ports', icon: EthernetPort, label: label('palette.ports'), available: connected, run: () => app.open('ports') },
   { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local', run: () => app.open('ports', 'forward') },
   { id: 'updates', icon: RefreshCw, label: () => ut('check'), available: () => updater.enabled && !app.mobile, run: () => updater.check(true) },
-  { id: 'voice', icon: Mic, label: () => t(vstate.phase === 'off' ? 'voice.palette' : 'voice.paletteStop'), available: connected, run: async () => (await voiceModule()).toggle() },
-  { id: 'voice-mute', icon: MicOff, label: () => t(vstate.muted ? 'voice.paletteUnmute' : 'voice.paletteMute'), available: () => vstate.phase !== 'off', run: async () => (await voiceModule()).toggleMute() },
+  { id: 'voice', icon: Mic, label: () => t(vstate.phase === 'off' ? 'settings.voice.palette' : 'settings.voice.paletteStop'), available: connected, run: async () => (await voiceModule()).toggle() },
+  { id: 'voice-mute', icon: MicOff, label: () => t(vstate.muted ? 'settings.voice.paletteUnmute' : 'settings.voice.paletteMute'), available: () => vstate.phase !== 'off', run: async () => (await voiceModule()).toggleMute() },
   { id: 'notifications', icon: Bell, label: label('center.title'), run: () => app.open('notifications') },
   ...(__SELF_UPDATE__ ? [APK] : []),
 ] as const satisfies readonly CommandDef[];

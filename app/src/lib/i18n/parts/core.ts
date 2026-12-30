@@ -1861,8 +1861,4 @@ export const core = {
   'cost.tasksOne': '1 task · {done} finished',
   'cost.avg': '{cost} per finished task',
   'cost.avgShort': 'avg {cost}',
-  'voice.palette': 'Start hands-free voice',
-  'voice.paletteStop': 'Stop hands-free voice',
-  'voice.paletteMute': 'Mute the microphone',
-  'voice.paletteUnmute': 'Unmute the microphone',
 };

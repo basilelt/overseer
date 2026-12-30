@@ -27,6 +27,7 @@ describe('settings voice section', () => {
     expect(html).toContain('Pause that ends your turn');
     expect(html).toContain('Transcription server URL');
     expect(html).toContain('OpenAI-compatible');
+    expect(html).toContain('Look for a local whisper.cpp');
     expect(html).toMatch(/<input[^>]*type="password"[^>]*autocomplete="off"/);
   });
 

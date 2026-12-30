@@ -33,12 +33,27 @@ describe('VoiceSession', () => {
     await settle();
     await settle();
     expect(r.v.state.phase).toBe('speaking');
+    r.frames(QUIET, 1000);
     r.frames(SPEECH, 200);
     expect(r.v.state.phase).toBe('speaking');
     r.frames(SPEECH, 400);
     expect(r.speaker.stop).toHaveBeenCalled();
     expect(r.v.state.phase).toBe('hearing');
     expect(r.mic.startCapture).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not hear its own playback as the user, but still yields to a louder voice', async () => {
+    const r = rig();
+    await r.start();
+    await r.say();
+    await settle();
+    await settle();
+    expect(r.v.state.phase).toBe('speaking');
+    for (let i = 0; i < 1500; i++) r.frames(0.03 + 0.04 * Math.abs(Math.sin(i / 7)), 20);
+    expect(r.v.state.phase).toBe('speaking');
+    expect(r.speaker.stop).not.toHaveBeenCalled();
+    r.frames(0.4, 400);
+    expect(r.v.state.phase).toBe('hearing');
   });
 
   it('does not read the reply aloud when speaking is off', async () => {
@@ -275,6 +290,39 @@ describe('VoiceSession', () => {
     await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 10);
     expect(r.sess.cancel).toHaveBeenCalled();
     expect(r.v.state).toMatchObject({ phase: 'listening', error: 'stt-offline' });
+  });
+
+  it('starts recognition at the first loud frames so the first word is not lost, and reuses it for the turn', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(SPEECH, 40);
+    expect(r.stt.start).toHaveBeenCalledTimes(1);
+    r.frames(SPEECH, 360);
+    expect(r.stt.start).toHaveBeenCalledTimes(1);
+    expect(r.mic.startCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels the early recognition when the burst was only noise', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(SPEECH, 40);
+    r.frames(QUIET, 100);
+    expect(r.sess.cancel).toHaveBeenCalledTimes(1);
+    expect(r.stt.start).toHaveBeenCalledTimes(1);
+    expect(r.v.state.phase).toBe('listening');
+  });
+
+  it('does not start recognition early while the assistant is talking', async () => {
+    const r = rig();
+    await r.start();
+    await r.say();
+    await settle();
+    await settle();
+    await settle();
+    expect(r.v.state.phase).toBe('speaking');
+    const before = (r.stt.start as ReturnType<typeof vi.fn>).mock.calls.length;
+    r.frames(SPEECH, 100);
+    expect((r.stt.start as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before);
   });
 
   it('publishes only real state changes', async () => {

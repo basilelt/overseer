@@ -6,7 +6,6 @@
   import { organizer } from '../../workspace/organize.svelte';
   import { mainOverlay, parentOverlay, type MainOverlay } from '../../overlay-route';
   import { rec } from '../../record/record-state.svelte';
-  import { vstate } from '../../voice/voice-state.svelte';
   import type { Component } from 'svelte';
   import { phoneOrMobile } from '../../mobile/phone.svelte';
 
@@ -19,7 +18,6 @@
   const pickUp = () => import('./PickUp.svelte');
   const recordSetup = () => import('../record/RecordSetup.svelte');
   const recordPill = () => import('../record/RecordPill.svelte');
-  const voicePill = () => import('../voice/VoicePill.svelte');
 
   type Load = () => Promise<{ default: Component<any> }>;
   const loaders: Record<MainOverlay, Load> = {
@@ -70,9 +68,6 @@
   {#await recordSetup() then { default: RecordSetup }}<RecordSetup />{/await}
 {:else if rec.phase === 'recording'}
   {#await recordPill() then { default: RecordPill }}<RecordPill />{/await}
-{/if}
-{#if vstate.phase !== 'off' || vstate.error}
-  {#await voicePill() then { default: VoicePill }}<VoicePill />{/await}
 {/if}
 {#if feedback.open}
   {#await feedbackSheet() then { default: FeedbackSheet }}{#key feedback.prefill}<FeedbackSheet />{/key}{/await}

@@ -1,5 +1,7 @@
 export const FRAME_MS = 20;
 export const WARM_FRAMES = 25;
+export const ECHO_LAG = 18;
+export const ECHO_GRACE = 25;
 
 export interface VadOptions {
   minRms: number;
@@ -9,6 +11,9 @@ export interface VadOptions {
   hangMs: number;
   strictRatio: number;
   strictFrames: number;
+  echoRatio: number;
+  echoDecay: number;
+  preFrames: number;
 }
 
 export const VAD_DEFAULTS: VadOptions = {
@@ -19,9 +24,12 @@ export const VAD_DEFAULTS: VadOptions = {
   hangMs: 900,
   strictRatio: 1.6,
   strictFrames: 14,
+  echoRatio: 1.7,
+  echoDecay: 0.995,
+  preFrames: 2,
 };
 
-export type VadEvent = 'start' | 'end' | null;
+export type VadEvent = 'start' | 'end' | 'pre' | 'drop' | null;
 
 export class Vad {
   private o: VadOptions;
@@ -31,6 +39,10 @@ export class Vad {
   private on = false;
   private strict = false;
   private warm = 0;
+  private echo = 0;
+  private lagged: number[] = [];
+  private age = 0;
+  private pre = false;
 
   constructor(opts: Partial<VadOptions> = {}) {
     this.o = { ...VAD_DEFAULTS, ...opts };
@@ -44,9 +56,18 @@ export class Vad {
     return this.floor;
   }
 
+  get echoLevel(): number {
+    return this.echo;
+  }
+
   setStrict(strict: boolean) {
+    if (strict === this.strict) return;
     this.strict = strict;
-    if (strict && !this.on) this.run = 0;
+    this.echo = 0;
+    this.lagged = [];
+    this.age = 0;
+    this.pre = false;
+    if (!this.on) this.run = 0;
   }
 
   setHang(ms: number) {
@@ -57,28 +78,47 @@ export class Vad {
     this.run = 0;
     this.quiet = 0;
     this.on = false;
+    this.pre = false;
     if (recalibrate) this.warm = 0;
   }
 
   push(rms: number): VadEvent {
     const k = this.strict ? this.o.strictRatio : 1;
-    const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k);
+    if (this.strict && !this.on) {
+      this.lagged.push(rms);
+      this.age++;
+      this.echo *= this.o.echoDecay;
+      if (this.lagged.length > ECHO_LAG) this.echo = Math.max(this.echo, this.lagged.shift()!);
+      if (this.age < ECHO_GRACE) return null;
+    }
+    const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, this.echo * this.o.echoRatio);
     const lo = Math.max(this.o.minRms * 0.6, this.floor * this.o.offRatio);
     if (!this.on) {
       if (this.warm < WARM_FRAMES) {
         this.floor = this.warm++ ? this.floor + (rms - this.floor) * 0.3 : rms;
         return null;
       }
-      this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
+      if (rms < hi) this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
       if (rms >= hi) {
         this.run++;
         if (this.run >= (this.strict ? this.o.strictFrames : this.o.startFrames)) {
           this.on = true;
           this.run = 0;
+          this.pre = false;
           this.quiet = 0;
           return 'start';
         }
-      } else this.run = 0;
+        if (!this.strict && !this.pre && this.run >= this.o.preFrames) {
+          this.pre = true;
+          return 'pre';
+        }
+      } else {
+        this.run = 0;
+        if (this.pre) {
+          this.pre = false;
+          return 'drop';
+        }
+      }
       return null;
     }
     if (rms >= lo) {

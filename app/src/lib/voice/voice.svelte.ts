@@ -1,3 +1,4 @@
+import { mount, unmount } from 'svelte';
 import { app } from '../state.svelte';
 import '../i18n/parts/settings.use';
 import { t } from '../i18n.svelte';
@@ -29,20 +30,39 @@ export const port: AgentPort = {
   },
 };
 
-const config = (): VoiceConfig => ({ silenceMs: settings.voiceSilenceMs, speak: settings.voiceSpeak, lang: settings.locale, rate: 1 });
+const config = (): VoiceConfig => ({ silenceMs: settings.voiceSilenceMs ?? 900, speak: settings.voiceSpeak ?? true, lang: settings.locale, rate: 1 });
+
+let pill: Record<string, unknown> | null = null;
+let mounting = false;
+
+function syncPill() {
+  const want = vstate.phase !== 'off' || !!vstate.error;
+  if (!want && pill) {
+    void unmount(pill);
+    pill = null;
+  } else if (want && !pill && !mounting && typeof document !== 'undefined') {
+    mounting = true;
+    void import('../components/voice/VoicePill.svelte')
+      .then(({ default: VoicePill }) => {
+        if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
+      })
+      .finally(() => (mounting = false));
+  }
+}
 
 function publish(s: TurnState) {
   vstate.phase = s.phase;
   vstate.muted = s.muted;
   vstate.suspended = s.suspended;
   vstate.error = s.error;
+  syncPill();
 }
 
 class Voice {
   private session = new VoiceSession({
     open: openMic,
     speaker: browserSpeaker(),
-    stt: () => pickStt({ mode: settings.voiceStt, url: settings.voiceSttUrl, key: settings.voiceSttKey, model: settings.voiceSttModel, lang: settings.locale }),
+    stt: () => pickStt({ mode: settings.voiceStt ?? 'auto', url: settings.voiceSttUrl ?? '', key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
     send: (text) => sendTo(port, text),
     reply: (ticket, signal) => awaitReply(port, ticket, signal),
     config,

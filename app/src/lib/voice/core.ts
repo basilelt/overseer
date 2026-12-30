@@ -53,6 +53,7 @@ export class VoiceSession {
   private opening = 0;
   private vad = new Vad();
   private sess: SttSession | null = null;
+  private early: SttSession | null = null;
   private epoch = 0;
   private frames = 0;
   private queue: TurnEvent[] = [];
@@ -90,7 +91,9 @@ export class VoiceSession {
     this.vad.setHang(this.d.config().silenceMs);
     for (const r of rms) {
       const ev = this.vad.push(r);
-      if (ev === 'start') {
+      if (ev === 'pre') this.warmUp();
+      else if (ev === 'drop') this.dropEarly();
+      else if (ev === 'start') {
         this.frames = 0;
         this.dispatch({ type: 'speechStart' });
       } else if (ev === 'end') this.dispatch({ type: 'speechEnd' });
@@ -102,6 +105,16 @@ export class VoiceSession {
     }
   }
 
+  private warmUp() {
+    if (this.state.phase === 'off' || this.early || this.state.phase === 'hearing') return;
+    this.early = this.d.stt()?.start() ?? null;
+  }
+
+  private dropEarly() {
+    this.early?.cancel();
+    this.early = null;
+  }
+
   private run(f: Effect) {
     switch (f.kind) {
       case 'openMic':
@@ -110,6 +123,7 @@ export class VoiceSession {
         this.opening++;
         this.mic?.close();
         this.mic = null;
+        this.dropEarly();
         this.vad.reset(true);
         return;
       case 'startCapture': {
@@ -119,7 +133,8 @@ export class VoiceSession {
           return;
         }
         this.sess?.cancel();
-        this.sess = stt.start();
+        this.sess = this.early ?? stt.start();
+        this.early = null;
         this.mic?.startCapture();
         return;
       }
@@ -131,6 +146,7 @@ export class VoiceSession {
         this.sess = null;
         return;
       case 'cancelStt':
+        this.dropEarly();
         this.epoch++;
         this.sess?.cancel();
         this.sess = null;
