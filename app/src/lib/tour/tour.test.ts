@@ -98,9 +98,9 @@ describe('tour store', () => {
     ui.layout = layout;
   });
 
-  it('marks the release seen without opening a tour when every new step is phone only and the user is on a desktop', async () => {
+  it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', (n) => n !== 'run-progress');
+    await tour.start('whatsNew', (n) => n !== 'run-progress' && n !== 'view');
     expect(tour.phase).toBeNull();
     expect(settings.tourSeen).toBe(TOUR_VERSION);
   });

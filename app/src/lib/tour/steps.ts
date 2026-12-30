@@ -63,7 +63,7 @@ export const STEPS: Step[] = [
   { id: 'limitPace', targets: ['plan-limits', 'panel'], since: '0.38' },
   { id: 'workspaceCheckout', targets: ['new-tab', 'tabs'], since: '0.39', desktopOnly: true },
   { id: 'deviceKey', targets: ['host'], since: '0.40', phoneOnly: true },
-  { id: 'runProgress', targets: ['run-progress'], since: '0.41' },
+  { id: 'runProgress', targets: ['run-progress', 'view'], since: '0.41' },
 ];
 
 export function stepsFor(mode: Mode, seen: number | string | undefined, steps: Step[] = STEPS): Step[] {

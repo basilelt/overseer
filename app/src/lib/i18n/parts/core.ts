@@ -174,6 +174,7 @@ export const core = {
   'chat.agents': 'Agents',
   'chat.progress.label': 'Run progress',
   'chat.progress.step': 'Step {done}/{total}',
+  'chat.progress.done': '{done}/{total} done',
   'chat.progress.working': 'Working',
   'chat.progress.running': '{n} agent{s} running',
   'chat.progress.failed': '{n} failed',

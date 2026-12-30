@@ -19,10 +19,10 @@
 </script>
 
 <section class="run" class:open aria-label={t('chat.progress.label')} data-tour="run-progress">
-  <button class="head" aria-expanded={open} aria-label={t('chat.progress.toggle')} onclick={() => (open = !open)}>
+  <button class="head" aria-expanded={open} onclick={() => (open = !open)}>
     <span class="dot" class:on={live || !!step}></span>
     <span class="what">
-      {#if progress.steps.length}<b>{t('chat.progress.step', { done: Math.min(progress.done + (step ? 1 : 0), progress.steps.length), total: progress.steps.length })}</b>
+      {#if progress.steps.length}<b>{t(step ? 'chat.progress.step' : 'chat.progress.done', { done: step ? progress.current + 1 : progress.done, total: progress.steps.length })}</b>
         <span class="txt">{step?.text ?? ''}</span>{:else}<b>{t('chat.progress.working')}</b>{/if}
     </span>
     <span class="sum faint">
@@ -32,7 +32,7 @@
     <span class="chev"><ChevronRight size={13} /></span>
   </button>
   {#if seg.length}
-    <div class="bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.steps.length} aria-valuenow={progress.done}>
+    <div class="bar" role="progressbar" aria-label={t('chat.progress.plan')} aria-valuetext={t('chat.progress.step', { done: progress.done, total: progress.steps.length })} aria-valuemin={0} aria-valuemax={progress.steps.length} aria-valuenow={progress.done}>
       {#each seg as s, i (i)}<span class="seg {s}"></span>{/each}
     </div>
   {/if}
@@ -54,7 +54,7 @@
         <ul class="subs">
           {#each progress.agents as a (a.id)}
             <li>
-              <button class="sub {a.state}" aria-label={t('chat.progress.show', { name: a.name })} onclick={() => onreveal(a.id)}>
+              <button class="sub {a.state}" aria-label={t('chat.progress.show', { name: `${a.name} ${a.description}, ${t(`chat.state.${a.state}`)}` })} onclick={() => onreveal(a.id)}>
                 <span class="st {a.state}"></span>
                 <b>{a.name}</b>
                 <span class="d">{a.description}</span>
@@ -73,7 +73,7 @@
   .run {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     padding: 6px 12px 8px;
     border-top: 1px solid var(--border);
     font-size: var(--fs-sm);
@@ -82,7 +82,7 @@
   .head {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     min-height: 24px;
     padding: 0;
     border: 0;
@@ -177,7 +177,7 @@
   }
   .plan li {
     display: flex;
-    gap: 7px;
+    gap: 8px;
     padding: 2px 0;
     color: var(--text-2);
   }
@@ -203,7 +203,7 @@
   .sub {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     width: 100%;
     min-height: 26px;
     padding: 0;
@@ -248,12 +248,16 @@
   .subs .act {
     padding-left: 13px;
   }
-  @media (max-width: 600px) {
-    .sum {
-      display: none;
-    }
-    .sub {
-      min-height: 36px;
-    }
+  .head:focus-visible,
+  .sub:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .head:hover .chev {
+    color: var(--text);
+  }
+  :global(:root.phone) .head,
+  :global(:root.phone) .sub {
+    min-height: var(--touch);
   }
 </style>

@@ -53,12 +53,17 @@ export function deriveProgress(entries: ChatEntry[]): RunProgress {
   let running = 0;
   let failed = 0;
   let startedAt: string | null = null;
-  for (const e of entries) {
+  let turn = 0;
+  for (let i = 0; i < entries.length; i++) if (entries[i].kind === 'user') turn = i;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.kind === 'user') activity = null;
     if (e.kind === 'todos' && e.todos) plan = e.todos;
     const tool = e.tool;
     if (!tool) continue;
     const a = tool.agent;
     if (a) {
+      if (i < turn && a.state !== 'running') continue;
       agents.push({
         id: e.id,
         name: a.type || 'agent',
@@ -75,7 +80,7 @@ export function deriveProgress(entries: ChatEntry[]): RunProgress {
         running++;
         if (a.startedAt && (!startedAt || a.startedAt < startedAt)) startedAt = a.startedAt;
       } else if (a.state === 'failed') failed++;
-    } else activity = tool.state === 'running' ? tool.label : null;
+    } else if (tool.state === 'running') activity = tool.label;
   }
   const steps = (plan ?? []).map((s) => ({ text: s.text, state: s.state }));
   let done = 0;

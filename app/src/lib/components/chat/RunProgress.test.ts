@@ -32,7 +32,14 @@ describe('RunProgress', () => {
     expect(h).toContain('Add tests');
     expect(h).toContain('Map tokens');
     expect(h).toContain('Grep refresh');
-    expect(h).toContain('Show Plan in the conversation');
+    expect(h).toContain('Show Plan Review, Failed in the conversation');
+  });
+
+  it('counts the current step by position, not by completed steps', () => {
+    const odd = [e(9, { kind: 'todos', todos: [{ text: 'a', state: 'completed' }, { text: 'b', state: 'in_progress' }, { text: 'c', state: 'completed' }, { text: 'd', state: 'pending' }] })];
+    expect(html(false, odd)).toContain('Step 2/4');
+    const idle = [e(9, { kind: 'todos', todos: [{ text: 'a', state: 'completed' }, { text: 'b', state: 'pending' }] })];
+    expect(html(false, idle)).toContain('1/2 done');
   });
 
   it('without a plan shows a plain working label and no bar', () => {

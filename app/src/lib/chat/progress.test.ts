@@ -41,7 +41,8 @@ describe('deriveProgress', () => {
 
   it('reports the running tool only while it runs', () => {
     expect(deriveProgress([tool('Edit a.rs')]).activity).toBe('Edit a.rs');
-    expect(deriveProgress([tool('Edit a.rs'), tool('Edit b.rs', 'done')]).activity).toBeNull();
+    expect(deriveProgress([tool('Edit a.rs', 'done')]).activity).toBeNull();
+    expect(deriveProgress([tool('Bash x'), tool('Read y', 'done'), agentEntry()]).activity).toBe('Bash x');
   });
 
   it('counts running and failed sub-agents and the earliest running start', () => {
@@ -57,6 +58,15 @@ describe('deriveProgress', () => {
     expect(p.startedAt).toBe('2026-10-30T10:01:00Z');
     expect(p.agents[2].activity).toBeNull();
     expect(p.agents[0].activity).toBe('Grep x');
+  });
+
+  it('forgets the running tool and finished agents of earlier turns', () => {
+    const user: ChatEntry = { id: 'u', seq: 99, rev: 0, at: null, kind: 'user', text: 'next' };
+    const p = deriveProgress([tool('Bash old'), agentEntry({ state: 'failed' }), agentEntry({ state: 'done' }), agentEntry(), user, agentEntry({ state: 'done' })]);
+    expect(p.activity).toBeNull();
+    expect(p.failed).toBe(0);
+    expect(p.agents).toHaveLength(2);
+    expect(p.running).toBe(1);
   });
 
   it('does not take a sub-agent for the running tool', () => {

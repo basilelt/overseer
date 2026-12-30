@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEntry } from '../types';
 import { deriveProgress } from '../chat/progress';
-import { expectLinear } from './work';
+import { counted, expectLinear } from './work';
 
 const entries = (n: number): ChatEntry[] =>
   Array.from({ length: n }, (_, i) => ({
@@ -13,7 +13,8 @@ describe('progress derivation scales linearly with the sub-agent count', () => {
   it('does work proportional to the entries', () => {
     const run = (n: number) => () => {
       const e = entries(n);
-      return () => void deriveProgress(e);
+      const c = counted(e);
+      return () => void deriveProgress(c);
     };
     expectLinear(run(100), run(1000));
   });

@@ -408,6 +408,7 @@ describe('0.41 tour', () => {
     const step = STEPS.find((s) => s.id === 'runProgress')!;
     expect(step.since).toBe('0.41');
     expect(targetOf(step, (n) => n === 'run-progress')).toBe('run-progress');
+    expect(targetOf(step, (n) => n === 'view')).toBe('view');
     expect(modeFor('0.41')).toBeNull();
   });
 });
