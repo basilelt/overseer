@@ -94,6 +94,8 @@ fn reason(code: u16) -> &'static str {
     }
 }
 
+const ONE_WRITE: usize = 16 << 10;
+
 pub fn respond_raw(s: &mut (impl Write + ?Sized), code: u16, ctype: &str, body: &[u8]) {
     write_response(s, code, ctype, "", body)
 }
@@ -105,13 +107,18 @@ pub(crate) fn write_response(
     extra: &str,
     body: &[u8],
 ) {
-    let _ = write!(
-        s,
+    let mut out = format!(
         "HTTP/1.1 {code} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra}Connection: close\r\n\r\n",
         reason(code),
         body.len()
-    );
-    let _ = s.write_all(body);
+    )
+    .into_bytes();
+    if body.len() <= ONE_WRITE {
+        out.extend_from_slice(body);
+        let _ = s.write_all(&out);
+    } else if s.write_all(&out).is_ok() {
+        let _ = s.write_all(body);
+    }
 }
 
 pub(crate) fn respond_err(s: &mut (impl Write + ?Sized), code: u16, msg: &str) {
@@ -130,6 +137,32 @@ pub(crate) fn respond(s: &mut (impl Write + ?Sized), code: u16, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.push(b.to_vec());
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_small_reply_is_one_write_and_a_large_body_is_not_copied() {
+        for (len, writes) in [(0, 1), (ONE_WRITE, 1), (ONE_WRITE + 1, 2)] {
+            let body = vec![b'x'; len];
+            let mut w = Writes(vec![]);
+            respond_raw(&mut w, 503, "text/plain", &body);
+            assert_eq!(w.0.len(), writes, "{len}");
+            let sent = w.0.concat();
+            let head = format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+            assert_eq!(sent, [head.as_bytes(), &body].concat());
+        }
+    }
 
     #[test]
     fn error_shortcuts_and_stream_heads_keep_their_bytes() {

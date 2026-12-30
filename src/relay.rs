@@ -4,6 +4,7 @@ use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::protocol::{Role, WebSocketConfig};
@@ -12,6 +13,7 @@ use tungstenite::{Message, WebSocket};
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REJECT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_DRAIN: u64 = 64 << 10;
 const MAX_FRAME: usize = 256 << 10;
 const CHUNK: usize = 16 << 10;
 const STACK: usize = 256 << 10;
@@ -189,62 +191,97 @@ fn ws_config() -> WebSocketConfig {
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
+// Closing with unread input resets the connection, which can discard the reply before the client reads it.
+fn finish(s: &TcpStream) {
+    let _ = s.shutdown(Shutdown::Write);
+    let end = Instant::now() + REJECT_TIMEOUT;
+    let mut r = s.take(MAX_DRAIN);
+    let mut b = [0u8; 4 << 10];
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        if s.set_read_timeout(Some(left)).is_err() || !matches!(r.read(&mut b), Ok(1..)) {
+            break;
+        }
+    }
+}
+
+fn refuse<T>(s: &mut TcpStream, code: u16, error: &str) -> Option<T> {
+    respond_err(s, code, error);
+    None
+}
+
+fn admit(
+    s: &mut TcpStream,
+    r: &mut BufReader<TcpStream>,
+    ready: Sender<()>,
+    deadline: Instant,
+    cfg: &Config,
+) -> Option<(TcpStream, String)> {
+    let head = read_head(r);
+    drop(ready);
+    if Instant::now() >= deadline {
+        return refuse(s, 408, "request timeout");
+    }
+    let req = match head {
+        Ok(h) => h.req,
+        Err(HeadErr::TooLarge(c)) => return refuse(s, c, "request too large"),
+        Err(HeadErr::Io(ErrorKind::InvalidData)) => return refuse(s, 400, "bad request"),
+        Err(HeadErr::Io(_)) => return None,
+    };
+    if req.method != "GET" {
+        return refuse(s, 404, "not found");
+    }
+    match req.path.as_str() {
+        "/healthz" => {
+            respond_raw(s, 200, "application/json", br#"{"ok":true}"#);
+            return None;
+        }
+        "/ssh" => {}
+        _ => return refuse(s, 404, "not found"),
+    }
+    if !header(&req, "origin").is_some_and(|o| origin_ok(&cfg.origins, o)) {
+        return refuse(s, 403, "origin not allowed");
+    }
+    let upgrade = header(&req, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
+    let Some(key) = header(&req, "sec-websocket-key").filter(|_| upgrade) else {
+        return refuse(s, 400, "websocket upgrade required");
+    };
+    let Some(target) = pick_target(&cfg.allow, req.param("to").as_deref()) else {
+        return refuse(s, 403, "target not allowed");
+    };
+    let Ok(up) = connect(target) else {
+        return refuse(s, 502, "cannot reach target");
+    };
+    Some((
+        up,
+        tungstenite::handshake::derive_accept_key(key.as_bytes()),
+    ))
+}
+
 fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
     let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
     let _ = s.set_write_timeout(Some(HEAD_TIMEOUT));
     let Ok(clone) = s.try_clone() else { return };
-    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let deadline = Instant::now() + HEAD_TIMEOUT;
+    let (ready, waiting) = mpsc::channel::<()>();
     if let Ok(dog) = s.try_clone() {
-        let ready = ready.clone();
         let _ = std::thread::Builder::new()
             .stack_size(STACK)
             .spawn(move || {
-                std::thread::sleep(HEAD_TIMEOUT);
-                if !ready.load(std::sync::atomic::Ordering::Acquire) {
-                    let _ = dog.shutdown(Shutdown::Both);
+                if waiting.recv_timeout(HEAD_TIMEOUT) == Err(RecvTimeoutError::Timeout) {
+                    let _ = dog.shutdown(Shutdown::Read);
                 }
             });
     }
     let mut r = BufReader::with_capacity(8 << 10, clone);
-    let req = match read_head(&mut r) {
-        Ok(h) => h.req,
-        Err(HeadErr::TooLarge(c)) => return respond_err(&mut s, c, "request too large"),
-        Err(HeadErr::Io(ErrorKind::WouldBlock | ErrorKind::TimedOut)) => {
-            return respond_err(&mut s, 408, "request timeout")
-        }
-        Err(HeadErr::Io(ErrorKind::InvalidData)) => return respond_err(&mut s, 400, "bad request"),
-        Err(HeadErr::Io(_)) => return,
-    };
-    if req.method != "GET" {
-        return respond_err(&mut s, 404, "not found");
-    }
-    match req.path.as_str() {
-        "/healthz" => return respond_raw(&mut s, 200, "application/json", br#"{"ok":true}"#),
-        "/ssh" => {}
-        _ => return respond_err(&mut s, 404, "not found"),
-    }
-    if !header(&req, "origin").is_some_and(|o| origin_ok(&cfg.origins, o)) {
-        return respond_err(&mut s, 403, "origin not allowed");
-    }
-    let upgrade = header(&req, "upgrade").is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
-    let Some(key) = header(&req, "sec-websocket-key").filter(|_| upgrade) else {
-        return respond_err(&mut s, 400, "websocket upgrade required");
-    };
-    let Some(target) = pick_target(&cfg.allow, req.param("to").as_deref()) else {
-        return respond_err(&mut s, 403, "target not allowed");
-    };
-    let up = match connect(target) {
-        Ok(u) => u,
-        Err(_) => return respond_err(&mut s, 502, "cannot reach target"),
+    let Some((up, accept)) = admit(&mut s, &mut r, ready, deadline, cfg) else {
+        return finish(&s);
     };
     keepalive(&up);
     keepalive(&s);
-    let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
     let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    ready.store(true, std::sync::atomic::Ordering::Release);
     let _ = s.set_read_timeout(None);
     let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
     pump(s, r, up, slot);
@@ -323,6 +360,7 @@ fn ws_to_tcp(r: ReadOnly<BufReader<TcpStream>>, mut up: TcpStream, writer: &Shar
 pub fn serve(listener: TcpListener, cfg: Config) {
     let cfg = Arc::new(cfg);
     let active = Arc::new(AtomicUsize::new(0));
+    let refused = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let mut s = match conn {
             Ok(s) => s,
@@ -335,6 +373,17 @@ pub fn serve(listener: TcpListener, cfg: Config) {
             active.fetch_sub(1, Ordering::SeqCst);
             let _ = s.set_write_timeout(Some(REJECT_TIMEOUT));
             respond_err(&mut s, 503, "too many connections");
+            if refused.fetch_add(1, Ordering::SeqCst) < cfg.max_conns {
+                let slot = Slot(refused.clone());
+                let _ = std::thread::Builder::new()
+                    .stack_size(STACK)
+                    .spawn(move || {
+                        finish(&s);
+                        drop(slot);
+                    });
+            } else {
+                refused.fetch_sub(1, Ordering::SeqCst);
+            }
             continue;
         }
         let slot = Slot(active.clone());
