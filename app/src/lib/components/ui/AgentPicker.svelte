@@ -63,7 +63,9 @@
     if (rescanning || !app.connected) return;
     rescanning = true;
     try {
-      app.agents = await app.api.rescanAgents();
+      const here = app.here();
+      const found = await app.api.rescanAgents();
+      if (here()) app.agents = found;
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
