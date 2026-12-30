@@ -584,7 +584,7 @@ fn files_that_agent_configuration_reaches_are_named_too() {
     git(&work, &["reset", "-q", "--hard", &clean]);
     git(&work, &["rm", "-q", "scripts/lib.sh"]);
     git(&work, &["commit", "-q", "-m", "gone"]);
-    let gone = github::agent_config(&s(&work), Some("main")).unwrap();
+    let gone = github::agent_config(&s(&work), Some("main"), "HEAD").unwrap();
     assert!(
         gone.files.is_empty(),
         "a removed script adds nothing to run"
