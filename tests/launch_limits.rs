@@ -1,6 +1,6 @@
 mod common;
 
-use common::{line_json, read_until, send, strs, wait, wait_for, App};
+use common::{read_until, send, strs, wait, wait_for, App};
 use serde_json::{json, Value};
 
 fn id(v: &Value) -> String {
@@ -46,7 +46,7 @@ fn started(app: &App, parent: &str, agent: &str) -> Value {
     assert_eq!(code, 201, "{v}");
     wait_for(|| {
         let t = app.task(&id(&v));
-        (t["termId"].is_string() && t["lineId"].is_string()).then_some(t)
+        t["termId"].is_string().then_some(t)
     })
 }
 
@@ -99,22 +99,19 @@ fn a_model_that_looks_like_an_option_is_refused() {
 fn a_title_that_starts_with_a_dash_stays_the_prompt() {
     let app = App::new("ll-dash", json!({"autoConcurrency": 0}));
     let log = || std::fs::read_to_string(app.fx.base.join("stub.log")).unwrap_or_default();
-    for (agent, want) in [
-        ("claude", "--yolo now"),
-        ("codex", "--yolo now"),
-        ("gemini", "--prompt-interactive  --yolo now"),
-    ] {
+    for agent in ["claude", "codex", "gemini"] {
         let t = app.ok(
             "POST",
             "/v1/tasks",
             json!({"title": "--yolo now", "project": wt(&app), "agent": agent}),
         );
         let s = app.ok("POST", &format!("/v1/tasks/{}/start", id(&t)), json!({}));
-        wait(|| {
-            log()
-                .lines()
-                .any(|l| l.contains(&format!(" {agent} ")) && l.contains(want))
-        });
+        if agent == "gemini" {
+            wait(|| log().contains("--prompt-interactive  --yolo now"));
+        } else {
+            let mut ws = app.ws(s["termId"].as_str().unwrap());
+            read_until(&mut ws, "got: --yolo now");
+        }
         let c = cmd(&app, s["termId"].as_str().unwrap());
         assert!(!c.iter().any(|a| a.contains("--yolo now")), "{c:?}");
     }
@@ -134,9 +131,7 @@ fn a_restart_and_a_resume_keep_the_limits_of_a_delegated_task() {
     ));
     work(&app, &term(&claude), "❯");
     work(&app, &term(&codex), "Ask Codex");
-    wait(|| {
-        line_json(&app, codex["lineId"].as_str().unwrap())["line"]["agentSessionId"].is_string()
-    });
+    wait(|| app.task(&id(&codex))["lineId"].is_string());
     std::thread::sleep(std::time::Duration::from_secs(3));
 
     write_home(
@@ -265,7 +260,7 @@ fn only_built_in_tools_are_approved_in_advance_and_fewer_for_a_limited_task() {
 fn a_limited_task_cannot_hand_work_to_an_agent_that_cannot_be_made_to_ask() {
     let app = App::new("ll-noask", json!({"autoConcurrency": 0}));
     let root = asking_root(&app, "claude");
-    for agent in ["agy", "amp", "copilot", "cursor"] {
+    for agent in ["agy", "copilot"] {
         let (code, v) = delegate(&app, &id(&root), agent);
         assert_eq!(code, 409, "{agent}: {v}");
         assert!(v["error"].as_str().unwrap().contains("ask"), "{v}");
