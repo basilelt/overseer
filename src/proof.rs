@@ -70,6 +70,43 @@ fn mime_of(ext: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+fn is_of_type(ext: &str, head: &[u8]) -> bool {
+    let at = |i: usize, sig: &[u8]| head.get(i..i + sig.len()) == Some(sig);
+    match ext {
+        "png" => at(0, b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => at(0, &[0xFF, 0xD8, 0xFF]),
+        "gif" => at(0, b"GIF87a") || at(0, b"GIF89a"),
+        "webp" => at(0, b"RIFF") && at(8, b"WEBP"),
+        "webm" => at(0, &[0x1A, 0x45, 0xDF, 0xA3]),
+        "mp4" => at(4, b"ftyp"),
+        _ => false,
+    }
+}
+
+fn attachable(t: &crate::tasks::Task, path: &Path) -> Res<PathBuf> {
+    let missing = |e: std::io::Error| bad(format!("{}: {e}", path.display()));
+    let real = path.canonicalize().map_err(missing)?;
+    let home = t.worktree_path.as_deref().unwrap_or(&t.project);
+    let inside = [
+        PathBuf::from(home),
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+    ]
+    .iter()
+    .filter_map(|r| r.canonicalize().ok())
+    .any(|r| real.starts_with(r));
+    if !inside {
+        return Err((
+            403,
+            format!(
+                "{} is outside the task's worktree and the temporary directory: copy the file into {home} and attach the copy",
+                path.display()
+            ),
+        ));
+    }
+    Ok(real)
+}
+
 fn clean_text(v: &Value, max: usize) -> Option<String> {
     v.as_str()
         .map(|s| s.trim().chars().take(max).collect::<String>())
@@ -209,6 +246,16 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
     }
     if size > MAX_FILE {
         return Err((413, "a proof file may not exceed 8 MB".into()));
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(from)
+        .and_then(|f| f.take(16).read_to_end(&mut head))
+        .map_err(|e| (400, format!("{}: {e}", from.display())))?;
+    if !is_of_type(n.ext, &head) {
+        return Err(bad(format!(
+            "the content of the file is not {}: save it as a real png, jpg, gif, webp, webm or mp4 file with the matching extension",
+            n.ext
+        )));
     }
     let dir = task_dir(ctx, &n.task.id);
     crate::mkdir_private(&dir).map_err(|e| (500, format!("{}: {e}", dir.display())))?;
@@ -405,6 +452,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
     if !path.is_file() {
         return Err(bad(format!("{raw}: no such file")));
     }
+    let real = attachable(&t, path)?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -421,7 +469,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
             source: "attach",
             url: None,
         },
-        path,
+        &real,
     )
 }
 
@@ -1173,6 +1221,26 @@ mod tests {
         assert!(m.starts_with("## Visual proof\n"));
         assert!(m.contains("- **home** at `abc123`, captured from http://localhost:1: ok"));
         assert!(m.contains("- **bare**\n"));
+    }
+
+    #[test]
+    fn a_file_type_is_read_from_its_first_bytes() {
+        let real: [(&str, &[u8]); 7] = [
+            ("png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+            ("jpg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+            ("jpeg", &[0xFF, 0xD8, 0xFF, 0xDB]),
+            ("gif", b"GIF89a"),
+            ("webp", b"RIFF\x10\0\0\0WEBPVP8 "),
+            ("webm", &[0x1A, 0x45, 0xDF, 0xA3]),
+            ("mp4", b"\0\0\0\x20ftypisom"),
+        ];
+        for (ext, head) in real {
+            assert!(mime_of(ext).is_some() && is_of_type(ext, head), "{ext}");
+            assert!(!is_of_type(ext, b"plain text file"), "{ext}");
+            assert!(!is_of_type(ext, b""), "{ext}");
+        }
+        assert!(!is_of_type("png", &[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(!is_of_type("webp", b"RIFF\x10\0\0\0WAVE"));
     }
 
     #[test]

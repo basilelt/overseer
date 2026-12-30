@@ -128,6 +128,15 @@ describe('proof writes of the mock daemon', () => {
     await expect(m.request('POST', base, { path: '/tmp/e2e/huge.png' })).rejects.toMatchObject({ status: 413, message: 'a proof file may not exceed 8 MB' });
   });
 
+  it('refuses a file outside the worktree and the temporary directory', async () => {
+    const { m, task, base } = setup();
+    const own = `${task.worktreePath ?? task.project}/shot.png`;
+    m.proofFiles['/home/dev/shot.png'] = 10;
+    m.proofFiles[own] = 10;
+    await expect(m.request('POST', base, { path: '/home/dev/shot.png' })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('copy the file into') });
+    expect(await m.request('POST', base, { path: own })).toMatchObject({ name: 'shot' });
+  });
+
   it('stores a capture and an attached video, and evicts past twenty', async () => {
     const { m, task, base } = setup();
     const cap = await m.request<Proof>('POST', `${base}/capture`, { url: ' http://localhost:5173/a ', theme: 'dark', name: 'x'.repeat(100) });
@@ -193,7 +202,7 @@ describe('proof validation helpers', () => {
     expect(cleanText('  a  ', 5)).toBe('a');
     expect(cleanText('   ', 5)).toBeUndefined();
     expect(cleanText(4, 5)).toBeUndefined();
-    expect(checkAttach({ path: '/a/b.c.PNG' }, { '/a/b.c.PNG': 5 })).toMatchObject({ name: 'b.c', ext: 'png' });
+    expect(checkAttach({ path: '/a/b.c.PNG' }, { '/a/b.c.PNG': 5 }, '/a')).toMatchObject({ name: 'b.c', ext: 'png' });
     expect(checkCapture({ url: 'http://localhost', theme: 3 }).dark).toBe(false);
   });
 });

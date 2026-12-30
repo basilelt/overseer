@@ -677,7 +677,7 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     let msg = common::git(Path::new(&wtp), &["log", "-1", "--format=%s"]);
     assert_eq!(msg.trim(), "task #1: busy");
     let shot = Path::new(&wtp).join("shot.png");
-    std::fs::write(&shot, b"png").unwrap();
+    std::fs::write(&shot, b"\x89PNG\r\n\x1a\n0000").unwrap();
     app.ok(
         "POST",
         &format!("/v1/tasks/{id}/proofs"),

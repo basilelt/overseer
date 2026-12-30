@@ -9,6 +9,22 @@ use std::time::Duration;
 
 const PNG: &str = "\\211PNG\\r\\n\\032\\n0000";
 
+const TMP: &str = env!("CARGO_TARGET_TMPDIR");
+
+fn media(ext: &str, size: usize) -> Vec<u8> {
+    let mut v: Vec<u8> = match ext {
+        "png" => b"\x89PNG\r\n\x1a\n".to_vec(),
+        "jpg" => vec![0xFF, 0xD8, 0xFF, 0xE0],
+        "gif" => b"GIF89a".to_vec(),
+        "webp" => b"RIFF\0\0\0\0WEBP".to_vec(),
+        "webm" => vec![0x1A, 0x45, 0xDF, 0xA3],
+        "mp4" => b"\0\0\0\x20ftypisom".to_vec(),
+        _ => panic!("{ext}"),
+    };
+    v.resize(size, 0);
+    v
+}
+
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join(name);
@@ -34,6 +50,7 @@ fn app(tag: &str, browser: &Path) -> (App, String, String) {
         &[
             ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
             ("OVERSEER_PROOF_TIMEOUT_MS", "2000"),
+            ("TMPDIR", TMP),
         ],
     );
     let wt = app.fx.base.join("proj");
@@ -198,14 +215,14 @@ fn attached_files_are_checked() {
     let d = tempfile_dir("proof-attach");
     let (app, _id, base) = app("proof-attach", &shooter(&d));
     let shot = d.join("run.png");
-    std::fs::write(&shot, b"png-bytes").unwrap();
+    std::fs::write(&shot, media("png", 16)).unwrap();
     let v = app.ok("POST", &base, json!({"path": shot, "note": "e2e"}));
     assert_eq!(
         (v["name"].as_str(), v["source"].as_str()),
         (Some("run"), Some("attach"))
     );
     let clip = d.join("run.webm");
-    std::fs::write(&clip, b"webm").unwrap();
+    std::fs::write(&clip, media("webm", 16)).unwrap();
     assert_eq!(
         app.ok("POST", &base, json!({"path": clip}))["kind"],
         "video"
@@ -232,11 +249,76 @@ fn attached_files_are_checked() {
 }
 
 #[test]
+fn a_proof_comes_from_the_worktree_or_the_temporary_directory_and_holds_what_it_says() {
+    let d = tempfile_dir("proof-where");
+    let tmp = d.join("tmp");
+    let elsewhere = d.join("home");
+    for p in [&tmp, &elsewhere] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let app = App::with_env(
+        "proof-where",
+        json!({"autoConcurrency": 0}),
+        &[
+            ("OVERSEER_PROOF_BROWSER", d.join("absent").to_str().unwrap()),
+            ("TMPDIR", tmp.to_str().unwrap()),
+        ],
+    );
+    let wt = app.fx.base.join("proj");
+    std::fs::create_dir_all(wt.join("shots")).unwrap();
+    git(&wt, &["init", "-q"]);
+    let id = app.ok("POST", "/v1/tasks", json!({"title": "t", "project": wt}))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let attach = |p: &Path| {
+        let out = mcp(
+            &app,
+            Some(&id),
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "attach_proof", "arguments": {"path": p}}})],
+        );
+        let r = &out[0]["result"];
+        (
+            r["isError"] == false,
+            r["content"][0]["text"].as_str().unwrap().to_string(),
+        )
+    };
+    for ext in ["png", "jpg", "gif", "webp", "webm", "mp4"] {
+        for dir in [&wt.join("shots"), &tmp] {
+            let f = dir.join(format!("a.{ext}"));
+            std::fs::write(&f, media(ext, 32)).unwrap();
+            let (ok, text) = attach(&f);
+            assert!(ok, "{ext}: {text}");
+        }
+    }
+
+    let out = elsewhere.join("a.png");
+    std::fs::write(&out, media("png", 32)).unwrap();
+    let link = wt.join("link.png");
+    std::os::unix::fs::symlink(&out, &link).unwrap();
+    let dotted = wt.join("shots/../../b.png");
+    std::fs::write(&dotted, media("png", 32)).unwrap();
+    for p in [&out, &link, &dotted] {
+        let (ok, text) = attach(p);
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains("403") && text.contains("copy the file into"),
+            "{text}"
+        );
+    }
+    let notes = wt.join("notes.png");
+    std::fs::write(&notes, "plain text, not a picture").unwrap();
+    let (ok, text) = attach(&notes);
+    assert!(!ok && text.contains("not png"), "{text}");
+}
+
+#[test]
 fn the_oldest_proofs_are_evicted_past_twenty() {
     let d = tempfile_dir("proof-evict");
     let (app, _id, base) = app("proof-evict", &shooter(&d));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let mut first = String::new();
     for i in 0..22 {
         let v = app.ok("POST", &base, json!({"path": f, "name": format!("n{i}")}));
@@ -264,7 +346,7 @@ fn deleting_a_task_removes_its_proofs_and_they_survive_a_restart() {
     let d = tempfile_dir("proof-life");
     let (mut app, id, base) = app("proof-life", &shooter(&d));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let pid = app.ok("POST", &base, json!({"path": f}))["id"]
         .as_str()
         .unwrap()
@@ -303,7 +385,7 @@ fn agents_capture_through_mcp_and_approval_asks_for_the_markdown() {
     let r = call("capture_proof", json!({"url": "http://example.com"}));
     assert_eq!(r["isError"], true);
     let shot = d.join("s.png");
-    std::fs::write(&shot, b"x").unwrap();
+    std::fs::write(&shot, media("png", 16)).unwrap();
     let r = call("attach_proof", json!({"path": shot, "name": "unit"}));
     assert_eq!(r["isError"], false, "{r}");
     let r = call("list_proofs", json!({}));
@@ -359,6 +441,7 @@ fn app_with_env(
     let mut env = vec![
         ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
         ("OVERSEER_PROOF_RAW_BASE", "https://raw.example/ov"),
+        ("TMPDIR", TMP),
     ];
     env.extend_from_slice(extra);
     let app = App::with_env(tag, json!({"autoConcurrency": 0}), &env);
@@ -408,7 +491,7 @@ fn listing_proofs_publishes_nothing_and_approving_the_pr_does() {
     let (app, id, base, bare) = app_with_remote("proof-pr-list", &shooter(&d), true);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     let list = || {
         let out = mcp(
@@ -459,7 +542,7 @@ fn approving_without_a_pull_request_step_publishes_nothing() {
     let (app, id, base, bare) = app_with_remote("proof-pr-plain", &shooter(&d), true);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     app.ok(
         "POST",
@@ -478,7 +561,7 @@ fn proof_images_stay_off_the_forge_until_the_user_opts_in() {
         false
     );
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     start_in_place(&app, &id);
     approve(&app, &id);
@@ -502,7 +585,7 @@ fn opted_in_proof_images_are_pushed_to_the_orphan_branch_and_embedded() {
         true
     );
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let first = app.ok("POST", &base, json!({"path": f, "name": "home"}));
     start_in_place(&app, &id);
     approve(&app, &id);
@@ -558,7 +641,7 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
     let (app, id, base, bare) = app_with_remote("proof-pr-again", &shooter(&d), true);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let p = app.ok("POST", &base, json!({"path": f, "name": "home"}));
     let meta = app
         .fx
@@ -615,7 +698,7 @@ fn publishing_uses_the_git_config_of_the_task_repository() {
     );
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     start_in_place(&app, &id);
     approve(&app, &id);
@@ -636,7 +719,7 @@ fn a_remote_that_cannot_host_images_leaves_a_text_only_markdown_and_says_why() {
     let (app, id, base, _bare) = app_with_remote("proof-pr-bad", &shooter(&d), false);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     let term = start_in_place(&app, &id);
     let mut ws = app.ws(&term);
@@ -654,7 +737,7 @@ fn thumbnails_are_small_and_the_strip_never_loads_a_full_file() {
     let d = tempfile_dir("proof-thumb");
     let (app, _id, base) = app("proof-thumb", &shooter(&d));
     let big = d.join("big.png");
-    std::fs::write(&big, vec![7u8; 1024 * 1024]).unwrap();
+    std::fs::write(&big, media("png", 1024 * 1024)).unwrap();
     let mut thumbs = 0usize;
     for i in 0..5 {
         let v = app.ok("POST", &base, json!({"path": big, "name": format!("p{i}")}));
@@ -687,7 +770,7 @@ fn a_thumbnail_is_a_small_jpeg_the_browser_drew() {
     let reply = "<html><body><pre id=\"o\">OVERSEER-THUMB:data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==</pre></body></html>";
     let (app, id, base) = app("proof-thumb-jpg", &dom_shooter(&d, reply));
     let big = d.join("big.png");
-    std::fs::write(&big, vec![7u8; 1024 * 1024]).unwrap();
+    std::fs::write(&big, media("png", 1024 * 1024)).unwrap();
     let v = app.ok("POST", &base, json!({"path": big, "name": "p"}));
     assert_eq!(v["thumb"], true, "{v}");
     let pid = v["id"].as_str().unwrap();
@@ -714,7 +797,7 @@ fn a_garbled_browser_reply_falls_back_to_a_png_thumbnail() {
     );
     let (app, _id, base) = app("proof-thumb-fallback", &b);
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
     assert_eq!(v["thumb"], true, "{v}");
     let t = app.ok(
@@ -734,7 +817,7 @@ fn a_failing_browser_is_launched_once_and_leaves_no_thumbnail() {
     let b = script(&d, "boom", "echo x >> \"$0.count\"\nexit 1");
     let (app, id, base) = app("proof-thumb-once", &b);
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
     assert!(v.get("thumb").is_none(), "{v}");
     let n = std::fs::read_to_string(d.join("boom.count")).unwrap();
@@ -750,7 +833,7 @@ fn a_thumbnail_made_before_jpeg_thumbnails_is_still_served() {
     let d = tempfile_dir("proof-thumb-legacy");
     let (app, id, base) = app("proof-thumb-legacy", &shooter(&d));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
     let pid = v["id"].as_str().unwrap();
     let dir = app.fx.state.join("proofs").join(&id);
@@ -765,11 +848,11 @@ fn without_a_thumbnail_small_files_serve_themselves_and_big_ones_have_none() {
     let d = tempfile_dir("proof-nothumb");
     let (app, _id, base) = app("proof-nothumb", &d.join("absent"));
     let small = d.join("s.png");
-    std::fs::write(&small, b"tiny").unwrap();
+    std::fs::write(&small, media("png", 12)).unwrap();
     let big = d.join("b.png");
-    std::fs::write(&big, vec![1u8; 200 * 1024]).unwrap();
+    std::fs::write(&big, media("png", 200 * 1024)).unwrap();
     let clip = d.join("c.webm");
-    std::fs::write(&clip, b"v").unwrap();
+    std::fs::write(&clip, media("webm", 16)).unwrap();
     let s = app.ok("POST", &base, json!({"path": small}));
     let b = app.ok("POST", &base, json!({"path": big}));
     let c = app.ok("POST", &base, json!({"path": clip}));
@@ -779,7 +862,7 @@ fn without_a_thumbnail_small_files_serve_themselves_and_big_ones_have_none() {
         &format!("{base}/{}/thumb", s["id"].as_str().unwrap()),
         Value::Null,
     );
-    assert_eq!(t["data"], "dGlueQ==");
+    assert_eq!(t["data"], "iVBORw0KGgoAAAAA");
     for p in [&b, &c] {
         let t = app.ok(
             "GET",
@@ -807,7 +890,7 @@ fn the_sweep_keeps_the_proofs_of_live_tasks_however_old() {
     let d = tempfile_dir("proof-sweep");
     let (app, id, base) = app("proof-sweep", &shooter(&d));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f}));
     let root = app.fx.state.join("proofs");
     let orphan = root.join("gone-task");
@@ -945,7 +1028,7 @@ fn publish_with(tag: &str, private: Option<&str>, opted_in: bool) -> (Value, Val
         app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     }
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     start_in_place(&app, &id);
     approve(&app, &id);
@@ -1001,7 +1084,7 @@ fn an_organizer_that_cannot_start_leaves_no_task_and_no_files_behind() {
     let d = tempfile_dir("proof-organize");
     let (app, id, base) = app("proof-organize", &shooter(&d));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "keep"}));
     let gone = std::env::temp_dir().join(format!("proof-org-gone-{}", std::process::id()));
     std::fs::create_dir_all(&gone).unwrap();
@@ -1045,7 +1128,7 @@ fn listing_proofs_never_waits_for_gh_and_learns_the_answer_in_the_background() {
     );
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
+    std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     let t = std::time::Instant::now();
     let first = app.ok("GET", &base, Value::Null);
@@ -1148,11 +1231,12 @@ fn a_real_browser_keeps_the_thumbnail_of_a_worst_case_image_under_60_kb() {
     );
     let wt = app.fx.base.join("p");
     std::fs::create_dir_all(&wt).unwrap();
+    git(&wt, &["init", "-q"]);
     let id = app.ok("POST", "/v1/tasks", json!({"title": "t", "project": wt}))["id"]
         .as_str()
         .unwrap()
         .to_string();
-    let f = app.fx.base.join("noise.png");
+    let f = wt.join("noise.png");
     std::fs::write(&f, noise_png(480, 304)).unwrap();
     let base = format!("/v1/tasks/{id}/proofs");
     let v = app.ok("POST", &base, json!({"path": f, "name": "noise"}));

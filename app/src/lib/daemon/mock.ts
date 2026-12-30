@@ -2037,7 +2037,7 @@ export class MockDaemon implements DaemonClient {
       if (!this.proofListening.includes(`${c.host}:${c.port}`)) throw new DaemonError(424, `nothing is listening on ${c.host}:${c.port}: start the dev server first`);
       ({ name, note, dark, url } = c);
     } else {
-      const a = checkAttach(body, this.proofFiles);
+      const a = checkAttach(body, this.proofFiles, task.worktreePath ?? task.project);
       ({ name, note, ext, size } = a);
     }
     const [mime, kind] = mimeOf(ext);

@@ -2293,7 +2293,9 @@ An agent shows that its change works by leaving evidence on its task. Two MCP to
   Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
   viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
 - `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
-  8 MB, which is how a screen recording is added.
+  8 MB, which is how a screen recording is added. The file must be in the task's worktree or the
+  temporary directory (`/tmp`, `TMPDIR`) and its content must match its extension; anything else is
+  refused with what to do instead (copy the file into the worktree).
 
 Each proof records its caption, note, the page address and the commit the task's worktree was at.
 They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
