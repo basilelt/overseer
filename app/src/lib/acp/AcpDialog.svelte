@@ -218,6 +218,8 @@
     padding: 0 6px;
     border-radius: var(--radius-pill);
     background: var(--surface-active);
+    flex: none;
+    white-space: nowrap;
   }
   .tag.bad {
     color: var(--st-failed);
