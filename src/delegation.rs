@@ -90,39 +90,77 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     Ok(())
 }
 
-fn runs_permissive(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> {
-    if !crate::agents::auto_approve_enabled(reg, &t.agent)? {
-        return Ok(false);
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cap {
+    None,
+    Ask,
+    ReadOnly,
+}
+
+fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level, String> {
     let Some(agent) = crate::agents::get(&t.agent) else {
-        return Ok(false);
+        return Ok(crate::agents::Level::Ask);
     };
     let mut extra = tasks::applied(ctx, t).extra;
     if agent.start_args {
         extra.extend(ctx.config.start_args.iter().cloned());
     }
-    Ok(crate::agents::auto_approve_flags(agent.id, &extra).len()
-        == crate::agents::auto_approve_args(agent.id).map_or(0, <[&str]>::len))
+    let auto = crate::agents::auto_approve_enabled(reg, &t.agent)?;
+    Ok(crate::agents::approval_level(agent.id, &extra, auto))
 }
 
-pub fn may_auto_approve(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> {
+pub fn cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, String> {
     if t.origin.as_deref() != Some("agent") && !crate::quorum::is_reviewer(t) {
-        return Ok(true);
+        return Ok(Cap::None);
     }
+    let mut cap = Cap::None;
     let mut cur = t.clone();
     for _ in 0..=MAX_CHAIN {
         let Some(pid) = cur.parent_id.clone() else {
-            return Ok(true);
+            return Ok(cap);
         };
-        let Ok(parent) = tasks::get(reg, &pid) else {
-            return Ok(false);
+        let level = match tasks::get(reg, &pid) {
+            Ok(parent) => {
+                let l = level_of(ctx, reg, &parent)?;
+                cur = parent;
+                l
+            }
+            Err(_) => {
+                return Ok(if cap == Cap::ReadOnly { cap } else { Cap::Ask });
+            }
         };
-        if !runs_permissive(ctx, reg, &parent)? {
-            return Ok(false);
-        }
-        cur = parent;
+        cap = match level {
+            crate::agents::Level::ReadOnly => Cap::ReadOnly,
+            crate::agents::Level::Ask if cap != Cap::ReadOnly => Cap::Ask,
+            _ => cap,
+        };
     }
-    Ok(false)
+    Ok(Cap::ReadOnly)
+}
+
+pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res<()> {
+    let probe = Task {
+        parent_id: Some(parent.id.clone()),
+        origin: Some("agent".into()),
+        agent: agent.into(),
+        quorum: None,
+        ..parent.clone()
+    };
+    check_cap(ctx, reg, &probe).map(|_| ())
+}
+
+pub fn check_cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, (u16, String)> {
+    let c = cap(ctx, reg, t).map_err(|e| (500, e))?;
+    if c == Cap::ReadOnly && crate::agents::read_only_args(&t.agent).is_none() {
+        return Err((
+            409,
+            format!(
+                "{} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy",
+                t.agent
+            ),
+        ));
+    }
+    Ok(c)
 }
 
 pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
