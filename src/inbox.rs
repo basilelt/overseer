@@ -276,7 +276,7 @@ mod tests {
                 format!("\"owner\": {by}"),
                 format!("add {by} to \"trustedRequesters\""),
             ] {
-                assert!(r.contains(&part), "{part}: {r}");
+                assert!(r.contains(&part));
             }
         }
         assert!(run(&c, Value::Null, 0).contains("may not run commands"));
