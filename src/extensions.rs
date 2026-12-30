@@ -33,6 +33,13 @@ const MAX_UI_NODES: usize = 2000;
 const MAX_UI_TEXT: usize = 10_000;
 const LOG_CAP: u64 = 256 * 1024;
 const WASM_MEMORY: u64 = 256 * 1024 * 1024;
+const WASM_MEMORIES: u32 = 4;
+const ORIGINS: &str = "extension-origins.json";
+const WASM_TABLES: u32 = 16;
+const WASM_TABLE_ELEMENTS: u32 = 1_000_000;
+const DATA_MIB: u64 = 1024;
+const DATA_FILES: usize = 100_000;
+const DATA_CHECK: Duration = Duration::from_secs(30);
 const UI_TYPES: [&str; 12] = [
     "stack", "row", "heading", "text", "code", "badge", "list", "table", "button", "input",
     "progress", "link",
@@ -563,9 +570,10 @@ impl Cadence {
 
 struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
-    failures: Mutex<(u32, Option<Instant>)>,
+    failures: Mutex<(u32, Option<Instant>, String)>,
     cadence: Arc<Mutex<Cadence>>,
     buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
+    told: AtomicBool,
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
@@ -578,9 +586,10 @@ fn slot(id: &str) -> Arc<Slot> {
         .or_insert_with(|| {
             Arc::new(Slot {
                 proc: Mutex::new(None),
-                failures: Mutex::new((0, None)),
+                failures: Mutex::default(),
                 cadence: Arc::new(Mutex::new(Cadence::default())),
                 buckets: Arc::new(Mutex::new(HashMap::new())),
+                told: AtomicBool::new(false),
             })
         })
         .clone()
@@ -601,7 +610,9 @@ pub fn wasi_argv(m: &Manifest, entry: &Path, data: &Path) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "run".into(),
         "-W".into(),
-        format!("max-memory-size={WASM_MEMORY}"),
+        format!(
+            "max-memory-size={WASM_MEMORY},max-memories={WASM_MEMORIES},max-table-elements={WASM_TABLE_ELEMENTS},max-tables={WASM_TABLES}"
+        ),
         "--dir".into(),
         format!("{}::/data", data.display()),
         "--env".into(),
@@ -617,6 +628,68 @@ pub fn wasi_argv(m: &Manifest, entry: &Path, data: &Path) -> Vec<String> {
     }
     a.push(entry.display().to_string());
     a
+}
+
+fn data_mib(state: &Path) -> u64 {
+    std::fs::read_to_string(state.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["extensionDataMib"].as_u64())
+        .filter(|n| *n > 0)
+        .unwrap_or(DATA_MIB)
+}
+
+fn over_limit(dir: &Path, max_mib: u64, max_files: usize) -> Option<String> {
+    let (mut bytes, mut files, mut dirs) = (0u64, 0usize, vec![dir.to_path_buf()]);
+    while let Some(d) = dirs.pop() {
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let entries = match std::fs::read_dir(d) {
+            Ok(r) => r,
+            Err(e) if gone(&e) => continue,
+            Err(_) => return Some("folders that cannot be read".into()),
+        };
+        for e in entries {
+            files += 1;
+            let meta = match e.and_then(|e| Ok((e.path(), e.metadata()?))) {
+                Ok(m) => m,
+                Err(e) if gone(&e) => continue,
+                Err(_) => return Some("files that cannot be read".into()),
+            };
+            let (path, meta) = meta;
+            if meta.is_dir() {
+                dirs.push(path);
+            } else {
+                bytes += meta.len();
+            }
+            if bytes > max_mib.saturating_mul(1 << 20) {
+                return Some(format!("more than {max_mib} MiB"));
+            }
+            if files > max_files {
+                return Some(format!("more than {max_files} files"));
+            }
+        }
+    }
+    None
+}
+
+fn check_data(state: &Path, m: &Manifest) -> Result<(), String> {
+    if m.runtime != "wasi" {
+        return Ok(());
+    }
+    let dir = data_dir(state, &m.id);
+    match over_limit(&dir, data_mib(state), DATA_FILES) {
+        Some(over) => Err(format!(
+            "extension {} is stopped: it keeps {over} in {}; delete what it no longer needs there{}",
+            m.id,
+            dir.display(),
+            if over.ends_with(" MiB") {
+                ", or raise extensionDataMib in config.json"
+            } else {
+                ""
+            }
+        )),
+        None => Ok(()),
+    }
 }
 
 fn command_for(m: &Manifest, dir: &Path, state: &Path) -> Result<Command, String> {
@@ -1134,7 +1207,21 @@ fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Rec
     }
 }
 
-fn reaper(p: Arc<Proc>, base: Duration) {
+fn tell_over(id: &str, name: &str, why: &str) {
+    if slot(id).told.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::dlog::line("warn", why);
+    crate::board::publish(
+        "extension.notice",
+        json!({"extension": id, "name": name, "title": format!("{name} was stopped"), "body": why}),
+    );
+}
+
+fn reaper(p: Arc<Proc>, base: Duration, state: PathBuf) {
+    let mut checked = Instant::now();
+    let mut every = data_check();
+    let limited = p.manifest.runtime == "wasi";
     let mut g = p.stop_lock.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if p.dead.load(Ordering::SeqCst) {
@@ -1159,7 +1246,23 @@ fn reaper(p: Arc<Proc>, base: Duration) {
             p.shutdown();
             return;
         }
+        if limited && checked.elapsed() >= every {
+            let began = Instant::now();
+            if let Err(e) = check_data(&state, &p.manifest) {
+                drop(g);
+                p.shutdown();
+                tell_over(&p.id, &p.manifest.name, &e);
+                return;
+            }
+            checked = Instant::now();
+            every = data_check().max(began.elapsed() * 50);
+        }
         let wait = if busy { idle } else { idle - since };
+        let wait = if limited {
+            wait.min(every.saturating_sub(checked.elapsed()))
+        } else {
+            wait
+        };
         g = p
             .stop
             .wait_timeout(g, wait)
@@ -1176,6 +1279,14 @@ fn call_timeout() -> Duration {
         .unwrap_or(CALL_TIMEOUT)
 }
 
+fn data_check() -> Duration {
+    std::env::var("OVERSEER_EXT_DATA_CHECK_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(DATA_CHECK)
+}
+
 fn idle_for() -> Duration {
     std::env::var("OVERSEER_EXT_IDLE_MS")
         .ok()
@@ -1190,6 +1301,7 @@ fn start(
     dir: &Path,
     shared: &Slot,
 ) -> Result<Arc<Proc>, (u16, String)> {
+    check_data(state, m).map_err(|e| (507, e))?;
     let mut cmd = command_for(m, dir, state).map_err(|e| (500, e))?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1268,7 +1380,8 @@ fn start(
         }
     }
     let idle = idle_for();
-    spawn("idle", Box::new(move || reaper(c, idle)))?;
+    let state = state.to_path_buf();
+    spawn("idle", Box::new(move || reaper(c, idle, state)))?;
     Ok(p)
 }
 
@@ -1296,26 +1409,32 @@ fn with_proc(
                     if fails.1.is_some_and(|t| Instant::now() < t) {
                         return Err((
                             503,
-                            format!("extension {id} failed to start; retrying shortly"),
+                            format!(
+                                "extension {id} failed to start ({}); retrying shortly",
+                                fails.2
+                            ),
                         ));
                     }
                 }
                 match start(state, &m, &dir, &s) {
                     Ok(p) => {
-                        *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = (0, None);
+                        *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
                         if STOPPING.load(Ordering::SeqCst) {
                             drop(g);
                             p.shutdown();
                             return Err(upgrading());
                         }
+                        s.told.store(false, Ordering::SeqCst);
                         *g = Some(p.clone());
                         p
                     }
+                    Err(e) if e.0 == 507 => return Err(e),
                     Err(e) => {
                         let mut fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
                         fails.0 += 1;
                         let wait = 1u64 << fails.0.min(6);
                         fails.1 = Some(Instant::now() + Duration::from_secs(wait));
+                        fails.2 = e.1.clone();
                         return Err(e);
                     }
                 }
@@ -1331,6 +1450,7 @@ pub fn stop(id: &str) {
         g.as_ref().and_then(|m| m.get(id).cloned())
     };
     if let Some(s) = s {
+        s.told.store(false, Ordering::SeqCst);
         let p = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(p) = p {
             p.shutdown();
@@ -1558,11 +1678,97 @@ fn copy_rel(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     }
 }
 
-pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
+static INSTALLING: Mutex<()> = Mutex::new(());
+
+fn origins(state: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(state.join(ORIGINS))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn set_origin(state: &Path, id: &str, from: Option<&Path>) -> Result<(), String> {
+    let mut all = origins(state);
+    match from {
+        Some(p) => all.insert(id.into(), json!(p.to_string_lossy())),
+        None => all.shift_remove(id),
+    };
+    write_atomic(&state.join(ORIGINS), &Value::Object(all).to_string())
+}
+
+fn has_data(state: &Path, id: &str) -> bool {
+    std::fs::read_dir(data_dir(state, id)).is_ok_and(|mut d| d.next().is_some())
+}
+
+/// What an install would replace: `None` when the id is free.
+/// The data stays by default only when the new version comes from where the installed one did.
+fn replaced(state: &Path, m: &Manifest, src: &Path) -> Option<Value> {
+    let dir = extensions_dir().join(&m.id);
+    let data = has_data(state, &m.id);
+    if !dir.exists() && !data {
+        return None;
+    }
+    let old = read_manifest(&dir).ok();
+    let from = origins(state)
+        .get(&m.id)
+        .and_then(|p| p.as_str().map(String::from));
+    let same = match &from {
+        Some(p) => Path::new(p) == src,
+        None => old.as_ref().is_some_and(|o| o.name == m.name),
+    };
+    Some(json!({
+        "id": m.id, "name": m.name, "version": m.version, "path": src.to_string_lossy(),
+        "installed": old.map(|o| json!({"name": o.name, "version": o.version, "path": from})),
+        "data": data, "keepData": same,
+    }))
+}
+
+pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
+    let Some(p) = body["path"].as_str().filter(|p| !p.is_empty()) else {
+        return err(400, "path is required");
+    };
+    let found = Path::new(p)
+        .canonicalize()
+        .ok()
+        .and_then(|src| Some((read_manifest(&src).ok()?, src)));
+    let agreed = body["replace"] == true
+        && match (&found, body["id"].as_str()) {
+            (Some((m, _)), Some(shown)) => m.id == shown,
+            _ => true,
+        };
+    if !agreed {
+        let found = found.and_then(|(m, src)| {
+            let installed = extensions_dir().join(&m.id).canonicalize().ok();
+            let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src))?;
+            Some((m.id, old))
+        });
+        if let Some((id, old)) = found {
+            let what = if old["installed"].is_null() {
+                format!("the data of an earlier extension {id} is still there")
+            } else {
+                format!("an extension with the id {id} is already installed")
+            };
+            let (code, mut v) = err(
+                409,
+                format!("{what}; confirm to replace it (`overseer ext install --replace`)"),
+            );
+            v["replaces"] = old;
+            return (code, v);
+        }
+    }
+    res(
+        201,
+        install(state, Path::new(p), body["keepData"].as_bool()),
+    )
+}
+
+pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Value, (u16, String)> {
+    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     let src = src
         .canonicalize()
         .map_err(|_| (404, format!("{} does not exist", src.display())))?;
     let m = read_manifest(&src).map_err(|e| (400, e))?;
+    let keep = replaced(state, &m, &src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
     let root = extensions_dir();
     let dest = root.join(&m.id);
     if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
@@ -1590,8 +1796,38 @@ pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err((500, e));
     }
-    let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(&tmp, &dest).map_err(|e| (500, e.to_string()))?;
+    let old = root.join(format!(".replaced-{}", m.id));
+    let _ = std::fs::remove_dir_all(&old);
+    let had = dest.exists();
+    if had {
+        if let Err(e) = std::fs::rename(&dest, &old) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err((500, format!("cannot replace {}: {e}", m.id)));
+        }
+    }
+    let from = origins(state)
+        .get(&m.id)
+        .and_then(|p| p.as_str().map(PathBuf::from));
+    let swapped = std::fs::rename(&tmp, &dest)
+        .map_err(|e| e.to_string())
+        .and_then(|_| set_origin(state, &m.id, Some(&src)))
+        .and_then(|_| {
+            if keep {
+                return Ok(());
+            }
+            clear_data(state, &m.id).map_err(|e| format!("cannot clear the data of {}: {e}", m.id))
+        });
+    if let Err(e) = swapped {
+        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::remove_dir_all(&dest);
+        if had {
+            let _ = std::fs::rename(&old, &dest);
+        }
+        let _ = set_origin(state, &m.id, from.as_deref());
+        changed(&m.id);
+        return Err((500, e));
+    }
+    let _ = std::fs::remove_dir_all(&old);
     changed(&m.id);
     let found = discover_in(&root).into_iter().find(|f| f.name == m.id);
     found
@@ -1599,10 +1835,19 @@ pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
         .ok_or((500, "installed extension vanished".into()))
 }
 
+fn clear_data(state: &Path, id: &str) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(log_file(state, id));
+    match std::fs::remove_dir_all(data_dir(state, id)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
+    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = extensions_dir().join(id);
     if !dir.is_dir() {
         return Err((404, format!("no extension {id}")));
@@ -1613,8 +1858,8 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     }
     stop(id);
     std::fs::remove_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
-    let _ = std::fs::remove_dir_all(data_dir(state, id));
-    let _ = std::fs::remove_file(log_file(state, id));
+    let _ = clear_data(state, id);
+    let _ = set_origin(state, id, None);
     changed(id);
     Ok(json!({"id": id, "removed": true}))
 }
@@ -1725,11 +1970,13 @@ fn ensure_worker(state: &Path, m: &Manifest) {
         map.insert(m.id.clone(), stop.clone());
     }
     let (rx, _) = crate::board::subscribe(None);
-    let (id, patterns, state) = (m.id.clone(), m.events.clone(), state.to_path_buf());
+    let (id, name) = (m.id.clone(), m.name.clone());
+    let (patterns, state) = (m.events.clone(), state.to_path_buf());
     let spawned = std::thread::Builder::new()
         .name(format!("ext-events-{id}"))
         .spawn(move || {
             let flag = stop.clone();
+            let mut full_until: Option<Instant> = None;
             while let Ok(frame) = rx.recv() {
                 if stop.load(Ordering::SeqCst) {
                     return;
@@ -1745,15 +1992,27 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .note(Instant::now());
+                if full_until.is_some_and(|t| Instant::now() < t) && !running(&id) {
+                    continue;
+                }
                 let data = frame_data(&frame).unwrap_or(Value::Null);
                 let kind = kind.to_string();
+                let began = Instant::now();
                 let r = with_proc(&state, &id, |p| {
                     p.notify("event", json!({"type": kind, "data": data}));
                     Ok(Value::Null)
                 });
-                if let Err((409 | 404, _)) = r {
-                    release_worker(&id, &flag);
-                    return;
+                full_until = None;
+                match r {
+                    Err((409 | 404, _)) => {
+                        release_worker(&id, &flag);
+                        return;
+                    }
+                    Err((507, why)) => {
+                        tell_over(&id, &name, &why);
+                        full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
+                    }
+                    _ => {}
                 }
             }
             release_worker(&id, &flag);
@@ -1873,12 +2132,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
     Some(match (r.method.as_str(), segs) {
         ("GET", ["v1", "extensions"]) => (200, list(state)),
         ("GET", ["v1", "extensions", "tools"]) => (200, tool_list(state)),
-        ("POST", ["v1", "extensions", "install"]) => {
-            let Some(p) = body["path"].as_str().filter(|p| !p.is_empty()) else {
-                return Some(err(400, "path is required"));
-            };
-            res(201, install(state, Path::new(p)))
-        }
+        ("POST", ["v1", "extensions", "install"]) => install_route(state, body),
         (_, ["v1", "extensions", id, rest @ ..]) if *id != "tools" && *id != "install" => {
             return ext(id, rest)
         }
@@ -1896,6 +2150,80 @@ mod tests {
             v[k] = val;
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn the_data_limit_counts_every_folder_and_follows_no_link() {
+        let d = dir();
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        std::fs::write(d.join("a/b/f"), vec![1u8; 1 << 20]).unwrap();
+        assert_eq!(over_limit(&d, 2, 100), None);
+        assert_eq!(over_limit(&d, u64::MAX, 100), None);
+        std::fs::write(d.join("g"), vec![1u8; 1 << 20]).unwrap();
+        assert_eq!(over_limit(&d, 1, 100), Some("more than 1 MiB".into()));
+        assert_eq!(over_limit(&d, 100, 3), Some("more than 3 files".into()));
+        assert_eq!(over_limit(&d.join("missing"), 1, 1), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/", d.join("root")).unwrap();
+            assert_eq!(over_limit(&d, 3, 100), None);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_nested_past_what_can_be_read_are_over_the_data_limit() {
+        let d = dir();
+        let name = "n".repeat(200);
+        for round in 0..6 {
+            let top = d.join(format!("t{round}"));
+            let leaf = (0..3).fold(top.clone(), |p, _| p.join(&name));
+            std::fs::create_dir_all(&leaf).unwrap();
+            if round > 0 {
+                std::fs::rename(d.join(format!("t{}", round - 1)), leaf.join(&name)).unwrap();
+            }
+        }
+        assert_eq!(
+            over_limit(&d, 100, 1000),
+            Some("folders that cannot be read".into())
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn only_the_size_limit_is_said_to_be_adjustable() {
+        let state = dir();
+        let data = data_dir(&state, "hello");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
+        let wasi = manifest(json!({"runtime": "wasi"}));
+        for i in 0..=DATA_FILES {
+            std::fs::File::create(data.join(i.to_string())).unwrap();
+        }
+        let why = check_data(&state, &wasi).unwrap_err();
+        assert!(
+            why.contains("100000 files") && !why.contains("extensionDataMib"),
+            "{why}"
+        );
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn only_a_sandboxed_extension_has_a_data_limit() {
+        let state = dir();
+        let data = data_dir(&state, "hello");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("f"), vec![1u8; 2 << 20]).unwrap();
+        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
+        assert_eq!(check_data(&state, &manifest(json!({}))), Ok(()));
+        let wasi = manifest(json!({"runtime": "wasi"}));
+        assert!(check_data(&state, &wasi).is_err());
+        for config in [r#"{"extensionDataMib": 0}"#, "{}", "broken"] {
+            std::fs::write(state.join("config.json"), config).unwrap();
+            assert_eq!(check_data(&state, &wasi), Ok(()), "{config}");
+        }
+        let _ = std::fs::remove_dir_all(state);
     }
 
     fn dir() -> PathBuf {
