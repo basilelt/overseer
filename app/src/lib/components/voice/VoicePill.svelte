@@ -10,7 +10,7 @@
   import { vstate } from '../../voice/voice-state.svelte';
   import { voice } from '../../voice/voice.svelte';
 
-  const label = $derived<Key>(vstate.error ? `settings.voice.error.${vstate.error}` : vstate.muted ? 'settings.voice.muted' : vstate.suspended ? 'settings.voice.paused' : `settings.voice.${vstate.phase as 'listening'}`);
+  const label = $derived<Key>(vstate.error ? `settings.voice.error.${vstate.error}` : vstate.muted ? 'settings.voice.muted' : vstate.suspended ? 'settings.voice.paused' : vstate.micWait ? 'settings.voice.micWait' : `settings.voice.${vstate.phase as 'listening'}`);
   const live = $derived(!vstate.muted && !vstate.suspended && (vstate.phase === 'hearing' || vstate.phase === 'speaking'));
 </script>
 

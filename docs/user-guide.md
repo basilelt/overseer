@@ -2477,8 +2477,8 @@ choice is remembered per tab. Other agents always show the terminal.
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
   transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
   endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
-  server. With speakers, echo cancellation keeps the assistant from hearing itself; headphones
-  are the most reliable (the Linux desktop app has no echo cancellation, so use headphones there). The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  server. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
+  Overseer compares what it hears with the text it is speaking and drops the part that is its own voice, so a reply is never sent back to the session, while your own words spoken over it still go through. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,

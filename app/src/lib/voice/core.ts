@@ -1,3 +1,4 @@
+import { EchoGuard } from './echo';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttSession } from './stt';
@@ -30,11 +31,14 @@ export interface VoiceDeps {
   config: () => VoiceConfig;
   words: () => SpokenWords;
   onState: (s: TurnState) => void;
+  now?: () => number;
+  onMicWait?: (waiting: boolean) => void;
 }
 
 export const MIN_UTTERANCE_MS = 250;
 export const MAX_TURN_MS = 60_000;
 export const STT_TIMEOUT_MS = 20_000;
+export const MIC_WAIT_MS = 400;
 
 export const speakBudgetMs = (text: string) => 4000 + text.length * 120;
 
@@ -50,8 +54,12 @@ const timeout = <T>(p: Promise<T>, ms: number, fallback: T) =>
 export class VoiceSession {
   state: TurnState = INITIAL;
   private mic: Mic | null = null;
-  private opening = 0;
+  private inflight = false;
+  private wanted = false;
+  private opened = false;
+  private late: 'mic-denied' | 'mic-unavailable' | null = null;
   private vad = new Vad();
+  private echo: EchoGuard;
   private sess: SttSession | null = null;
   private early: SttSession | null = null;
   private epoch = 0;
@@ -60,9 +68,13 @@ export class VoiceSession {
   private draining = false;
   private capped = false;
   private replyCtl: AbortController | null = null;
+  private waitTimer: ReturnType<typeof setTimeout> | undefined;
+  private waiting = false;
   private guard: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private d: VoiceDeps) {}
+  constructor(private d: VoiceDeps) {
+    this.echo = new EchoGuard(d.now);
+  }
 
   dispatch(e: TurnEvent) {
     this.queue.push(e);
@@ -121,7 +133,8 @@ export class VoiceSession {
       case 'openMic':
         return void this.openMic();
       case 'closeMic':
-        this.opening++;
+        this.wanted = false;
+        this.micWait(false);
         this.mic?.close();
         this.mic = null;
         this.dropEarly();
@@ -147,6 +160,7 @@ export class VoiceSession {
         this.sess = null;
         return;
       case 'cancelStt':
+        this.late = null;
         this.dropEarly();
         this.epoch++;
         this.sess?.cancel();
@@ -160,8 +174,10 @@ export class VoiceSession {
         if (!c.speak || !this.d.speaker.supported) return queueMicrotask(() => this.dispatch({ type: 'speakEnd' }));
         this.vad.reset();
         const words = toSpeech(f.text, this.d.words());
+        this.echo.begin(words);
         const end = () => {
           clearTimeout(this.guard);
+          this.echo.end();
           this.dispatch({ type: 'speakEnd' });
         };
         this.guard = setTimeout(() => {
@@ -174,20 +190,44 @@ export class VoiceSession {
       case 'stopSpeech':
         clearTimeout(this.guard);
         this.d.speaker.stop();
+        this.echo.end();
         return;
     }
   }
 
+  private micWait(on: boolean) {
+    if (!on) clearTimeout(this.waitTimer);
+    if (this.waiting === on) return;
+    this.waiting = on;
+    this.d.onMicWait?.(on);
+  }
+
   private async openMic() {
-    const id = ++this.opening;
+    this.wanted = true;
+    if (this.late) {
+      const error = this.late;
+      this.late = null;
+      return this.dispatch({ type: 'micFailed', error });
+    }
+    this.micWait(false);
+    if (this.opened) this.waitTimer = setTimeout(() => this.micWait(true), MIC_WAIT_MS);
+    else this.micWait(true);
+    if (this.inflight) return;
+    this.inflight = true;
     try {
       const mic = await this.d.open(this.handlers);
-      if (id !== this.opening) return mic.close();
+      this.inflight = false;
+      this.micWait(false);
+      this.opened = true;
+      if (!this.wanted) return mic.close();
       this.mic = mic;
     } catch (e) {
-      if (id !== this.opening) return;
+      this.inflight = false;
+      this.micWait(false);
       const code = (e as { code?: string }).code;
-      this.dispatch({ type: 'micFailed', error: code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable' });
+      const error = code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable';
+      if (!this.wanted) this.late = error;
+      else this.dispatch({ type: 'micFailed', error });
     }
   }
 
@@ -195,9 +235,11 @@ export class VoiceSession {
     const sess = this.sess;
     const mic = this.mic;
     const epoch = this.epoch;
+    const at = (this.d.now ?? Date.now)();
     this.sess = null;
     if (!sess || !mic) return this.dispatch({ type: 'noSpeech' });
     const u = await mic.stopCapture();
+    const from = at - (u.pcm.length / u.rate) * 1000;
     const capped = this.capped;
     this.capped = false;
     if (epoch !== this.epoch) return sess.cancel();
@@ -212,7 +254,7 @@ export class VoiceSession {
         sess.cancel();
         return this.dispatch({ type: 'sttFailed', error: 'stt-offline' });
       }
-      this.dispatch({ type: 'transcript', text });
+      this.dispatch({ type: 'transcript', text: this.echo.filter(text, from, at) });
     } catch (e) {
       if (epoch !== this.epoch) return;
       const code = (e as { code?: string }).code;

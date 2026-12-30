@@ -4,9 +4,9 @@ beforeAll(async () => {
   await import('./VoicePill.svelte');
 }, 60_000);
 
-async function render(state: Partial<{ phase: string; muted: boolean; suspended: boolean; error: string | null }>) {
+async function render(state: Partial<{ phase: string; muted: boolean; suspended: boolean; error: string | null; micWait: boolean }>) {
   const { vstate } = await import('../../voice/voice-state.svelte');
-  Object.assign(vstate, { phase: 'listening', muted: false, suspended: false, error: null }, state);
+  Object.assign(vstate, { phase: 'listening', muted: false, suspended: false, error: null, micWait: false }, state);
   const { render } = await import('svelte/server');
   const { default: Pill } = await import('./VoicePill.svelte');
   let html = render(Pill, { props: {} }).body;
@@ -33,6 +33,12 @@ describe('VoicePill', () => {
     expect(await render({ phase: 'speaking' })).toContain('talk to interrupt');
     expect(await render({ phase: 'waiting' })).toContain('Agent is working');
     expect(await render({ phase: 'transcribing' })).toContain('Transcribing');
+  });
+
+  it('says it waits for microphone permission instead of listening while the prompt is open', async () => {
+    const html = await render({ micWait: true });
+    expect(html).toContain('Waiting for microphone permission');
+    expect(html).not.toContain('>Listening<');
   });
 
   it('shows muted with an unmute control', async () => {

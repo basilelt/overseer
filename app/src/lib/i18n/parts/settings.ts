@@ -152,6 +152,7 @@ export const settingsEn = {
   'settings.voice.waiting': 'Agent is working',
   'settings.voice.speaking': 'Speaking, talk to interrupt',
   'settings.voice.muted': 'Muted',
+  'settings.voice.micWait': 'Waiting for microphone permission',
   'settings.voice.paused': 'Paused while the app is hidden',
   'settings.voice.mute': 'Mute',
   'settings.voice.unmute': 'Unmute',
