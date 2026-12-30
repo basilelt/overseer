@@ -24,24 +24,11 @@ const HALLUCINATION = [
   /thanks(?: for watching)?/g,
   /(?:please )?(?:like and )?subscribe(?: to (?:my|the) channel)?/g,
   /see you (?:next time|later|soon)/g,
-  /bye/g,
+  /bye(?: bye)?/g,
   /the end/g,
-  /merci d'avoir regardé(?: cette vidéo)?/g,
-  /sous[ -]titrage(?: st'? ?\d+)?/g,
-  /vielen dank fürs zuschauen/g,
-  /gracias por ver(?: el v[ií]deo)?/g,
   /\byou\b/g,
 ];
 export const silly = (text: string) => HALLUCINATION.reduce((t, re) => t.replace(re, ' '), text.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ')).trim() === '';
-
-const SAID_LAST = new RegExp(`[\\s.,!?]+(?:${HALLUCINATION.map((re) => re.source).join('|')})[\\s.,!?]*$`, 'i');
-
-/** Without what recognizers add to a silence: a politeness, "[BLANK_AUDIO]", "(music)". */
-function plain(text: string): string {
-  let t = text.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').trimEnd();
-  for (let cut = t.replace(SAID_LAST, ''); cut !== t; cut = t.replace(SAID_LAST, '')) t = cut;
-  return t;
-}
 
 const norm = (w: string) =>
   w
@@ -140,7 +127,7 @@ export class EchoGuard {
     const early = elapsed * 1000 < ONSET_MS;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => r === w || (soundsAs(w, r) && !keys.includes(r))))) return false;
-    if (!silly(text) && adds(sounds(plain(text)), sounds(this.spoken).slice(0, MAX_SPOKEN_WORDS))) return false;
+    if (answers(keys, reply)) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
@@ -167,53 +154,20 @@ export class EchoGuard {
   }
 }
 
-const SOUNDS: [RegExp, string][] = [
-  [/^(?:th|ph|[fv])/, 'f'],
-  [/^(?:wr|[rwl])/, 'r'],
-  [/^(?:kn|[mn])/, 'n'],
-  [/^[aeiouhy]/, 'a'],
-  [/^[pb]/, 'p'],
-  [/^[td]/, 't'],
-  [/^[ckqgj]/, 'k'],
-  [/^[sz]/, 's'],
-];
-const onset = (w: string) => SOUNDS.find(([re]) => re.test(w))?.[1] ?? w[0];
+const POLITE = 'please thanks stp merci bitte danke gracias grazie obrigado tak'.split(' ');
+const COMMAND = new Set(
+  (
+    'merge approve accept reject ignore revert undo redo rename remove delete drop close reopen open ship push commit deploy release publish ' +
+    'run rerun retry try test check review fix change update add put use keep leave make start restart rebase squash explain show send save do ' +
+    'fusionne valide accepte refuse ignore annule renomme supprime enleve ferme ouvre pousse deploie publie lance relance teste corrige garde montre envoie fais'
+  ).split(' '),
+);
+const POINTER = 'it this that them ca cela'.split(' ');
 
-const POINTER = ['it', 'this', 'that', 'them'];
-const NUMBER = /^\d/;
+const first = (w: string) => w.replace(/^wr/, 'r')[0];
 
-const SYMBOL = new Set('dot point slash dash hyphen underscore percent pourcent prozent punkt punto'.split(' '));
-
-/** Its words as they sound: "TypeScript" and "echo.ts" are two, "don't" is "do not". */
-const sounds = (text: string) =>
-  text
-    .replace(/n['’]t\b/g, ' not')
-    .replace(/(\p{Ll})(?=\p{Lu})|(\p{Lu})(?=\p{Lu}\p{Ll})/gu, '$& ')
-    .replace(/%/g, ' percent')
-    .split(/[\s./_\\-]+/)
-    .map(norm)
-    .filter(Boolean);
-
-/** How many heard words the next words of the reply cover, and how many of those: a recognizer splits and joins words. */
-function covers(keys: string[], next: string[]): [number, number] | null {
-  for (let j = 0; j < next.length; j++) if (close(keys[0], next[j])) return [1, j + 1];
-  for (let j = 0; j < next.length; j++) {
-    for (let n = 2; n <= Math.min(3, keys.length); n++) if (close(keys.slice(0, n).join(''), next[j])) return [n, j + 1];
-    if (close(keys[0], next[j] + next[j + 1])) return [1, j + 2];
-    if (keys.length === 1 && next[j].startsWith(keys[0])) return [1, j + 1];
-  }
-  return null;
-}
-
-function misheard(k: string, next: string): boolean {
-  const same = onset(k) === onset(next);
-  if (INTERJECTION.has(k)) return k[0] === next[0] || (same && onset(k) !== 'a');
-  // A number is written in digits or in words, whatever was said.
-  return same || NUMBER.test(k) || NUMBER.test(next);
-}
-
-/** Whether a word follows words of the reply and is not the next one misheard: those keep how they start. */
-function adds(keys: string[], reply: string[]): boolean {
+/** Whether an answer or an order ("merge it") follows words of the reply. Any other new word may be the reply misheard. */
+function answers(keys: string[], reply: string[]): boolean {
   let best = 0;
   let found = false;
   for (let i = 0; i < reply.length; i++) {
@@ -222,16 +176,14 @@ function adds(keys: string[], reply: string[]): boolean {
     let own = false;
     for (let n = 0; n < keys.length; n++) {
       const k = keys[n];
-      const next = reply.slice(at, at + 3);
-      const c = hits ? covers(keys.slice(n), next) : close(k, reply[i]) ? [1, 1] : null;
-      if (c) {
-        n += c[0] - 1;
-        at += c[1];
+      const next = reply.slice(at, hits ? at + 3 : at + 1);
+      const j = next.findIndex((r) => close(k, r));
+      if (j >= 0) {
+        at += j + 1;
         hits++;
-      } else if (REFUSAL.includes(k) || SYMBOL.has(k)) continue;
-      else if (!hits || !next.length) own ||= hits > 1;
-      else if (!FUNCTION.has(k) && POINTER.includes(keys[n + 1]) && !reply.slice(at, at + 6).includes(keys[n + 1])) own = true;
-      else own ||= (hits > 1 || INTERJECTION.has(k)) && !FUNCTION.has(k) && !misheard(k, next[0]);
+      } else if (!hits) continue;
+      else if (INTERJECTION.has(k)) own ||= !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0]));
+      else if (n === keys.length - 2 && COMMAND.has(k) && POINTER.includes(keys[n + 1]) && !reply.slice(at, at + 6).includes(keys[n + 1])) own = true;
     }
     if (hits > best || (hits === best && !own)) found = own;
     best = Math.max(best, hits);

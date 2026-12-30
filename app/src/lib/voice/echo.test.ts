@@ -190,12 +190,11 @@ describe('the reply heard back through the microphone', () => {
     ['Done the yes', 900],
     ['The pull request okay', 1000],
     ['The pull request merge it', 1000],
-    ['checks are staging', 3000],
     ['the checks are yes', 2500],
     ['The pull request approve it', 1000],
     ['Done merge it', 900],
     ['The pull request right', 1000],
-  ])('sends an answer or a new word caught after the words of the reply: %j', (heard, at) => {
+  ])('sends an answer or an order caught after the words of the reply: %j', (heard, at) => {
     for (const after of [100, 300]) expect(hear(PR, heard, { at, after }).text).toBe(heard);
   });
 
@@ -207,6 +206,13 @@ describe('the reply heard back through the microphone', () => {
     ["J'ai corrigé 3 bugs dans le module.", "J'ai corrigé trois bugs", 900],
     ['Ich habe 3 Fehler im Modul behoben.', 'Ich habe drei Fehler', 900],
     ['Everything is fine now. I fixed 3 bugs in the module.', 'I fixed three bugs', 2300],
+    [PR, 'checks are staging', 3000],
+    ['I updated the Dockerfile and the image is smaller.', 'I updated the video', 1000],
+    ['The build is green on every platform.', 'green on every flat', 1200],
+    ['I removed the cache from the pipeline.', 'I removed a cash', 1000],
+    ['The build is green. I pushed the fix.', 'The build is green. The build is green.', 1200],
+    ["J'ai corrigé le bug dans le module.", "J'ai corrigé un bogue. Merci.", 1000],
+    ['He corregido el error en el módulo.', 'He corregido el error. ¡Gracias por ver el vídeo!', 1200],
     [PR, 'The pull request. Thank you.', 1000],
     [PR, 'Done the pull request. Thanks for watching!', 1000],
     ['I created the worktree and started the agent.', 'I created the work tree', 1100],
