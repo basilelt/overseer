@@ -246,6 +246,49 @@ describe('connecting', () => {
     expect(m.hits(/GET \/v1\/lines$/)).toHaveLength(1);
   });
 
+  it('ignores how an earlier connection ended once another server was chosen, or none', async () => {
+    const box: HostTarget = { kind: 'direct', host: 'a', label: 'a' };
+    let fail!: (e: Error) => void;
+    m.connectWith = (target, onState) => {
+      onState({ phase: 'connecting', target });
+      return new Promise((_, reject) => (fail = reject));
+    };
+    const first = app.connect(box);
+    await flush();
+    m.connectWith = null;
+    await app.connect(local);
+    fail(new Error('Cancelled'));
+    await first;
+    expect(app.conn).toMatchObject({ phase: 'connected', target: local });
+    expect(app.connected).toBe(true);
+
+    m.connectWith = (target, onState) => {
+      onState({ phase: 'connecting', target });
+      return new Promise((_, reject) => (fail = reject));
+    };
+    const third = app.connect(box);
+    await flush();
+    await app.disconnect();
+    fail(new Error('Cancelled'));
+    await third;
+    expect(app.conn.phase).toBe('idle');
+  });
+
+  it('subscribes once when two connections are asked for one after the other', async () => {
+    const box: HostTarget = { kind: 'direct', host: 'a', label: 'a' };
+    const subscribe = vi.spyOn(m, 'subscribe');
+    let win!: () => void;
+    m.connectWith = () => new Promise((resolve) => (win = resolve));
+    const first = app.connect(box);
+    await flush();
+    m.connectWith = null;
+    await app.connect(local);
+    win();
+    await first;
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(app.conn.target).toEqual(local);
+  });
+
   it('selects nothing from another workspace when a dropped connection comes back on an empty workspace', async () => {
     await connect();
     const empty = await app.api.createWorkspace({ path: '/srv/newproj' });

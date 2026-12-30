@@ -148,6 +148,7 @@ class AppState {
   private wsAttempt = 0;
   private refreshing = 0;
   private epoch = 0;
+  private connectTurn = 0;
   /** @internal */
   added = new Map<string, Term>();
   private eventSeq = 0;
@@ -229,6 +230,8 @@ class AppState {
       if (prev !== key) this.hostOrder = this.hostOrder.map((k) => (k === prev ? key : k));
     }
     if (key !== hostKey(this.conn.target)) void reloadExtensions(null);
+    const turn = ++this.connectTurn;
+    const superseded = () => this.client !== c || turn !== this.connectTurn;
     this.attachOnReady = false;
     this.unsubscribe?.();
     this.cancelWsRetry();
@@ -238,6 +241,7 @@ class AppState {
     this.localNet = null;
     this.conn = { phase: 'connecting', target };
     if (target.kind === 'ssh') await this.askLocalNetwork(target.host);
+    if (superseded()) return;
     try {
       const onState = (st: ConnState) => {
         const l = this.linkOf?.get(c);
@@ -245,7 +249,7 @@ class AppState {
         else if (this.client === c) this.onActiveState(st, this.conn);
       };
       await c.connect(target, onState, { serverBinDir: settings.serverBinDir || undefined });
-      if (this.client !== c) return;
+      if (superseded()) return;
       if (link) link.ready = true;
       this.connected = true;
       rememberHost(target, isMainWindow());
@@ -256,7 +260,7 @@ class AppState {
       );
       await this.refresh();
     } catch (err) {
-      if (this.client !== c) return;
+      if (superseded()) return;
       const error = this.conn.phase === 'error' && this.conn.error ? this.conn.error : errorText(err);
       this.conn = { phase: 'error', target, error, errorCode: this.conn.phase === 'error' ? this.conn.errorCode : undefined, resolved: this.conn.resolved };
       if (target.kind === 'ssh' && isNoRoute(error)) this.localNet = await this.probeLocalNetwork(target.host);
@@ -280,6 +284,7 @@ class AppState {
   async disconnect() {
     if (this.others.length && this.link) return this.removeHost(this.link.key);
     if (isMainWindow()) saveSettings({ explicitlyDisconnected: true });
+    this.connectTurn++;
     this.connected = false;
     this.synced = false;
     this.unsubscribe?.();

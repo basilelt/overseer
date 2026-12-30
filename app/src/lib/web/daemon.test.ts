@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnState, SavedHost } from '../types';
 import { text, utf8 } from './bytes';
-import { SETUP_MS, UP_WAIT_MS, WebDaemon, describeSshError, pinId, type WebDeps } from './daemon';
+import { SETUP_MS, UP_WAIT_MS, WebDaemon, wakeable, describeSshError, pinId, type WebDeps } from './daemon';
 import { FAKE_HOST_KEY, fakeSsh, type FakeProxy, type FakeSshOptions, type Handler, type ServerWs } from './mock-server';
 import { BINARY, TEXT } from './wsframe';
 import { memoryKV } from './store';
@@ -23,8 +23,9 @@ function rig(handler: Handler, ssh: Partial<FakeSshOptions> = {}, over: Partial<
     kv: memoryKV(),
     relay: async (url) => (relays.push(url), transport()),
     ssh: fakeSsh({ handler, onSession: (s) => sessions.push(s), onProxy: (p) => proxies.push(p), ...ssh }),
-    sleep: async () => {},
+    sleep: () => new Promise((r) => setTimeout(r, 0)),
     visible: () => true,
+    online: () => true,
     phone: () => false,
     ...over,
   };
@@ -432,6 +433,241 @@ describe('reconnecting', () => {
     r.sessions.at(-1)!.close();
     await r.d.wake();
     await r.d.disconnect();
+  });
+});
+
+describe('a reconnect that survives', () => {
+  const phases = (r: { states: ConnState[] }) => r.states.map((s) => s.phase);
+  const settle = async (n = 20) => {
+    for (let i = 0; i < n; i++) await flush();
+  };
+
+  it('goes from reconnecting straight to connected, so the app reloads the board', async () => {
+    const r = rig(base);
+    await r.connect();
+    r.states.length = 0;
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
+    expect(phases(r)).toEqual(['reconnecting', 'connected']);
+    await r.d.disconnect();
+  });
+
+  it.each([
+    ['closes before the server answered', 'hello'],
+    ['closes before the daemon banner', 'banner'],
+    ['answers with an error line', 'error'],
+    ['answers with garbage', 'garbage'],
+  ])('tries again when the next connection %s', async (_name, how) => {
+    let bad = 0;
+    const r = rig(base);
+    const ssh = r.deps.ssh;
+    const d = new WebDaemon({
+      ...r.deps,
+      ssh: async (t, o) => {
+        const s = await ssh(t, o);
+        if (bad <= 0) return s;
+        bad--;
+        return {
+          ...s,
+          async exec() {
+            const ch = { onData: null, onClose: null, onStderr: null, onEof: null, sendEof() {}, close() {}, write: async () => void (how === 'banner' && ch.onClose?.()) } as unknown as Awaited<ReturnType<SshSession['exec']>>;
+            setTimeout(() => {
+              if (how === 'hello') ch.onClose?.();
+              else ch.onData?.(utf8(how === 'error' ? 'SB:ERROR the daemon did not start\n' : how === 'garbage' ? 'SB:HELLO x\n' : 'SB:HELLO Linux x86_64 0.40.5\n'));
+            }, 0);
+            return ch;
+          },
+        };
+      },
+    });
+    await r.connect(HOST, d);
+    r.states.length = 0;
+    bad = 2;
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
+    expect(phases(r)).toEqual(['reconnecting', 'reconnecting', 'reconnecting', 'connected']);
+    expect(await d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
+    await d.disconnect();
+  });
+
+  it('notices a link that died before it was taken over', async () => {
+    let kill = true;
+    const r = rig(base, { onProxy: (p) => kill && ((kill = false), (p as unknown as { ch: { close(): void } }).ch.close()) });
+    void r.connect().catch(() => {});
+    await vi.waitFor(() => expect(r.sessions.length).toBe(2));
+    expect(await r.d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
+    await r.d.disconnect();
+  });
+
+  it('says connected only once events flow again, so the reload misses nothing', async () => {
+    let hold = false;
+    const r = rig(base);
+    const streams: string[] = [];
+    const deps = { ...r.deps, ssh: fakeSsh({ handler: (req) => (req.path === '/v1/events' ? (streams.push(req.headers.get('last-event-id') ?? ''), hold ? undefined : { keep: () => {} }) : base(req)), onSession: (s) => r.sessions.push(s) }) };
+    const d = new WebDaemon(deps);
+    await r.connect(HOST, d);
+    const stop = d.subscribe(() => {});
+    await vi.waitFor(() => expect(streams.length).toBe(1));
+    r.states.length = 0;
+    hold = true;
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(streams.length).toBeGreaterThan(2));
+    expect(phases(r)).not.toContain('connected');
+    hold = false;
+    await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
+    stop();
+    await d.disconnect();
+  });
+
+  it('reports a lost event stream on a live link and reloads once it is back', async () => {
+    const ends: (() => void)[] = [];
+    const r = rig((req) => (req.path === '/v1/events' ? { keep: (p, end) => (p(': hi\n\n'), ends.push(end)) } : base(req)));
+    await r.connect();
+    const stop = r.d.subscribe(() => {});
+    await vi.waitFor(() => expect(ends.length).toBe(1));
+    await settle();
+    r.states.length = 0;
+    ends[0]();
+    await vi.waitFor(() => expect(ends.length).toBe(2));
+    await vi.waitFor(() => expect(phases(r)).toEqual(['reconnecting', 'connected']));
+    expect(r.sessions.length).toBe(1);
+    stop();
+    await r.d.disconnect();
+  });
+
+  it('keeps a healthy link when two wake-ups come close together', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const r = rig(base);
+    await r.connect();
+    const both = [r.d.wake(), r.d.wake()];
+    await vi.advanceTimersByTimeAsync(6000);
+    await Promise.all(both);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.sessions.length).toBe(1);
+    expect(r.states.at(-1)?.phase).toBe('connected');
+    await r.d.disconnect();
+  });
+
+  it('reopens the event stream as soon as a long outage ends', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let down = false;
+    let streams = 0;
+    const r = rig((req) => (req.path === '/v1/events' ? (streams++, { keep: () => {} }) : base(req)), {}, { sleep: wakeable, visible: () => true, online: () => true });
+    const d = new WebDaemon({ ...r.deps, relay: async () => (down ? Promise.reject(new Error('offline')) : transport()), ssh: fakeSsh({ handler: (req) => (req.path === '/v1/events' ? (streams++, { keep: () => {} }) : base(req)), onSession: (s) => r.sessions.push(s) }) });
+    const p = r.connect(HOST, d);
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    const stop = d.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(10);
+    expect(streams).toBe(1);
+    down = true;
+    r.sessions.at(-1)!.close();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    down = false;
+    await d.wake();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(streams).toBe(2);
+    expect(r.states.at(-1)?.phase).toBe('connected');
+    stop();
+    await d.disconnect();
+  });
+
+  it('backs off, parks while the page is hidden or offline, and goes on by itself afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let visible = true;
+    let online = true;
+    let dials = 0;
+    let down = false;
+    const r = rig(base, {}, { sleep: wakeable, visible: () => visible, online: () => online, relay: async () => (dials++, down ? Promise.reject(new Error('offline')) : transport()), ssh: fakeSsh({ handler: base, onSession: (s) => sessions.push(s) }) });
+    const sessions: SshSession[] = [];
+    const p = r.connect();
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    down = true;
+    dials = 0;
+    sessions.at(-1)!.close();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(dials).toBeGreaterThan(5);
+    expect(dials).toBeLessThan(50);
+    for (const park of [() => (visible = false), () => ((visible = true), (online = false))]) {
+      park();
+      await vi.advanceTimersByTimeAsync(31_000);
+      dials = 0;
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(dials).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    }
+    online = true;
+    down = false;
+    await r.d.wake();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(r.states.at(-1)?.phase).toBe('connected');
+    expect(dials).toBe(1);
+    await r.d.disconnect();
+  });
+
+  it('closes the SSH session of a server that was switched away from, and says it was cancelled', async () => {
+    const closed: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((res) => (open = res));
+    const r = rig(base);
+    const inner = r.deps.ssh;
+    let n = 0;
+    const d = new WebDaemon({
+      ...r.deps,
+      ssh: async (t, o) => {
+        const id = `s${++n}`;
+        const s = await inner(t, o);
+        if (id === 's1') await gate;
+        const close = s.close;
+        s.close = () => (closed.push(id), close());
+        return s;
+      },
+    });
+    const phasesOf = (a: ConnState[]) => a.map((s) => s.phase);
+    const one = r.connect(HOST, d).then(() => 'won', (e: Error) => e.message);
+    await vi.waitFor(() => expect(n).toBe(1));
+    const states: ConnState[] = [];
+    await d.connect(T, (s) => states.push(s));
+    const before = r.states.length;
+    open();
+    expect(await one).toBe('Cancelled');
+    await settle();
+    expect(closed).toContain('s1');
+    expect(closed).not.toContain('s2');
+    expect(r.states.length).toBe(before);
+    expect(phasesOf(states).at(-1)).toBe('connected');
+    expect(await d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
+    await d.disconnect();
+  });
+
+  it('keeps only the last of two servers chosen at once', async () => {
+    const r = rig(base);
+    await r.connect();
+    const states: ConnState[] = [];
+    const late = r.d.connect(T, () => {}).then(() => 'won', (e: Error) => e.message);
+    await r.d.connect(T, (s) => states.push(s));
+    expect(await late).toBe('Cancelled');
+    expect(states.map((s) => s.phase)).toEqual(['connecting', 'checking', 'starting', 'connected']);
+    expect(r.sessions.length).toBe(2);
+    await r.d.disconnect();
+  });
+
+  it('closes an SSH session that only opens after the setup deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const close = vi.fn();
+    let open!: (s: SshSession) => void;
+    const r = rig(base, {}, { ssh: () => new Promise((res) => (open = res)) });
+    await r.d.saveHost(HOST);
+    await r.d.deviceKey();
+    const p = r.d.connect(T, () => {}).catch((e: Error) => e);
+    await vi.advanceTimersByTimeAsync(SETUP_MS + 1);
+    expect(await p).toBeInstanceOf(Error);
+    const exec = vi.fn();
+    open({ onClose: null, close, exec });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(close).toHaveBeenCalled();
+    expect(exec).not.toHaveBeenCalled();
   });
 });
 
