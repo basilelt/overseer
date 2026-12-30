@@ -788,9 +788,9 @@ fn md_defs(dir: &Path, agent: &'static str, scope: &'static str) -> Vec<Subagent
 }
 
 fn opencode_json_defs(file: &Path, scope: &'static str) -> Vec<SubagentDef> {
-    let Some(v) = std::fs::read(file)
+    let Some(v) = crate::util::read_small(file, 4 << 20)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|b| serde_json::from_str::<Value>(&b).ok())
     else {
         return vec![];
     };
@@ -1157,6 +1157,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_opencode_config_that_is_not_a_small_file_is_skipped() {
+        let d = tmp("oc-pipe");
+        let (json, pipe, big) = (d.join("ok.json"), d.join("pipe.json"), d.join("big.json"));
+        let text = r#"{"agent":{"rev":{"model":"m"}}}"#;
+        std::fs::write(&json, text).unwrap();
+        crate::util::make_fifo(&pipe);
+        std::fs::write(&big, format!("{text}{}", " ".repeat(4 << 20))).unwrap();
+        assert_eq!(opencode_json_defs(&json, "project").len(), 1);
+        for f in [&pipe, &big, &PathBuf::from("/dev/zero")] {
+            assert!(
+                opencode_json_defs(f, "project").is_empty(),
+                "{}",
+                f.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     fn store() -> Store {

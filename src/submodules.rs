@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 const MAX_CACHED: usize = 512;
+const MAX_BYTES: u64 = 1 << 20;
 
 type Stat = Option<(SystemTime, u64)>;
 
@@ -67,7 +68,7 @@ fn read(wt: &str) -> Option<Declared> {
 }
 
 pub fn declared(wt: &str) -> Arc<Declared> {
-    let modules = stat(&Path::new(wt).join(".gitmodules"));
+    let modules = stat(&Path::new(wt).join(".gitmodules")).filter(|m| m.1 <= MAX_BYTES);
     if modules.is_none() {
         return Arc::default();
     }
@@ -190,6 +191,8 @@ mod tests {
         for p in ["tools/own", "../lib", "/etc", ".", "a.txt"] {
             text.push_str(&format!("[submodule \"{p}\"]\n\tpath = {p}\n\turl = x\n"));
         }
+        std::fs::write(&file, format!("{text}#{}", "x".repeat(1 << 20))).unwrap();
+        assert!(names(&sup).is_empty(), "a huge file is not read");
         std::fs::write(&file, text).unwrap();
         let known = declared(&sup);
         assert_eq!(known.gitlinks, ["vendor/a", "vendor/b"]);
