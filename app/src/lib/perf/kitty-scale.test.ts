@@ -105,10 +105,35 @@ describe('kitty graphics work', () => {
     expect(ratio).toBeGreaterThan(100 * 0.5);
   });
 
+  it('scans nothing after the images are deleted, cleared or the option goes off', () => {
+    const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+    vi.stubGlobal('document', { createElement: () => ({ style: {}, getContext: () => ctx, after() {} }) });
+    vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));
+    const cell = { codepoint: 32, fg_r: 0, fg_g: 0, fg_b: 0, bg_r: 0, bg_g: 0, bg_b: 0 };
+    const stops: [string, (g: KittyGraphics) => void][] = [
+      ['delete all', (g) => g.feed(enc.encode(apc('a=d,d=A', '')), () => {})],
+      ['clear', (g) => g.clear()],
+      ['reset', (g) => g.reset()],
+    ];
+    for (const [name, stop] of stops) {
+      const g = new KittyGraphics(host());
+      g.images.set(1, { id: 1, width: 8, height: 16, bytes: 512, bitmap: null, used: 0 });
+      g.placements.set(1, { image: 1, cols: 1, rows: 1, fw: 1, fh: 1, hidden: false });
+      const renderer = { canvas: { parentElement: { style: {} }, after() {} }, metrics: { width: 8, height: 16 } };
+      const getViewport = vi.fn(() => Array.from({ length: 80 * 24 }, () => cell));
+      const b = { getViewport, getLine: vi.fn(), getDimensions: () => ({ cols: 80, rows: 24 }) } as never;
+      paintImages(renderer as never, g, b, 0, null);
+      expect(getViewport, name).toHaveBeenCalledTimes(1);
+      stop(g);
+      for (let i = 0; i < 50; i++) paintImages(renderer as never, g, b, 0, null);
+      expect(getViewport, name).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('reads the screen once per paint, not once per row', () => {
     const g = new KittyGraphics(host());
     g.images.set(1, { id: 1, width: 8, height: 16, bytes: 512, bitmap: null, used: 0 });
-    g.placements.set(1, { image: 1, cols: 1, rows: 1, fw: 1, fh: 1, hidden: true });
+    g.placements.set(1, { image: 1, cols: 1, rows: 1, fw: 1, fh: 1, hidden: false });
     const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
     vi.stubGlobal('document', { createElement: () => ({ style: {}, getContext: () => ctx, after() {} }) });
     vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));

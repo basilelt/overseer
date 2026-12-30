@@ -1,4 +1,5 @@
 import { reserve } from './kittycells';
+import { Pen } from './kittypen';
 
 export { MARKER, markerKey, reserve } from './kittycells';
 const ESC = 0x1b;
@@ -12,14 +13,15 @@ const MAX_ROWS = 255;
 
 export interface KittyLimits {
   payload: number;
+  waiting: number;
   image: number;
   total: number;
   placements: number;
   images: number;
 }
 
-export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, image: 32 << 20, total: 96 << 20, placements: 4096, images: 1024 };
-export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, image: 12 << 20, total: 32 << 20, placements: 1024, images: 256 };
+export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, waiting: 64 << 20, image: 32 << 20, total: 96 << 20, placements: 4096, images: 1024 };
+export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, waiting: 24 << 20, image: 12 << 20, total: 32 << 20, placements: 1024, images: 256 };
 
 export interface KittyHost {
   cell(): { width: number; height: number } | null;
@@ -157,6 +159,7 @@ export class KittyGraphics {
   private dropped = 0;
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
+  private pen = new Pen();
 
   constructor(
     private host: KittyHost,
@@ -164,7 +167,8 @@ export class KittyGraphics {
   ) {}
 
   hasPlacements(): boolean {
-    return this.placements.size > 0;
+    for (const p of this.placements.values()) if (!p.hidden) return true;
+    return false;
   }
 
   totalBytes(): number {
@@ -194,15 +198,21 @@ export class KittyGraphics {
     this.placements.clear();
     this.total = 0;
     this.nextKey = 0;
+    this.pen.reset();
   }
 
   feed(bytes: Uint8Array, out: (chunk: Uint8Array) => void): void {
-    if (this.state === S.Normal && !hasApc(bytes)) return out(bytes);
+    if (this.state === S.Normal && !hasApc(bytes)) {
+      this.pen.feed(bytes);
+      return out(bytes);
+    }
     let run = 0;
     let i = 0;
     const n = bytes.length;
     const flush = (end: number) => {
-      if (end > run) out(bytes.subarray(run, end));
+      if (end <= run) return;
+      this.pen.feed(bytes.subarray(run, end));
+      out(bytes.subarray(run, end));
     };
     while (i < n) {
       switch (this.state) {
@@ -226,6 +236,7 @@ export class KittyGraphics {
             this.state = S.Intro;
             i = run = i + 1;
           } else {
+            this.pen.feed(Uint8Array.of(ESC));
             out(Uint8Array.of(ESC));
             this.state = S.Normal;
             run = i;
@@ -419,7 +430,7 @@ export class KittyGraphics {
     const epoch = this.epoch;
     const muted = this.host.replaying();
     const live = () => epoch === this.epoch && this.images.get(id) === image;
-    if (this.queued + data.length > this.limits.payload) {
+    if (this.queued + data.length > this.limits.waiting) {
       this.discard(image);
       return this.fail(keys, 'ENOMEM', 'too many images waiting to be decoded', given, muted);
     }
@@ -536,7 +547,7 @@ export class KittyGraphics {
     this.placements.delete(key);
     this.placements.set(key, { image: image.id, cols, rows, fw: Math.min(1, dw / (cols * cell.width)), fh: Math.min(1, dh / (rows * cell.height)), hidden: false });
     while (this.placements.size > this.limits.placements) this.placements.delete(this.placements.keys().next().value as number);
-    this.host.write(encoder.encode(reserve(key, cols, rows, keys.C === '1', x0)));
+    this.host.write(encoder.encode(reserve(key, cols, rows, keys.C === '1', x0, this.pen.restore())));
     this.host.changed();
   }
 }
