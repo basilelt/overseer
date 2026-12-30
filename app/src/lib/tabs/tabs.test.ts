@@ -22,6 +22,11 @@ describe('tab kinds', () => {
     { key: 'term:s', kind: 'shell', group: 'running', state: 'running', title: 'zsh', at: '', termId: 's' },
   ];
 
+  it('resolves ACP tabs by their prefix and lazy-loads their view', () => {
+    expect(tabInfo(newTabKey('acp', '01ABC'), items)).toMatchObject({ kind: 'acp', arg: '01ABC', key: 'acp:01ABC' });
+    expect(TAB_KINDS.acp?.load).toBeTypeOf('function');
+  });
+
   it('resolves agent, shell, browser and review tabs', () => {
     expect(tabInfo('line:a', items)).toMatchObject({ kind: 'agent', arg: 'a' });
     expect(tabInfo('term:s', items)).toMatchObject({ kind: 'shell', arg: 's' });

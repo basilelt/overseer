@@ -43,6 +43,7 @@
     file: () => import('./FileViewer.svelte'),
     switchboardImport: () => import('./SwitchboardImportDialog.svelte'),
     uninstall: () => import('./UninstallDialog.svelte'),
+    acp: () => import('../../acp/AcpDialog.svelte'),
     closeTab: () => import('./CloseTabDialog.svelte'),
     shortcuts: () => import('./ShortcutsSheet.svelte'),
   };

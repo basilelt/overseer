@@ -158,4 +158,7 @@ export const tourEn = {
   'tour.voice.title': 'Talk to your agents hands-free',
   'tour.voice.body': 'Open the command palette and run Start hands-free voice. Overseer listens until you pause, sends what you said to the open session, then reads a short summary of the reply and lets you interrupt it by talking. A pill shows when it is listening, with an instant mute. Settings, Agents, Voice sets the pause length, background listening and the transcription server.',
   'tour.voice.phone': 'Open More and tap Start hands-free voice, then talk to the open session. A pill shows when it listens, with an instant mute, and the microphone closes when you lock the phone. Settings, Agents, Voice sets the transcription server phones need.',
+  'tour.acp.title': 'Talk to any ACP agent',
+  'tour.acp.body': 'Open the palette and run New ACP agent session to start Goose, Qwen Code, Kimi, Kiro, Cline, Auggie, Junie, Droid and every other agent that speaks the Agent Client Protocol, next to the terminal agents you already use. It opens a chat tab with permission prompts, a plan and a mode switch, and Open ACP session brings back any past one.',
+  'tour.acp.phone': 'Open the palette from More and run New ACP agent session to chat with Goose, Qwen Code, Kimi, Kiro and any other ACP agent, with permission prompts you answer from the chat. Open ACP session brings back a past one.',
 };

@@ -1,5 +1,6 @@
 import { mockReviewRequests } from '../github/mock';
 import { mockUsage } from '../usage/mock';
+import { MockAcp } from '../acp/mock';
 import { DaemonError, type DaemonClient, type TermIO } from './client';
 import { phoneParam } from '../mobile/layout';
 import { MockGit } from '../git/mockGit';
@@ -862,6 +863,7 @@ export class MockDaemon implements DaemonClient {
   private subs = new Set<(e: DaemonEvent) => void>();
   ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
+  acp = new MockAcp();
   private seq = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private live: boolean;
@@ -933,6 +935,10 @@ export class MockDaemon implements DaemonClient {
     const m = (re: RegExp) => path.match(re);
     let r: RegExpMatchArray | null;
     if (path.startsWith('/v1/review')) return this.review.route(method, fullPath, body);
+    if (path.startsWith('/v1/acp/')) {
+      const a = this.acp.route(method, path, new URLSearchParams(qs), body);
+      if (a !== undefined) return a;
+    }
     if (path.startsWith('/v1/extensions')) {
       const x = this.ext.route(method, path, body);
       if (x !== undefined) return x;

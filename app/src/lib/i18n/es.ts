@@ -857,7 +857,6 @@ export const dict: Partial<Dict> = {
   'mobile.connect.showKey': 'Mostrar la clave del dispositivo',
   'mobile.key.title': 'Clave del dispositivo',
   'mobile.key.intro': 'Este teléfono inicia sesión con su propia clave SSH, creada en el primer arranque y guardada en el almacén de claves del sistema. La clave privada nunca sale del dispositivo.',
-  'mobile.key.public': 'Clave pública',
   'mobile.key.fingerprint': 'Huella',
   'mobile.key.copyPublic': 'Copiar claves públicas',
   'mobile.key.copyCommand': 'Copiar el comando de instalación',

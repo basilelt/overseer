@@ -68,6 +68,19 @@ fn spec(cmd: &str) -> Option<Spec> {
             valued: &["--listen", "--allow", "--origin", "--max-conns"],
             ..NONE
         },
+        "acp-stub" => Spec {
+            flags: &[
+                "--die",
+                "--auth",
+                "--no-load",
+                "--resume-only",
+                "--load-fails",
+                "--future",
+                "--noise-first",
+            ],
+            max: 2,
+            ..NONE
+        },
         "stub" | "titles" => Spec {
             min: 1,
             max: 1,
