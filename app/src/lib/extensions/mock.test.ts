@@ -60,6 +60,30 @@ describe('mock /v1/extensions answers like the daemon', () => {
     expect(await err(m.request('DELETE', '/v1/extensions/ghost'))).toMatchObject({ status: 404 });
   });
 
+  it('asks before installing over an extension, and keeps the data of the same folder only', async () => {
+    const m = make();
+    const install = (body: object) => m.request('POST', '/v1/extensions/install', body);
+    const items = async () => {
+      await m.request('POST', '/v1/extensions/hello/enable');
+      return (await m.request<{ ui: { children: { items?: string[] }[] } }>('POST', '/v1/extensions/hello/panels/main/render', {})).ui.children[3].items;
+    };
+    await m.request('POST', '/v1/extensions/hello/enable');
+    await m.request('POST', '/v1/extensions/hello/panels/main/action', { action: 'add', inputs: { note: 'milk' } });
+    expect(await err(install({ path: '/a/hello' }))).toMatchObject({
+      status: 409,
+      message: 'an extension with the id hello is already installed; confirm to replace it (`overseer ext install --replace`)',
+      body: { replaces: { id: 'hello', path: '/a/hello', installed: { name: 'Hello', version: '0.1.0', path: null }, data: true, keepData: true } },
+    });
+    expect(await m.request('GET', '/v1/extensions')).toMatchObject([{ enabled: true }]);
+    await install({ path: '/a/hello', replace: true });
+    expect(await items()).toEqual(['milk']);
+    expect(await err(install({ path: '/b/hello' }))).toMatchObject({ body: { replaces: { keepData: false } } });
+    await install({ path: '/b/hello', replace: true, keepData: true });
+    expect(await items()).toEqual(['milk']);
+    await install({ path: '/c/hello', replace: true });
+    expect(await items()).toEqual([]);
+  });
+
   it('has no route for extra or missing path segments, as the daemon', async () => {
     const m = make();
     for (const [method, path] of [['POST', '/v1/extensions/hello/panels/main'], ['POST', '/v1/extensions/hello/panels/main/bogus'], ['POST', '/v1/extensions/hello/enable/x'], ['GET', '/v1/extensions/hello/log/x']]) {
