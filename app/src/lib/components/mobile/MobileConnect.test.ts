@@ -29,7 +29,7 @@ describe.each(['mobile', 'desktop'] as const)('the %s connect screen', (file) =>
   it('offers Try the demo in the native app', async () => {
     const html = await screen(file, { client: 'tauri' });
     expect(html).toContain('Try the demo');
-    expect(html).toContain('No server yet?');
+    expect(html).toContain('Explore Overseer with sample sessions');
     expect(html).not.toContain('Exit demo');
   });
 
