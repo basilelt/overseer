@@ -15,8 +15,6 @@ export const SCRIPT = [
 
 export const COMMAND = `exec sh -c '${SCRIPT}'`;
 
-export const NOT_INSTALLED = 'the overseer server is not installed on this host';
-
 export type Hello = { kind: 'ready'; platform: string; version: string | null } | { kind: 'error'; message: string };
 
 export function parseHello(line: string): Hello | null {
