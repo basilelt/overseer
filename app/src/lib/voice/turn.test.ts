@@ -102,6 +102,8 @@ describe('turn state machine', () => {
       expect(r.state.phase).toBe('listening');
     }
     expect(isFiller('um fix it')).toBe(false);
+    expect(isFiller('uh'.repeat(50000) + '!')).toBe(false);
+    expect(isFiller(' um, uh... hmm ')).toBe(true);
   });
 
   it('goes back to listening when the capture was too short', () => {

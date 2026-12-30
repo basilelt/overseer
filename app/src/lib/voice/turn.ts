@@ -46,10 +46,10 @@ export interface Step {
 
 export const INITIAL: TurnState = { phase: 'off', muted: false, suspended: false, error: null, carry: '', pending: 0 };
 
-const FILLER = /^[\s.,!?…-]*(?:(?:uh+|um+|hm+|mm+|ah+|oh+|eh+|er+)[\s.,!?…-]*)*$/i;
+const FILLER_WORD = /^(?:uh+|um+|hm+|mm+|ah+|oh+|eh+|er+)$/i;
 
 export function isFiller(text: string): boolean {
-  return FILLER.test(text.trim());
+  return text.split(/[\s.,!?…-]+/).every((w) => !w || FILLER_WORD.test(w));
 }
 
 export function micOpen(s: TurnState): boolean {
