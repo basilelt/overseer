@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_build_of_the_scaffold_is_found_through_its_exe() {
+        let d = tmp("exe");
+        let _ = std::fs::remove_dir_all(&d);
+        scaffold(&d, "win-ext").unwrap();
+        std::fs::create_dir_all(d.join("target/release")).unwrap();
+        std::fs::write(d.join("target/release/win-ext.exe"), "x").unwrap();
+        let m = extensions::read_manifest_for(&d, true).unwrap();
+        assert_eq!(m.id, "win-ext");
+        assert!(extensions::read_manifest_for(&d, false).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn scaffolding_refuses_bad_names_and_existing_folders() {
         let d = tmp("bad");
         assert!(scaffold(&d, "Bad Name").is_err());

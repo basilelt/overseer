@@ -138,7 +138,7 @@ export class MockExtensions {
       children: [
         { type: 'heading', text: 'Hello' },
         { type: 'text', text: '3 sessions, 0 workspace events seen' },
-        { type: 'row', children: [{ type: 'input', name: 'note', placeholder: 'Add a note' }, { type: 'button', label: 'Add', action: 'add' }] },
+        { type: 'row', children: [{ type: 'input', name: 'note', placeholder: 'Add a note', action: 'add' }, { type: 'button', label: 'Add', action: 'add' }] },
         { type: 'list', items: [...e.notes] },
       ],
     };

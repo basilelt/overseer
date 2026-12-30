@@ -16,6 +16,8 @@ overseer ext install .         # copies the manifest and the built program, stay
 overseer ext enable my-ext     # shows the capabilities it was granted
 ```
 
+On Windows leave `entry` without `.exe` (the scaffold does): Overseer finds `target/release/my-ext.exe` by itself for `check`, `install` and the run.
+
 Then open the command palette: "my-ext: Say hello from my-ext". In the app, Command palette >
 **Extensions** does the same as the `overseer ext` commands. A complete example with a command, a
 panel, a tool and an event listener is in [`ext/examples/hello`](../ext/examples/hello).
@@ -64,13 +66,15 @@ The extension to Overseer, gated by capabilities (a refused call gets error `-32
 
 | Method | Capability | Params | Result |
 |--------|------------|--------|--------|
-| `host/notify` | `notify` | `{title, body?}` | `{}`; at most 10 a minute |
-| `host/lines` | `lines.read` | none | the sessions, as `GET /v1/lines` |
+| `host/notify` | `notify` | `{title, body?}` | `{}`; a burst of 10, then one every 6 s |
+| `host/lines` | `lines.read` | none | the sessions, as `GET /v1/lines`; a burst of 5, then one a second |
+
+Host calls are rate limited per extension with a token bucket; past the limit the call fails with error `-32002` (`rate limit: ... retry in Ns`).
 
 Requests time out after 30 s (agent tools 120 s). Three timeouts in a row stop the extension; it
 starts again on the next use. An extension that exits or crashes fails the call in progress and
 restarts on the next one. **Exit when stdin closes** (the SDK does): that is how Overseer stops you,
-including when the daemon itself dies.
+including when the daemon itself dies. On Linux Overseer also asks the kernel to kill the process when the daemon is killed (`PR_SET_PDEATHSIG`), puts it in its own process group, and at the next daemon start kills any process left in the pid files under `extension-pids/`; on macOS the closed pipe is the signal, so an extension that blocks forever without reading stdin lives until that next start.
 
 ## Panels
 
@@ -109,7 +113,7 @@ becomes a tool error for the agent.
 - **`wasi`**: build for `wasm32-wasip1` and give the `.wasm` path as `entry`. Overseer runs it with
   `wasmtime run`: only the data folder is visible (as `/data`), memory is capped at 256 MiB, and
   there is no network unless the manifest asks for `net` and the user allows it. `wasmtime` must be
-  on the daemon's `PATH`; the error says so when it is not. The SDK targets this too (it only uses
+  on the daemon's `PATH` (the hello example is tested under the real `wasmtime` when it is installed); the error says so when it is not. The SDK targets this too (it only uses
   stdin and stdout).
 - Every manifest is validated (identifiers, `entry` and `include` inside the folder after symlinks
   are resolved, size limits, capability names). Extensions stay off after install and only an
@@ -121,8 +125,8 @@ becomes a tool error for the agent.
 
 No extension installed: no thread, no process, no memory, no request, and a `read_dir` when the
 list is asked for. An enabled but unused extension: nothing running. A running one: its process,
-four small daemon threads (reader, writer, log, idle timer) and, when it listens to events, one thread
-blocked until a matching event arrives. It stops after two idle minutes. These are asserted by
+four small daemon threads (reader, writer, log, idle timer; plus one shared spawner thread, `ovx-spawn`, created at the first start and kept so that the kernel kills extensions when the daemon dies) and, when it listens to events, one thread
+blocked until a matching event arrives. It stops after two idle minutes; an extension that listens to events keeps its process for twice the usual gap between its events (up to 15 times the idle time), so a steady trickle of events does not respawn it each time. These are asserted by
 `tests/perf_extensions.rs` and `app/src/lib/perf/extensions-idle.test.ts`.
 
 ## Stability
