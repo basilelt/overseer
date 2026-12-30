@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadLocale, setLocale } from '../i18n.svelte';
-import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, mergeHistory, niceMax } from './format';
+import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, allSystemHidden, gpuPct, mergeHistory, niceMax, systemMetrics, toggleSystemHidden, vramPct } from './format';
 import { level } from '../severity';
 import { mockSystem } from './mock';
 import { systemSession } from './session';
@@ -119,5 +119,85 @@ describe('history', () => {
     expect(systemSession(true, conn, true)).toBe('ssh:box');
     expect(systemSession(false, conn, true)).toBeNull();
     expect(systemSession(true, { ...conn, phase: 'reconnecting' }, true)).toBeNull();
+  });
+});
+
+const GB = 1024 ** 3;
+const withGpus = (gpus: SysSample['gpus']): SysSample => ({ ...sample(12, 40), gpus });
+const gpu = (util: number | null, used: number | null, total: number | null, id = 'g0') => ({ id, vendor: 'nvidia' as const, name: `GPU ${id}`, util, vramUsed: used, vramTotal: total });
+
+describe('gpu metrics', () => {
+  it('takes the busiest gpu for utilisation and sums vram over gpus that report it', () => {
+    const s = withGpus([gpu(8, 2 * GB, 8 * GB), gpu(30, 6 * GB, 8 * GB, 'g1'), gpu(null, null, null, 'g2')]);
+    expect(gpuPct(s)).toBe(30);
+    expect(vramPct(s)).toBe(50);
+  });
+
+  it('reports nothing without a gpu, with older daemons or with null readings', () => {
+    expect(gpuPct(sample(1, 1))).toBeNull();
+    expect(vramPct(sample(1, 1))).toBeNull();
+    expect(gpuPct(withGpus([]))).toBeNull();
+    expect(gpuPct(withGpus([gpu(null, null, null)]))).toBeNull();
+    expect(vramPct(withGpus([gpu(5, 1, 0)]))).toBeNull();
+    expect(gpuPct(null)).toBeNull();
+  });
+
+  it('chip lists cpu, ram, gpu and vram when a gpu is detected', () => {
+    expect(chipText(withGpus([gpu(8.2, 3.1 * GB, 10 * GB)]))).toBe('CPU 12% · RAM 40% · GPU 8% · VRAM 31%');
+  });
+
+  it('chip omits gpu and vram silently without a gpu or without a reading', () => {
+    expect(chipText(sample(23.4, 61))).toBe('CPU 23% · RAM 61%');
+    expect(chipText(withGpus([]))).toBe('CPU 12% · RAM 40%');
+    expect(chipText(withGpus([gpu(null, 2 * GB, 4 * GB)]))).toBe('CPU 12% · RAM 40% · VRAM 50%');
+    expect(chipText(withGpus([gpu(10, null, null)]))).toBe('CPU 12% · RAM 40% · GPU 10%');
+  });
+
+  it('chip honours the hidden list and is empty when everything is hidden', () => {
+    const s = withGpus([gpu(8, 3 * GB, 10 * GB)]);
+    expect(chipText(s, ['cpu', 'vram'])).toBe('RAM 40% · GPU 8%');
+    expect(chipText(s, ['cpu', 'ram', 'gpu', 'vram'])).toBeNull();
+    expect(chipText(s, ['bogus'])).toBe('CPU 12% · RAM 40% · GPU 8% · VRAM 30%');
+  });
+
+  it('chip level only looks at the shown metrics', () => {
+    const s = withGpus([gpu(97, 1 * GB, 10 * GB)]);
+    expect(chipLevel(s)).toBe('crit');
+    expect(chipLevel(s, ['gpu'])).toBe('ok');
+    expect(chipLevel(withGpus([gpu(10, 9 * GB, 10 * GB)]), ['ram'])).toBe('warn');
+    expect(chipLevel(s, ['cpu', 'ram', 'gpu', 'vram'])).toBe('ok');
+  });
+
+  it('lists the metrics a sample can show', () => {
+    expect(systemMetrics(sample(1, 1))).toEqual(['cpu', 'ram']);
+    expect(systemMetrics(withGpus([gpu(1, 1, 2)]), ['ram'])).toEqual(['cpu', 'gpu', 'vram']);
+  });
+
+  it('offers a gpu or vram row only when the host reports a reading for it', () => {
+    expect(systemMetrics(withGpus([gpu(null, 1, 2)]), [])).toEqual(['cpu', 'ram', 'vram']);
+    expect(systemMetrics(withGpus([gpu(5, null, null)]), [])).toEqual(['cpu', 'ram', 'gpu']);
+    expect(systemMetrics(withGpus([gpu(null, null, null)]), [])).toEqual(['cpu', 'ram']);
+    expect(systemMetrics(sample(1, 1), [])).toEqual(['cpu', 'ram']);
+  });
+
+  it('tells when every metric is hidden so the chip does not poll', () => {
+    expect(allSystemHidden(['cpu', 'ram', 'gpu', 'vram'])).toBe(true);
+    expect(allSystemHidden(['cpu', 'ram', 'gpu'])).toBe(false);
+    expect(allSystemHidden(undefined)).toBe(false);
+  });
+
+  it('toggles a metric in the hidden list, sorted and without mutating', () => {
+    const base = ['vram'];
+    expect(toggleSystemHidden(base, 'cpu')).toEqual(['cpu', 'vram']);
+    expect(toggleSystemHidden(['cpu', 'vram'], 'cpu')).toEqual(['vram']);
+    expect(toggleSystemHidden(undefined, 'gpu')).toEqual(['gpu']);
+    expect(base).toEqual(['vram']);
+  });
+
+  it('mock serves a gpu, its history and its per-process memory', () => {
+    const r = mockSystem('', 1_000_000);
+    expect(r.current?.gpus?.[0].name).toBe('NVIDIA GeForce RTX 4070');
+    expect(r.current?.top?.gpu?.length).toBeGreaterThan(0);
+    expect(r.history.every((p) => p.gpu != null && (p.vramTotal ?? 0) > 0)).toBe(true);
   });
 });
