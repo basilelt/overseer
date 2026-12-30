@@ -166,7 +166,7 @@ describe('opening PR reviews', () => {
     request.mockRejectedValueOnce(new DaemonError(409, 'x', config));
     expect(await startReview(pr, { autoApprove: true })).toBeNull();
     expect(request.mock.calls[0][2]).toMatchObject({ autoApprove: true });
-    expect(prReview.ask).toEqual({ pr, autoApprove: true, files: config.files, accept: 'abc' });
+    expect(prReview.ask).toEqual({ pr, autoApprove: true, files: config.files, accept: 'abc', host: HOST });
     expect(askConfig({ ...config, repo: pr.repo, number: pr.number }, HOST)).toBe(true);
     prReview.ask = null;
     request.mockResolvedValue({ term: term('r4', 'PR #42'), worktree: '/wt/42', project: '/p', branch: 'fix' });
