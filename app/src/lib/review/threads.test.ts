@@ -85,6 +85,12 @@ describe('suggestions', () => {
     expect(insertSuggestion('', ['x'])).toBe('```suggestion\nx\n```');
   });
 
+  it('reads line ends and fences the way the daemon does', () => {
+    expect(suggestionsOf('```suggestion\nx\r')).toEqual([['x']]);
+    for (const odd of ['\u{feff}', '\u{85}']) expect(suggestionsOf('```suggestion' + odd + '\nx\n```')).toEqual([]);
+    expect(suggestionsOf('```suggestion \t\nx\n``` ')).toEqual([['x']]);
+  });
+
   it('keeps the code fences inside a suggestion', () => {
     const lines = ['```js', 'x', '```'];
     const body = insertSuggestion('Use js', lines);

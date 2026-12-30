@@ -23,8 +23,9 @@ pub fn split_suggestion(body: &str) -> (String, Option<Vec<String>>) {
 }
 
 fn fence(l: &str) -> Option<(usize, &str)> {
-    let rest = l.trim_end().trim_start_matches('`');
-    let ticks = l.trim_end().len() - rest.len();
+    let l = l.trim_end_matches([' ', '\t']);
+    let rest = l.trim_start_matches('`');
+    let ticks = l.len() - rest.len();
     let word = rest
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
@@ -269,6 +270,13 @@ mod tests {
         }
         let (_, s) = split_suggestion("```suggestion\r\nx\r\n");
         assert_eq!(s.unwrap(), ["x", ""]);
+        let (_, s) = split_suggestion("```suggestion\nx\r");
+        assert_eq!(s.unwrap(), ["x"]);
+        for odd in ['\u{feff}', '\u{85}'] {
+            let body = format!("```suggestion{odd}\nx\n```");
+            assert!(split_suggestion(&body).1.is_none(), "{odd:?}");
+        }
+        assert!(split_suggestion("```suggestion \t\nx\n``` ").1.is_some());
         assert!(split_suggestion("  ```suggestion\nx\n```").1.is_none());
     }
 }

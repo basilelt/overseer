@@ -130,12 +130,39 @@ fn tokens(s: &str) -> Vec<&str> {
     out
 }
 
+fn visible_gap(prev: &str, next: &str, newline: bool, jsx: bool) -> bool {
+    let mut it = next.chars();
+    let (c, name) = (it.next(), it.as_str());
+    let word = |s: &str| s.starts_with(|c| lang::is_ident(c) || c == '-');
+    let selector = match c {
+        Some('.') => {
+            word(name)
+                && !name
+                    .trim_start_matches(|c| lang::is_ident(c) || c == '-')
+                    .starts_with(['(', '<'])
+        }
+        Some(':') => word(name) || name.starts_with(':'),
+        Some('#' | '[') => true,
+        _ => false,
+    };
+    let code =
+        prev.is_empty() || prev.ends_with(|c| "([,=:&|?".contains(c)) || prev.ends_with("=>");
+    let text = !code && (prev.ends_with(['}', '>']) || matches!(c, Some('{' | '<')));
+    (text && !(jsx && newline)) || (selector && !code)
+}
+
 fn squeeze(text: &str) -> String {
+    squeeze_in(text, lang::Markup::None)
+}
+
+fn squeeze_in(text: &str, markup: lang::Markup) -> String {
     let mut out = String::with_capacity(text.len());
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut gap = false;
-    for c in text.chars() {
+    let mut newline = false;
+    let mut tag: Option<i32> = None;
+    for (i, c) in text.char_indices() {
         if let Some(q) = quote {
             out.push(c);
             if escaped {
@@ -148,15 +175,30 @@ fn squeeze(text: &str) -> String {
             continue;
         }
         if c.is_whitespace() {
+            newline = (gap && newline) || c == '\n';
             gap = true;
             continue;
         }
         let glued = |c: char| "+-*/&|<>=!?.%^:".contains(c);
         if gap
             && ((lang::is_ident(c) && out.ends_with(lang::is_ident))
-                || (glued(c) && out.ends_with(glued)))
+                || (glued(c) && out.ends_with(glued))
+                || (markup != lang::Markup::None
+                    && tag != Some(0)
+                    && visible_gap(&out, &text[i..], newline, markup == lang::Markup::Jsx)))
         {
             out.push(' ');
+        }
+        let opens = c == '<' && (gap || !out.ends_with(lang::is_ident));
+        if opens && text[i + 1..].starts_with(char::is_alphabetic) && tag.is_none() {
+            tag = Some(0);
+        } else if let Some(depth) = &mut tag {
+            match c {
+                '{' => *depth += 1,
+                '}' => *depth -= 1,
+                '>' if *depth == 0 && !out.ends_with('=') => tag = None,
+                _ => {}
+            }
         }
         gap = false;
         if matches!(c, '"' | '\'' | '`') {
@@ -189,14 +231,18 @@ fn same_code(path: &str, a: &str, b: &str, strict: bool) -> bool {
     let exact = !lang::free_spacing(path)
         || a.trim_start().starts_with('#')
         || (matches!(lang::of(path), Lang::Ts | Lang::Svelte) && maybe_regex(a));
-    if exact {
+    if exact || lang::markup(path) != lang::Markup::None {
         a.trim_start() == b.trim_start()
     } else {
         squeeze(a) == squeeze(b)
     }
 }
 
-fn rewrapped(lg: Lang, old: &[&str], new: &[&str]) -> bool {
+fn rewrapped(path: &str, old: &[&str], new: &[&str]) -> bool {
+    let (lg, markup) = (lang::of(path), lang::markup(path));
+    if markup != lang::Markup::None && old.len() == new.len() {
+        return false;
+    }
     let bound = |l: &&str| {
         let t = l.trim_end();
         let word = t.rsplit(|c| !lang::is_ident(c)).next().unwrap_or("");
@@ -229,7 +275,7 @@ fn rewrapped(lg: Lang, old: &[&str], new: &[&str]) -> bool {
     let joined = matches!(lg, Lang::Rust | Lang::Dart) || (!open(old) && !open(new));
     joined
         && !old.iter().chain(new).any(bound)
-        && squeeze(&old.join("\n")) == squeeze(&new.join("\n"))
+        && squeeze_in(&old.join("\n"), markup) == squeeze_in(&new.join("\n"), markup)
 }
 
 fn spans_lines(h: &Hunk) -> bool {
@@ -450,7 +496,7 @@ fn local(f: &File) -> Local {
                 && lang::free_spacing(&f.path)
                 && !dels.is_empty()
                 && !adds.is_empty()
-                && rewrapped(lg, &texts(&dels), &texts(&adds))
+                && rewrapped(&f.path, &texts(&dels), &texts(&adds))
             {
                 for l in &mut ls[start..i] {
                     l.early.get_or_insert("format");
@@ -543,25 +589,43 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         .map(|f| lang::indent_matters(&f.path))
         .collect();
     let langs: Vec<Lang> = files.iter().map(|f| lang::of(&f.path)).collect();
+    let remark = |fi: usize, hi: usize, i: usize| {
+        let t = files[fi].hunks[hi].lines[i].text.as_str();
+        ls[fi].hunks[hi][i].late == "comment" || langs[fi].is_comment(t)
+    };
+    let annotation = |fi: usize, hi: usize, i: usize| {
+        let t = files[fi].hunks[hi].lines[i].text.trim_start();
+        t.starts_with(['#', '@']) && !remark(fi, hi, i)
+    };
     let whole = |fi: usize, hi: usize, start: usize, last: usize| {
-        let mut lines = files[fi].hunks[hi].lines[start..=last]
-            .iter()
-            .zip(&ls[fi].hunks[hi][start..=last])
-            .filter(|(l, x)| {
-                let t = l.text.trim_start();
-                x.alnum > 0
-                    && !t.starts_with(['#', '@', ')', '}'])
-                    && !t.starts_with("where")
-                    && x.late != "comment"
-                    && !langs[fi].is_comment(t)
+        let mut top = None;
+        (start..=last)
+            .filter(|&i| {
+                ls[fi].hunks[hi][i].alnum > 0 && !remark(fi, hi, i) && !annotation(fi, hi, i)
             })
-            .map(|(l, _)| l.text.as_str());
-        let Some(first) = lines.next() else {
-            return true;
-        };
-        let top = indent(first).len();
-        lang::movable(langs[fi], first)
-            && lines.all(|l| indent(l).len() > top || lang::movable(langs[fi], l))
+            .all(|i| {
+                let l = files[fi].hunks[hi].lines[i].text.as_str();
+                let t = l.trim_start();
+                let Some(top) = top else {
+                    top = Some(indent(l).len());
+                    return lang::movable(langs[fi], l);
+                };
+                t.starts_with([')', '}'])
+                    || t.starts_with("where")
+                    || indent(l).len() > top
+                    || lang::movable(langs[fi], l)
+            })
+    };
+    let unattached = |fi: usize, hi: usize, start: usize, last: usize| {
+        let mut cut = None;
+        for i in (start..=last).rev() {
+            if annotation(fi, hi, i) {
+                cut = Some(i);
+            } else if ls[fi].hunks[hi][i].norm != 0 && !remark(fi, hi, i) {
+                break;
+            }
+        }
+        cut
     };
     let step = |(f, h, l): Loc, back: bool| -> Option<Loc> {
         let hunk = &ls[f].hunks[h];
@@ -632,6 +696,14 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                     alnum += h[last].alnum;
                 }
                 k = last + 1;
+                if let Some(cut) = unattached(fi, hi, start, last) {
+                    if cut == start {
+                        continue;
+                    }
+                    last = cut - 1;
+                    let kept = h[start..=last].iter().filter(|l| !neutral(l));
+                    (lines, alnum) = kept.fold((0, 0), |(n, a), l| (n + 1, a + l.alnum));
+                }
                 let Some(mut first) = other(start) else {
                     continue;
                 };
@@ -651,7 +723,7 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                 {
                     last += 1;
                 }
-                k = last + 1;
+                k = k.max(last + 1);
                 for l in start..=last {
                     out.insert((fi, hi, l), first);
                 }
@@ -1044,6 +1116,14 @@ mod tests {
             ("a.py", " x = \"\"\"\n+# not a comment\n \"\"\"\n"),
             ("a.ts", " const s = `\n-  a\n+    a\n `;\n"),
             ("a.ts", " a\n * b\n+* c()\n"),
+            ("a.tsx", "-<p>{first} {last}</p>\n+<p>{first}{last}</p>\n"),
+            ("a.svelte", "-<p>Hello {name}</p>\n+<p>Hello{name}</p>\n"),
+            ("a.jsx", "-  Hello, world\n+  Hello,world\n"),
+            ("a.svelte", "-.card .title {\n+.card.title {\n"),
+            ("a.svelte", "-.a :hover {\n+.a:hover {\n"),
+            ("a.svelte", "-.card\n-.title {\n+.card.title {\n"),
+            ("a.tsx", "-<p>{a} {b}</p>\n+<p>\n+  {a}\n+  {b}\n+</p>\n"),
+            ("a.svelte", "-<p>{a}{b}</p>\n+<p>{a}\n+  {b}</p>\n"),
         ] {
             let got = kind_of(path, &format!("@@ -1,3 +1,3 @@\n{body}"));
             assert!(got.iter().all(|k| *k == "logic"), "{path}: {body} {got:?}");
@@ -1117,10 +1197,26 @@ mod tests {
                 "function f() {\n  g();\n}\nassertAllowed(currentUser);",
             ),
             ("A.java", "if (allowed(user)) {\n  prepareTheUser(user);\n}"),
+            ("A.java", "  @PreAuthorize(\"hasRole('ADMIN')\")"),
+            ("a.py", "@permission_required(\"billing.delete_invoice\")"),
+            ("a.ts", "  @UseGuards(AuthGuard, RolesGuard)"),
+            ("a.rs", "#[cfg(feature = \"unsafe_admin\")]"),
+            (
+                "a.rs",
+                "    #[serde(skip_serializing_if = \"Option::is_none\")]\n    // optional\n\n",
+            ),
+            ("a.ts", "} else if (user.isAdministrator()) {"),
         ] {
             let got = moved(path, body, body);
             assert_eq!(got.get("move"), None, "{path} {body} {got:?}");
         }
+        let body = "fn adds() {\n    assert_eq!(add(1, 2), 3);\n}\n\n#[cfg(feature = \"admin\")]";
+        let got = moved("a.rs", body, body);
+        assert_eq!((got["move"], got["logic"]), (8, 2), "{got:?}");
+        let guard = "@permission_required(\"billing.delete_invoice\")";
+        let a = file("a.py", &format!("@@ -1,1 +1,0 @@\n-{guard}\n"));
+        let b = file("b.py", &format!("@@ -1,0 +1,1 @@\n+{guard}\n"));
+        assert_eq!(analyze(&[a, b]).by_kind.get("move"), None);
         let a = file("a.ts", "@@ -1,3 +1,0 @@\n-assertAllowed(user);\n-writeEverything(user);\n-notifyOwner(user);\n");
         let b = file("b.ts", "@@ -1,0 +1,3 @@\n+writeEverything(user);\n+notifyOwner(user);\n+assertAllowed(user);\n");
         let t = analyze(&[a, b]);
@@ -1139,6 +1235,16 @@ mod tests {
                 "-let x = first + second;\n+let x = first\n+    + second;\n",
             ),
             ("A.java", "-total=first+second;\n+total = first + second;\n"),
+            (
+                "a.svelte",
+                "-<Row a={1} b={2} />\n+<Row\n+  a={1}\n+  b={2}\n+/>\n",
+            ),
+            (
+                "a.svelte",
+                "-  const x = list.filter((a) => a.on).map(({ id }) => id);\n+  const x = list\n+    .filter((a) => a.on)\n+    .map(({ id }) => id);\n",
+            ),
+            ("a.jsx", "-run({ a, b }, c);\n+run(\n+  { a, b },\n+  c);\n"),
+            ("a.tsx", "-<b>{name}</b>\n+<b>\n+  {name}\n+</b>\n"),
         ] {
             let got = kind_of(path, &format!("@@ -1,1 +1,4 @@\n{body}"));
             assert!(got.iter().all(|k| *k == "format"), "{path} {got:?}");

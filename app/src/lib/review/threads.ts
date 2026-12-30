@@ -78,7 +78,7 @@ export function countByFile(threads: Thread[]): Record<string, number> {
   return out;
 }
 
-const FENCE = /^(`{3,})([\w-]*)\s*$/;
+const FENCE = /^(`{3,})([\w-]*)[ \t]*$/;
 
 export type Inline = { code: boolean; text: string };
 export type Block = { type: 'p'; inlines: Inline[] } | { type: 'code'; lang: string; text: string } | { type: 'suggestion'; lines: string[] };
@@ -96,7 +96,7 @@ export function inlines(text: string): Inline[] {
 
 export function parseBody(body: string): Block[] {
   const blocks: Block[] = [];
-  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
   let para: string[] = [];
   const flush = () => {
     const text = para.join('\n').trim();
@@ -113,7 +113,7 @@ export function parseBody(body: string): Block[] {
     flush();
     const inner: string[] = [];
     let j = i + 1;
-    const end = new RegExp(`^\`{${m[1].length},}\\s*$`);
+    const end = new RegExp(`^\`{${m[1].length},}[ \\t]*$`);
     while (j < lines.length && !end.test(lines[j])) inner.push(lines[j++]);
     i = j;
     if (m[2] === 'suggestion') blocks.push({ type: 'suggestion', lines: inner });

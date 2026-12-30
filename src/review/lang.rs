@@ -293,6 +293,21 @@ pub fn free_spacing(path: &str) -> bool {
             .is_some_and(|(_, e)| FREE_SPACING.contains(&e))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Markup {
+    None,
+    Jsx,
+    Html,
+}
+
+pub fn markup(path: &str) -> Markup {
+    match path.rsplit_once('.').map_or("", |(_, e)| e) {
+        "tsx" | "jsx" | "js" => Markup::Jsx,
+        "svelte" | "php" => Markup::Html,
+        _ => Markup::None,
+    }
+}
+
 pub fn movable(lang: Lang, line: &str) -> bool {
     let t = line.trim_start();
     if let Some((kind, _)) = lang.def(t) {
