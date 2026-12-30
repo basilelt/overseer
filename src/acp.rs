@@ -41,7 +41,16 @@ fn init_timeout() -> Duration {
         std::env::var("OVERSEER_ACP_INIT_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(180_000),
+            .unwrap_or(300_000),
+    )
+}
+
+fn idle_after() -> Duration {
+    Duration::from_millis(
+        std::env::var("OVERSEER_ACP_IDLE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15 * 60_000),
     )
 }
 
@@ -297,6 +306,7 @@ struct Inner {
     gen: u64,
     stopping: bool,
     replay: bool,
+    idle_gen: u64,
     meta: Meta,
     updated_ms: i64,
     log: Option<std::fs::File>,
@@ -1043,6 +1053,33 @@ impl Session {
         self.set_proc(&mut g, Proc::Failed, Some(msg));
     }
 
+    fn arm_idle(self: &Arc<Self>) {
+        let mine = {
+            let mut g = self.inner();
+            g.idle_gen += 1;
+            g.idle_gen
+        };
+        let me = self.clone();
+        let after = idle_after();
+        let _ = std::thread::Builder::new().name("acp-idle".into()).spawn(move || {
+            let g = me.inner();
+            let (g, r) = me
+                .cv
+                .wait_timeout_while(g, after, |g| g.idle_gen == mine && g.proc == Proc::Ready)
+                .unwrap_or_else(|e| e.into_inner());
+            let quiet = r.timed_out() && g.idle_gen == mine && g.proc == Proc::Ready && !g.busy && g.perms.is_empty();
+            drop(g);
+            if quiet {
+                me.emit(json!({"t": "notice", "message": "the agent was stopped after being idle; it restarts on the next prompt"}));
+                me.stop();
+            }
+        });
+    }
+
+    fn arm_idle_busy(&self) {
+        self.inner().idle_gen += 1;
+    }
+
     fn claim(&self) -> bool {
         let mut g = self.inner();
         if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
@@ -1156,6 +1193,8 @@ impl Session {
                         self.push(&mut g, json!({"t": "notice", "message": n}));
                     }
                     self.set_proc(&mut g, Proc::Ready, None);
+                    drop(g);
+                    self.arm_idle();
                 }
                 self.save();
             }
@@ -1248,7 +1287,10 @@ impl Session {
                 ev["error"] = json!(e);
             }
             self.push(&mut g, ev);
+            drop(g);
+            self.arm_idle();
         };
+        self.arm_idle_busy();
         self.boot();
         {
             let g = self.inner();
@@ -1431,6 +1473,7 @@ fn new_inner(
         gen: 0,
         stopping: false,
         replay: false,
+        idle_gen: 0,
         meta: Meta {
             title,
             ..Meta::default()

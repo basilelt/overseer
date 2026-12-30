@@ -610,3 +610,35 @@ fn a_first_prompt_can_ride_along_with_the_start() {
     common::wait(|| events(&app, &id).iter().any(|e| e["t"] == "turn_end"));
     assert_eq!(state(&app, &id)["lastReply"], "echo: kick off");
 }
+
+#[test]
+fn an_idle_agent_is_stopped_to_free_memory_and_restarts_on_the_next_prompt() {
+    let app = App::with_env(
+        "acp-idle",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_ACP_IDLE_MS", "400")],
+    );
+    let id = ready(&app);
+    until(&app, &id, "stopped");
+    assert!(events(&app, &id)
+        .iter()
+        .any(|e| e["t"] == "notice" && e["message"].as_str().unwrap().contains("idle")));
+    let end = say(&app, &id, "wake up");
+    assert_eq!(end["text"], "echo: wake up");
+    assert_eq!(state(&app, &id)["acpSessionId"], "stub-1");
+}
+
+#[test]
+fn a_session_that_is_working_or_waiting_for_a_permission_is_not_reaped() {
+    let app = App::with_env(
+        "acp-idle-busy",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_ACP_IDLE_MS", "300")],
+    );
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "perm"}));
+    common::wait(|| state(&app, &id)["needsInput"] == true);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(state(&app, &id)["needsInput"], true);
+    assert_eq!(state(&app, &id)["state"], "busy");
+}
