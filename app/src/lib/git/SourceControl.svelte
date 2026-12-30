@@ -430,6 +430,7 @@
     display: flex;
     gap: 6px;
     align-items: baseline;
+    min-height: 24px;
     padding: 0;
     border: 0;
     background: none;
@@ -456,7 +457,7 @@
     opacity: 1;
   }
   .btn.sm {
-    height: 22px;
+    height: 24px;
     padding: 0 7px;
     font-size: var(--fs-sm);
   }
@@ -466,8 +467,8 @@
     }
   }
   .icon-btn.sm {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
   .sha {
     font-size: var(--fs-xs);

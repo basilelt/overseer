@@ -159,7 +159,7 @@
   }
   .hint {
     margin: 0 0 4px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   .bad {
     color: var(--st-failed);
@@ -178,7 +178,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   .acts {
     flex-direction: row !important;
