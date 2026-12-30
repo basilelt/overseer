@@ -333,17 +333,21 @@ mod tests {
     async fn a_question_ends_with_the_connection_that_asked_it() {
         let (asked, was_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
-        let reg = register(Arc::new(move |p: Prompt| {
+        let handler: Handler = Arc::new(move |p: Prompt| {
             asked.lock().unwrap().take().unwrap().send(p.id).unwrap();
             Box::pin(std::future::pending())
-        }))
-        .await
-        .unwrap();
+        });
+        let open = Registration {
+            token: random_token(),
+            endpoint: String::new(),
+        };
+        let entry = (handler, watch::Sender::new(()));
+        reg().handlers.insert(open.token.clone(), entry);
         let (client, mut server) = tokio::io::duplex(1024);
-        let request = format!("{}\n\npassword: ", reg.token).into_bytes();
+        let request = format!("{}\n\npassword: ", open.token).into_bytes();
         let asking = tokio::spawn(handle(client, request));
         let id = was_asked.await.unwrap();
-        drop(reg);
+        drop(open);
         let mut out = String::new();
         tokio::time::timeout(Duration::from_secs(5), server.read_to_string(&mut out))
             .await
