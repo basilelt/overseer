@@ -1,6 +1,7 @@
 const ESC = 0x1b;
 const OPEN = 0x5b;
 const SGR = 0x6d;
+const RIS = 0x63;
 const MAX_CSI = 64;
 const decoder = new TextDecoder();
 
@@ -29,6 +30,7 @@ export class Pen {
     let i = data.indexOf(ESC);
     while (i >= 0) {
       if (i + 1 >= n) return void (this.tail = data.slice(i));
+      if (data[i + 1] === RIS) this.fg = this.bg = null;
       if (data[i + 1] !== OPEN) {
         i = data.indexOf(ESC, i + 1);
         continue;

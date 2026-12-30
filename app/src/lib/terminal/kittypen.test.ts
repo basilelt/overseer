@@ -47,6 +47,10 @@ describe('Pen', () => {
     expect(pen('\x1b[3')).toBe('\x1b[39;49m');
   });
 
+  it('forgets the pen on a full reset', () => {
+    expect(pen('\x1b[31m\x1bc')).toBe('\x1b[39;49m');
+  });
+
   it('forgets everything on reset', () => {
     const p = new Pen();
     p.feed(enc.encode('\x1b[31m\x1b[4'));

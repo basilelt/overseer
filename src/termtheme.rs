@@ -140,11 +140,13 @@ fn csi(s: &[u8]) -> Seq {
         }
         let params = &s[start..i];
         let mut nums = params.split(|&c| c == b';');
-        let plain = params.is_empty() || params == b"0";
+        let plain = params.iter().all(u8::is_ascii_digit);
         return match (private, b) {
             (false, b'c') if plain && marker.is_none() => Seq::Da1(i + 1),
             (false, b'c') if plain => Seq::Report(DA2, i + 1),
-            (false, b'q') if plain && marker.is_some() => Seq::Report(XTVERSION, i + 1),
+            (false, b'q') if (params.is_empty() || params == b"0") && marker.is_some() => {
+                Seq::Report(XTVERSION, i + 1)
+            }
             (false, b'n') if params == b"5" && marker.is_none() => Seq::Report(DSR_OK, i + 1),
             (true, b'h' | b'l') if nums.any(|n| n == b"2031") => Seq::Mode(b == b'h', i + 1),
             (true, b'n') if params == b"996" => Seq::ThemeQuery(i + 1),
@@ -159,6 +161,7 @@ fn classify(s: &[u8]) -> Seq {
         None => Seq::Partial,
         Some(b']') => osc_query(s),
         Some(b'[') => csi(s),
+        Some(b'Z') => Seq::Da1(2),
         Some(b'_') => match s.get(2) {
             None => Seq::Partial,
             Some(b'G') => Seq::Graphics,
@@ -319,11 +322,18 @@ mod tests {
     }
 
     #[test]
+    fn answers_the_decid_and_numbered_attribute_queries_too() {
+        let mut s = Scanner::default();
+        let out = s.feed(b"\x1bZ\x1b[1c\x1b[>1c", None, false);
+        assert_eq!(out, [DA1, DA1, DA2].concat());
+    }
+
+    #[test]
     fn leaves_cursor_reports_and_other_queries_alone() {
         let mut s = Scanner::default();
         assert!(s
             .feed(
-                b"\x1b[6n\x1b[?6n\x1b[=c\x1b[>1c\x1b[15n\x1b[?5n\x1b[>1q\x1b[?u",
+                b"\x1b[6n\x1b[?6n\x1b[=c\x1b[1;2c\x1b[15n\x1b[?5n\x1b[>1q\x1b[?u",
                 None,
                 false
             )
@@ -334,7 +344,7 @@ mod tests {
     fn ignores_ordinary_output() {
         let mut s = Scanner::default();
         let out = s.feed(
-            b"\x1b[38;5;123mhi\x1b[0m\x1b]0;title\x07\x1b[?25h\x1b[2c",
+            b"\x1b[38;5;123mhi\x1b[0m\x1b]0;title\x07\x1b[?25h\x1b[2;3c",
             Some(LIGHT),
             false,
         );

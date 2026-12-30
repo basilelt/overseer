@@ -236,6 +236,7 @@ export class KittyGraphics {
             this.state = S.Intro;
             i = run = i + 1;
           } else {
+            this.pen.feed(Uint8Array.of(ESC));
             out(Uint8Array.of(ESC));
             this.state = S.Normal;
             run = i;

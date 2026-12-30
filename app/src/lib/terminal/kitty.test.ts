@@ -650,6 +650,15 @@ describe('placement', () => {
     expect(r.g.images.size).toBe(0);
   });
 
+  it('keeps the pen when an escape ends one chunk and its sequence starts the next', async () => {
+    const r = rig();
+    await ready(r);
+    r.feed('\x1b');
+    r.feed('[31m');
+    r.feed(apc('a=T,f=32,s=8,v=16,i=1,q=2', rgba(8, 16)));
+    expect(r.written.join('')).toContain('\x1b[39;49;31m');
+  });
+
   it('forgets everything on reset', async () => {
     const r = rig();
     await ready(r);

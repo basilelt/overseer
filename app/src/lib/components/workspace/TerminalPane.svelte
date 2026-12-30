@@ -163,15 +163,9 @@
     if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
   }
 
-  function untapKitty() {
-    const tap = kitty;
-    kitty = null;
-    void tap?.then((k) => k.dispose()).catch(() => {});
-  }
-
   $effect(() => {
     if (settings.kittyGraphics) void tapKitty();
-    else untapKitty();
+    else void kitty?.then((k) => k.off()).catch(() => {});
   });
 
   function toBottom() {
