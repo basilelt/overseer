@@ -94,13 +94,13 @@ describe('tour store', () => {
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'visualProof']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'visualProof']);
     ui.layout = layout;
   });
 
   it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', (n) => n !== 'run-progress' && n !== 'view' && n !== 'visual-proof' && n !== 'kanban');
+    await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'visual-proof', 'kanban'].includes(n));
     expect(tour.phase).toBeNull();
     expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
