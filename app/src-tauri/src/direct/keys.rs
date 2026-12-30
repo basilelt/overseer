@@ -122,6 +122,20 @@ pub fn from_pem(pem: &str) -> Result<PrivateKey, String> {
     PrivateKey::from_openssh(pem).map_err(|e| format!("cannot read the device key: {e}"))
 }
 
+/// Every key of `pems`, the concatenation of what `to_pem` gives.
+pub fn from_pems(pems: &str) -> Result<Vec<PrivateKey>, String> {
+    let keys: Vec<_> = pems
+        .split_inclusive("-----END OPENSSH PRIVATE KEY-----")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(from_pem)
+        .collect::<Result<_, _>>()?;
+    if keys.is_empty() {
+        return Err("cannot read the device key: it is empty".into());
+    }
+    Ok(keys)
+}
+
 pub fn public_line(key: &PublicKey) -> String {
     key.to_openssh().unwrap_or_default()
 }

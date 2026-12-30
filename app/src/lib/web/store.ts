@@ -4,6 +4,7 @@ export interface KV {
   get<T>(section: Section, key: string): Promise<T | undefined>;
   put(section: Section, key: string, value: unknown): Promise<void>;
   del(section: Section, key: string): Promise<void>;
+  keys(section: Section): Promise<string[]>;
 }
 
 export function memoryKV(): KV {
@@ -12,6 +13,7 @@ export function memoryKV(): KV {
     get: async <T>(s: Section, k: string) => m.get(`${s}/${k}`) as T | undefined,
     put: async (s, k, v) => void m.set(`${s}/${k}`, v),
     del: async (s, k) => void m.delete(`${s}/${k}`),
+    keys: async (s) => [...m.keys()].filter((k) => k.startsWith(`${s}/`)).map((k) => k.slice(s.length + 1)),
   };
 }
 
@@ -45,5 +47,6 @@ export function idbKV(factory: IDBFactory = indexedDB, name = 'overseer-web'): K
     get: <T>(s: Section, k: string) => run<T | undefined>(s, 'readonly', (o) => o.get(k)),
     put: async (s, k, v) => void (await run(s, 'readwrite', (o) => o.put(v, k))),
     del: async (s, k) => void (await run(s, 'readwrite', (o) => o.delete(k))),
+    keys: async (s) => (await run(s, 'readonly', (o) => o.getAllKeys())).map(String),
   };
 }

@@ -24,7 +24,7 @@ describe('TauriDaemon device key', () => {
     await d.removeOldDeviceKey('h1');
     expect(invoke.mock.calls).toEqual([
       ['direct_device_key'],
-      ['direct_device_key_new', { kind: 'ecdsa-p384' }],
+      ['direct_device_key_new', { kind: 'ecdsa-p384', replace: false }],
       ['direct_device_key_forget_previous'],
       ['direct_device_key_send', { id: 'h1' }],
       ['direct_device_key_remove_old', { id: 'h1' }],

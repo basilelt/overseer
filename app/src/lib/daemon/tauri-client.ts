@@ -188,8 +188,8 @@ export class TauriDaemon implements DaemonClient {
     return invoke<DeviceKey>(CMD.directDeviceKey);
   }
 
-  newDeviceKey(kind: string): Promise<DeviceKey> {
-    return invoke<DeviceKey>(CMD.directDeviceKeyNew, { kind });
+  newDeviceKey(kind: string, replace = false): Promise<DeviceKey> {
+    return invoke<DeviceKey>(CMD.directDeviceKeyNew, { kind, replace });
   }
 
   forgetPreviousDeviceKey(): Promise<DeviceKey> {
