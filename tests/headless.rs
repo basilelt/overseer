@@ -230,7 +230,8 @@ fn a_headless_run_overseer_started_stays_listed_after_its_terminal_ends() {
     wait_until(|| sessions(&app).len() == 1);
     let id = lines(&app)[0]["line"]["id"].clone();
     let path = format!("/v1/terms/{}", term["id"].as_str().unwrap());
-    app.ok("DELETE", &path, Value::Null);
+    app.ok("POST", &format!("{path}/kill"), Value::Null);
+    wait_until(|| app.req("DELETE", &path, Value::Null).0 == 200);
     wait_until(|| lines(&app).iter().all(|l| l["local"]["pid"].is_null()));
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(lines(&app)[0]["line"]["id"], id);

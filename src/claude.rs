@@ -480,6 +480,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_print_and_sdk_flags_mark_a_process_without_a_terminal_ui() {
+        let has = |f: &[&str]| prints(&f.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(has(&["-p", "go"]));
+        assert!(has(&["-cp", "go"]));
+        assert!(has(&["--model", "opus", "--print"]));
+        assert!(has(&["--output-format", "stream-json", "--verbose"]));
+        assert!(has(&["--input-format=stream-json"]));
+        assert!(!has(&[]));
+        assert!(!has(&["--resume", "s1", "--permission-mode", "plan", "-c"]));
+    }
+
+    #[test]
     fn transcript_path_shapes() {
         let main = Path::new("/c/projects/-w/s1.jsonl");
         assert_eq!(projects_dir(Path::new("/c")), Path::new("/c/projects"));

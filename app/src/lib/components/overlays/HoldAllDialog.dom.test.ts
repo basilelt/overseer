@@ -9,7 +9,7 @@ import { app } from '../../state.svelte';
 describe('closing sessions the daemon no longer knows', () => {
   let mock: MockDaemon;
   let comp: Record<string, unknown> | null = null;
-  let onclose: ReturnType<typeof vi.fn>;
+  let onclose: ReturnType<typeof vi.fn<() => void>>;
   let ids: string[];
 
   const open = (keys: string[]) => {
@@ -34,7 +34,7 @@ describe('closing sessions the daemon no longer knows', () => {
       if (Object.values(plan.predicates ?? {}).every((c) => c.ok)) ids.push(i.lineId);
     }
     expect(ids).toHaveLength(2);
-    onclose = vi.fn();
+    onclose = vi.fn<() => void>();
   });
 
   afterEach(() => {
@@ -68,7 +68,6 @@ describe('closing sessions the daemon no longer knows', () => {
     await vi.waitFor(() => expect(confirm().disabled).toBe(false));
     mock.vanish(ids[0], false);
     confirm().click();
-    await new Promise((r) => setTimeout(r, 300));
     await vi.waitFor(() => expect(has(ids[0])).toBe(false));
     expect(onclose).toHaveBeenCalled();
   });
