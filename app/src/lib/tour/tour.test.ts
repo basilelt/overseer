@@ -99,10 +99,16 @@ describe('tour store', () => {
   });
 
   it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
-    saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'palette'].includes(n));
-    expect(tour.phase).toBeNull();
-    expect(settings.tourSeen).toBe(TOUR_VERSION);
+    const saved = [...STEPS];
+    STEPS.splice(0, STEPS.length, ...saved.filter((s) => s.id !== 'extensions'));
+    try {
+      saveSettings({ tourSeen: '0.39' });
+      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips'].includes(n));
+      expect(tour.phase).toBeNull();
+      expect(settings.tourSeen).toBe(TOUR_VERSION);
+    } finally {
+      STEPS.splice(0, STEPS.length, ...saved);
+    }
   });
 
   it('does not offer the new steps while an overlay is open, then offers them once it closes', async () => {
