@@ -882,7 +882,20 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                 seen_busy(|s| s.remove(&t.id));
             }
             "status" if v == status::IN_PROGRESS => {}
-            "status" => t.status = pick(b, k, &status::TASK_PATCH_SETTABLE, "")?.into(),
+            "status" => {
+                let next = pick(b, k, &status::TASK_PATCH_SETTABLE, "")?;
+                if next == status::AUTO
+                    && t.status != status::AUTO
+                    && t.origin.as_deref() == Some("agent")
+                {
+                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
+                        if p.quorum.is_none() {
+                            crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
+                        }
+                    }
+                }
+                t.status = next.into();
+            }
             "agent" => {
                 t.agent = agent_of(b, k)?
                     .ok_or_else(|| bad("agent must not be null"))?
@@ -1037,6 +1050,7 @@ pub fn argv(
     session: &str,
     prompt: Option<&str>,
     auto_approve: bool,
+    capped: bool,
 ) -> Vec<String> {
     let a = crate::agents::get(&t.agent).unwrap_or(&crate::agents::AGENTS[0]);
     let mut extra: Vec<String> = if a.start_args {
@@ -1044,6 +1058,9 @@ pub fn argv(
     } else {
         vec![]
     };
+    if capped {
+        extra = crate::agents::without_approval_overrides(a.id, &extra);
+    }
     extra.extend(p.extra.iter().cloned());
     a.launch(&crate::agents::Launch {
         model: &p.model,
@@ -1163,7 +1180,7 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
-    let capped = !crate::delegation::may_auto_approve(&reg, &t).map_err(|e| (500, e))?;
+    let capped = !crate::delegation::may_auto_approve(ctx, &reg, &t).map_err(|e| (500, e))?;
     let auto_approve = auto_approve && !capped;
     let wt = if here {
         in_place(&mut t)
@@ -1196,7 +1213,10 @@ fn launch(
         prompt.push_str(&crate::task_agents::backlog(&waiting));
     }
     let by_flag = agent.prompt.is_some();
-    let p = applied(ctx, &t);
+    let mut p = applied(ctx, &t);
+    if capped {
+        p.extra = crate::agents::without_approval_overrides(agent.id, &p.extra);
+    }
     let injected = match agent.mcp {
         crate::agents::Mcp::Codex => crate::codex::overseer_mcp(
             &crate::actions::self_exe(),
@@ -1212,9 +1232,6 @@ fn launch(
         crate::agents::Mcp::None => vec![],
     };
     let mut launch = p.clone();
-    if capped {
-        launch.extra = crate::agents::without_approval_overrides(agent.id, &launch.extra);
-    }
     launch.extra.extend(injected.iter().cloned());
     launch.extra.extend(extra.iter().cloned());
     let cmd = argv(
@@ -1224,6 +1241,7 @@ fn launch(
         &session,
         by_flag.then_some(prompt.as_str()),
         auto_approve,
+        capped,
     );
     let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
@@ -1233,6 +1251,11 @@ fn launch(
         if agent.start_args {
             set.extend(ctx.config.start_args.iter().cloned());
         }
+        let set = if capped {
+            crate::agents::without_approval_overrides(agent.id, &set)
+        } else {
+            set
+        };
         flags.extend(crate::agents::auto_approve_flags(agent.id, &set));
     }
     flags.extend(injected);

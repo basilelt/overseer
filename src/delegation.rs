@@ -14,6 +14,12 @@ fn live(t: &Task) -> bool {
 }
 
 fn active(t: &Task) -> bool {
+    t.status == status::AUTO
+        || t.status == status::IN_PROGRESS
+        || (t.status == status::IN_TESTING && t.live_term().is_some())
+}
+
+fn working(t: &Task) -> bool {
     t.status == status::AUTO || t.status == status::IN_PROGRESS
 }
 
@@ -78,19 +84,34 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     Ok(())
 }
 
-pub fn may_auto_approve(reg: &Registry, t: &Task) -> Result<bool, String> {
+fn runs_permissive(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> {
+    if !crate::agents::auto_approve_enabled(reg, &t.agent)? {
+        return Ok(false);
+    }
+    let Some(agent) = crate::agents::get(&t.agent) else {
+        return Ok(false);
+    };
+    let mut extra = tasks::applied(ctx, t).extra;
+    if agent.start_args {
+        extra.extend(ctx.config.start_args.iter().cloned());
+    }
+    Ok(crate::agents::auto_approve_flags(agent.id, &extra).len()
+        == crate::agents::auto_approve_args(agent.id).map_or(0, <[&str]>::len))
+}
+
+pub fn may_auto_approve(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> {
+    if t.origin.as_deref() != Some("agent") {
+        return Ok(true);
+    }
     let mut cur = t.clone();
     for _ in 0..=MAX_CHAIN {
-        let delegated = cur.origin.as_deref() == Some("agent");
-        let Some(parent) = cur
-            .parent_id
-            .as_deref()
-            .filter(|_| delegated)
-            .and_then(|p| tasks::get(reg, p).ok())
-        else {
+        let Some(pid) = cur.parent_id.clone() else {
             return Ok(true);
         };
-        if !crate::agents::auto_approve_enabled(reg, &parent.agent)? {
+        let Ok(parent) = tasks::get(reg, &pid) else {
+            return Ok(false);
+        };
+        if !runs_permissive(ctx, reg, &parent)? {
             return Ok(false);
         }
         cur = parent;
@@ -102,7 +123,7 @@ pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
     all.iter().any(|k| {
         k.parent_id.as_deref() == Some(t.id.as_str())
             && k.origin.as_deref() == Some("agent")
-            && active(k)
+            && working(k)
     })
 }
 

@@ -324,7 +324,10 @@ fn a_delegated_agent_never_runs_with_a_more_permissive_approval_mode_than_its_pa
         json!({}),
     );
     let cmd = started_child(&app, &wt, &strict_root, "codex");
-    assert!(!never(&cmd), "child of a strict parent is permissive: {cmd:?}");
+    assert!(
+        !never(&cmd),
+        "child of a strict parent is permissive: {cmd:?}"
+    );
 
     app.ok(
         "PUT",
@@ -342,7 +345,10 @@ fn a_delegated_agent_never_runs_with_a_more_permissive_approval_mode_than_its_pa
         json!({}),
     );
     let cmd = started_child(&app, &wt, &loose_root, "codex");
-    assert!(never(&cmd), "permissive parent keeps the child's own mode: {cmd:?}");
+    assert!(
+        never(&cmd),
+        "permissive parent keeps the child's own mode: {cmd:?}"
+    );
 
     let plain = app.ok(
         "POST",
@@ -410,10 +416,127 @@ fn cancelling_a_task_keeps_its_dependents_blocked() {
         "auto",
         "a dependent of a cancelled task must not start"
     );
-    app.ok(
-        "PATCH",
-        &format!("/v1/tasks/{b}"),
-        json!({"dependsOn": []}),
-    );
+    app.ok("PATCH", &format!("/v1/tasks/{b}"), json!({"dependsOn": []}));
     wait_for(|| (task(&app, &b)["status"] == "in_progress").then_some(()));
+}
+
+#[test]
+fn start_args_approval_flags_do_not_escape_the_cap() {
+    let app = App::new(
+        "xa-startargs",
+        json!({"autoConcurrency": 4, "startArgs": ["--dangerously-skip-permissions"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "codex", "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "strict", "project": wt, "agent": "codex"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(
+        !cmd.iter().any(|s| s == "--dangerously-skip-permissions"),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_parent_with_an_explicit_approval_flag_counts_as_strict() {
+    let app = App::new(
+        "xa-explicit",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "default"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "strict", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+}
+
+#[test]
+fn a_delegated_task_whose_parent_is_gone_is_capped() {
+    let app = App::new("xa-orphan", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    ));
+    let c = child(&app, &wt, &root, "part", "codex").1;
+    app.ok("DELETE", &format!("/v1/tasks/{root}"), Value::Null);
+    let t = app.ok("POST", &format!("/v1/tasks/{}/start", id(&c)), json!({}));
+    assert!(!cmd_of(&app, &t).iter().any(|s| s == "never"));
+}
+
+#[test]
+fn delegations_waiting_in_review_with_a_live_terminal_still_count() {
+    let app = App::new("xa-review", json!({"autoConcurrency": 12}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    for i in 0..8 {
+        let (code, v) = child(&app, &wt, &root, &format!("k{i}"), "gemini");
+        assert_eq!(code, 201, "{v}");
+        let cid = id(&v);
+        wait_for(|| (task(&app, &cid)["status"] == "in_progress").then_some(()));
+        app.ok(
+            "PATCH",
+            &format!("/v1/tasks/{cid}"),
+            json!({"status": "in_testing"}),
+        );
+    }
+    let (code, v) = child(&app, &wt, &root, "k8", "gemini");
+    assert_eq!(code, 429, "{v}");
+}
+
+#[test]
+fn moving_an_agent_made_task_to_auto_obeys_the_limits() {
+    let app = App::new("xa-patch", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let mut refused = 0;
+    for i in 0..10 {
+        let (_, v) = app.req(
+            "POST",
+            "/v1/tasks",
+            json!({"title": format!("f{i}"), "project": wt, "parentId": root, "origin": "agent", "agent": "gemini"}),
+        );
+        let (code, _) = app.req(
+            "PATCH",
+            &format!("/v1/tasks/{}", id(&v)),
+            json!({"status": "auto"}),
+        );
+        if code == 429 {
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 2);
+}
+
+#[test]
+fn messaging_a_session_refuses_an_oversized_body() {
+    let app = App::new("xa-msg", json!({"autoConcurrency": 2}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let long = "x".repeat(8001);
+    let (code, v) = app.req(
+        "POST",
+        "/v1/lines/any/agent-message",
+        json!({"from": id(&root), "body": long}),
+    );
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("8000"), "{v}");
 }

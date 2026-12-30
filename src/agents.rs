@@ -1015,26 +1015,26 @@ mod tests {
     }
 
     #[test]
-fn approval_overrides_are_stripped_with_their_value() {
-    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        without_approval_overrides(
-            "codex",
-            &args(&["--ask-for-approval", "never", "-m", "x", "--yolo"])
-        ),
-        args(&["-m", "x"])
-    );
-    assert_eq!(
-        without_approval_overrides("gemini", &args(&["--approval-mode=yolo", "--foo"])),
-        args(&["--foo"])
-    );
-    assert_eq!(
-        without_approval_overrides("codex", &args(&["--ask-for-approval", "--foo"])),
-        args(&["--foo"])
-    );
-}
+    fn approval_overrides_are_stripped_with_their_value() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            without_approval_overrides(
+                "codex",
+                &args(&["--ask-for-approval", "never", "-m", "x", "--yolo"])
+            ),
+            args(&["-m", "x"])
+        );
+        assert_eq!(
+            without_approval_overrides("gemini", &args(&["--approval-mode=yolo", "--foo"])),
+            args(&["--foo"])
+        );
+        assert_eq!(
+            without_approval_overrides("codex", &args(&["--ask-for-approval", "--foo"])),
+            args(&["--foo"])
+        );
+    }
 
-#[test]
+    #[test]
     fn auto_approval_uses_each_cli_native_mode() {
         let expected = [
             ("claude", &["--permission-mode", "auto"][..]),
