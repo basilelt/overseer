@@ -1,3 +1,4 @@
+import { capPayload, clip, isObj, KEEP_BLOCKS, MAX_BLOCKS, MAX_LOCATIONS, MAX_PARTS, MAX_PLAN, MAX_PLAN_TEXT, MAX_TEXT } from './limits';
 import type { AcpCommand, AcpEvent, AcpPlanEntry, AcpToolCall, PermissionOption } from './types';
 
 export type Block =
@@ -64,23 +65,65 @@ const STATUS = new Set(['pending', 'in_progress', 'completed']);
 
 function todosPlan(todos: unknown[]): AcpPlanEntry[] {
   const out: AcpPlanEntry[] = [];
-  for (const t of todos) {
-    const o = t as { content?: unknown; status?: unknown; priority?: unknown } | null;
-    if (!o || typeof o.content !== 'string') continue;
-    const e: AcpPlanEntry = { content: o.content, status: STATUS.has(o.status as string) ? (o.status as AcpPlanEntry['status']) : 'pending' };
+  for (const o of todos) {
+    if (!isObj(o) || typeof o.content !== 'string') continue;
+    const e: AcpPlanEntry = { content: clip(o.content, MAX_PLAN_TEXT), status: typeof o.status === 'string' && STATUS.has(o.status) ? (o.status as AcpPlanEntry['status']) : 'pending' };
     if (o.priority === 'high' || o.priority === 'medium' || o.priority === 'low') e.priority = o.priority;
     out.push(e);
+    if (out.length >= MAX_PLAN) break;
   }
   return out;
 }
 
-function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { toolCallId: string }): AcpToolCall {
-  const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
-  for (const k of ['title', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
-    const v = u[k];
-    if (v !== undefined && v !== null) (out as unknown as Record<string, unknown>)[k] = v;
+const str = (v: unknown): string | undefined => (typeof v === 'string' ? clip(v, MAX_TEXT) : undefined);
+
+function cleanContent(v: unknown): AcpToolCall['content'] {
+  if (!Array.isArray(v)) return undefined;
+  const out: unknown[] = [];
+  for (const p of v) {
+    if (!isObj(p)) continue;
+    if (p.type === 'diff') out.push({ type: 'diff', path: str(p.path) ?? '', oldText: str(p.oldText) ?? null, newText: str(p.newText) ?? '' });
+    else if (p.type === 'content' && isObj(p.content)) out.push({ type: 'content', content: { type: str(p.content.type) ?? '', text: str(p.content.text) } });
+    else if (p.type === 'terminal') out.push({ type: 'terminal', terminalId: str(p.terminalId) ?? '' });
+    if (out.length >= MAX_PARTS) break;
+  }
+  return out as AcpToolCall['content'];
+}
+
+function cleanLocations(v: unknown): AcpToolCall['locations'] {
+  if (!Array.isArray(v)) return undefined;
+  const out: { path: string; line?: number }[] = [];
+  for (const l of v) {
+    if (!isObj(l) || typeof l.path !== 'string') continue;
+    out.push({ path: clip(l.path, 4000), line: typeof l.line === 'number' ? l.line : undefined });
+    if (out.length >= MAX_LOCATIONS) break;
   }
   return out;
+}
+
+function mergeCall(base: AcpToolCall | undefined, u: Record<string, unknown> & { toolCallId: string }): AcpToolCall {
+  const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
+  const set = (k: keyof AcpToolCall, v: unknown) => {
+    if (v !== undefined && v !== null) (out as unknown as Record<string, unknown>)[k] = v;
+  };
+  set('title', str(u.title));
+  set('kind', str(u.kind));
+  set('status', str(u.status));
+  set('content', cleanContent(u.content));
+  set('locations', cleanLocations(u.locations));
+  set('rawInput', capPayload(u.rawInput));
+  set('rawOutput', capPayload(u.rawOutput));
+  return out;
+}
+
+function compact(v: AcpView) {
+  const drop = v.blocks.length - KEEP_BLOCKS;
+  v.blocks.splice(0, drop);
+  for (const m of [v.tools, v.asks])
+    for (const [k, i] of m) {
+      if (i >= drop) m.set(k, i - drop);
+      else m.delete(k);
+    }
 }
 
 function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined, status = 'failed') {
@@ -98,7 +141,7 @@ function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, 
 }
 
 export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpView {
-  if (!events.length) return prev;
+  if (!Array.isArray(events) || !events.length) return prev;
   const v: AcpView = { ...prev, blocks: prev.blocks.slice(), tools: new Map(prev.tools), asks: new Map(prev.asks) };
   const fresh = new Set<Block>();
   const write = (b: Block) => {
@@ -108,6 +151,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
   const push = (b: Block) => {
     v.blocks.push(write(b));
     fresh.add(b);
+    if (v.blocks.length > MAX_BLOCKS) compact(v);
     return b;
   };
   const edit = (i: number, f: (b: Block) => Block) => {
@@ -124,14 +168,27 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
   const last = () => v.blocks[v.blocks.length - 1];
 
   for (const e of events) {
-    if (e.seq <= v.cursor) continue;
+    if (!isObj(e) || typeof e.seq !== 'number' || e.seq <= v.cursor) continue;
     v.cursor = e.seq;
+    try {
+      apply(e);
+    } catch {
+      continue;
+    }
+  }
+  return v;
+
+  function apply(e: AcpEvent) {
     switch (e.t) {
       case 'prompt': {
         v.busy = true;
         v.prompted = true;
+        v.plan = [];
         if (typeof e.turn === 'number') v.turn = e.turn;
-        const t = (e.content ?? []).map((c) => text(c) || (c.type === 'resource_link' || c.type === 'image' ? `[${c.type}]` : '')).filter(Boolean).join('\n');
+        const t = (Array.isArray(e.content) ? e.content : [])
+          .map((c) => text(c) || (isObj(c) && (c.type === 'resource_link' || c.type === 'image') ? `[${c.type}]` : ''))
+          .filter(Boolean)
+          .join('\n');
         push({ id: `user-${e.seq}`, seq: e.seq, kind: 'user', text: t, at: e.at });
         break;
       }
@@ -144,10 +201,10 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         break;
       }
       case 'notice':
-        push({ id: `notice-${e.seq}`, seq: e.seq, kind: 'notice', text: e.message ?? '' });
+        push({ id: `notice-${e.seq}`, seq: e.seq, kind: 'notice', text: str(e.message) ?? '' });
         break;
       case 'error':
-        push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: e.message ?? '' });
+        push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: str(e.message) ?? '' });
         break;
       case 'state':
         if (e.state === 'ready' && v.busy) {
@@ -162,13 +219,13 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         }
         break;
       case 'permission': {
-        if (!e.reqId) break;
-        push({ id: `perm-${e.reqId}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: e.toolCall, options: e.options ?? [] });
+        if (typeof e.reqId !== 'string' || !e.reqId) break;
+        push({ id: `perm-${e.reqId}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: isObj(e.toolCall) ? e.toolCall : undefined, options: Array.isArray(e.options) ? e.options.filter((o) => isObj(o) && typeof o.optionId === 'string') : [] });
         v.asks.set(e.reqId, v.blocks.length - 1);
         break;
       }
       case 'permission_resolved': {
-        const i = e.reqId ? v.asks.get(e.reqId) : undefined;
+        const i = typeof e.reqId === 'string' ? v.asks.get(e.reqId) : undefined;
         if (i === undefined) break;
         const outcome = e.outcome as Outcome | undefined;
         edit(i, (b) => {
@@ -178,11 +235,10 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         break;
       }
       case 'update':
-        if (e.update) applyUpdate(v, e, e.update, push, edit, last);
+        if (isObj(e.update)) applyUpdate(v, e, e.update as Update, push, edit, last);
         break;
     }
   }
-  return v;
 }
 
 function applyUpdate(
@@ -202,10 +258,11 @@ function applyUpdate(
       const l = last();
       if (l && l.kind === kind) {
         edit(v.blocks.length - 1, (b) => {
-          (b as { text: string }).text += t;
+          const x = b as { text: string };
+          if (x.text.length < MAX_TEXT) x.text = clip(x.text + t, MAX_TEXT);
           return b;
         });
-      } else push({ id: `${kind}-${e.seq}`, seq: e.seq, kind, text: t });
+      } else push({ id: `${kind}-${e.seq}`, seq: e.seq, kind, text: clip(t, MAX_TEXT) });
       return;
     }
     case 'user_message_chunk': {
@@ -215,30 +272,31 @@ function applyUpdate(
       const l = last();
       if (l && l.kind === 'user') {
         edit(v.blocks.length - 1, (b) => {
-          (b as { text: string }).text += t;
+          const x = b as { text: string };
+          if (x.text.length < MAX_TEXT) x.text = clip(x.text + t, MAX_TEXT);
           return b;
         });
-      } else push({ id: `user-${e.seq}`, seq: e.seq, kind: 'user', text: t });
+      } else push({ id: `user-${e.seq}`, seq: e.seq, kind: 'user', text: clip(t, MAX_TEXT) });
       return;
     }
     case 'tool_call':
     case 'tool_call_update': {
-      const id = u.toolCallId as string | undefined;
-      if (!id) return;
+      const id = u.toolCallId;
+      if (typeof id !== 'string' || !id) return;
       const todos = (u.rawInput as { todos?: unknown } | null | undefined)?.todos;
       const known = v.tools.get(id);
       const prior = known === undefined ? undefined : v.blocks[known];
-      const title = typeof u.title === 'string' ? u.title : prior?.kind === 'tool' ? prior.call.title : '';
-      if (Array.isArray(todos) && /^todo[ _-]?write$/i.test(title ?? '')) v.plan = todosPlan(todos);
+      const title = typeof u.title === 'string' ? u.title : prior?.kind === 'tool' ? (prior.call.title ?? '') : '';
+      if (Array.isArray(todos) && /^todo[ _-]?write$/i.test(title)) v.plan = todosPlan(todos);
       const at = known;
       if (at === undefined) {
-        const call = mergeCall(undefined, u as unknown as AcpToolCall);
+        const call = mergeCall(undefined, u as never);
         push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call, at: e.at, endAt: closed(call) ? e.at : undefined });
         v.tools.set(id, v.blocks.length - 1);
       } else {
         edit(at, (b) => {
           const t = b as Extract<Block, { kind: 'tool' }>;
-          t.call = mergeCall(t.call, u as unknown as AcpToolCall);
+          t.call = mergeCall(t.call, u as never);
           if (closed(t.call) && t.endAt === undefined) t.endAt = e.at;
           return b;
         });
@@ -246,19 +304,19 @@ function applyUpdate(
       return;
     }
     case 'plan':
-      v.plan = Array.isArray(u.entries) ? (u.entries as AcpPlanEntry[]) : [];
+      v.plan = Array.isArray(u.entries) ? todosPlan(u.entries) : [];
       return;
     case 'current_mode_update':
       if (typeof u.currentModeId === 'string') v.mode = u.currentModeId;
       return;
     case 'available_commands_update':
-      v.commands = Array.isArray(u.availableCommands) ? (u.availableCommands as AcpCommand[]) : null;
+      v.commands = Array.isArray(u.availableCommands) ? (u.availableCommands.filter((c) => isObj(c) && typeof c.name === 'string').slice(0, 500) as AcpCommand[]) : null;
       return;
     case 'session_info_update':
-      if (typeof u.title === 'string') v.title = u.title;
+      if (typeof u.title === 'string') v.title = clip(u.title, 500);
       return;
     case 'usage_update':
-      if (typeof u.used === 'number' && typeof u.size === 'number') v.usage = { used: u.used, size: u.size };
+      if (Number.isFinite(u.used) && Number.isFinite(u.size) && typeof u.used === 'number' && typeof u.size === 'number') v.usage = { used: u.used, size: u.size };
       return;
   }
 }
