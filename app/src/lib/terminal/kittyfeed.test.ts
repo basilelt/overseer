@@ -106,6 +106,26 @@ describe('attachKitty', () => {
     expect(r.changed).toHaveBeenCalledTimes(1);
   });
 
+  it('repaints once when it is disposed while an image is shown', async () => {
+    const r = await rig(true);
+    r.tm.write(enc.encode(image));
+    r.changed.mockClear();
+    r.tap.dispose();
+    expect(r.changed).toHaveBeenCalledTimes(1);
+    r.tap.dispose();
+    expect(r.changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the shown images and keeps the copy blanking when it is switched off', async () => {
+    const r = await rig(true);
+    r.tm.write(enc.encode(image));
+    r.changed.mockClear();
+    r.tap.off();
+    expect(r.changed).toHaveBeenCalledTimes(1);
+    r.tap.off();
+    expect(r.changed).toHaveBeenCalledTimes(1);
+  });
+
   it('resets, and puts the original write back on dispose', async () => {
     const r = await rig(true);
     const patched = r.tm.write;

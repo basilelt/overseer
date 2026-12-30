@@ -977,8 +977,10 @@ renderer.
 
 **Terminal images** (Settings > Terminal, off by default) shows images that programs draw with the kitty
 graphics protocol, such as `kitten icat`, plots and previews. Images scroll with the text, stay in the
-scrollback and are drawn again after a reconnect (the daemon keeps the last 2 MiB of output, so a very
-large image does not survive one). Only images sent in the output are accepted; files and shared memory
+scrollback and are drawn again after a reconnect. The daemon replays only the last 2 MiB of a terminal's
+output, so after a reconnect, an app restart or a second window attaching, an image that scrolled out of
+that window (a very large image, or several images followed by a lot of text) is gone and its rows come
+back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Copying a selection turns image cells into blanks.
 

@@ -118,6 +118,15 @@ describe('canvas terminal: work per painted screen', () => {
   });
 });
 
+describe('kitty marker cells', () => {
+  it('paint neither a glyph nor the encoded background', () => {
+    installBlankCellSkip(mod);
+    const calls = paint([[cell(String.fromCodePoint(0x10fffc), { bg_r: 3, bg_g: 4, bg_b: 5, fg_b: 9 }), cell('x')]]);
+    expect(calls.fillText).toBe(1);
+    expect(calls.fillRect).toBe(1);
+  });
+});
+
 describe('drawsNothing', () => {
   const plain = { hoveredHyperlinkId: 0, hoveredLinkRange: null };
 

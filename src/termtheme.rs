@@ -12,6 +12,9 @@ pub struct Theme {
 static THEME: RwLock<Option<Theme>> = RwLock::new(None);
 
 pub const DA1: &[u8] = b"\x1b[?62;22c";
+pub const DA2: &[u8] = b"\x1b[>1;10;0c";
+pub const DSR_OK: &[u8] = b"\x1b[0n";
+pub const XTVERSION: &[u8] = b"\x1bP>|overseer\x1b\\";
 pub const DA1_GRACE_MS: u64 = 150;
 const MAX_SEQ: usize = 32;
 
@@ -88,6 +91,7 @@ fn osc_color(code: u8, c: [u8; 3], st: &[u8]) -> Vec<u8> {
 enum Seq {
     Color(u8, usize, usize),
     Da1(usize),
+    Report(&'static [u8], usize),
     Graphics,
     Mode(bool, usize),
     ThemeQuery(usize),
@@ -122,8 +126,9 @@ fn osc_query(s: &[u8]) -> Seq {
 }
 
 fn csi(s: &[u8]) -> Seq {
-    let private = s.get(2) == Some(&b'?');
-    let start = if private { 3 } else { 2 };
+    let marker = s.get(2).copied().filter(|m| matches!(m, b'?' | b'>'));
+    let private = marker == Some(b'?');
+    let start = if marker.is_some() { 3 } else { 2 };
     let mut i = start;
     while let Some(&b) = s.get(i) {
         if b.is_ascii_digit() || b == b';' {
@@ -135,8 +140,14 @@ fn csi(s: &[u8]) -> Seq {
         }
         let params = &s[start..i];
         let mut nums = params.split(|&c| c == b';');
+        let plain = params.iter().all(u8::is_ascii_digit);
         return match (private, b) {
-            (false, b'c') if params.is_empty() || params == b"0" => Seq::Da1(i + 1),
+            (false, b'c') if plain && marker.is_none() => Seq::Da1(i + 1),
+            (false, b'c') if plain => Seq::Report(DA2, i + 1),
+            (false, b'q') if (params.is_empty() || params == b"0") && marker.is_some() => {
+                Seq::Report(XTVERSION, i + 1)
+            }
+            (false, b'n') if params == b"5" && marker.is_none() => Seq::Report(DSR_OK, i + 1),
             (true, b'h' | b'l') if nums.any(|n| n == b"2031") => Seq::Mode(b == b'h', i + 1),
             (true, b'n') if params == b"996" => Seq::ThemeQuery(i + 1),
             _ => Seq::Other,
@@ -150,6 +161,7 @@ fn classify(s: &[u8]) -> Seq {
         None => Seq::Partial,
         Some(b']') => osc_query(s),
         Some(b'[') => csi(s),
+        Some(b'Z') => Seq::Da1(2),
         Some(b'_') => match s.get(2) {
             None => Seq::Partial,
             Some(b'G') => Seq::Graphics,
@@ -216,6 +228,10 @@ impl Scanner {
                     self.graphics = false;
                     i = at + n;
                 }
+                Seq::Report(reply, n) => {
+                    out.extend_from_slice(reply);
+                    i = at + n;
+                }
                 Seq::ThemeQuery(n) => {
                     if let Some(t) = theme {
                         out.extend_from_slice(report(t.dark));
@@ -263,11 +279,7 @@ mod tests {
     #[test]
     fn answers_background_query_then_da1_in_order() {
         let mut s = Scanner::default();
-        let out = s.feed(
-            b"\x1b[?2031h\x1b]11;?\x07\x1b[c\x1b[>0q\x1b[?u",
-            Some(LIGHT),
-            false,
-        );
+        let out = s.feed(b"\x1b[?2031h\x1b]11;?\x07\x1b[c\x1b[?u", Some(LIGHT), false);
         assert_eq!(out, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c".to_vec());
         assert!(s.notify);
     }
@@ -302,10 +314,37 @@ mod tests {
     }
 
     #[test]
+    fn answers_secondary_attributes_status_and_version_queries() {
+        let mut s = Scanner::default();
+        let out = s.feed(b"\x1b[>c\x1b[>0c\x1b[5n\x1b[>q\x1b[>0q", None, false);
+        let want = [DA2, DA2, DSR_OK, XTVERSION, XTVERSION].concat();
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn answers_the_decid_and_numbered_attribute_queries_too() {
+        let mut s = Scanner::default();
+        let out = s.feed(b"\x1bZ\x1b[1c\x1b[>1c", None, false);
+        assert_eq!(out, [DA1, DA1, DA2].concat());
+    }
+
+    #[test]
+    fn leaves_cursor_reports_and_other_queries_alone() {
+        let mut s = Scanner::default();
+        assert!(s
+            .feed(
+                b"\x1b[6n\x1b[?6n\x1b[=c\x1b[1;2c\x1b[15n\x1b[?5n\x1b[>1q\x1b[?u",
+                None,
+                false
+            )
+            .is_empty());
+    }
+
+    #[test]
     fn ignores_ordinary_output() {
         let mut s = Scanner::default();
         let out = s.feed(
-            b"\x1b[38;5;123mhi\x1b[0m\x1b]0;title\x07\x1b[?25h\x1b[2c",
+            b"\x1b[38;5;123mhi\x1b[0m\x1b]0;title\x07\x1b[?25h\x1b[2;3c",
             Some(LIGHT),
             false,
         );

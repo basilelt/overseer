@@ -2,7 +2,7 @@ import { isPhone } from '../mobile/ui.svelte';
 import { settings } from '../settings/settings.svelte';
 import { blankMarkers } from './kittycells';
 import { DESKTOP_LIMITS, KittyGraphics, PHONE_LIMITS } from './kitty';
-import { bindImages, installKittyImages } from './kittypaint';
+import { bindImages, clearOverlay, installKittyImages } from './kittypaint';
 import { loadGhostty } from './terminal';
 
 export interface FeedTerm {
@@ -23,6 +23,7 @@ export interface FeedHost {
 
 export interface KittyTap {
   reset(): void;
+  off(): void;
   dispose(): void;
 }
 
@@ -53,11 +54,19 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
     }
     gfx.feed(data, orig);
   };
+  const off = () => {
+    const shown = gfx?.hasPlacements();
+    gfx?.reset();
+    gfx = null;
+    bindImages(tm.renderer, null);
+    clearOverlay(tm.renderer);
+    if (shown) changed();
+  };
   return {
     reset: () => gfx?.reset(),
+    off,
     dispose() {
-      gfx?.reset();
-      gfx = null;
+      off();
       tm.write = orig;
       if (sm && copy) sm.copyToClipboard = copy;
       if (select) tm.getSelection = select;

@@ -163,7 +163,10 @@
     if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
   }
 
-  $effect(() => void tapKitty());
+  $effect(() => {
+    if (settings.kittyGraphics) void tapKitty();
+    else void kitty?.then((k) => k.off()).catch(() => {});
+  });
 
   function toBottom() {
     term?.scrollToBottom();
@@ -171,7 +174,7 @@
 
   function write(data: string) {
     toBottom();
-    io?.write(data);
+    replies.send(data);
   }
 
   onMount(() => {
@@ -199,7 +202,7 @@
     const send = (text: string) => {
       if (text) {
         toBottom();
-        io?.write(bracketed(text, term?.hasBracketedPaste() ?? false));
+        replies.send(bracketed(text, term?.hasBracketedPaste() ?? false));
       }
       term?.focus();
     };
@@ -262,7 +265,7 @@
       let end = tm.cols;
       while (end > 0 && (line?.getCell(end - 1)?.getCodepoint() ?? 0) <= 32) end--;
       const keys = clickMove(col - 1, row - 1, { x: buf.cursorX, y: buf.cursorY }, (x) => line?.getCell(x)?.getWidth() ?? 1, modes.modes(), end);
-      if (keys) io.write(keys);
+      if (keys) replies.send(keys);
     };
     el.addEventListener('click', onClick);
 
@@ -392,8 +395,9 @@
           scrolledBack = term.getViewportY() > 0;
           if (!scrolledBack) unseen = false;
         });
-        const typed = (d: string) => {
-          if (!replay.allow(d)) return;
+        const typed = (raw: string) => {
+          const d = replay.strip(raw);
+          if (!d) return;
           if (!writing) toBottom();
           if (mods.ctrl === 'off' && mods.alt === 'off') return replies.send(d);
           const p = applyMods(d, mods);
@@ -408,7 +412,7 @@
           const input = keyToInput(e, { shiftEnterNewline: settings.shiftEnterNewline });
           if (input === null) return false;
           toBottom();
-          conn.write(input);
+          replies.send(input);
           return true;
         });
         term.attachCustomWheelEventHandler((e) => {
@@ -420,7 +424,7 @@
           const steps = wheel.steps(e.deltaY, e.deltaMode as 0 | 1 | 2, { cellHeight: rect.height / Math.max(1, tm.rows), rows: tm.rows });
           const cell = cellAt(e.clientX, e.clientY, rect, tm.cols, tm.rows);
           const action = wheelAction(steps, { deltaY: e.deltaY, deltaMode: e.deltaMode as 0 | 1 | 2, ...cell, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey }, m, { preferLocal: info?.agent === 'codex' });
-          if (action.kind === 'send') io?.write(action.data);
+          if (action.kind === 'send') replies.send(action.data);
           else if (action.kind === 'local') tm.scrollLines(action.lines);
           return true;
         });

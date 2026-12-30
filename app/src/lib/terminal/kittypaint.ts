@@ -28,6 +28,13 @@ const PATCHED = Symbol.for('overseer.kittyImages');
 const sources = new WeakMap<object, KittyGraphics>();
 const overlays = new WeakMap<object, { el: HTMLCanvasElement; width: number; height: number; drawn: boolean }>();
 
+export function clearOverlay(renderer: object | null | undefined): void {
+  const o = renderer ? overlays.get(renderer) : undefined;
+  if (!o?.drawn) return;
+  o.el.getContext('2d')?.clearRect(0, 0, o.el.width, o.el.height);
+  o.drawn = false;
+}
+
 export function bindImages(renderer: object | null | undefined, gfx: KittyGraphics | null): void {
   if (!renderer) return;
   if (gfx) sources.set(renderer, gfx);
