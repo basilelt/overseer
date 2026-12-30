@@ -27,7 +27,7 @@ fn started(app: &App, title: &str) -> Value {
 }
 
 fn line(app: &App, id: &str) -> Value {
-    app.ok("GET", "/v1/lines", Value::Null)["lines"]
+    app.ok("GET", "/v1/lines", Value::Null)
         .as_array()
         .unwrap()
         .iter()

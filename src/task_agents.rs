@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::deliver::{send, Channel};
+use crate::deliver::{Channel, Claim};
 use crate::git::git_out;
 use crate::http::{bad, Res};
 use crate::registry::Registry;
@@ -251,17 +251,15 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
     Ok(m)
 }
 
-static HANDING_OVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 fn hand_over(
     reg: &Registry,
     id: &str,
     term: &std::sync::Arc<crate::term::Term>,
     posting: Option<&str>,
 ) -> Result<(), String> {
-    let _g = HANDING_OVER.lock().unwrap_or_else(|e| e.into_inner());
+    let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
-        send(&Channel::Term(term.clone()), &delivery_text(&m), None, "")
+        to.send(&delivery_text(&m), None, "")
             .map_err(|e| e.to_string())?;
         mark_delivered(reg, std::slice::from_ref(&m));
         if posting != Some(m.id.as_str()) {
@@ -661,6 +659,7 @@ mod tests {
             body: format!("body {id}"),
             created_ms: ms,
             delivered: false,
+            held: None,
         }
     }
 

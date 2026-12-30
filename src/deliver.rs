@@ -305,10 +305,12 @@ static TYPING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 impl Busy {
     fn claim(ch: &Channel) -> Option<Busy> {
         let label = ch.label();
-        let mut g = TYPING.lock().unwrap_or_else(|e| e.into_inner());
-        g.get_or_insert_with(HashSet::new)
-            .insert(label.clone())
-            .then_some(Busy(label))
+        let free = TYPING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashSet::new)
+            .insert(label.clone());
+        free.then(|| Busy(label))
     }
 }
 
@@ -333,9 +335,26 @@ pub fn held(ch: &Channel, tmux: Option<&Tmux>) -> Option<SendError> {
 }
 
 pub fn send(ch: &Channel, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
-    let _busy = Busy::claim(ch).ok_or(SendError::NotReady(SENDING))?;
-    let who = recipient(ch, tmux)?;
-    type_in(ch, who, text, tmux, buffer)
+    Claim::take(ch)?.send(text, tmux, buffer)
+}
+
+pub struct Claim {
+    ch: Channel,
+    _busy: Busy,
+}
+
+impl Claim {
+    pub fn take(ch: &Channel) -> Result<Claim, SendError> {
+        Ok(Claim {
+            ch: ch.clone(),
+            _busy: Busy::claim(ch).ok_or(SendError::NotReady(SENDING))?,
+        })
+    }
+
+    pub fn send(&self, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
+        let who = recipient(&self.ch, tmux)?;
+        type_in(&self.ch, who, text, tmux, buffer)
+    }
 }
 
 // The agent can open a dialog between the paste and the Enter, and an Enter would answer it.
@@ -670,6 +689,22 @@ impl Default for Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_that_is_being_typed_in_refuses_a_second_sender_without_blocking() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ch = Channel::Pane("%claim-test".into());
+            let first = Busy::claim(&ch);
+            let second = Busy::claim(&ch).is_some();
+            let third = Busy::claim(&ch).is_some();
+            let held = first.is_some();
+            drop(first);
+            let _ = tx.send((held, second, third, Busy::claim(&ch).is_some()));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(got, Ok((true, false, false, true)));
+    }
 
     #[test]
     fn answers_the_claude_trust_dialog_with_yes() {
