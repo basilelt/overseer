@@ -38,6 +38,7 @@ expect "setup action is wide" "rust app windows android actionlint store_guard t
 expect "apt script is wide" "rust app windows android actionlint store_guard tap ci_scripts " scripts/ci-apt.sh
 expect "ci workflow is wide" "rust app windows android actionlint store_guard tap ci_scripts " .github/workflows/ci.yml
 expect "release workflow" "macos_signing actionlint store_guard " .github/workflows/release.yml
+expect "release PR workflow" "actionlint store_guard ci_scripts " .github/workflows/release-pr.yml
 expect "tap script" "store_guard tap " scripts/update-tap.sh
 expect "version stamp script" "store_guard ci_scripts " scripts/set-version.sh
 expect "version check script" "store_guard ci_scripts " scripts/check-version.sh
