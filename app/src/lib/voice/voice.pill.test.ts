@@ -69,4 +69,46 @@ describe('voice pill mounting', () => {
     await tick();
     expect(h.mount).not.toHaveBeenCalled();
   });
+
+  it('opens the microphone only after the pill is on screen, so the permission prompt finds the wait state painted', async () => {
+    vi.stubGlobal('document', { body: {} });
+    const order: string[] = [];
+    h.mount.mockImplementationOnce((() => (order.push('mount'), { id: 'pill' })) as never);
+    const { openMic } = await import('./mic');
+    (openMic as ReturnType<typeof vi.fn>).mockImplementationOnce((async () => (order.push('open'), { startCapture() {}, stopCapture() {}, discardCapture() {}, close() {} })) as never);
+    const { voice } = await import('./voice.svelte');
+    voice.start();
+    await tick();
+    await tick();
+    await tick();
+    expect(order).toEqual(['mount', 'open']);
+  });
+
+  it('waits at most a moment for a frame before opening the microphone', async () => {
+    vi.stubGlobal('document', { body: {} });
+    const { openMic } = await import('./mic');
+    const { voice } = await import('./voice.svelte');
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    try {
+      voice.start();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(openMic).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(openMic).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens the microphone at once where there is no frame callback', async () => {
+    vi.stubGlobal('document', { body: {} });
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    const { openMic } = await import('./mic');
+    const { voice } = await import('./voice.svelte');
+    voice.start();
+    await tick();
+    await tick();
+    expect(openMic).toHaveBeenCalledTimes(1);
+  });
 });

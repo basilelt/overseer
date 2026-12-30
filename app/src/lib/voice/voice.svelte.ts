@@ -6,7 +6,7 @@ import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
 import { awaitReply, sendTo, type AgentPort } from './agent';
 import { VoiceSession, type VoiceConfig } from './core';
-import { openMic } from './mic';
+import { openMic, type MicHandlers } from './mic';
 import { pickStt } from './stt';
 import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
@@ -34,6 +34,30 @@ const config = (): VoiceConfig => ({ silenceMs: settings.voiceSilenceMs ?? 900, 
 
 let pill: Record<string, unknown> | null = null;
 let mounting = false;
+let pillReady: Promise<void> = Promise.resolve();
+
+const PAINT_MS = 120;
+
+function painted(): Promise<void> {
+  return new Promise((resolve) => {
+    const raf = globalThis.requestAnimationFrame?.bind(globalThis);
+    if (!raf) return resolve();
+    const timer = setTimeout(resolve, PAINT_MS);
+    raf(() =>
+      raf(() => {
+        clearTimeout(timer);
+        resolve();
+      }),
+    );
+  });
+}
+
+async function openAfterPill(h: MicHandlers) {
+  await null;
+  await pillReady;
+  await painted();
+  return openMic(h);
+}
 
 function syncPill() {
   const want = vstate.phase !== 'off' || !!vstate.error;
@@ -42,7 +66,7 @@ function syncPill() {
     pill = null;
   } else if (want && !pill && !mounting && typeof document !== 'undefined') {
     mounting = true;
-    void import('../components/voice/VoicePill.svelte')
+    pillReady = import('../components/voice/VoicePill.svelte')
       .then(({ default: VoicePill }) => {
         if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
       })
@@ -62,7 +86,7 @@ function publish(s: TurnState) {
 
 class Voice {
   private session = new VoiceSession({
-    open: openMic,
+    open: openAfterPill,
     speaker: pickSpeaker(),
     stt: () => pickStt({ mode: settings.voiceStt ?? 'auto', url: settings.voiceSttUrl ?? '', key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
     send: (text) => sendTo(port, text),
