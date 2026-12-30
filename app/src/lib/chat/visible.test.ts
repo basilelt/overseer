@@ -37,7 +37,7 @@ describe('characters that do not show', () => {
     expect(hidden(s)).toBe(true);
   });
 
-  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️ ❤️‍🔥 1️⃣ 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'می‌خواهم', 'PDF\u200cها 5\u200cام', 'ᠬᠠᠷ\u180eᠠ', 'לַ\u034fיְ', '葛\u{e0100}城', '🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}!', '©️ ™️ ℹ️ ㊗️ ∩︀', '👨🏽‍🚀 🏳️‍🌈 👁️‍🗨️', 'ក្រុម\u200cខ្មែរ', 'ᠠ\u180b', 'မ\ufe00', 'សូម\u200bអរគុណ', 'ภาษา\u200bไทย ลาว\u200b, བོད\u200b', '⠓⠊\u2800⠞', '⠀⠀⠀⣀⣤⣶⠀⠀⠀⣿⠀⠀', 'x\n⠀⠀⠀\r\n⣿', '𝒜\ufe00', '\u{13000}\u{13430}\u{13001}', '\u{18b00}\u{16fe4}'])('leaves %j alone', (s) => {
+  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️ ❤️‍🔥 1️⃣ 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'می‌خواهم', 'PDF\u200cها 5\u200cام', 'ᠬᠠᠷ\u180eᠠ', 'לַ\u034fיְ', '葛\u{e0100}城', '🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}!', '©️ ™️ ℹ️ ㊗️ ∩︀', '👨🏽‍🚀 🏳️‍🌈 👁️‍🗨️', 'ក្រុម\u200cខ្មែរ', 'ᠠ\u180b', 'မ\ufe00', 'សូម\u200bអរគុណ', 'ภาษา\u200bไทย ลาว\u200b, བོད\u200b', '⠓⠊\u2800⠞', '⠀⠀⠀⣀⣤⣶⠀⠀⠀⣿⠀⠀', 'x\n⠀⠀⠀\r\n⣿', '# ⠀⠀⠀', '"⠀⠀⠀",', '│⠀⠀⠀│', '𝒜\ufe00', '\u{13000}\u{13430}\u{13001}', '\u{18b00}\u{16fe4}'])('leaves %j alone', (s) => {
     expect(visible(s)).toBe(s);
     expect(hidden(s)).toBe(false);
   });
@@ -49,6 +49,11 @@ describe('characters that do not show', () => {
       if (/\p{Default_Ignorable_Code_Point}/u.test(s) && !hidden(`a${s}b`)) missed.push(c.toString(16));
     }
     expect(missed).toEqual([]);
+  });
+
+  it('leaves the blank rows of a drawing alone in highlighted code', () => {
+    const row = '<span class="hljs-string">⠀⠀⠀</span>';
+    expect(visibleHtml(row)).toBe(row);
   });
 
   it('marks them in highlighted code without touching its tags', () => {

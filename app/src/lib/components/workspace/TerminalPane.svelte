@@ -363,7 +363,10 @@
             replay.begin();
             painting.begin();
           },
-          replay: (bytes) => replay.expect(bytes),
+          replay: (bytes) => {
+            replay.expect(bytes);
+            painting.chunk(0, replay.more());
+          },
           data: (bytes) => {
             replay.chunk(bytes.length);
             modes.feed(bytes);
@@ -382,7 +385,7 @@
           up: (conn) => {
             io = conn;
             error = null;
-            painting.up();
+            painting.up(replay.more());
             if (!term) return;
             if (!scheduler.shown(term as unknown as PaintTarget)) conn.background?.(true);
             if (!fixed) conn.resize(term.cols, term.rows, cellSize());

@@ -107,12 +107,26 @@ describe('replayGuard', () => {
     expect(g.strip(CPR)).toBe('');
     g.chunk(8);
     expect([g.replaying(), g.more()]).toEqual([true, false]);
-    vi.advanceTimersByTime(60);
-    g.chunk(50);
-    vi.advanceTimersByTime(40);
+    vi.advanceTimersByTime(99);
+    expect(g.replaying()).toBe(true);
+    vi.advanceTimersByTime(1);
     expect(g.replaying()).toBe(false);
     g.begin();
     expect(g.more()).toBeUndefined();
+  });
+
+  it('takes the first bytes after the end for live output', () => {
+    const g = replayGuard(100);
+    g.begin();
+    g.expect(10);
+    g.chunk(10);
+    expect(g.replaying()).toBe(true);
+    g.chunk(1);
+    expect([g.replaying(), g.strip(CPR), vi.getTimerCount()]).toEqual([false, CPR, 0]);
+    g.begin();
+    g.expect(0);
+    g.chunk(1);
+    expect(g.replaying()).toBe(false);
   });
 
   it('waits for the size of a connection that takes longer to open than the pause that ends a replay', () => {
@@ -196,8 +210,10 @@ describe('replayPaint', () => {
   it('waits for the end the daemon gave, whatever the size of the frames and the pauses', () => {
     const { log, p } = setup();
     p.begin();
-    p.up();
+    p.up(true);
+    vi.advanceTimersByTime(300);
     p.chunk(6000, true);
+    p.up(true);
     vi.advanceTimersByTime(300);
     p.chunk(6000, true);
     expect(log).toEqual(['hold']);

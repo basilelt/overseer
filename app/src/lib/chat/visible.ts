@@ -10,6 +10,7 @@ const PICTURE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u20e3]/u;
 /** Scripts written without spaces, where a zero width space tells the words apart. */
 const WRAPS = /(?!\u200b)[\p{Script=Khmer}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Tibetan}]/u;
 const BRAILLE = /[\u2801-\u28ff]/;
+const WORD = /[\p{L}\p{N}\p{M}_]/u;
 const VARIES = /(?![\u0000-\u00a8\u00aa-\u00ad\u00af-\u00ff])[\p{S}\u{1d400}-\u{1d7ff}\p{Emoji}\p{Script=Han}\p{Script=Myanmar}\p{Script=Phags_Pa}\p{Script=Manichaean}\p{Script=Egyptian_Hieroglyphs}\p{Script=Khitan_Small_Script}\u2010-\u205e\u2100-\u214f\u3000-\u303f\uff01-\uff5e]/u;
 
 const next = (s: string, at: number): string => (at < s.length ? String.fromCodePoint(s.codePointAt(at)!) : '');
@@ -28,7 +29,7 @@ function expected(s: string, c: string, at: number): boolean {
   if (VARIANT.test(c)) return after === '\u20e3' || VARIES.test(before);
   if (/[\u180b-\u180f]/.test(c)) return /[\u1820-\u18aa]/.test(before);
   if (c === '\u200b') return WRAPS.test(before) && !/\w/.test(after);
-  if (c.startsWith('\u2800')) return BRAILLE.test(before) || BRAILLE.test(after) || (/^\n?$/.test(before) && /^[\r\n]?$/.test(after));
+  if (c.startsWith('\u2800')) return BRAILLE.test(before) || BRAILLE.test(after) || !(WORD.test(before) || WORD.test(after));
   if (c === '\u{16fe4}') return /\p{Script=Khitan_Small_Script}/u.test(before);
   if (c >= '\u{13430}' && c <= '\u{1343f}') return /\p{Script=Egyptian_Hieroglyphs}/u.test(before) || /\p{Script=Egyptian_Hieroglyphs}/u.test(after);
   if (c === '\u034f') return /[\u0591-\u05c7]/.test(before);

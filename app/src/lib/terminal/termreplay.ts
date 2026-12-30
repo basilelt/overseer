@@ -52,7 +52,13 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon
       if (timer === undefined) arm(settleMs);
     },
     chunk(bytes) {
-      if (!replaying || left === 0) return;
+      if (!replaying) return;
+      if (left === 0) {
+        replaying = false;
+        clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
       if (left !== undefined) left = Math.max(0, left - bytes);
       last = now();
       if (timer === undefined) arm(settleMs);
@@ -83,7 +89,7 @@ export const REPLAY_FRAME = 64 * 1024;
 
 export interface ReplayPaint {
   begin(): void;
-  up(): void;
+  up(more?: boolean): void;
   chunk(bytes: number, more?: boolean): void;
   end(): void;
 }
@@ -116,8 +122,8 @@ export function replayPaint(hold: () => void, release: () => void, quietMs = 60,
       hold();
       cap = setTimeout(end, maxMs);
     },
-    up() {
-      if (held) arm();
+    up(more) {
+      if (held && !more) arm();
     },
     chunk(bytes, more) {
       if (!held) return;
