@@ -353,13 +353,9 @@ pub fn save_paste(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<St
         .and_then(|v| v.to_str().ok())
         .map(http::percent_decode)
         .unwrap_or_default();
-    let tmp = if cfg!(any(target_os = "android", target_os = "ios")) {
-        app.path().app_cache_dir().map_err(|e| e.to_string())?
-    } else {
-        std::env::temp_dir()
-    };
-    let dir = tmp.join("overseer-paste");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let dir = paste_dir(&cache)?;
+    prune_pastes(&dir, PASTE_KEEP);
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -439,6 +435,42 @@ fn raw_body(body: &tauri::ipc::InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>,
             .map(Into::into)
             .ok_or_else(|| "expected bytes".into()),
         _ => Err("expected bytes".into()),
+    }
+}
+
+const PASTE_KEEP: Duration = Duration::from_secs(10 * 24 * 3600);
+
+fn paste_dir(cache: &std::path::Path) -> Result<PathBuf, String> {
+    let dir = cache.join("overseer-paste");
+    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+    std::fs::create_dir_all(cache).map_err(fail)?;
+    match std::fs::create_dir(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(fail(e)),
+        _ => {}
+    }
+    if !std::fs::symlink_metadata(&dir).map_err(fail)?.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .map_err(fail)?;
+    Ok(dir)
+}
+
+fn prune_pastes(dir: &std::path::Path, keep: Duration) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for f in files.flatten() {
+        let old = f
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok()?.elapsed().ok())
+            .is_some_and(|age| age > keep);
+        if old {
+            let _ = std::fs::remove_file(f.path());
+        }
     }
 }
 
@@ -827,9 +859,59 @@ pub async fn ssh_hosts() -> Vec<crate::sshconfig::SshHost> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_unique, paste_name, raw_body, AppState};
+    use super::{create_unique, paste_dir, paste_name, prune_pastes, raw_body, AppState};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("sb-paste-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn pasted_files_go_to_a_folder_of_the_app_cache() {
+        let root = scratch("dir");
+        let cache = root.join("cache/app");
+        let dir = paste_dir(&cache).unwrap();
+        assert_eq!(dir, cache.join("overseer-paste"));
+        assert_eq!(paste_dir(&cache).unwrap(), dir);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_paste_folder_is_private_and_never_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("mode");
+        let dir = root.join("overseer-paste");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o777)).unwrap();
+        paste_dir(&root).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let elsewhere = root.join("elsewhere");
+        std::fs::rename(&dir, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        assert!(paste_dir(&root).unwrap_err().contains("is not a folder"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn old_pasted_files_are_removed() {
+        use std::time::{Duration, SystemTime};
+        let root = scratch("old");
+        let dir = paste_dir(&root).unwrap();
+        for (name, age) in [("old.png", 11), ("new.png", 9)] {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(age * 24 * 3600))
+                .unwrap();
+        }
+        prune_pastes(&dir, super::PASTE_KEEP);
+        assert!(!dir.join("old.png").exists());
+        assert!(dir.join("new.png").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn window_title_names_the_host() {
