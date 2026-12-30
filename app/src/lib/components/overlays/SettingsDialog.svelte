@@ -474,6 +474,12 @@
               <input type="checkbox" class="switch" checked={settings.gpuTerminal} onchange={(e) => saveSettings({ gpuTerminal: e.currentTarget.checked })} />
             </label>
           {/if}
+          {#if row('terminal', 'kittyGraphics')}
+            <label class="row" class:hit={hit('terminal', 'kittyGraphics')}>
+              <span>{t('settings.kittyGraphics')}<small>{t('settings.kittyGraphicsHint')}</small></span>
+              <input type="checkbox" class="switch" checked={settings.kittyGraphics} onchange={(e) => saveSettings({ kittyGraphics: e.currentTarget.checked })} />
+            </label>
+          {/if}
           {#if row('terminal', 'shiftEnter')}
             <label class="row" class:hit={hit('terminal', 'shiftEnter')}>
               <span>{t('settings.shiftEnterNewline')}<small>{t('settings.shiftEnterNewlineHint')} <code>bindkey '^[^M' self-insert-unmeta</code></small></span>
@@ -1035,7 +1041,7 @@
   .colors input {
     flex: none;
     width: 28px;
-    height: 22px;
+    height: 24px;
     min-height: 0;
     padding: 0;
     border: 1px solid var(--border-strong);
@@ -1052,7 +1058,7 @@
   }
   .hint {
     margin: 0 0 4px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   h3.with-action {
     display: flex;
@@ -1062,8 +1068,8 @@
   h3 .icon-btn {
     font-size: var(--fs-sm);
     font-weight: 600;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
   h3 {
     margin: 0 0 8px;
@@ -1103,7 +1109,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   code {
     font-family: var(--mono);

@@ -933,7 +933,7 @@ On first launch, once the app is connected (immediately in local mode, after the
 connection on a phone), a welcome card offers **Take the tour** or **Skip**. The tour dims the
 window and highlights the real controls one at a time: host chip, workspaces sidebar, tabs and the
 new-session menu, the Terminal/Chat toggle, the side panel, Tasks, Review, the usage, system and ports
-chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette). Steps whose control is not on
+chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette), and images in terminals (on Settings, Terminal, else on the Settings button). Steps whose control is not on
 screen (no session selected, a feature the server lacks, phone layout) are skipped. On a phone the
 card is a sheet at the bottom (or top, when the control sits low) and points at the bottom
 navigation, the session strip and the menu.
@@ -974,6 +974,13 @@ instead of the normal renderer, which keeps long, fast output smooth. It needs h
 acceleration; where WebGL is not available the terminals keep the normal renderer. Selection,
 scrolling and colours work the same with either renderer, and turning it off goes back to the normal
 renderer.
+
+**Terminal images** (Settings > Terminal, off by default) shows images that programs draw with the kitty
+graphics protocol, such as `kitten icat`, plots and previews. Images scroll with the text, stay in the
+scrollback and are drawn again after a reconnect (the daemon keeps the last 2 MiB of output, so a very
+large image does not survive one). Only images sent in the output are accepted; files and shared memory
+are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
+least recently drawn images first. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -1712,6 +1719,8 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
 is detected). The choice is remembered.
@@ -2369,7 +2378,7 @@ choice is remembered per tab. Other agents always show the terminal.
   shows the current plan step (`Step 2/6` with one segment per step), the running tool, how many
   sub-agents run and for how long. Click it to open the plan and a tree of the sub-agents with their
   state, elapsed time, tokens and latest step; click a sub-agent to jump to its card. It hides when
-  nothing runs. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
+  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
 - The view follows new messages unless you scrolled up ("N new" pill). "Load earlier" fetches
   older entries; only a window of entries is kept on screen.
 - **Composer**: Enter sends on desktop (Shift+Enter for a new line), the send button on phone.
@@ -2400,6 +2409,67 @@ exits: Resume then reopens the session it was last in (`lines.session_now`). Two
   `GET /v1/lines/<id>/screen`, `POST /v1/lines/<id>/keys`, `GET /v1/lines/<id>/commands`
   (contract §6b). The daemon parses a chat only after someone opened it, incrementally, and
   forgets it after 15 minutes without readers.
+
+## 15. Web app and `overseer relay`
+
+The web app at <https://basilelt.github.io/overseer/app/> (built from `app/` with
+`vite build --mode web`, published by `.github/workflows/pages.yml` next to the showreel) runs the
+mobile connect flow in a browser tab: saved servers, a browser key, host key prompts, then the
+same views as the apps. Nothing is installed on the device and nothing is sent to GitHub: Pages only
+serves the static files.
+
+### How it connects
+
+A browser cannot open a TCP socket, so the page speaks SSH-2 itself (WebCrypto, no dependency:
+`curve25519-sha256`, `aes256-gcm@openssh.com`, Ed25519 or ECDSA P-256 user keys) through a
+WebSocket to TCP relay, runs the server's `overseer proxy` as an exec channel, and talks to the
+daemon over the multiplexer of the app/daemon contract (section 8a). The relay only ever sees
+SSH ciphertext.
+
+```sh
+overseer relay --listen 127.0.0.1:8022
+```
+
+- `--allow HOST:PORT` (repeatable, default `127.0.0.1:22`): the only targets the relay will connect
+  to. Anything else is refused with 403.
+- `--origin ORIGIN` (repeatable; default `https://basilelt.github.io` and localhost): the page
+  origins it serves. A request without an `Origin` header is refused, so only browsers get in.
+- `--max-conns N` (default 16). A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+
+Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
+TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:8022
+ssh -L 8022:127.0.0.1:8022 server
+```
+
+The server needs the `overseer` program (`~/.overseer/server/*/overseer` from the desktop app's
+first connection, or `overseer` on the `PATH`); the web app starts the daemon through it.
+
+### Add a server
+
+1. **Add server**: the SSH host and port exactly as the relay reaches them (`127.0.0.1` and `22` when the relay runs on the server itself, the default), the user, and the relay address. The relay refuses any `host:port` not given to `--allow`; the page can only report that the relay could not be reached.
+2. The first connection shows the server's key fingerprint: compare it with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server, then trust it.
+3. If the server does not know this browser yet the connection stops with a hint: **Device key**
+   shows the browser's public key and a command to append it to `~/.ssh/authorized_keys`. An existing
+   unencrypted OpenSSH ed25519 key can be imported instead (it is imported without the ability to
+   read it back).
+4. After that, reloads, sleep and network changes reconnect on their own.
+
+### Security model
+
+- The private key is a non-extractable WebCrypto key in this browser's IndexedDB: script on the
+  page can ask it to sign while the page is open, but cannot export it. Clearing site data removes it.
+- Host keys are pinned per `host:port` (trust on first use); a changed key stops the connection.
+- The relay is not trusted: it holds no key, password or token, and cannot read or change the
+  session. Its allowlist and origin checks only keep it from being used as an open proxy.
+- GitHub Pages serves every project of the account from one origin, so browser storage is shared with other pages under `basilelt.github.io`: do not host untrusted pages there. The meta CSP cannot forbid framing (`frame-ancestors`); the host key prompt and other screens could be framed by another site.
+- The page ships a strict Content-Security-Policy (no inline script, no third-party origins) and
+  no analytics. Passwords are not supported.
+- Not available in the browser: port forwarding, local file paths, restarting the server, notifications
+  from the OS. Use the desktop or phone app for those.
 
 ## Uninstall
 

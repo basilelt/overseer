@@ -193,6 +193,7 @@
   form input {
     flex: 1;
     min-width: 0;
+    min-height: 24px;
     border: 0;
     padding: 0;
     background: transparent;

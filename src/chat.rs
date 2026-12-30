@@ -1,5 +1,6 @@
 use crate::activity::{codex_failed, command_label};
 use crate::agents::Transcript;
+use crate::plan::TaskPlan;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Map, Value};
@@ -138,6 +139,8 @@ struct Chat {
     base_rev: u64,
     rev: u64,
     model: Option<String>,
+    plan: Option<Value>,
+    tasks: TaskPlan,
     used_ms: i64,
     last_msg: Option<(String, String)>,
     live: Option<bool>,
@@ -178,6 +181,8 @@ impl Chat {
             base_rev: base,
             rev: base,
             model: None,
+            plan: None,
+            tasks: TaskPlan::default(),
             used_ms: now_ms(),
             last_msg: None,
             live: None,
@@ -298,6 +303,7 @@ impl Chat {
             "reset": reset,
             "more": more,
             "model": self.model,
+            "plan": self.plan,
             "entries": entries,
         })
     }
@@ -388,7 +394,7 @@ fn user_text(s: &str) -> UserText {
     UserText::Prompt(capped(t, USER_CAP))
 }
 
-fn output_text(v: &Value) -> String {
+pub(crate) fn output_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(a) => a
@@ -594,8 +600,25 @@ impl Chat {
         self.upsert(id, json!({"kind": "tool", "at": at_json(at), "tool": t}));
     }
 
+    fn task_plan(&mut self, call: &str, name: &str, input: &Value) {
+        if self.tasks.apply(call, name, input) {
+            self.sync_plan();
+        }
+    }
+
+    fn task_result(&mut self, call: &str, failed: bool, out: &str) {
+        if self.tasks.result(call, failed, out) {
+            self.sync_plan();
+        }
+    }
+
+    fn sync_plan(&mut self) {
+        self.plan = Some(Value::Array(self.tasks.items()));
+    }
+
     fn push_todos(&mut self, id: &str, at: Option<i64>, list: Value) {
         self.last_msg = None;
+        self.plan = Some(list.clone());
         self.upsert(
             id,
             json!({"kind": "todos", "at": at_json(at), "todos": list}),
@@ -603,6 +626,7 @@ impl Chat {
     }
 
     fn finish(&mut self, id: &str, failed: bool, out: &str) {
+        self.task_result(id, failed, out);
         self.update(id, |v| {
             let t = &mut v["tool"];
             t["state"] = json!(if failed { "failed" } else { "done" });
@@ -916,6 +940,9 @@ impl Chat {
                                 _ => {
                                     self.push_tool(&id, at, claude_tool(name, input));
                                     match name {
+                                        "TaskCreate" | "TaskUpdate" => {
+                                            self.task_plan(&id, name, input)
+                                        }
                                         "Task" | "Agent" => self.start_sub(&id, at, input),
                                         "SendMessage" => self.resume_sub(input["to"].as_str()),
                                         "TaskStop" => {
@@ -2028,6 +2055,95 @@ mod tests {
         assert!(e[0].get("imagesAt").is_none());
         assert_eq!(e[1]["imagesAt"], a.len());
         assert_eq!(image(&p, a.len() as u64, 0).unwrap().1, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn page_keeps_latest_plan_outside_the_window() {
+        let d = tmp("plan");
+        let p = copy("chat/claude.jsonl", &d);
+        let q = Query { limit: 2, ..tail() };
+        let v = page("claude", &p, q).unwrap();
+        assert!(!kinds(&v).contains(&"todos"));
+        assert_eq!(v["more"], true);
+        assert_eq!(v["plan"][0]["text"], "Fix login");
+        assert_eq!(v["plan"][1]["state"], "pending");
+        append(
+            &p,
+            &(json!({"type": "assistant", "uuid": "a9", "timestamp": "2026-10-29T10:00:09.000Z", "message": {"id": "m9", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_99", "name": "TodoWrite", "input": {"todos": [{"content": "Ship", "status": "completed"}]}}]}}).to_string() + "\n"),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"].as_array().unwrap().len(), 1);
+        assert_eq!(v["plan"][0]["text"], "Ship");
+    }
+
+    #[test]
+    fn task_tools_build_the_plan() {
+        let d = tmp("taskplan");
+        let p = copy("chat/claude.jsonl", &d);
+        let line = |id: &str, name: &str, input: Value| {
+            json!({"type": "assistant", "uuid": format!("u-{id}"), "timestamp": "2026-10-29T10:01:00.000Z", "message": {"id": format!("m-{id}"), "role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string() + "\n"
+        };
+        let mut s = String::new();
+        s += &line(
+            "c1",
+            "TaskCreate",
+            json!({"subject": "Explore", "description": "d"}),
+        );
+        s += &line("c2", "TaskCreate", json!({"subject": "Wrap up"}));
+        s += &line("c3", "TaskCreate", json!({"subject": "Drop me"}));
+        s += &line(
+            "u1",
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"}),
+        );
+        s += &line(
+            "u2",
+            "TaskUpdate",
+            json!({"taskId": "3", "status": "deleted"}),
+        );
+        s += &line(
+            "u3",
+            "TaskUpdate",
+            json!({"taskId": "9", "status": "completed"}),
+        );
+        append(&p, &s);
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(
+            v["plan"],
+            json!([
+                {"text": "Explore", "state": "in_progress"},
+                {"text": "Wrap up", "state": "pending"}
+            ])
+        );
+        append(&p, &line("c4", "TaskCreate", json!({"subject": "Blocked"})));
+        append(&p, &line("c5", "TaskCreate", json!({"subject": "Real"})));
+        let res = |id: &str, text: &str, err: bool| {
+            json!({"type": "user", "uuid": format!("r-{id}"), "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": err}]}}).to_string() + "\n"
+        };
+        append(&p, &res("c4", "denied", true));
+        append(&p, &res("c5", "Task #7 created successfully: Real", false));
+        append(
+            &p,
+            &line(
+                "u5",
+                "TaskUpdate",
+                json!({"taskId": "7", "status": "completed"}),
+            ),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"].as_array().unwrap().len(), 3);
+        assert_eq!(v["plan"][2], json!({"text": "Real", "state": "completed"}));
+        append(
+            &p,
+            &line(
+                "u4",
+                "TaskUpdate",
+                json!({"taskId": 1, "status": "completed"}),
+            ),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"][0]["state"], "completed");
+        assert_eq!(v["plan"].as_array().unwrap().len(), 3);
     }
 
     #[test]

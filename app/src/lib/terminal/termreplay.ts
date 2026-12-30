@@ -4,6 +4,7 @@ export interface ReplayGuard {
   begin(): void;
   chunk(): void;
   allow(input: string): boolean;
+  replaying(): boolean;
   dispose(): void;
 }
 
@@ -33,6 +34,7 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now): Repla
       if (replaying) last = now();
     },
     allow: (input) => !(replaying && REPORT.test(input)),
+    replaying: () => replaying,
     dispose() {
       clearTimeout(timer);
       timer = undefined;

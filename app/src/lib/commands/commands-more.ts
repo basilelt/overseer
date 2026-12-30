@@ -143,7 +143,7 @@ export const more = [
   { id: 'group-new', icon: Users, label: label('palette.groupFromSelection'), available: () => app.connected && app.multi.size > 0, run: () => createGroup([...app.multi]) },
   { id: 'sel-broadcast', icon: Megaphone, label: label('palette.broadcastSelection'), available: () => app.connected && app.multi.size > 0, run: () => broadcastTo({ kind: 'items', keys: [...app.multi] }) },
   { id: 'ports', icon: EthernetPort, label: label('palette.ports'), available: connected, run: () => app.open('ports') },
-  { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local', run: () => app.open('ports', 'forward') },
+  { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local' && app.os !== 'web', run: () => app.open('ports', 'forward') },
   { id: 'updates', icon: RefreshCw, label: () => ut('check'), available: () => updater.enabled && !app.mobile, run: () => updater.check(true) },
   { id: 'notifications', icon: Bell, label: label('center.title'), run: () => app.open('notifications') },
   ...(__SELF_UPDATE__ ? [APK] : []),

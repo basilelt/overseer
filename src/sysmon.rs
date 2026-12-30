@@ -43,6 +43,7 @@ impl Point {
 
 pub trait Source: Send {
     fn sample(&mut self, now_ms: i64) -> (Value, Point);
+    fn stop(&mut self) {}
 }
 
 type Make = Box<dyn Fn() -> Box<dyn Source> + Send + Sync>;
@@ -131,6 +132,11 @@ impl Hub {
 
     fn run(self: Arc<Self>) {
         let mut src = (self.make)();
+        self.sample_loop(&mut *src);
+        let _ = catch_unwind(AssertUnwindSafe(|| src.stop()));
+    }
+
+    fn sample_loop(&self, src: &mut dyn Source) {
         let primed = catch_unwind(AssertUnwindSafe(|| src.sample(now_ms()))).is_ok();
         if primed {
             std::thread::sleep(self.prime);
@@ -802,6 +808,10 @@ mod linux {
     }
 
     impl Source for Linux {
+        fn stop(&mut self) {
+            gpumon::Gpus::release_shared();
+        }
+
         fn sample(&mut self, now: i64) -> (Value, Point) {
             let secs = (self.at > 0 && now > self.at).then(|| (now - self.at) as f64 / 1000.0);
             let cpu = parse_stat(&read("/proc/stat"));
@@ -1030,6 +1040,10 @@ pub mod mac {
 
     #[cfg(target_os = "macos")]
     impl Source for Mac {
+        fn stop(&mut self) {
+            gpumon::Gpus::release_shared();
+        }
+
         fn sample(&mut self, now: i64) -> (Value, Point) {
             let sc = parse_sysctl(&run(
                 "sysctl",
@@ -1520,6 +1534,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                     util: Some(50.0),
                     vram_used: Some(1 << 30),
                     vram_total: Some(4 << 30),
+                    asleep: false,
                 }],
                 procs: vec![GpuProc { pid: 7, vram: 123 }],
             }
@@ -1540,6 +1555,60 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             };
             finish(snap, now, &[])
         }
+
+        fn stop(&mut self) {
+            self.0.release();
+        }
+    }
+
+    struct Handle {
+        inits: Arc<AtomicUsize>,
+        shuts: Arc<AtomicUsize>,
+        open: bool,
+    }
+
+    impl gpumon::Backend for Handle {
+        fn read(&mut self) -> gpumon::Reading {
+            if !self.open {
+                self.open = true;
+                self.inits.fetch_add(1, Ordering::SeqCst);
+            }
+            gpumon::Reading::default()
+        }
+
+        fn release(&mut self) {
+            if std::mem::take(&mut self.open) {
+                self.shuts.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_handle_is_released_when_the_sampler_stops_and_reopened_on_restart() {
+        let inits = Arc::new(AtomicUsize::new(0));
+        let shuts = Arc::new(AtomicUsize::new(0));
+        let (i, s) = (inits.clone(), shuts.clone());
+        let hub = Hub::new(
+            Duration::from_millis(5),
+            Duration::from_millis(1),
+            0,
+            Box::new(move || {
+                Box::new(GpuSource(gpumon::Gpus::with(vec![Box::new(Handle {
+                    inits: i.clone(),
+                    shuts: s.clone(),
+                    open: false,
+                })]))) as Box<dyn Source>
+            }),
+        );
+        for round in 1..=2 {
+            let (rx, _) = hub.subscribe();
+            assert!(until(|| inits.load(Ordering::SeqCst) == round));
+            assert_eq!(shuts.load(Ordering::SeqCst), round - 1);
+            drop(rx);
+            assert!(until(|| !hub.running()));
+            assert!(until(|| shuts.load(Ordering::SeqCst) == round));
+        }
+        assert_eq!(inits.load(Ordering::SeqCst), shuts.load(Ordering::SeqCst));
     }
 
     fn gpu_hub(every_ms: u64, lease_ms: i64) -> (Arc<Hub>, Arc<AtomicUsize>) {
@@ -1591,6 +1660,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             util: u,
             vram_used: used,
             vram_total: total,
+            asleep: false,
         };
         let snap = Snap {
             platform: "linux",

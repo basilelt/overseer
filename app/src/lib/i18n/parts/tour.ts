@@ -149,4 +149,7 @@ export const tourEn = {
   'tour.feedbackCli.title': 'Pick the CLI that files your issues',
   'tour.feedbackCli.body': 'Send with opens the report with your default agent CLI. Send with… next to it files the same report with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
   'tour.feedbackCli.phone': 'Send with opens the report with your default agent CLI. Send with… files it with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
+  'tour.kittyGraphics.title': 'Images in terminals',
+  'tour.kittyGraphics.body': 'Settings, Terminal has a new Terminal images option. Programs that draw with the kitty graphics protocol, such as kitten icat, plots and previews, now show their images inline, in the scrollback and after a reconnect. It is off by default; only direct transmission is accepted and memory is capped.',
+  'tour.kittyGraphics.phone': 'Open More, then Settings, Terminal, to turn on Terminal images. Programs that draw with the kitty graphics protocol then show their images inline. Off by default.',
 };

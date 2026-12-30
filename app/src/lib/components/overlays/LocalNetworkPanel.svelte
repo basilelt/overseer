@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as CMD from '../../daemon/tauri-commands';
   import { t, type Key } from '../../i18n.svelte';
+  import '../../i18n/parts/localnet.use';
   import { app } from '../../state.svelte';
   import { diagnostics, terminalCommand, unstableIdentity, type LocalNetworkView } from '../../localnet';
   import type { LocalNetworkReport } from '../../types';
