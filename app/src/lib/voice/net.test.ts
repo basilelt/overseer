@@ -79,6 +79,24 @@ describe('tauriFetch', () => {
   });
 });
 
+describe('tauriFetch abort handling', () => {
+  it('removes its abort listener once the request has settled', async () => {
+    invoke.mockResolvedValue({ status: 200, body: 'x' });
+    const ac = new AbortController();
+    const rm = vi.spyOn(ac.signal, 'removeEventListener');
+    await tauriFetch('http://srv', { method: 'POST', body: 'a', signal: ac.signal });
+    expect(rm).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('does not call the native post when aborted while the body is read', async () => {
+    const ac = new AbortController();
+    const p = tauriFetch('http://srv', { method: 'POST', body: new Blob(['a']), signal: ac.signal });
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
 describe('voiceFetch', () => {
   it('uses the browser fetch outside the native app', async () => {
     const f = vi.fn(async () => new Response('ok'));

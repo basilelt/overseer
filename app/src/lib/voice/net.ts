@@ -21,10 +21,16 @@ export async function tauriFetch(url: string, init: RequestInit = {}): Promise<R
   }
   const req = new Request('http://voice.invalid/', { method: 'POST', body: init.body });
   const bytes = new Uint8Array(await req.arrayBuffer());
+  if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
   const headers = new Headers(init.headers);
   const key = headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? null;
   const call = invoke<Reply>(CMD.voicePost, { url, contentType: req.headers.get('content-type') ?? 'application/octet-stream', key, body: base64(bytes) });
-  const aborted = new Promise<never>((_, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  let off = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    const h = () => reject(new DOMException('aborted', 'AbortError'));
+    init.signal?.addEventListener('abort', h);
+    off = () => init.signal?.removeEventListener('abort', h);
+  });
   aborted.catch(() => {});
   try {
     const r = await Promise.race([call, aborted]);
@@ -32,6 +38,8 @@ export async function tauriFetch(url: string, init: RequestInit = {}): Promise<R
   } catch (e) {
     if ((e as { name?: string }).name === 'AbortError') throw e;
     throw new TypeError(String(e));
+  } finally {
+    off();
   }
 }
 

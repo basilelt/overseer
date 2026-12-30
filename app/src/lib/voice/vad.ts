@@ -72,6 +72,7 @@ export class Vad {
       return;
     }
     if (!this.strict) return;
+    if (this.tail > 0) return;
     if (!this.on && this.echo > 0) this.tail = ECHO_TAIL;
     else this.leave();
   }
@@ -116,13 +117,19 @@ export class Vad {
     this.quiet = 0;
     this.on = false;
     this.pre = false;
-    if (recalibrate) this.warm = 0;
+    if (recalibrate) {
+      this.warm = 0;
+      this.leave();
+    }
   }
 
   push(rms: number): VadEvent {
-    if (this.tail > 0 && --this.tail === 0) this.leave();
+    const tailing = this.tail > 0;
+    if (tailing && --this.tail === 0) this.leave();
     const k = this.strict ? this.o.strictRatio : 1;
-    if (this.strict && !this.on) {
+    if (tailing && this.tail > 0 && !this.on) {
+      this.echo *= this.o.echoDecay;
+    } else if (this.strict && !this.on) {
       this.lagged.push(rms);
       this.age++;
       this.echo *= this.o.echoDecay;
@@ -139,7 +146,7 @@ export class Vad {
         this.floor = this.warm++ ? this.floor + (rms - this.floor) * 0.3 : rms;
         return null;
       }
-      if (rms < hi) this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
+      if (rms < hi && !(tailing && this.tail > 0)) this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
       if (rms >= hi) {
         this.run++;
         if (this.run >= (this.strict ? this.o.strictFrames : this.o.startFrames)) {

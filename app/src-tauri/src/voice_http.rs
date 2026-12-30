@@ -51,13 +51,19 @@ pub async fn post(
     if let Some(k) = key.filter(|k| !k.is_empty()) {
         req = req.header(AUTHORIZATION, format!("Bearer {k}"));
     }
-    let res = req.send().await.map_err(|e| e.without_url().to_string())?;
+    let mut res = req.send().await.map_err(|e| e.without_url().to_string())?;
     let status = res.status().as_u16();
-    let bytes = res.bytes().await.map_err(|e| e.without_url().to_string())?;
-    let cut = &bytes[..bytes.len().min(MAX_REPLY)];
+    let mut bytes: Vec<u8> = Vec::new();
+    while bytes.len() < MAX_REPLY {
+        match res.chunk().await.map_err(|e| e.without_url().to_string())? {
+            Some(c) => bytes.extend_from_slice(&c),
+            None => break,
+        }
+    }
+    bytes.truncate(MAX_REPLY);
     Ok(VoiceReply {
         status,
-        body: String::from_utf8_lossy(cut).into_owned(),
+        body: String::from_utf8_lossy(&bytes).into_owned(),
     })
 }
 

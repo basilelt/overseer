@@ -131,6 +131,38 @@ describe('Vad', () => {
     expect(feed(v, 0.4, 500)).toContain('start');
   });
 
+  it('hears a user who answers at a similar level right after the reply', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    expect(feed(v, 0.12, 600)).toContain('start');
+  });
+
+  it('does not re-arm the tail when strict is released twice', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    feed(v, 0.05, 400);
+    v.setStrict(false);
+    feed(v, 0.003, (ECHO_TAIL + 5) * FRAME_MS);
+    expect(feed(v, 0.1, 400)).toContain('start');
+  });
+
+  it('starts the next session non-strict after a recalibrating reset during the tail', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    v.reset(true);
+    feed(v, 0.003, 600);
+    expect(feed(v, 0.1, 300)).toContain('start');
+  });
+
   it('listens normally again once the tail has passed', () => {
     const v = new Vad();
     feed(v, 0.003, 500);

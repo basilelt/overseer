@@ -25,17 +25,27 @@ class MainActivity : TauriActivity() {
     fun get(): String = safe
   }
 
-  // WebView has no speechSynthesis, so the hands-free voice reply goes through the system engine.
   inner class Speech {
     private var engine: TextToSpeech? = null
     private var ready = false
     private var queued: (() -> Unit)? = null
+    private var queuedId: String? = null
+    private var failed = false
 
     private fun ensure() {
       if (engine != null) return
       engine = TextToSpeech(applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
-        if (ready) queued?.invoke() else queued = null
+        if (ready) {
+          queued?.invoke()
+        } else {
+          failed = true
+          queuedId?.let { end(it) }
+          engine?.shutdown()
+          engine = null
+        }
+        queued = null
+        queuedId = null
       }.also {
         it.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
           override fun onStart(id: String?) = event("start", id)
@@ -59,6 +69,10 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun speak(id: Int, text: String, lang: String, rate: Float) {
       runOnUiThread {
+        if (failed) {
+          end(id.toString())
+          return@runOnUiThread
+        }
         ensure()
         val run: () -> Unit = {
           engine?.let {
@@ -67,7 +81,12 @@ class MainActivity : TauriActivity() {
             if (it.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString()) != TextToSpeech.SUCCESS) end(id.toString())
           }
         }
-        if (ready) run() else queued = run
+        if (ready) {
+          run()
+        } else {
+          queued = run
+          queuedId = id.toString()
+        }
       }
     }
 
@@ -75,6 +94,7 @@ class MainActivity : TauriActivity() {
     fun stop() {
       runOnUiThread {
         queued = null
+        queuedId = null
         engine?.stop()
       }
     }
