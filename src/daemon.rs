@@ -1,4 +1,5 @@
 use crate::actions;
+use crate::gate::{Gate, Pass, Timed};
 use crate::http::{
     dry_run, err, header, q, res, respond, respond_err, respond_raw, write_response, Request,
 };
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub trait Stream: Read + Write + Send {
@@ -21,6 +22,10 @@ pub trait Stream: Read + Write + Send {
     }
 
     fn hang_up(&self) {}
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
 }
 
 impl Stream for TcpStream {
@@ -36,6 +41,11 @@ impl Stream for TcpStream {
 
     fn hang_up(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let s = self.try_clone().ok()?;
+        Some(Box::new(move || Stream::hang_up(&s)))
     }
 }
 
@@ -53,6 +63,11 @@ impl Stream for std::os::unix::net::UnixStream {
 
     fn hang_up(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let s = self.try_clone().ok()?;
+        Some(Box::new(move || Stream::hang_up(&s)))
     }
 }
 
@@ -1191,7 +1206,12 @@ fn upload(r: &mut BufReader<&mut impl Stream>, h: &Head) -> (u16, Value) {
     crate::http::res(201, res)
 }
 
-pub fn conn(mut s: impl Stream, token: Option<&str>) {
+pub fn conn(s: impl Stream, token: Option<&str>) {
+    admit(s, token, None)
+}
+
+fn admit(s: impl Stream, token: Option<&str>, waiting: Option<Pass>) {
+    let mut s = Timed::new(s, HEAD_TIMEOUT);
     let mut r = BufReader::new(&mut s);
     let head = match read_head(&mut r) {
         Ok(h) => h,
@@ -1216,6 +1236,10 @@ pub fn conn(mut s: impl Stream, token: Option<&str>) {
             "token required: open the URL printed by `overseer board`",
         );
     }
+    if waiting.is_some_and(|w| !w.admit()) {
+        return;
+    }
+    r.get_mut().untimed(Some(HEAD_TIMEOUT));
     if head.req.method == "POST" && head.req.path.trim_matches('/') == "v1/uploads" {
         let (code, v) = upload(&mut r, &head);
         drop(r);
@@ -1298,9 +1322,16 @@ fn server_error(req: &Request, code: u16, v: &Value) -> Option<String> {
     })
 }
 
-pub(crate) fn accept<S: Stream + 'static>(s: S, token: Option<String>) {
+pub(crate) fn gate() -> Arc<Gate> {
+    Gate::new(crate::gate::MAX_WAITING, |t| {
+        crate::dlog::line("warn", &format!("overseer daemon: {t}"))
+    })
+}
+
+pub(crate) fn accept<S: Stream + 'static>(s: S, token: Option<String>, gate: &Arc<Gate>) {
+    let waiting = gate.enter(s.closer());
     if std::thread::Builder::new()
-        .spawn(move || conn(s, token.as_deref()))
+        .spawn(move || admit(s, token.as_deref(), Some(waiting)))
         .is_err()
     {
         std::thread::sleep(ACCEPT_BACKOFF);
@@ -1341,13 +1372,14 @@ fn listen(path: &Path, adopt: Option<i32>) -> Result<(), String> {
         None => bind(path)?,
     };
     crate::upgrade::set_listener(l.as_raw_fd());
+    let gate = gate();
     crate::dlog::supervise("listener", move || {
         for s in l.incoming() {
             match s {
                 Ok(s) => {
                     let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
                     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-                    accept(s, None);
+                    accept(s, None, &gate);
                 }
                 Err(e) => accept_failed(&e),
             }
@@ -1364,13 +1396,14 @@ fn listen(path: &Path, adopt: Option<i32>) -> Result<(), String> {
     let tok = crate::board::token()?;
     let info = json!({"addr": addr.to_string(), "token": tok, "pid": std::process::id()});
     std::fs::write(path, info.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    let gate = gate();
     crate::dlog::supervise("listener", move || {
         for s in l.incoming() {
             match s {
                 Ok(s) => {
                     let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
                     let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
-                    accept(s, Some(tok.clone()));
+                    accept(s, Some(tok.clone()), &gate);
                 }
                 Err(e) => accept_failed(&e),
             }

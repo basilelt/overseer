@@ -20,6 +20,8 @@ import { Reader, WireError, Writer, equalBytes, fromUtf8, utf8 } from './wire';
 export const CLIENT_ID = 'SSH-2.0-overseer-web';
 const MAX_PREAMBLE = 65536;
 const MAX_ID_LINE = 255;
+/** Reading waits while the user looks at the host key, and an honest server has little to send by then. */
+export const MAX_EARLY_BYTES = 512 * 1024;
 
 interface PendingKeys {
   send: GcmState;
@@ -74,6 +76,7 @@ export class Transport {
     this.raw.onData = (d) => {
       if (this.closed) return;
       this.queue.push(d);
+      if (!this.firstKexDone && this.queue.length > MAX_EARLY_BYTES) return this.fail(new SshError('protocol', 'too much data before the key exchange ended'));
       this.arrived = true;
       void this.pump();
     };

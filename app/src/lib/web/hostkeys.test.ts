@@ -40,6 +40,14 @@ describe('HostKeys', () => {
     expect(await h.get('b:22')).toEqual(A);
   });
 
+  it('forgets what the host presented through every relay', async () => {
+    const h = new HostKeys(memoryKV());
+    for (const id of ['r1/box:22', 'r2/box:22', 'box:22', 'r1/box:2222']) await h.put(id, A);
+    await h.forget('r2/box:22');
+    expect(await h.elsewhere('r3/box:22')).toEqual([]);
+    expect(await h.get('r1/box:2222')).toEqual(A);
+  });
+
   it('forgets a host that was never pinned without failing', async () => {
     await expect(new HostKeys(memoryKV()).forget('nope')).resolves.toBeUndefined();
   });
@@ -59,6 +67,7 @@ describe('HostKeys', () => {
         throw new Error('quota exceeded');
       },
       del: async () => undefined,
+      keys: async () => [],
     };
     const h = new HostKeys(broken);
     await expect(h.get('box:22')).rejects.toThrow('IndexedDB unavailable');

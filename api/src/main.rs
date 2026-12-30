@@ -1,4 +1,5 @@
-use overseer_api::{router, util::now_ms, App, ACT_FOR_OTHERS};
+use overseer_api::serve::{serve, Limits};
+use overseer_api::{util::now_ms, App, ACT_FOR_OTHERS};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,12 +54,7 @@ async fn main() -> ExitCode {
         }
     };
     tokio::select! {
-        r = axum::serve(listener, router(app)) => {
-            if let Err(e) = r {
-                eprintln!("overseer-api: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
+        _ = serve(listener, app, Limits::default()) => {}
         _ = stop => {}
     }
     ExitCode::SUCCESS

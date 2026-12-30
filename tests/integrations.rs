@@ -153,6 +153,39 @@ fn a_relay_that_cannot_apply_snapshots_is_not_flooded_and_recovers() {
 }
 
 #[test]
+fn a_running_sync_follows_a_new_enrolment_and_stops_when_it_is_removed() {
+    let t = T::new();
+    let _agent = t.start_agent("a", SID, "claude");
+    let (one, second) = (Api::start(&t.base), t.base.join("two"));
+    std::fs::create_dir_all(&second).unwrap();
+    let two = Api::start(&second);
+    let cfg = json!({"stationId": "st1", "owner": "dev@example.com"});
+    let mut sync = sync(&t, &one, "st1", "vm", cfg);
+    let lines = |api: &Api| {
+        let (_, v) = api.http("GET", "/v1/lines?stationId=st1", ADMIN, None);
+        v.as_array().map(Vec::len).unwrap_or(0)
+    };
+    wait_for(|| (lines(&one) == 1).then_some(()));
+
+    let station = json!({"stationId": "st1", "kind": "vm", "owner": "dev@example.com"});
+    let (code, v) = two.http("POST", "/v1/stations", ADMIN, Some(station.clone()));
+    assert_eq!(code, 201, "{v}");
+    let token = v["token"].as_str().unwrap();
+    let o = common::sb_stdin(&t, &["enroll", "--api", &two.url()], token);
+    assert!(o.status.success(), "{}", err(&o));
+    wait_for(|| (lines(&two) == 1).then_some(()));
+    let start = json!({"owner": "admin", "repo": "r", "branch": "b", "agent": "claude",
+        "origin": "dev", "prompt": "p", "stationId": "st1"});
+    let (code, v) = one.http("POST", "/v1/lines", ADMIN, Some(start));
+    assert_eq!((code, v["error"].as_str()), (503, Some("no runner online")));
+
+    assert!(sync.0.try_wait().unwrap().is_none());
+    std::fs::remove_file(t.base.join("state/sync.json")).unwrap();
+    let status = wait_for(|| sync.0.try_wait().unwrap());
+    assert!(!status.success());
+}
+
+#[test]
 fn board_actions_on_another_station_go_through_the_api() {
     let t = T::new();
     let api = Api::start(&t.base);

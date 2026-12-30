@@ -56,6 +56,30 @@ describe('DeviceKeyModel', () => {
     expect(m.key).toBeNull();
   });
 
+  it('replaces a key that cannot be read only after a second tap', async () => {
+    const mock = new MockDaemon();
+    const asked: unknown[] = [];
+    const m = model({
+      deviceKey: () => Promise.reject(new Error('cannot read')),
+      savedHosts: () => mock.savedHosts(),
+      newDeviceKey: (...a) => (asked.push(a), mock.newDeviceKey(a[0])),
+    });
+    await m.load();
+    await m.generate();
+    expect(asked).toEqual([]);
+    await m.load();
+    expect(m.armed).toBe(false);
+    await m.generate();
+    await m.generate();
+    expect(asked).toEqual([[DEFAULT_KIND, true]]);
+    expect(m.key?.kind).toBe(DEFAULT_KIND);
+    expect(m.error).toBeNull();
+    m.start();
+    await m.generate();
+    await m.generate();
+    expect(asked[1]).toEqual([DEFAULT_KIND, false]);
+  });
+
   it('stays empty with no client', async () => {
     const m = model(null);
     await m.load();

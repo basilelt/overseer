@@ -1,4 +1,5 @@
 pub mod events;
+pub mod serve;
 pub mod sync;
 pub mod util;
 pub mod wire {
@@ -662,20 +663,25 @@ impl App {
 }
 
 pub fn router(app: Arc<App>) -> Router {
+    let signed_in = axum::middleware::from_fn_with_state(app.clone(), serve::signed_in);
     Router::new()
-        .route("/healthz", get(|| async { "ok" }))
         .route("/v1/stations", post(enrol).get(list_stations))
         .route("/v1/stations/{id}", patch(set_owner))
         .route("/v1/stations/{id}/token", delete(revoke_station))
-        .route("/v1/stations/{id}/sync", get(sync::upgrade))
-        .route("/v1/users", post(create_user))
+        .route("/v1/users", post(create_user).get(list_users))
         .route("/v1/users/{name}/token", delete(revoke_user))
         .route("/v1/lines", get(list_lines).post(create_line))
         .route("/v1/lines/{id}", get(get_line))
         .route("/v1/lines/{id}/commands", post(relay).get(audit))
         .route("/v1/events", get(events::sse))
-        .route("/v1/webhooks", post(events::create_webhook))
+        .route(
+            "/v1/webhooks",
+            post(events::create_webhook).get(events::list_webhooks),
+        )
         .route("/v1/webhooks/{id}", delete(events::delete_webhook))
+        .route_layer(signed_in)
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/stations/{id}/sync", get(sync::upgrade))
         .with_state(app)
 }
 
@@ -705,8 +711,8 @@ fn issue(app: &App, table: &str, key: &str, id: &str, extra: Option<(&str, &str)
             params![id, kind, owner, sha256(&t), now],
         ),
         (Some(_), None) => db.execute(
-            "UPDATE users SET token_hash = ?2, revoked_at = NULL WHERE name = ?1",
-            params![id, sha256(&t)],
+            "UPDATE users SET token_hash = ?2, revoked_at = NULL, created_at = ?3 WHERE name = ?1",
+            params![id, sha256(&t), now],
         ),
         (None, None) => db.execute(
             "INSERT INTO users (name, token_hash, created_at) VALUES (?1, ?2, ?3)",
@@ -827,6 +833,30 @@ async fn revoke_user(State(app): State<Arc<App>>, h: HeaderMap, Path(name): Path
     );
     let _ = app.revoked.send(name);
     r
+}
+
+async fn list_users(State(app): State<Arc<App>>, h: HeaderMap) -> Reply {
+    app.admin(&h)?;
+    let db = app.db();
+    let rows: Vec<Value> = db
+        .prepare("SELECT name, created_at, revoked_at FROM users ORDER BY name")
+        .and_then(|mut s| {
+            s.query_map([], |r| {
+                let revoked: Option<String> = r.get(2)?;
+                let mut v = json!({
+                    "name": r.get::<_, String>(0)?,
+                    "createdAt": r.get::<_, String>(1)?,
+                    "revoked": revoked.is_some(),
+                });
+                if let Some(at) = revoked {
+                    v["revokedAt"] = json!(at);
+                }
+                Ok(v)
+            })?
+            .collect()
+        })
+        .map_err(dberr)?;
+    reply(StatusCode::OK, json!(rows))
 }
 
 async fn list_stations(State(app): State<Arc<App>>, h: HeaderMap) -> Reply {

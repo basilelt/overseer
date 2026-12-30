@@ -95,12 +95,18 @@ pub fn snapshot(wt: &str) -> Option<Snapshot> {
 pub fn refresh(wt: &str, prev: Option<&Snapshot>, touched: &BTreeSet<String>) -> Option<Snapshot> {
     let mut snap = snapshot(wt)?;
     snap.subs = prev.map(|p| p.subs.clone()).unwrap_or_default();
+    if touched.is_empty() {
+        return Some(snap);
+    }
+    let checkouts: HashMap<String, String> = crate::submodules::list(wt).into_iter().collect();
     for sub in touched {
-        let dir = Path::new(wt).join(sub);
-        let dir = dir.to_string_lossy();
-        match status(&dir, &format!("{sub}/"), &[]) {
-            Some(files) => {
-                snap.subs.insert(sub.clone(), (head_of(&dir), files));
+        let seen = checkouts.get(sub).and_then(|dir| {
+            let files = status(dir, &format!("{sub}/"), &[])?;
+            Some((head_of(dir), files))
+        });
+        match seen {
+            Some(s) => {
+                snap.subs.insert(sub.clone(), s);
             }
             None => {
                 snap.subs.remove(sub);
@@ -111,35 +117,13 @@ pub fn refresh(wt: &str, prev: Option<&Snapshot>, touched: &BTreeSet<String>) ->
 }
 
 pub fn submodules(wt: &str) -> Vec<Sub> {
-    if !Path::new(wt).join(".gitmodules").is_file() {
-        return vec![];
-    }
-    let Some(out) = crate::git::git(
-        wt,
-        &[
-            "config",
-            "-f",
-            ".gitmodules",
-            "--get-regexp",
-            r"^submodule\..*\.path$",
-        ],
-    ) else {
-        return vec![];
-    };
-    out.lines()
-        .filter_map(|l| l.split_once(' ').map(|(_, p)| p.trim().to_string()))
-        .filter(|p| !p.is_empty())
-        .map(|path| {
-            let dir = Path::new(wt).join(&path);
-            let gitdir = dir
-                .join(".git")
-                .exists()
-                .then(|| {
-                    crate::git::git(&dir.to_string_lossy(), &["rev-parse", "--absolute-git-dir"])
-                })
-                .flatten()
-                .map(PathBuf::from);
-            Sub { path, gitdir }
+    crate::submodules::declared(wt)
+        .paths
+        .iter()
+        .map(|path| Sub {
+            path: path.clone(),
+            gitdir: crate::submodules::checkout(wt, path)
+                .and_then(|dir| crate::submodules::gitdir(&dir)),
         })
         .collect()
 }
