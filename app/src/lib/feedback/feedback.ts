@@ -1,7 +1,9 @@
 import { pickAgent } from '../agents';
-import type { AgentInfo, Project } from '../types';
+import type { AgentInfo, HostTarget, Project } from '../types';
+import { redact, withoutProxyCommand } from './redact';
 
 export * from './feedback-watch';
+export { redact };
 
 export const DEFAULT_REPO = 'basilelt/overseer';
 export const PRIVACY_URL = `https://github.com/${DEFAULT_REPO}/blob/main/PRIVACY.md`;
@@ -68,16 +70,77 @@ export function labelsFor(kind: Kind): string[] {
   return kind === 'other' ? ['feedback'] : [KIND_LABEL[kind], 'feedback'];
 }
 
-const SECRET_KEYS = 'access_token|refresh_token|token|password|passwd|passphrase|secret|api_key|apikey|authorization|cookie';
+const COMMON_NAMES = new Set(['local', 'localhost', 'root', 'git', 'as', 'ssh', 'none', 'app', 'server', 'host', 'user', 'address', 'home', 'log', 'conn', 'info', 'warn', 'error']);
+const LOOPBACK = /^(?:127\.|0\.0\.0\.0$|::1?$)/;
 
-export function redact(s: string): string {
-  return s
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)[^\s@/]+(@)/gi, '$1***$2')
-    .replace(/\b(bearer)\s+[^\s"']+/gi, '$1 ***')
-    .replace(new RegExp(`(^|[^A-Za-z0-9])(${SECRET_KEYS})(["']?\\s*[=:]\\s*["']?)[^\\s"',;&})\\]]+`, 'gi'), (_m, pre: string, k: string, sep: string) => `${pre}${k}${sep}***`)
-    .replace(/(^|[^A-Za-z0-9])(github_pat_|gh[pousr]_)\w{8,}/g, '$1$2***')
-    .replace(/(^|[^A-Za-z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, '$1***')
-    .replace(/(^|[^\w])sk-[\w-]{16,}/g, '$1sk-***');
+const ENDPOINT = /(\[[^\]\s]{1,64}\]|[^\s()[\]]+):\d+(?: as ([^\s,)]+))?/y;
+const BARE_IPV6 = /(?<![\w:.])(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{2,39}(?:%\w{1,16})?(?![\w:])/gi;
+const isIpv6 = (s: string): boolean => /\d/.test(s) && s.split('::').length < 3;
+
+function wordBefore(s: string, end: number, word: RegExp): string {
+  let i = end;
+  while (i > 0 && end - i < 255 && word.test(s[i - 1])) i--;
+  return s.slice(i, end);
+}
+
+/** Replaces the hosts, users and addresses of the user's machines with labels. */
+export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'host' | 'label'>[] = [], resolved: string[] = []): string {
+  const labels = new Map<string, string>();
+  const count = { host: 0, user: 0, address: 0 };
+  const add = (kind: keyof typeof count, raw: string | undefined) => {
+    const name = (raw ?? '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+    if (name.length < 2 || COMMON_NAMES.has(name) || LOOPBACK.test(name) || labels.has(name)) return;
+    labels.set(name, `${kind}-${++count[kind]}`);
+  };
+  const destination = (s: string) => {
+    const m = /^(?:([^@]+)@)?(\[[^\]]+\]|[^:]+)(?::\d+)?$/.exec(s.replace(/^ssh:\/\//, ''));
+    add('host', m?.[2] ?? s);
+    add('user', m?.[1]);
+  };
+  for (const h of targets) {
+    if (h.kind === 'local') continue;
+    if (h.kind === 'ssh' && h.host) destination(h.host);
+    if (h.label) destination(h.label);
+  }
+  const clean = withoutProxyCommand(text);
+  const known = withoutProxyCommand(`${clean}\n${resolved.join('\n')}`);
+  const endpoint = (alias: string, at: number) => {
+    ENDPOINT.lastIndex = at;
+    const m = ENDPOINT.exec(known);
+    if (!m) return;
+    destination(alias);
+    add('address', m[1]);
+    add('user', m[2]);
+  };
+  for (const m of known.matchAll(/ → /g)) {
+    ENDPOINT.lastIndex = m.index + 3;
+    const named = ENDPOINT.exec(known);
+    if (named && (named[2] || known.startsWith(' via Proxy', ENDPOINT.lastIndex))) endpoint(wordBefore(known, m.index, /[^\s()]/), m.index + 3);
+  }
+  for (const m of known.matchAll(/ via ProxyJump ([^,\n]+)/g)) {
+    let at = m.index + ' via ProxyJump '.length;
+    for (const hop of m[1].split(' → ')) {
+      const alias = hop.trim().split(' ')[0];
+      if (hop[alias.length + 1] === '(') endpoint(alias, at + alias.length + 2);
+      else destination(alias);
+      at += hop.length + 3;
+    }
+  }
+  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{2,39}(?:%\w{1,16})?|[\w.-]+)(:\d+\b|: Permission denied)/gi)) {
+    const user = wordBefore(known, m.index, /[\w.-]/);
+    if (!user) continue;
+    add('user', user);
+    add(m[2].startsWith(': ') ? 'host' : 'address', m[1]);
+  }
+  for (const m of known.matchAll(/(?:connect to (?:host|address)|closed by|reset by|timed out with) (\S{1,255}) port \d/g)) add('address', m[1]);
+  for (const m of known.matchAll(/\\Users\\+([^.\\/:"'\r\n][^\\/:"'\r\n]{0,63})(?=\\)/g)) add('user', m[1]);
+  for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]+([^.\\/\s:"'][^\\/\s:"']*)/g)) add('user', m[1]);
+  for (const m of known.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\w)/g)) add('address', m[0]);
+  for (const m of known.matchAll(/\[([0-9a-f]*:[0-9a-f:.]+(?:%\w+)?)\]/gi)) add('address', m[1]);
+  for (const m of known.matchAll(BARE_IPV6)) if (isIpv6(m[0]) && !labels.has(m[0].replace(/:\d+$/, '').toLowerCase())) add('address', m[0]);
+  if (!labels.size) return clean;
+  const names = [...labels.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return clean.replace(new RegExp(`(?<![A-Za-z0-9_-])(?:${names.join('|')})(?![A-Za-z0-9_-])`, 'gi'), (m) => labels.get(m.toLowerCase()) ?? m);
 }
 
 export interface DiagInput {
@@ -91,6 +154,8 @@ export interface DiagInput {
   crash?: string | null;
   appLog: string[];
   serverLog: string[];
+  targets?: Pick<HostTarget, 'kind' | 'host' | 'label'>[];
+  resolved?: string[];
 }
 
 export function buildDiagnostics(d: DiagInput): string {
@@ -99,11 +164,11 @@ export function buildDiagnostics(d: DiagInput): string {
     `Server: ${d.serverVersion || '?'} (${[d.hostOs, d.hostArch].filter(Boolean).join(' ') || '?'})`,
     `Connection: ${d.mode || '?'}`,
   ];
-  const parts = [head.join('\n')];
+  const parts: string[] = [];
   if (d.crash) parts.push(`--- Crash report ---\n${d.crash.trimEnd()}`);
   parts.push(`--- App log (last ${Math.min(d.appLog.length, APP_LINES)} lines) ---\n${d.appLog.slice(-APP_LINES).join('\n') || '(empty)'}`);
   parts.push(`--- Server log (last ${Math.min(d.serverLog.length, SERVER_LINES)} lines) ---\n${d.serverLog.slice(-SERVER_LINES).join('\n') || '(empty)'}`);
-  return redact(parts.join('\n\n'));
+  return redact(`${head.join('\n')}\n\n${hideMachines(parts.join('\n\n'), d.targets, d.resolved)}`);
 }
 
 export function clock(ms: number): string {

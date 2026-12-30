@@ -108,7 +108,7 @@ export const ENTRIES: Entry[] = [
   { id: 'hostWindows', section: 'hosts', keys: ['settings.hostWindows', 'settings.hostShared', 'settings.hostSeparate', 'settings.hostChoiceForget'] },
   { id: 'hostAsk', section: 'hosts', keys: ['settings.hostAsk'] },
   { id: 'hostReconnect', section: 'hosts', keys: ['settings.hostReconnect'] },
-  { id: 'hosts', section: 'hosts', keys: ['settings.removeHost'] },
+  { id: 'hosts', section: 'hosts', keys: ['settings.removeHost', 'settings.agentForward'] },
   { id: 'serverBinDir', section: 'hosts', keys: ['settings.serverBinDir', 'settings.serverBinDirHint'] },
   { id: 'keepRunning', section: 'server', keys: ['settings.keepRunning', 'settings.keepRunningHint'] },
   { id: 'afterReboot', section: 'server', keys: ['settings.afterReboot', 'settings.afterRebootHint', 'settings.afterReboot.agents', 'settings.afterReboot.shells', 'settings.afterReboot.nothing'] },

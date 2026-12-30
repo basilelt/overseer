@@ -135,7 +135,7 @@ group('formatLog', () => {
       { at: 0, kind: 'start', text: 'Recording started' },
       { at: 61_000, kind: 'error', text: 'fetch https://u:pw@h/x failed' },
     ];
-    expect(formatLog(events)).toBe('0:00  start  Recording started\n1:01  error  fetch https://u:***@h/x failed');
+    expect(formatLog(events)).toBe('0:00  start  Recording started\n1:01  error  fetch https://***@h/x failed');
   });
 
   it('is empty for no events', () => {

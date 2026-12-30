@@ -76,6 +76,34 @@ pub fn signed(key: &str, data: &[u8], signature: &str) -> bool {
     }
 }
 
+pub(crate) fn unsigned(version: &str) -> ApkError {
+    failed(format!(
+        "the {SUMS} of release v{version} has no valid signature ({SUMS_SIG}), so nothing was installed"
+    ))
+}
+
+pub(crate) async fn signed_sums(
+    client: &Client,
+    base: &str,
+    key: &str,
+    version: &str,
+) -> Result<String, ApkError> {
+    let sums = get(client, &asset_url(base, version, SUMS))
+        .await?
+        .text()
+        .await
+        .map_err(network)?;
+    let signature = match get(client, &asset_url(base, version, SUMS_SIG)).await {
+        Ok(res) => res.text().await.map_err(network)?,
+        Err(ApkError::Failed { .. }) => return Err(unsigned(version)),
+        Err(e) => return Err(e),
+    };
+    if !signed(key, sums.as_bytes(), &signature) {
+        return Err(unsigned(version));
+    }
+    Ok(sums)
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
