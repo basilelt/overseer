@@ -1575,64 +1575,84 @@ fn a_signal_right_after_the_guard_starts_never_orphans_its_command() {
 }
 
 #[test]
-fn an_agent_run_through_npx_starts_in_an_empty_directory_and_works_in_the_project() {
+fn an_agent_run_through_npx_starts_in_the_project_and_npx_in_an_empty_directory() {
     use std::os::unix::fs::PermissionsExt;
     let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("acp-npx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    let npx = d.join("npx");
-    std::fs::write(
-        &npx,
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let script = |name: &str, body: String| {
+        let p = d.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script(
+        "npx",
         format!(
-            "#!/bin/sh\npwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$@\" > \"$0.args\"\necho {{}} > package.json\ntee \"$0.in\" | {} acp-stub\n",
+            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3\" > \"$0.args\"\nexport npm_config_call=\"$4\" npm_config_package=\"$2\"\nPATH=\"{}:$PATH\" sh -c \"$4\"\n",
+            d.join("bin").display()
+        ),
+    );
+    script(
+        "bin/qwen",
+        format!(
+            "pwd -P > \"$0.cwd\"\necho \"$@\" > \"$0.args\"\nenv > \"$0.env\"\nexec {} acp-stub\n",
             bin()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&npx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let app = App::with_env(
         "acp-npx",
         json!({"autoConcurrency": 0}),
         &[("PATH", &format!("{}:/usr/bin:/bin", d.display()))],
     );
-    let read = |ext: &str| std::fs::read_to_string(d.join(format!("npx.{ext}"))).unwrap();
-    let id = start(&app, "qwen");
+    let project = app.fx.base.join("my \"$HOME\" project");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .status()
+        .unwrap()
+        .success());
+    let project = project.canonicalize().unwrap();
+    let read = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
+    let id = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "qwen", "cwd": project}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     until(&app, &id, "ready");
-    let first = read("cwd");
+    let first = read("npx.cwd");
     for round in 0..2 {
         if round == 1 {
             app.ok("POST", &path(&id, "/stop"), json!({}));
             until(&app, &id, "stopped");
             app.ok("POST", &path(&id, "/resume"), json!({}));
             until(&app, &id, "ready");
-            assert_ne!(read("cwd"), first);
+            assert_ne!(read("npx.cwd"), first);
         }
         let home = app.fx.state.canonicalize().unwrap().join("acp").join(&id);
         assert!(
-            read("cwd").starts_with(home.to_str().unwrap()),
+            read("npx.cwd").starts_with(home.to_str().unwrap()),
             "{}",
-            read("cwd")
+            read("npx.cwd")
         );
-        assert_eq!(read("ls"), "");
-        assert!(read("mode").starts_with("drwx------"), "{}", read("mode"));
+        assert_eq!(read("npx.ls"), "");
         assert!(
-            read("args").starts_with("-y @qwen-code/qwen-code@"),
+            read("npx.mode").starts_with("drwx------"),
             "{}",
-            read("args")
+            read("npx.mode")
         );
-        let sent: Vec<Value> = read("in")
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let open = sent
-            .iter()
-            .find(|m| {
-                ["session/new", "session/load", "session/resume"]
-                    .contains(&m["method"].as_str().unwrap_or(""))
-            })
-            .unwrap();
-        assert_eq!(open["params"]["cwd"], cwd(&app).as_str());
+        assert!(
+            read("npx.args").starts_with("--yes --package=@qwen-code/qwen-code@"),
+            "{}",
+            read("npx.args")
+        );
+        assert_eq!(read("bin/qwen.cwd").trim_end(), project.to_str().unwrap());
+        assert_eq!(read("bin/qwen.args"), "--acp\n");
+        assert!(!read("bin/qwen.env").contains("npm_config_"));
     }
     assert_eq!(
         std::fs::read_dir(app.fx.state.join("acp").join(&id).join("run"))
@@ -1640,6 +1660,19 @@ fn an_agent_run_through_npx_starts_in_an_empty_directory_and_works_in_the_projec
             .count(),
         1
     );
+    app.ok(
+        "POST",
+        &format!("{}?wait=true&timeout=30000", path(&id, "/prompt")),
+        json!({"text": "mcp-call create_task {\"title\":\"follow up\"}"}),
+    );
+    let made = app.ok("GET", "/v1/tasks", Value::Null);
+    let made = made
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "follow up")
+        .unwrap_or_else(|| panic!("{made}"));
+    assert_eq!(made["project"], project.to_str().unwrap());
     app.ok("DELETE", &path(&id, ""), Value::Null);
 }
 

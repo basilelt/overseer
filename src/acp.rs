@@ -1507,7 +1507,8 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", path);
+            .env("PATH", path)
+            .env(acp_catalog::SESSION_DIR, &self.cwd);
         for (k, v) in self.entry.env {
             c.env(k, v);
         }
@@ -1522,7 +1523,7 @@ impl Session {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(&launch.program),
-            &[&self.cwd, &cwd],
+            &self.cwd,
         );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;

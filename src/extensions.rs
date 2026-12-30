@@ -728,7 +728,7 @@ fn ps(field: &str, pid: u32) -> String {
 }
 
 fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str, dir: &Path) -> PathBuf {
-    write_pidfile_in(&pid_dir(state), id, pid, entry, &[dir])
+    write_pidfile_in(&pid_dir(state), id, pid, entry, dir)
 }
 
 pub(crate) fn write_pidfile_in(
@@ -736,7 +736,7 @@ pub(crate) fn write_pidfile_in(
     id: &str,
     pid: u32,
     entry: &str,
-    dirs: &[&Path],
+    dir: &Path,
 ) -> PathBuf {
     let path = pids.join(id);
     let _ = std::fs::create_dir_all(pids);
@@ -744,11 +744,7 @@ pub(crate) fn write_pidfile_in(
     let stamp = ps("lstart=", pid);
     #[cfg(not(unix))]
     let stamp = String::new();
-    let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-    let _ = std::fs::write(
-        &path,
-        format!("{pid}\t{stamp}\t{entry}\t{}", dirs.join("\t")),
-    );
+    let _ = std::fs::write(&path, format!("{pid}\t{stamp}\t{entry}\t{}", dir.display()));
     path
 }
 
@@ -796,11 +792,8 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
             let text = std::fs::read_to_string(e.path()).unwrap_or_default();
             let mut f = text.split('\t');
             let pid = f.next().and_then(|p| p.parse::<u32>().ok());
-            let (stamp, entry) = (f.next(), f.next());
-            let dirs: Vec<&str> = f.collect();
-            if let (Some(pid), Some(stamp), Some(entry), false) =
-                (pid, stamp, entry, dirs.is_empty())
-            {
+            let (stamp, entry, dir) = (f.next(), f.next(), f.next());
+            if let (Some(pid), Some(stamp), Some(entry), Some(dir)) = (pid, stamp, entry, dir) {
                 let name = Path::new(entry)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -818,14 +811,12 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
                 }
                 #[cfg(target_os = "linux")]
                 if pid > 1 && (same || unsafe { libc::kill(pid as i32, 0) } != 0) {
-                    for dir in &dirs {
-                        for m in group_members_in(pid, Path::new(dir)) {
-                            unsafe { libc::kill(m, libc::SIGKILL) };
-                        }
+                    for m in group_members_in(pid, Path::new(dir)) {
+                        unsafe { libc::kill(m, libc::SIGKILL) };
                     }
                 }
                 #[cfg(not(target_os = "linux"))]
-                let _ = dirs;
+                let _ = dir;
             }
         }
         let _ = std::fs::remove_file(e.path());

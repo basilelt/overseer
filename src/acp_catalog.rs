@@ -75,7 +75,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Autohand Code",
         bin: "autohand",
         args: &["--acp"],
-        npx: "--package=autohand-cli@0.9.16 autohand",
+        npx: "autohand-cli@0.9.16",
         uvx: "",
         home: "https://github.com/autohandai/code-cli",
         agent: "",
@@ -426,7 +426,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Kimi Code",
         bin: "kimi-code",
         args: &["acp"],
-        npx: "@moonshot-ai/kimi-code@2.12.0",
+        npx: "@moonshot-ai/kimi-code@2.12.0 kimi",
         uvx: "",
         home: "https://github.com/MoonshotAI/kimi-code",
         agent: "",
@@ -452,7 +452,7 @@ pub static CATALOG: &[Entry] = &[
         name: "MiniMax Code",
         bin: "minimax-code",
         args: &["acp"],
-        npx: "@minimax-ai/code-acp@0.9.4",
+        npx: "@minimax-ai/code-acp@0.9.4 code-acp",
         uvx: "",
         home: "",
         agent: "",
@@ -673,12 +673,15 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
     }
     if !e.npx.is_empty() {
         if let Some(npx) = find("npx", path) {
-            let mut a = vec!["-y".to_string()];
-            a.extend(e.npx.split_whitespace().map(String::from));
-            a.extend(args);
+            let (spec, bin) = e.npx.split_once(' ').unwrap_or((e.npx, e.bin));
             return Some(Launch {
                 program: npx.to_string_lossy().into_owned(),
-                args: a,
+                args: vec![
+                    "--yes".into(),
+                    format!("--package={spec}"),
+                    "-c".into(),
+                    in_session_dir(bin, e.args, cfg!(windows)),
+                ],
                 source: Source::Npx,
             });
         }
@@ -706,9 +709,28 @@ pub fn resolve(e: &Entry) -> Option<Launch> {
     )
 }
 
+pub const SESSION_DIR: &str = "OVERSEER_SESSION_DIR";
+
+// npx hands its own -c and --package down as npm_config_* variables, which break any npx the agent runs.
+fn in_session_dir(bin: &str, args: &[&str], windows: bool) -> String {
+    let words = std::iter::once(bin).chain(args.iter().copied());
+    if windows {
+        let run: Vec<String> = words.map(|w| format!("\"{w}\"")).collect();
+        format!(
+            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & {})",
+            run.join(" ")
+        )
+    } else {
+        let run: Vec<String> = words.map(crate::util::shell_quote).collect();
+        format!(
+            "cd \"${SESSION_DIR}\" && unset npm_config_call npm_config_package && exec {}",
+            run.join(" ")
+        )
+    }
+}
+
 fn pkg(spec: &str) -> &str {
     let spec = spec.split_whitespace().next().unwrap_or(spec);
-    let spec = spec.strip_prefix("--package=").unwrap_or(spec);
     match spec.rfind('@') {
         Some(i) if i > 0 => &spec[..i],
         _ => spec,
@@ -837,7 +859,7 @@ mod tests {
             name: "X",
             bin: "x",
             args: &["--acp"],
-            npx: "--package=autohand-cli@1.0.0 autohand",
+            npx: "autohand-cli@1.0.0 autohand",
             uvx: "",
             home: "",
             agent: "",
@@ -849,7 +871,12 @@ mod tests {
         assert_eq!(l.source, Source::Npx);
         assert_eq!(
             l.args,
-            vec!["-y", "--package=autohand-cli@1.0.0", "autohand", "--acp"]
+            [
+                "--yes",
+                "--package=autohand-cli@1.0.0",
+                "-c",
+                &in_session_dir("autohand", &["--acp"], cfg!(windows))
+            ]
         );
         assert_eq!(install_hint(e), "npm install -g autohand-cli");
     }
@@ -869,7 +896,47 @@ mod tests {
         assert_eq!(l.source, Source::Npx);
         let spec = get("gemini").unwrap().npx;
         assert!(spec.starts_with("@google/gemini-cli@"), "{spec}");
-        assert_eq!(l.args, vec!["-y", spec, "--acp"]);
+        assert_eq!(
+            l.args,
+            [
+                "--yes",
+                &format!("--package={spec}"),
+                "-c",
+                &in_session_dir("gemini", &["--acp"], cfg!(windows))
+            ]
+        );
+    }
+
+    #[test]
+    fn npx_goes_to_the_session_folder_before_it_starts_the_agent() {
+        assert_eq!(
+            in_session_dir("droid", &["exec", "acp daemon"], false),
+            "cd \"$OVERSEER_SESSION_DIR\" && unset npm_config_call npm_config_package && exec droid exec 'acp daemon'"
+        );
+        assert_eq!(
+            in_session_dir("droid", &["exec", "acp daemon"], true),
+            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & \"droid\" \"exec\" \"acp daemon\")"
+        );
+        for e in CATALOG.iter().filter(|e| !e.npx.is_empty()) {
+            for w in e.npx.split(' ').chain(e.args.iter().copied()) {
+                assert!(!w.contains(['"', '%', '\'']), "{}: {w}", e.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_package_whose_command_has_another_name_says_which_one_to_run() {
+        let d = tmp("npx-bin", &["npx"]);
+        for (id, bin) in [
+            ("autohand", "autohand"),
+            ("codebuddy-code", "codebuddy"),
+            ("kimi-code", "kimi"),
+            ("minimax-code", "code-acp"),
+        ] {
+            let e = get(id).unwrap_or_else(|| panic!("{id}"));
+            let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
+            assert_eq!(l.args[3], in_session_dir(bin, e.args, cfg!(windows)));
+        }
     }
 
     #[test]
@@ -931,10 +998,8 @@ mod tests {
         let p = tmp("third", &["npx", "uvx"]);
         let path = p.to_string_lossy();
         let npx = |id| resolve_with(get(id).unwrap(), &path, None).unwrap();
-        assert!(npx("amp").args[1].starts_with("amp-acp@"));
-        let autohand = npx("autohand").args;
-        assert!(autohand[1].starts_with("--package=autohand-cli@"));
-        assert_eq!(autohand[2..], ["autohand", "--acp"]);
+        assert!(npx("amp").args[1].starts_with("--package=amp-acp@"));
+        assert!(npx("autohand").args[1].starts_with("--package=autohand-cli@"));
         assert_eq!(npx("crow-cli").args, ["crow-cli", "acp"]);
         assert_eq!(npx("crow-cli").source, Source::Uvx);
         assert!(resolve_with(get("vtcode").unwrap(), &path, None).is_none());
