@@ -522,12 +522,7 @@ fn type_in(
 
 // A "needs input" flag can outlive its dialog, and can also come just before the dialog is
 // drawn: an input box that stays empty for a moment tells the two apart.
-fn first_step(
-    ch: &Channel,
-    a: &Agent,
-    text: &str,
-    tmux: Option<&Tmux>,
-) -> Result<Step, SendError> {
+fn first_step(ch: &Channel, a: &Agent, text: &str, tmux: Option<&Tmux>) -> Result<Step, SendError> {
     let begin = Instant::now();
     loop {
         let waited = begin.elapsed() >= REDRAW_WAIT;
@@ -962,24 +957,24 @@ mod tests {
     #[cfg(unix)]
     impl Fake {
         fn new(tag: &str, body: &str) -> Fake {
-            use std::os::unix::fs::PermissionsExt;
             let dir = std::env::temp_dir().join(format!("sb-deliver-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let bin = dir.join("claude");
-            let head = r##"#!/bin/sh
-cd "$(dirname "$0")"
+            let (bin, script) = (dir.join("claude"), dir.join("script"));
+            std::os::unix::fs::symlink("/bin/sh", &bin).unwrap();
+            let head = r##"cd "$(dirname "$0")"
 stty -echo -icanon
 r=────────────────────────────────────────
 draw() { printf '\033[2J\033[H%s\n❯ %s\n%s\n' "$r" "$1" "$r"; }
 rd() { dd bs=8192 count=1 2>/dev/null; }
 take() { rd >/dev/null; echo "$a" >> got; }
 "##;
-            std::fs::write(&bin, format!("{head}{body}\nsleep 60\n")).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(&script, format!("{head}{body}\nsleep 60\n")).unwrap();
             let t = term::spawn(term::Spec {
                 cwd: dir.to_string_lossy().into_owned(),
-                cmd: vec![bin.to_string_lossy().into_owned()],
+                cmd: [bin, script]
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .to_vec(),
                 cols: 100,
                 rows: 24,
                 ..Default::default()
@@ -1077,7 +1072,11 @@ take() { rd >/dev/null; echo "$a" >> got; }
         );
         let t = f.t.clone();
         let first = std::thread::spawn(move || {
-            when_started(&t, "Fix the login button please", StartupPrompt::WaitForUser)
+            when_started(
+                &t,
+                "Fix the login button please",
+                StartupPrompt::WaitForUser,
+            )
         });
         f.wait_got("Fix the login button please\n", 25);
         first.join().unwrap();

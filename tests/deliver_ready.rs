@@ -252,8 +252,9 @@ fn agents_that_delegate_and_their_delegates_can_always_message_each_other() {
         .map(|title| {
             let d = app.ok(
                 "POST",
-                &format!("/v1/tasks/{}/delegate", text(&root["id"])),
-                json!({"agent": "claude", "title": title}),
+                "/v1/tasks",
+                json!({"title": title, "project": root["project"], "parentId": root["id"],
+                    "origin": "agent", "agent": "claude", "status": "auto"}),
             );
             let id = text(&d["id"]);
             wait(|| app.task(&id)["termId"].is_string());

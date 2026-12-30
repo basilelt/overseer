@@ -372,7 +372,9 @@ mod tests {
         assert!(menu_open("Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n"));
         assert!(!menu_open("> 1. quoted item\n> "));
         assert!(!menu_open("● Done\n❯ fix 1. first\n"));
-        assert!(!menu_open("● 1. The first point of an answer\n  2. The second\n"));
+        assert!(!menu_open(
+            "● 1. The first point of an answer\n  2. The second\n"
+        ));
         assert!(!menu_open(""));
         let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
         assert!(!menu_open(&old));
@@ -481,9 +483,15 @@ mod tests {
     fn the_codex_footer_is_not_typed_text() {
         let read = |s: &str| input_text(s).unwrap();
         assert_eq!(read("output\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[35mgpt-5\x1b[0m · 97% left"), "");
-        assert_eq!(read("output\n› fix\n  it\n\n  now\n\n  gpt-5 · 97% left"), "fixitnow");
+        assert_eq!(
+            read("output\n› fix\n  it\n\n  now\n\n  gpt-5 · 97% left"),
+            "fixitnow"
+        );
         assert_eq!(read("output\n› typed"), "typed");
-        assert_eq!(read(&format!("❯ typed\n\nmore\n{RULE}\n  footer")), "typedmore");
+        assert_eq!(
+            read(&format!("❯ typed\n\nmore\n{RULE}\n  footer")),
+            "typedmore"
+        );
     }
 
     #[test]
