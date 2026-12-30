@@ -3467,6 +3467,47 @@ fn profiles_list_and_apply_gemini_and_antigravity_subagent_models_over_http() {
 }
 
 #[test]
+fn applying_a_profile_leaves_files_outside_the_project_alone() {
+    let app = App::new("subs-links", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let agents = app.fx.wt.join(".claude/agents");
+    let shared = app.fx.wt.join("shared");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::create_dir_all(&shared).unwrap();
+    let agent = |name: &str| format!("---\nname: {name}\nmodel: opus\n---\nbody\n");
+    let outside = app.fx.base.join("outside.md");
+    std::fs::write(&outside, agent("outer")).unwrap();
+    std::fs::write(shared.join("inner.md"), agent("inner")).unwrap();
+    std::os::unix::fs::symlink(&outside, agents.join("outer.md")).unwrap();
+    std::os::unix::fs::symlink("../../shared/inner.md", agents.join("inner.md")).unwrap();
+    app.ok(
+        "PUT",
+        "/v1/profiles",
+        json!({"profiles": [{"id": "links", "name": "Links", "agents": {
+            "claude": {"subagents": {"outer": {"model": "haiku"}, "inner": {"model": "haiku"}}}
+        }}]}),
+    );
+    let files = [agents.join("inner.md"), agents.join("outer.md")];
+    let applied = app.ok(
+        "POST",
+        "/v1/profiles/apply-files",
+        json!({"profile": "links", "cwd": wt, "dryRun": false, "files": files}),
+    );
+    let of = |name: &str| {
+        let all = applied["files"].as_array().unwrap();
+        all.iter().find(|f| f["name"] == name).unwrap().clone()
+    };
+    assert_eq!(of("inner")["written"], true, "{applied}");
+    assert_eq!(of("outer")["written"], false, "{applied}");
+    let why = of("outer")["error"].as_str().unwrap().to_string();
+    assert!(why.contains("outside the project"), "{why}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), agent("outer"));
+    assert!(std::fs::read_to_string(shared.join("inner.md"))
+        .unwrap()
+        .contains("model: haiku"));
+}
+
+#[test]
 fn lifecycle_reports_autostart_and_stores_the_after_reboot_choice() {
     let app = App::new("lifecycle", json!({}));
     let v = app.ok("GET", "/v1/lifecycle", Value::Null);

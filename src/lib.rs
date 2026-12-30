@@ -223,6 +223,32 @@ pub fn mkdir_private(p: &Path) -> std::io::Result<()> {
         .create(p)
 }
 
+#[cfg(unix)]
+fn only_ours(state_dir: &Path) -> bool {
+    if home().starts_with(state_dir) {
+        return false;
+    }
+    state_dir.join(paths::REGISTRY_DB).exists()
+        || std::fs::read_dir(state_dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .all(|e| Path::new(&e.file_name()).extension() == Some("log".as_ref()))
+        })
+}
+
+pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
+    mkdir_private(p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(p)?.permissions().mode();
+        if mode & 0o077 != 0 && mode & 0o1000 == 0 && only_ours(p) {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
+    Ok(())
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -1773,6 +1799,34 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_dir_is_closed_only_when_it_is_overseers_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("ov-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let after = |name: &str, files: &[&str], mode: u32| {
+            let d = base.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            for f in files {
+                std::fs::write(d.join(f), "").unwrap();
+            }
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode)).unwrap();
+            private_state_dir(&d).unwrap();
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o7777
+        };
+        assert_eq!(after("empty", &[], 0o755), 0o700);
+        assert_eq!(after("launchd", &["daemon.log"], 0o755), 0o700);
+        assert_eq!(after("used", &["overseer.db", "x"], 0o775), 0o700);
+        assert_eq!(after("general", &["report.txt"], 0o755), 0o755);
+        assert_eq!(after("sticky", &[], 0o1777), 0o1777);
+        private_state_dir(&base.join("new/state")).unwrap();
+        let made = std::fs::metadata(base.join("new/state")).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o700);
+        assert!(!only_ours(&home()) && !only_ours(Path::new("/")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_leading_tilde_slash_expands_to_the_home_directory() {

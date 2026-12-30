@@ -475,7 +475,7 @@ fn copy_missing(src: &Path, dst: &Path) -> Result<(), String> {
         return Ok(());
     };
     if m.is_dir() {
-        std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        crate::mkdir_private(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
         let rd = std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?;
         for e in rd.flatten() {
             copy_missing(&e.path(), &dst.join(e.file_name()))?;
