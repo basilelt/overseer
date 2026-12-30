@@ -30,11 +30,11 @@
     <p class="faint">{t('mobile.key.loading')}</p>
   {:else}
     <span class="label">{t('mobile.key.type')}</span>
-    {#each m.key.keys as k, i (k.fingerprint + k.kind)}
-      <div class="keycard" class:secondary={i > 0}>
+    {#each m.shown as k, i (k.fingerprint + k.kind)}
+      <div class="keycard" class:secondary={isMldsa(k.kind) && i > 0}>
         <strong class="kind">{kindLabel(k.kind)}</strong>
-        {#if i > 0}<p class="note">{t('mobile.key.fallbackTitle')}</p>{/if}
-        {#if i === 0 && m.key.weak}
+        {#if isMldsa(k.kind) && i > 0}<p class="note">{t('mobile.key.mldsaTitle')}</p>{/if}
+        {#if k === m.key.keys[0] && m.key.weak}
           <div class="warn" role="note">
             <span class="icon"><TriangleAlert size={16} /></span>
             <div>
@@ -52,7 +52,7 @@
     {/if}
     <div class="actions">
       <button class="btn primary" onclick={() => copy(m.key!.installCommand)}><Copy size={15} />{t('mobile.key.copyCommand')}</button>
-      <button class="btn" onclick={() => copy(m.key!.keys.map((k) => k.publicKey).join('\n'))}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
+      <button class="btn" onclick={() => copy(m.shown.map((k) => k.publicKey).join('\n'))}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
     </div>
     <h3>{t('mobile.key.howTitle')}</h3>
     <ol>

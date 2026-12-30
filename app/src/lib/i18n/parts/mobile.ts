@@ -136,7 +136,7 @@ export const mobileEn = {
   'mobile.key.previousBody': 'It still works for connecting. Once the new key works on every server, remove the old one there, then forget it on this phone.',
   'mobile.key.forgetPrevious': 'Forget old key on this phone',
   'mobile.key.mldsaNote': 'Post-quantum. Needs OpenSSH 10.6 on the server; includes an RSA 3072 key as a fallback for older servers.',
-  'mobile.key.fallbackTitle': 'Fallback for servers before OpenSSH 10.6',
+  'mobile.key.mldsaTitle': 'Post-quantum key, accepted by OpenSSH 10.6 and later. Older servers use the key above.',
   'mobile.key.expand': 'Show full key',
   'mobile.key.collapse': 'Hide full key',
   'mobile.key.forgetConfirm': 'Tap again to forget the old key',
