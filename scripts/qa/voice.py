@@ -102,6 +102,11 @@ def wait_pill(pg, text, ms=15000):
     pg.wait_for_function("t => (document.querySelector('[data-voice-pill]')?.innerText || '').includes(t)", arg=text, timeout=ms)
 
 
+def wait_open(pg):
+    """The microphone is open again: listening, or still waiting for the reply to what was said before."""
+    pg.wait_for_function("() => /Listening|Agent is working|Hearing/.test(document.querySelector('[data-voice-pill]')?.innerText || '')", timeout=15000)
+
+
 def palette(pg, name):
     pg.keyboard.press("Control+Shift+P")
     pg.wait_for_timeout(300)
@@ -133,6 +138,14 @@ def keys(lid, text):
     api(f"/v1/lines/{lid}/keys", {"keys": ["enter"]})
     time.sleep(0.5)
     api(f"/v1/lines/{lid}/keys", {"keys": ["enter"]})
+
+
+def api_said(sid, text):
+    time.sleep(2)
+    path = os.path.join(D, "stub.log")
+    lid = line_id(sid)
+    screen = json.dumps(api(f"/v1/lines/{lid}/screen"))
+    return text in screen or (os.path.exists(path) and text in open(path).read())
 
 
 def check(out, name, ok, detail=""):
@@ -216,14 +229,14 @@ def main():
         pg.wait_for_timeout(6000)
         check(out, "O4 muted sends nothing", HITS["n"] == hits, HITS["n"] - hits)
         pg.locator("[data-voice-pill] button[aria-label=Unmute]").click()
-        wait_pill(pg, "Listening")
+        wait_open(pg)
         pg.wait_for_timeout(800)
         check(out, "O4 unmuted", live_tracks(pg) == 1, live_tracks(pg))
         pg.evaluate("Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
         pg.wait_for_timeout(500)
         check(out, "O7 hidden", "Paused" in pill(pg) and live_tracks(pg) == 0, f"{pill(pg)} tracks {live_tracks(pg)}")
         pg.evaluate("Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
-        wait_pill(pg, "Listening")
+        wait_open(pg)
         pg.wait_for_timeout(800)
         check(out, "O7 visible", live_tracks(pg) == 1, live_tracks(pg))
         pg.locator("[data-voice-pill] button[aria-label='Stop voice']").click()
@@ -235,9 +248,19 @@ def main():
         wait_pill(pg, "did not answer", 20000)
         check(out, "O6 offline", "Listening" not in (pill(pg) or "") and live_tracks(pg) == 1, pill(pg))
         shot(pg, f"voice-7-offline-{mode}-{theme}")
-        pg.locator("[data-voice-pill] button[aria-label=Dismiss]").click()
-        pg.locator("[data-voice-pill] button[aria-label='Stop voice']").click()
         HITS["online"] = True
+        HITS["text"] = "kept while the server was down"
+        pg.locator("[data-voice-pill] button:has-text('Retry')").click()
+        pg.wait_for_function("() => !document.querySelector('[data-voice-pill]')?.innerText.includes('Retry')", timeout=10000)
+        check(out, "P6 retry", api_said(sid, HITS["text"]), pill(pg))
+        HITS["text"] = "half a sentence"
+        wait_pill(pg, "Hearing", 40000)
+        pg.locator("[data-voice-pill] button[aria-label=Mute]").click()
+        pg.wait_for_function("t => document.body.innerText.includes(t)", arg="message box of the session", timeout=10000)
+        pg.wait_for_timeout(500)
+        shot(pg, f"voice-7b-drafted-{mode}-{theme}")
+        check(out, "P4 half sentence kept", "half a sentence" in pg.evaluate("localStorage.getItem('overseer.drafts.chat') || ''") and not api_said(sid, HITS["text"]), pg.evaluate("localStorage.getItem('overseer.drafts.chat')"))
+        pg.locator("[data-voice-pill] button[aria-label='Stop voice']").click()
         pg.evaluate("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('denied', 'NotAllowedError'); }; 0")
         palette(pg, "Start hands-free voice")
         pg.wait_for_timeout(1000)
