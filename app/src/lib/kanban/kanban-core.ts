@@ -20,12 +20,14 @@ export function sortColumn(tasks: Task[]): Task[] {
 
 export const byId = (tasks: Task[]): Map<string, Task> => new Map(tasks.map((t) => [t.id, t]));
 
+export const isCancelled = (t: Task): boolean => t.status === 'completed' && t.error === 'cancelled';
+
 export function blockers(task: Task, tasks: Map<string, Task>): Task[] {
   if (!task.dependsOn?.length) return [];
   const out: Task[] = [];
   for (const id of task.dependsOn) {
     const d = tasks.get(id);
-    if (d && !isDone(d.status)) out.push(d);
+    if (d && (!isDone(d.status) || isCancelled(d))) out.push(d);
   }
   return out;
 }

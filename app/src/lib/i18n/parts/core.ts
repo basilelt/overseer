@@ -293,6 +293,7 @@ export const core = {
   'kanban.starting': 'Starting',
   'kanban.blocked': 'Blocked',
   'kanban.waitingOn': 'Waiting on {list}',
+  'kanban.blockedCancelled': 'Blocked: {list} was cancelled',
   'kanban.deps': 'Depends on {list}',
   'kanban.chain': 'Chain a follow-up task',
   'kanban.startBlockedTitle': 'Start #{n} anyway?',

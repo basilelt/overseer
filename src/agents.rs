@@ -525,6 +525,29 @@ pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     }
 }
 
+pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
+    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
+    let mut out = vec![];
+    let mut skip_value = false;
+    for arg in extra {
+        if skip_value {
+            skip_value = false;
+            if !arg.starts_with('-') {
+                continue;
+            }
+        }
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), false), |(n, _)| (n, true));
+        if overrides.contains(&name) {
+            skip_value = !inline;
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
 pub fn auto_approve_enabled(reg: &crate::registry::Registry, id: &str) -> Result<bool, String> {
     if auto_approve_args(id).is_none() {
         return Ok(false);
@@ -992,6 +1015,26 @@ mod tests {
     }
 
     #[test]
+fn approval_overrides_are_stripped_with_their_value() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        without_approval_overrides(
+            "codex",
+            &args(&["--ask-for-approval", "never", "-m", "x", "--yolo"])
+        ),
+        args(&["-m", "x"])
+    );
+    assert_eq!(
+        without_approval_overrides("gemini", &args(&["--approval-mode=yolo", "--foo"])),
+        args(&["--foo"])
+    );
+    assert_eq!(
+        without_approval_overrides("codex", &args(&["--ask-for-approval", "--foo"])),
+        args(&["--foo"])
+    );
+}
+
+#[test]
     fn auto_approval_uses_each_cli_native_mode() {
         let expected = [
             ("claude", &["--permission-mode", "auto"][..]),

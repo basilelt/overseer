@@ -78,6 +78,26 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     Ok(())
 }
 
+pub fn may_auto_approve(reg: &Registry, t: &Task) -> Result<bool, String> {
+    let mut cur = t.clone();
+    for _ in 0..=MAX_CHAIN {
+        let delegated = cur.origin.as_deref() == Some("agent");
+        let Some(parent) = cur
+            .parent_id
+            .as_deref()
+            .filter(|_| delegated)
+            .and_then(|p| tasks::get(reg, p).ok())
+        else {
+            return Ok(true);
+        };
+        if !crate::agents::auto_approve_enabled(reg, &parent.agent)? {
+            return Ok(false);
+        }
+        cur = parent;
+    }
+    Ok(false)
+}
+
 pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
     all.iter().any(|k| {
         k.parent_id.as_deref() == Some(t.id.as_str())
@@ -160,7 +180,7 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         }
         tasks::patch(ctx, &s.id, &json!({"status": status::COMPLETED}))?;
         let mut n = tasks::get(&reg, &s.id)?;
-        n.error = Some("cancelled".into());
+        n.error = Some(tasks::CANCELLED.into());
         tasks::save(ctx, &reg, &mut n)?;
     }
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len()}))

@@ -54,6 +54,7 @@ columns!(
     task_type
 );
 
+pub const CANCELLED: &str = "cancelled";
 pub const TITLE_USER: &str = "user";
 pub const TITLE_AUTO: &str = "auto";
 
@@ -215,6 +216,10 @@ impl Task {
             v["cost"] = c;
         }
         v
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.status == status::COMPLETED && self.error.as_deref() == Some(CANCELLED)
     }
 
     pub fn from_session(&self) -> bool {
@@ -493,7 +498,7 @@ pub fn blockers<'a>(t: &Task, tasks: &'a [Task]) -> Vec<&'a Task> {
     t.depends_on
         .iter()
         .filter_map(|d| tasks.iter().find(|x| &x.id == d))
-        .filter(|x| !is_done(&x.status))
+        .filter(|x| !is_done(&x.status) || x.cancelled())
         .collect()
 }
 
@@ -1158,6 +1163,8 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
+    let capped = !crate::delegation::may_auto_approve(&reg, &t).map_err(|e| (500, e))?;
+    let auto_approve = auto_approve && !capped;
     let wt = if here {
         in_place(&mut t)
     } else if let Some(cwd) = crate::quorum::reviewer_cwd(&reg, &t) {
@@ -1205,6 +1212,9 @@ fn launch(
         crate::agents::Mcp::None => vec![],
     };
     let mut launch = p.clone();
+    if capped {
+        launch.extra = crate::agents::without_approval_overrides(agent.id, &launch.extra);
+    }
     launch.extra.extend(injected.iter().cloned());
     launch.extra.extend(extra.iter().cloned());
     let cmd = argv(
@@ -1960,6 +1970,17 @@ mod tests {
         tasks[0].status = "merged".into();
         tasks[1].status = "merged".into();
         assert!(ids(&tasks).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_dependency_keeps_blocking() {
+        let mut tasks = vec![dep("a", "completed", &[]), dep("c", "auto", &["a"])];
+        assert!(blockers(&tasks[1], &tasks).is_empty());
+        tasks[0].error = Some(CANCELLED.into());
+        assert!(tasks[0].cancelled());
+        assert_eq!(blockers(&tasks[1], &tasks).len(), 1);
+        tasks[0].status = "merged".into();
+        assert!(blockers(&tasks[1], &tasks).is_empty());
     }
 
     #[test]

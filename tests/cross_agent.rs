@@ -271,3 +271,149 @@ fn a_delegation_stays_in_the_callers_project_and_needs_an_installed_agent() {
     );
     assert_eq!(code, 400, "{v}");
 }
+
+fn cmd_of(app: &App, t: &Value) -> Vec<String> {
+    let term = app.ok(
+        "GET",
+        &format!("/v1/terms/{}", t["termId"].as_str().unwrap()),
+        Value::Null,
+    );
+    term["cmd"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+fn started_child(app: &App, wt: &str, parent: &Value, agent: &str) -> Vec<String> {
+    let (code, c) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "part", "project": wt, "parentId": id(parent), "origin": "agent",
+               "agent": agent, "status": "auto"}),
+    );
+    assert_eq!(code, 201, "{c}");
+    let cid = id(&c);
+    let t = wait_for(|| {
+        let t = task(app, &cid);
+        (t["status"] == "in_progress" && t["termId"].is_string()).then_some(t)
+    });
+    cmd_of(app, &t)
+}
+
+#[test]
+fn a_delegated_agent_never_runs_with_a_more_permissive_approval_mode_than_its_parent() {
+    let app = App::new("xa-perm", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let never = |cmd: &[String]| cmd.windows(2).any(|w| w == ["--ask-for-approval", "never"]);
+
+    let strict_root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "strict", "project": wt, "agent": "claude"}),
+    );
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", id(&strict_root)),
+        json!({}),
+    );
+    let cmd = started_child(&app, &wt, &strict_root, "codex");
+    assert!(!never(&cmd), "child of a strict parent is permissive: {cmd:?}");
+
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let loose_root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "loose", "project": wt, "agent": "claude"}),
+    );
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", id(&loose_root)),
+        json!({}),
+    );
+    let cmd = started_child(&app, &wt, &loose_root, "codex");
+    assert!(never(&cmd), "permissive parent keeps the child's own mode: {cmd:?}");
+
+    let plain = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "agent": "codex", "cols": 120, "rows": 32}),
+    );
+    assert!(plain["cmd"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s == "never"));
+}
+
+#[test]
+fn a_permission_cap_reaches_grandchildren() {
+    let app = App::new("xa-perm2", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let mid = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "mid", "project": wt, "parentId": id(&root), "origin": "agent",
+               "agent": "gemini", "status": "auto"}),
+    );
+    let mid = wait_for(|| {
+        let t = task(&app, &id(&mid));
+        (t["status"] == "in_progress").then_some(t)
+    });
+    let cmd = started_child(&app, &wt, &mid, "codex");
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+}
+
+#[test]
+fn cancelling_a_task_keeps_its_dependents_blocked() {
+    let app = App::new("xa-dep", json!({"autoConcurrency": 2}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let a = id(&child(&app, &wt, &root, "a", "gemini").1);
+    let b = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "after", "project": wt, "agent": "codex", "status": "auto", "dependsOn": [a]}),
+    ));
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{a}/cancel"),
+        json!({"from": root}),
+    );
+    let cancelled = task(&app, &a);
+    assert_eq!(cancelled["status"], "completed");
+    assert_eq!(cancelled["error"], "cancelled");
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(
+        task(&app, &b)["status"],
+        "auto",
+        "a dependent of a cancelled task must not start"
+    );
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{b}"),
+        json!({"dependsOn": []}),
+    );
+    wait_for(|| (task(&app, &b)["status"] == "in_progress").then_some(()));
+}

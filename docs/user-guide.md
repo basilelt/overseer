@@ -1379,16 +1379,20 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   `create_task` with `status: auto` and the caller as parent), `await_task` (wait up to 300 s,
   30 s by default, for it to reach Review, Merged or Closed, or to fail to start, and return its
   status, error, cost and last message; call it again to keep waiting), `cancel_task` (stop a task
-  you delegated and what it delegated; the tasks end Closed with the error `cancelled`) and
+  you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
   `send_session_message` (type a message into another running session of the project that is not
   waiting for an answer, `POST /v1/lines/{id}/agent-message {"from": "<task>", "body": "..."}`).
   Agents without MCP can run the same tools with `overseer tool <name> '<json>'`. Limits, enforced
   by the daemon with a 429: 3 levels of delegation, 8 running delegations per task, 16 running
   agent-made tasks per project (finished, pending and quorum tasks do not count); a task can only
   cancel its own descendants (403). A task that waits on running delegations does not hold an
-  auto-concurrency slot, so its delegations can start. A delegated agent runs with the permission
-  mode its own CLI is configured for (Settings, Agents, auto-approve), which can be more
-  permissive than the delegating agent's: that is the choice to make there. The side panel's
+  auto-concurrency slot, so its delegations can start. A delegated agent never runs with a more
+  permissive approval mode than the agent that delegated to it (the stricter of the two, down the
+  whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
+  off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
+  flags and any approval flag of its profile is dropped. Cancelling a task does not release the
+  tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
+  until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost).
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
