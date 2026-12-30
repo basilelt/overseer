@@ -10,6 +10,7 @@ pub mod claude_limits;
 pub mod cli;
 pub mod codex;
 pub mod daemon;
+pub mod delegation;
 pub mod deliver;
 pub mod discover;
 pub mod dlog;

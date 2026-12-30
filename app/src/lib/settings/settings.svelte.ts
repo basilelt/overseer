@@ -35,7 +35,6 @@ export interface Settings {
   autoConcurrency: number;
   autoConcurrencySynced?: boolean;
   autoOrganize: boolean;
-  agentMessaging: boolean;
   agentTasks: boolean;
   kanbanView: 'board' | 'matrix';
   recentHosts: HostTarget[];
@@ -109,7 +108,6 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: 'high',
   autoConcurrency: 2,
   autoOrganize: false,
-  agentMessaging: true,
   agentTasks: true,
   kanbanView: 'board',
   recentHosts: [],

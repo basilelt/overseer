@@ -36,22 +36,12 @@ fn send(app: &App, to: &str, from: Option<&str>) -> (u16, Value) {
 }
 
 #[test]
-fn the_switch_is_on_by_default_and_roundtrips() {
+fn the_retired_switch_has_no_route_any_more() {
     let app = App::new("msg-switch", json!({"autoConcurrency": 0}));
-    let path = "/v1/tasks/agent-messaging";
-    assert_eq!(app.ok("GET", path, Value::Null), json!({"enabled": true}));
-    assert_eq!(
-        app.ok("PUT", path, json!({"enabled": false})),
-        json!({"enabled": false})
-    );
-    assert_eq!(app.ok("GET", path, Value::Null), json!({"enabled": false}));
-    let (code, v) = app.req("PUT", path, json!({"enabled": "no"}));
-    assert_eq!(
-        (code, v["error"].clone()),
-        (400, json!("enabled must be a boolean"))
-    );
-    app.ok("PUT", path, json!({"enabled": true}));
-    assert_eq!(app.ok("GET", path, Value::Null), json!({"enabled": true}));
+    for m in ["GET", "PUT"] {
+        let (code, _) = app.req(m, "/v1/tasks/agent-messaging", json!({"enabled": false}));
+        assert_eq!(code, 404, "{m}");
+    }
 }
 
 #[test]
@@ -78,22 +68,10 @@ fn agents_message_their_own_project_but_not_another() {
 }
 
 #[test]
-fn switching_off_blocks_agents_but_not_the_user_or_a_task_and_its_subtask() {
-    let app = App::new("msg-off", json!({"autoConcurrency": 0}));
+fn agents_message_each_other_with_no_switch_involved() {
+    let app = App::new("msg-purge", json!({"autoConcurrency": 0}));
     let wt = app.fx.wt.to_string_lossy().into_owned();
     let (a, b) = (task(&app, "A", &wt, None), task(&app, "B", &wt, None));
-    let sub = task(&app, "Sub", &wt, Some(&a));
-    app.ok(
-        "PUT",
-        "/v1/tasks/agent-messaging",
-        json!({"enabled": false}),
-    );
-    let (code, v) = send(&app, &b, Some(&a));
-    assert_eq!(code, 403);
-    assert!(v["error"].as_str().unwrap().contains("turned off"), "{v}");
-    assert_eq!(send(&app, &b, None).0, 201);
-    assert_eq!(send(&app, &sub, Some(&a)).0, 201);
-    assert_eq!(send(&app, &a, Some(&sub)).0, 201);
-    app.ok("PUT", "/v1/tasks/agent-messaging", json!({"enabled": true}));
     assert_eq!(send(&app, &b, Some(&a)).0, 201);
+    assert_eq!(send(&app, &a, Some(&b)).0, 201);
 }

@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-async function rendered(lastAssistantText: string, extra: { line?: object; activity?: object; git?: boolean; selected?: object | null; terms?: object[]; usage?: object } = {}) {
+async function rendered(lastAssistantText: string, extra: { line?: object; activity?: object; git?: boolean; selected?: object | null; terms?: object[]; usage?: object; tasks?: object[] } = {}) {
   vi.resetModules();
   if (extra.usage) (await import('../../usage/store.svelte')).chipFeed.data = extra.usage as never;
   const activity = { l1: { workLog: [], todos: [], editedFiles: [], needsInput: false, lastAssistantText, ...extra.activity } };
   const { app } = await import('../../state.svelte');
   app.data.activity = activity as never;
   app.data.terms = (extra.terms ?? []) as never;
+  app.data.tasks = (extra.tasks ?? []) as never;
   app.data.lines = [{ line: { id: 'l1', agent: 'claude', state: 'active', ...extra.line }, project: 'p' }] as never;
   app.selectedKey = 'line:l1';
   app.panelGit = extra.git ?? false;
@@ -121,5 +122,29 @@ describe('SidePanel plan limits', () => {
     expect(html).toContain('data-tour="plan-limits"');
     expect(html).toContain('Weekly');
     expect(html.indexOf('plan-limits')).toBeLessThan(html.indexOf('Last message'));
+  });
+});
+
+describe('SidePanel delegations', () => {
+  const task = (id: string, n: number, over: object = {}) => ({ id, number: n, title: `T${n}`, agent: 'codex', status: 'in_progress', origin: 'agent', parentId: 'own', createdAt: `2026-01-01T00:00:0${n}Z`, ...over });
+  const own = { id: 'own', number: 1, title: 'Root', agent: 'claude', status: 'in_progress', origin: 'user', lineId: 'l1', createdAt: '2026-01-01T00:00:00Z' };
+
+  it('lists what the session delegated with its status and total cost', async () => {
+    const html = await rendered('hi', { tasks: [own, task('a', 2, { cost: { cost: 0.5, partial: false } }), task('b', 3, { status: 'completed', parentId: 'a', agent: 'gemini' })] });
+    expect(html).toContain('Delegated');
+    expect(html).toContain('1 running · ≈$0.50');
+    expect(html).toContain('#2 T2');
+    expect(html).toContain('#3 T3');
+    expect(html).toContain('data-tour="delegations"');
+  });
+
+  it('shows nothing when the session delegated nothing', async () => {
+    const html = await rendered('hi', { tasks: [own, task('u', 2, { origin: 'user' })] });
+    expect(html).not.toContain('data-sec="delegations"');
+  });
+
+  it('says who delegated a session started by another agent', async () => {
+    const html = await rendered('hi', { tasks: [{ ...own, id: 'boss', number: 7, agent: 'claude', lineId: 'other' }, task('own', 2, { lineId: 'l1', parentId: 'boss' })] });
+    expect(html).toContain('Delegated by task #7 (');
   });
 });

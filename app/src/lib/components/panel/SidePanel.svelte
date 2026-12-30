@@ -16,6 +16,8 @@
   const workLogView = preload(() => import('./WorkLog.svelte'));
   const gitView = () => import('../../git/PanelGit.svelte');
   import SessionCost from './SessionCost.svelte';
+  import Delegations from './Delegations.svelte';
+  import { delegatedBy, delegatedCost, delegations, live } from '../../panel/delegations';
   import PlanLimits from './PlanLimits.svelte';
   import { formatCost } from '../../usage/format';
   import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
@@ -44,6 +46,12 @@
   const sessions = $derived(line ? sessionsAvailable(app.agents, line.line.agent) : true);
   const chip = $derived(chipBeside(item?.termId ? app.data.terms.find((x) => x.id === item.termId)?.profile : undefined, act?.cost));
   const repo = $derived(inRepo(line?.line));
+  const ownTask = $derived(lineId ? app.data.tasks.find((x) => x.lineId === lineId) : undefined);
+  const delegated = $derived(delegations(app.data.tasks, ownTask));
+  const delegator = $derived(delegatedBy(app.data.tasks, ownTask));
+  const delegatedMeta = $derived(
+    [live(delegated) ? t('panel.delegationsLive', { n: live(delegated) }) : String(delegated.length), delegatedCost(delegated) != null ? formatCost(delegatedCost(delegated)) : ''].filter(Boolean).join(' · ')
+  );
   const todosDone = $derived(act?.todos.filter((x) => x.state === 'completed').length ?? 0);
 
   let diff = $state<Diff | null>(null);
@@ -221,6 +229,7 @@
       </p>
       {#if act?.cost}<p class="profile faint mono" data-tour="session-cost" title={t('cost.hint', { date: act.cost.pricesAsOf })}>{costLine(act.cost)}</p>{/if}
       {#if chip}<p class="profile faint" title={t('profile.label')}>{chipLabel(chip, (e) => t('profile.effortOf', { effort: t(`effort.${e}` as Key).toLowerCase() }))}</p>{/if}
+      {#if delegator}<p class="profile faint"><button class="link" onclick={() => app.open('taskDetail', delegator.id)}>{t('panel.delegatedBy', { n: delegator.number, agent: agentName(app.agents, delegator.agent) })}</button></p>{/if}
       <PlanLimits agent={line.line.agent} />
     </header>
     <PanelActions {line} />
@@ -255,6 +264,11 @@
         <p class="empty faint">{t('panel.noSessions', { agent: agentName(app.agents, line.line.agent) })}</p>
       {:else}
         <p class="empty faint">{t('panel.noActivity')}</p>
+      {/if}
+      {#if delegated.length}
+        <Section id="delegations" order={orderOf('delegations')} title={t('panel.delegations')} meta={delegatedMeta}>
+          <Delegations items={delegated} />
+        </Section>
       {/if}
       <Section id="diff" order={orderOf('diff')} title={t('panel.diff')} meta={!repo ? '' : current ? summary(current) : (diff?.stat.trim().split(',')[0] ?? '')}>
         {#if !repo}
@@ -404,6 +418,12 @@
   .goal {
     margin: 4px 0 0;
     font-size: 12px;
+  }
+  .link {
+    padding: 0;
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .profile {
     margin: 4px 0 0;

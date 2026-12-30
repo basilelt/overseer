@@ -705,6 +705,11 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
         _ => return Err(bad("model must be a string")),
     };
     let origin = pick(b, "origin", &["user", "agent"], "user")?;
+    if origin == "agent" {
+        if let Some(p) = parent.as_ref().filter(|p| p.quorum.is_none()) {
+            crate::delegation::check_spawn(&all(&reg)?, p, &project)?;
+        }
+    }
     let parent_id = parent.map(|p| p.id);
     let depends_on = deps_of(&reg, "", &project, &b["dependsOn"])?;
     let now = crate::util::now_ms();

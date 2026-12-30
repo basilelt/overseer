@@ -88,6 +88,25 @@ fn tools(file_tasks: bool) -> Value {
             json!([])),
         tool("get_session_brief", "Brief of one session: goal, todos, edited files and last message. Read only.",
             json!({"id": s("Line id")}), json!(["id"])),
+        tool("list_agents", "List the coding agents (CLIs and providers) installed on this machine that you can delegate to, with their models and effort levels. Read only.",
+            json!({}), json!([])),
+        tool("delegate_task", "Hand a piece of work to another agent: it creates a task for the agent you name (any installed CLI or provider, for example claude, codex, gemini), in its own worktree, and starts it at once. Returns the task id; use await_task to wait for its result. Limited in depth and in how many run at once. Use it for work another agent suits better or to run independent work in parallel, not for what you can finish yourself.",
+            json!({"title": s("Task title"), "description": s("Everything the agent needs: it does not see your conversation"),
+                   "agent": s("Agent CLI that runs it, from list_agents"),
+                   "model": s("Model of that agent, from list_agents (default its own)"),
+                   "effort": s("Effort level, from list_agents"),
+                   "project": s("Absolute path of the project's main worktree root (default your own task's project)"),
+                   "dependsOn": deps()}),
+            json!(["title", "description", "agent"])),
+        tool("await_task", "Wait for a task you delegated to finish (in review, merged or completed) and return its status, error, cost and last message. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
+            json!({"id": s("Task id"),
+                   "timeoutSeconds": n("How long to wait, 0 to 300 (default 90)")}),
+            json!(["id"])),
+        tool("cancel_task", "Stop a task you delegated, and everything it delegated. You cannot cancel other tasks.",
+            json!({"id": s("Task id")}), json!(["id"])),
+        tool("send_session_message", "Send a message to a running agent session of your project that is not one of your tasks (see list_sessions). It is typed into that agent's input at once. The session must have a live terminal.",
+            json!({"to": s("Line id of the session"), "body": s("Message text, at most 8000 characters")}),
+            json!(["to", "body"])),
         tool("list_projects", "List the git projects known to Overseer. Read only.", json!({}), json!([])),
         tool("list_worktrees", "List a project's worktrees with branch, merged and dirty state. Read only.",
             json!({"project": s("Absolute path of the project's main worktree root")}),
@@ -203,7 +222,16 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             let id = s("id").ok_or("id is required")?;
             daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)
         }
-        "create_task" => {
+        "create_task" | "delegate_task" => {
+            let delegating = name == "delegate_task";
+            if delegating {
+                own.ok_or(
+                    "OVERSEER_TASK_ID is not set: only an agent running a task can delegate",
+                )?;
+                s("agent").ok_or("agent is required: pick one with list_agents")?;
+                s("description")
+                    .ok_or("description is required: the agent does not see your conversation")?;
+            }
             let title = s("title").ok_or("title is required")?;
             let own_task = own
                 .and_then(|o| daemon(call, "GET", &format!("/v1/tasks/{}", encode(o)), None).ok());
@@ -227,10 +255,20 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     body[k] = json!(v);
                 }
             }
-            for k in ["agent", "taskType", "dependsOn", "inheritBranch"] {
+            for k in [
+                "agent",
+                "taskType",
+                "dependsOn",
+                "inheritBranch",
+                "model",
+                "effort",
+            ] {
                 if !a[k].is_null() {
                     body[k] = a[k].clone();
                 }
+            }
+            if delegating {
+                body["status"] = json!("auto");
             }
             if let Some(o) = own {
                 body["origin"] = json!("agent");
@@ -415,6 +453,66 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             b["lastMessage"] = v["lastAssistantText"].clone();
             Ok(b)
         }
+        "list_agents" => {
+            let v = daemon(call, "GET", "/v1/agents", None)?;
+            let keep = ["id", "name", "version", "models", "efforts"];
+            Ok(json!({"agents": v.as_array().into_iter().flatten()
+                .filter(|a| a["installed"] == true && a["id"] != "shell")
+                .map(|a| pick(a, &keep)).collect::<Vec<_>>()}))
+        }
+        "await_task" => {
+            let id = s("id").ok_or("id is required")?;
+            let wait = a["timeoutSeconds"].as_u64().unwrap_or(90).min(300);
+            let began = std::time::Instant::now();
+            loop {
+                let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;
+                let status = t["status"].as_str().unwrap_or_default();
+                let done = matches!(status, "in_testing" | "merged" | "completed");
+                if done || began.elapsed().as_secs() >= wait {
+                    let mut out = pick(
+                        &t,
+                        &[
+                            "id", "title", "status", "agent", "model", "error", "cost", "branch",
+                            "progress",
+                        ],
+                    );
+                    out["done"] = json!(done);
+                    if let Some(l) = t["lineId"].as_str() {
+                        if let Ok(v) = daemon(
+                            call,
+                            "GET",
+                            &format!("/v1/lines/{}/activity", encode(l)),
+                            None,
+                        ) {
+                            out["lastMessage"] = v["lastAssistantText"].clone();
+                        }
+                    }
+                    return Ok(out);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        }
+        "cancel_task" => {
+            let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
+            let id = s("id").ok_or("id is required")?;
+            daemon(
+                call,
+                "POST",
+                &format!("/v1/tasks/{}/cancel", encode(id)),
+                Some(&json!({"from": own})),
+            )
+        }
+        "send_session_message" => {
+            let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
+            let to = s("to").ok_or("to is required")?;
+            let body = s("body").ok_or("body is required")?;
+            daemon(
+                call,
+                "POST",
+                &format!("/v1/lines/{}/agent-message", encode(to)),
+                Some(&json!({"body": body, "from": own})),
+            )
+        }
         "list_projects" => {
             daemon(call, "GET", "/v1/organize/projects", None).map(|v| json!({"projects": v}))
         }
@@ -484,6 +582,11 @@ fn call_tool(id: &Value, params: &Value, own: Option<&str>, call: &mut Call) -> 
         "list_worktrees",
         "list_layout",
         "propose_organization",
+        "list_agents",
+        "delegate_task",
+        "await_task",
+        "cancel_task",
+        "send_session_message",
     ]
     .contains(&name)
     {
@@ -513,7 +616,7 @@ fn instructions(file_tasks: bool) -> String {
     } else {
         ON_FINDINGS_FIX
     };
-    format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
+    format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. To hand work to an agent of another CLI or provider, look at list_agents, then delegate_task it and await_task its result (cancel_task stops it); send_session_message talks to a running session that is not your task. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
 }
 
 fn file_tasks(call: &mut Call) -> bool {
@@ -840,6 +943,11 @@ mod tests {
                 "resolve_review_comment",
                 "list_sessions",
                 "get_session_brief",
+                "list_agents",
+                "delegate_task",
+                "await_task",
+                "cancel_task",
+                "send_session_message",
                 "list_projects",
                 "list_worktrees",
                 "list_layout",
@@ -1535,5 +1643,120 @@ not json\n";
             .starts_with("usage: overseer vote"));
         assert!(a(&[]).is_err());
         assert!(a(&["approve", "--task"]).is_err());
+    }
+
+    fn text(out: &Option<Value>) -> String {
+        out.as_ref().unwrap()["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn list_agents_keeps_installed_coding_agents() {
+        let (out, log) = with_fake(tool("list_agents", json!({})), None, |_, _| {
+            (
+                200,
+                json!([
+                    {"id": "claude", "name": "Claude", "installed": true, "models": ["opus"], "efforts": ["high"], "verified": true},
+                    {"id": "codex", "name": "Codex", "installed": false},
+                    {"id": "shell", "name": "Shell", "installed": true}
+                ]),
+            )
+        });
+        assert_eq!(log[0].1, "/v1/agents");
+        let v = &out.unwrap()["result"]["structuredContent"]["agents"];
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(v[0]["id"], "claude");
+        assert!(v[0].get("verified").is_none());
+    }
+
+    #[test]
+    fn delegate_task_creates_an_auto_started_child_of_the_caller() {
+        let (out, log) = with_fake(
+            tool(
+                "delegate_task",
+                json!({"title": "t", "description": "d", "agent": "codex", "model": "m", "effort": "low"}),
+            ),
+            Some("OWN"),
+            |_, t| match t {
+                "/v1/tasks/OWN" => (200, json!({"project": "/p"})),
+                _ => (201, json!({"id": "C"})),
+            },
+        );
+        assert!(out.unwrap()["result"]["isError"] == false);
+        let (m, t, b) = log.last().unwrap();
+        assert_eq!((m.as_str(), t.as_str()), ("POST", "/v1/tasks"));
+        let b = b.as_ref().unwrap();
+        assert_eq!(b["status"], "auto");
+        assert_eq!(b["parentId"], "OWN");
+        assert_eq!(b["origin"], "agent");
+        assert_eq!(
+            (b["agent"].clone(), b["model"].clone(), b["effort"].clone()),
+            (json!("codex"), json!("m"), json!("low"))
+        );
+        assert_eq!(b["project"], "/p");
+    }
+
+    #[test]
+    fn delegate_task_needs_a_caller_an_agent_and_a_description() {
+        let args = json!({"title": "t", "description": "d", "agent": "codex"});
+        let (out, log) = with_fake(tool("delegate_task", args.clone()), None, ok);
+        assert!(text(&out).contains("OVERSEER_TASK_ID"));
+        assert!(log.is_empty());
+        for k in ["agent", "description", "title"] {
+            let mut a = args.clone();
+            a.as_object_mut().unwrap().remove(k);
+            let (out, _) = with_fake(tool("delegate_task", a), Some("OWN"), ok);
+            assert!(text(&out).contains(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn await_task_returns_the_result_once_the_task_is_in_review() {
+        let (out, log) = with_fake(
+            tool("await_task", json!({"id": "C"})),
+            Some("OWN"),
+            |_, t| match t {
+                "/v1/tasks/C" => (
+                    200,
+                    json!({"id": "C", "status": "in_testing", "agent": "codex", "lineId": "L1", "cost": 0.5}),
+                ),
+                _ => (200, json!({"lastAssistantText": "done"})),
+            },
+        );
+        let v = &out.unwrap()["result"]["structuredContent"];
+        assert_eq!(v["done"], true);
+        assert_eq!(v["lastMessage"], "done");
+        assert_eq!(v["cost"], 0.5);
+        assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn await_task_gives_up_when_the_time_is_up() {
+        let (out, log) = with_fake(
+            tool("await_task", json!({"id": "C", "timeoutSeconds": 0})),
+            Some("OWN"),
+            |_, _| (200, json!({"id": "C", "status": "in_progress"})),
+        );
+        assert_eq!(out.unwrap()["result"]["structuredContent"]["done"], false);
+        assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn cancel_task_and_session_messages_name_the_caller() {
+        let (_, log) = with_fake(tool("cancel_task", json!({"id": "C"})), Some("OWN"), ok);
+        assert_eq!(log[0].1, "/v1/tasks/C/cancel");
+        assert_eq!(log[0].2.as_ref().unwrap()["from"], "OWN");
+        let (_, log) = with_fake(
+            tool("send_session_message", json!({"to": "L 1", "body": "hi"})),
+            Some("OWN"),
+            ok,
+        );
+        assert_eq!(log[0].1, "/v1/lines/L%201/agent-message");
+        assert_eq!(log[0].2.as_ref().unwrap()["from"], "OWN");
+        let (out, log) = with_fake(tool("cancel_task", json!({"id": "C"})), None, ok);
+        assert!(text(&out).contains("OVERSEER_TASK_ID"));
+        assert!(log.is_empty());
     }
 }
