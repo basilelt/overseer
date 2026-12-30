@@ -9,7 +9,7 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
-    "test:fast": "vitest run --exclude src/lib/perf/bundle.test.ts",
+    "test:fast": "SKIP_BUNDLE=1 vitest run",
     "test:coverage": "vitest run --coverage",
     "tauri": "tauri",
     "i18n": "node scripts/i18n.ts"

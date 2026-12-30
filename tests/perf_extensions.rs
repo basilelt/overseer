@@ -147,13 +147,21 @@ fn crashing_extensions_leak_neither_threads_nor_descriptors() {
         m["events"] = json!([]);
     });
     app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
-    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    app.ok(
+        "POST",
+        "/v1/extensions/hello/tools/echo",
+        json!({"arguments": {"text": "x"}}),
+    );
     wait(|| children(pid) == 1);
     let base_fds = fds(pid);
     for _ in 0..12 {
         let (code, _) = app.req("POST", "/v1/extensions/hello/commands/die", json!({}));
         assert_eq!(code, 502);
-        app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+        app.ok(
+            "POST",
+            "/v1/extensions/hello/tools/echo",
+            json!({"arguments": {"text": "x"}}),
+        );
     }
     app.ok("POST", "/v1/extensions/hello/disable", Value::Null);
     wait(|| ext_threads(pid) == 0);

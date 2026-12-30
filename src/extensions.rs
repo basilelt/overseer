@@ -469,9 +469,10 @@ struct Proc {
     stdin_open: Arc<AtomicBool>,
     stop: Condvar,
     stop_lock: Mutex<()>,
-    buckets: Mutex<HashMap<&'static str, Bucket>>,
+    buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
     cadence: Arc<Mutex<Cadence>>,
     pidfile: PathBuf,
+    pid: u32,
 }
 
 struct Bucket {
@@ -499,7 +500,8 @@ impl Cadence {
 
     fn idle(&self, base: Duration) -> Duration {
         match self.gap {
-            Some(g) => (g * 2).clamp(base, base * IDLE_STRETCH),
+            Some(g) if g * 2 <= base * IDLE_STRETCH => (g * 2).max(base),
+            Some(_) => base,
             None => base,
         }
     }
@@ -509,6 +511,7 @@ struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
     failures: Mutex<(u32, Option<Instant>)>,
     cadence: Arc<Mutex<Cadence>>,
+    buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
@@ -523,6 +526,7 @@ fn slot(id: &str) -> Arc<Slot> {
                 proc: Mutex::new(None),
                 failures: Mutex::new((0, None)),
                 cadence: Arc::new(Mutex::new(Cadence::default())),
+                buckets: Arc::new(Mutex::new(HashMap::new())),
             })
         })
         .clone()
@@ -655,20 +659,54 @@ fn pid_dir(state: &Path) -> PathBuf {
     state.join("extension-pids")
 }
 
-fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str) -> PathBuf {
+#[cfg(unix)]
+fn ps(field: &str, pid: u32) -> String {
+    Command::new("ps")
+        .args(["-o", field, "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str, dir: &Path) -> PathBuf {
     let path = pid_dir(state).join(id);
     let _ = std::fs::create_dir_all(pid_dir(state));
-    let _ = std::fs::write(&path, format!("{pid}\t{entry}"));
+    #[cfg(unix)]
+    let stamp = ps("lstart=", pid);
+    #[cfg(not(unix))]
+    let stamp = String::new();
+    let _ = std::fs::write(&path, format!("{pid}\t{stamp}\t{entry}\t{}", dir.display()));
     path
 }
 
-#[cfg(unix)]
-fn command_line(pid: u32) -> String {
-    Command::new("ps")
-        .args(["-o", "args=", "-p", &pid.to_string()])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+fn remove_pidfile(path: &Path, pid: u32) {
+    let mine = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.split('\t').next().and_then(|p| p.parse::<u32>().ok()))
+        == Some(pid);
+    if mine {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn group_members_in(pgid: u32, dir: &Path) -> Vec<i32> {
+    let Ok(dir) = dir.canonicalize() else {
+        return vec![];
+    };
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return vec![];
+    };
+    rd.flatten()
+        .filter_map(|e| {
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+            let rest = stat.rsplit_once(") ")?.1;
+            let pgrp: u32 = rest.split_whitespace().nth(2)?.parse().ok()?;
+            let cwd = std::fs::read_link(e.path().join("cwd")).ok()?;
+            (pgrp == pgid && cwd.starts_with(&dir)).then_some(pid)
+        })
+        .collect()
 }
 
 pub fn reap_orphans(state: &Path) {
@@ -677,21 +715,35 @@ pub fn reap_orphans(state: &Path) {
     };
     for e in rd.flatten() {
         #[cfg(unix)]
-        if let Some((pid, entry)) = std::fs::read_to_string(e.path()).ok().and_then(|t| {
-            t.split_once('\t')
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-        }) {
-            if let Ok(pid) = pid.parse::<u32>() {
-                let name = Path::new(&entry)
+        {
+            let text = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let mut f = text.split('\t');
+            let pid = f.next().and_then(|p| p.parse::<u32>().ok());
+            let (stamp, entry, dir) = (f.next(), f.next(), f.next());
+            if let (Some(pid), Some(stamp), Some(entry), Some(dir)) = (pid, stamp, entry, dir) {
+                let name = Path::new(entry)
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if pid > 1 && !name.is_empty() && command_line(pid).contains(&name) {
+                let same = pid > 1
+                    && !stamp.is_empty()
+                    && !name.is_empty()
+                    && ps("lstart=", pid) == stamp
+                    && ps("args=", pid).contains(&name);
+                if same {
                     unsafe {
                         libc::killpg(pid as i32, libc::SIGKILL);
                         libc::kill(pid as i32, libc::SIGKILL);
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if pid > 1 {
+                    for m in group_members_in(pid, Path::new(dir)) {
+                        unsafe { libc::kill(m, libc::SIGKILL) };
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = dir;
             }
         }
         let _ = std::fs::remove_file(e.path());
@@ -850,13 +902,13 @@ impl Proc {
         let until = Instant::now() + Duration::from_millis(1500);
         loop {
             match child.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => break,
                 Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
                 _ => break,
             }
         }
         kill_tree(&mut child);
-        let _ = std::fs::remove_file(&self.pidfile);
+        remove_pidfile(&self.pidfile, self.pid);
     }
 
     fn take(&self, what: &'static str, burst: f64, per_sec: f64) -> Result<(), (i64, String)> {
@@ -973,7 +1025,7 @@ fn reader(p: Arc<Proc>, out: impl Read) {
     p.fail_pending("extension stopped");
     let mut c = p.child.lock().unwrap_or_else(|e| e.into_inner());
     kill_tree(&mut c);
-    let _ = std::fs::remove_file(&p.pidfile);
+    remove_pidfile(&p.pidfile, p.pid);
 }
 
 fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<String>) {
@@ -1048,7 +1100,7 @@ fn start(
     state: &Path,
     m: &Manifest,
     dir: &Path,
-    cadence: Arc<Mutex<Cadence>>,
+    shared: &Slot,
 ) -> Result<Arc<Proc>, (u16, String)> {
     let mut cmd = command_for(m, dir, state).map_err(|e| (500, e))?;
     cmd.stdin(Stdio::piped())
@@ -1072,7 +1124,8 @@ fn start(
             return Err((500, "extension pipes are unavailable".into()));
         }
     };
-    let pidfile = write_pidfile(state, &m.id, child.id(), &m.entry);
+    let child_pid = child.id();
+    let pidfile = write_pidfile(state, &m.id, child_pid, &m.entry, dir);
     let (tx, rx) = sync_channel(QUEUE);
     let p = Arc::new(Proc {
         id: m.id.clone(),
@@ -1087,9 +1140,10 @@ fn start(
         stdin_open: Arc::new(AtomicBool::new(true)),
         stop: Condvar::new(),
         stop_lock: Mutex::new(()),
-        buckets: Mutex::new(HashMap::new()),
-        cadence: cadence.clone(),
+        buckets: shared.buckets.clone(),
+        cadence: shared.cadence.clone(),
         pidfile,
+        pid: child_pid,
     });
     let (a, open, c) = (p.clone(), p.stdin_open.clone(), p.clone());
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -1151,7 +1205,7 @@ fn with_proc(
                         ));
                     }
                 }
-                match start(state, &m, &dir, s.cadence.clone()) {
+                match start(state, &m, &dir, &s) {
                     Ok(p) => {
                         *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = (0, None);
                         *g = Some(p.clone());
@@ -1671,7 +1725,7 @@ mod tests {
         c.note(t + Duration::from_secs(60));
         assert_eq!(c.idle(base), Duration::from_secs(120));
         c.note(t + Duration::from_secs(60 * 60 * 10));
-        assert_eq!(c.idle(base), base * IDLE_STRETCH);
+        assert_eq!(c.idle(base), base);
         let mut quick = Cadence::default();
         quick.note(t);
         quick.note(t + Duration::from_secs(1));
@@ -1694,9 +1748,10 @@ mod tests {
             stdin_open: Arc::new(AtomicBool::new(true)),
             stop: Condvar::new(),
             stop_lock: Mutex::new(()),
-            buckets: Mutex::new(HashMap::new()),
+            buckets: Arc::new(Mutex::new(HashMap::new())),
             cadence: Arc::new(Mutex::new(Cadence::default())),
             pidfile: PathBuf::new(),
+            pid: 0,
         };
         for _ in 0..3 {
             p.take("host/lines", 3.0, 0.001).unwrap();
@@ -1732,21 +1787,36 @@ mod tests {
         std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut c = Command::new(&sleeper);
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        c.current_dir(&d);
         let mut child = c.spawn().unwrap();
-        let other = Command::new("sleep").arg("300").spawn().unwrap();
-        write_pidfile(&d, "orphan", child.id(), "ovx-orphan-sleeper");
-        write_pidfile(&d, "reused", other.id(), "ovx-orphan-sleeper");
+        let mut other = Command::new("sleep").arg("300").spawn().unwrap();
+        write_pidfile(&d, "orphan", child.id(), "ovx-orphan-sleeper", &d);
+        write_pidfile(&d, "reused", other.id(), "sleep", &d);
+        let f = pid_dir(&d).join("reused");
+        let t = std::fs::read_to_string(&f).unwrap();
+        let mut parts: Vec<&str> = t.split('\t').collect();
+        parts[1] = "Thu Jan  1 00:00:00 1970";
+        std::fs::write(&f, parts.join("\t")).unwrap();
         reap_orphans(&d);
         assert!(child.wait().is_ok_and(|s| !s.success()));
         assert!(!pid_dir(&d).join("orphan").exists());
-        assert!(!pid_dir(&d).join("reused").exists());
-        let mut other = other;
+        assert!(!f.exists());
         assert!(
             other.try_wait().unwrap().is_none(),
-            "an unrelated process must survive"
+            "a process with another start time must survive"
         );
         let _ = other.kill();
         let _ = other.wait();
+    }
+
+    #[test]
+    fn a_pid_file_is_removed_only_by_the_process_that_wrote_it() {
+        let d = dir();
+        let f = write_pidfile(&d, "x", 4242, "bin", &d);
+        remove_pidfile(&f, 1);
+        assert!(f.exists());
+        remove_pidfile(&f, 4242);
+        assert!(!f.exists());
     }
 
     #[test]

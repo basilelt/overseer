@@ -97,7 +97,7 @@ export default defineConfig({
     restoreMocks: true,
     setupFiles: ['src/test/pin-locale.ts', 'src/test/pin-platform.ts'],
     projects: [
-      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'], exclude: ['src/**/*.dom.test.ts'] } },
+      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'], exclude: ['src/**/*.dom.test.ts', ...(process.env.SKIP_BUNDLE ? ['src/lib/perf/bundle.test.ts'] : [])] } },
       { extends: true, resolve: { conditions: ['browser'] }, test: { name: 'dom', environment: 'happy-dom', include: ['src/**/*.dom.test.ts'] } },
     ],
     css: { include: [/\.css\?raw$/] },

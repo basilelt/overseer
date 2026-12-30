@@ -125,7 +125,7 @@ becomes a tool error for the agent.
 
 No extension installed: no thread, no process, no memory, no request, and a `read_dir` when the
 list is asked for. An enabled but unused extension: nothing running. A running one: its process,
-four small daemon threads (reader, writer, log, idle timer) and, when it listens to events, one thread
+four small daemon threads (reader, writer, log, idle timer; plus one shared spawner thread, `ovx-spawn`, created at the first start and kept so that the kernel kills extensions when the daemon dies) and, when it listens to events, one thread
 blocked until a matching event arrives. It stops after two idle minutes; an extension that listens to events keeps its process for twice the usual gap between its events (up to 15 times the idle time), so a steady trickle of events does not respawn it each time. These are asserted by
 `tests/perf_extensions.rs` and `app/src/lib/perf/extensions-idle.test.ts`.
 

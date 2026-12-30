@@ -105,6 +105,50 @@ fn an_extension_hammering_host_lines_is_rate_limited_with_a_clear_error() {
     assert!(limited < 30, "the first calls go through: {v}");
 }
 
+const RATE_SCRIPT: &str = "read l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\ni=0\nwhile [ $i -lt 30 ]; do echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$((100+i)),\\\"method\\\":\\\"host/lines\\\",\\\"params\\\":{}}\"; i=$((i+1)); done\nlimited=0\ni=0\nwhile [ $i -lt 30 ]; do read r; case \"$r\" in *'rate limit'*) limited=$((limited+1));; esac; i=$((i+1)); done\necho \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"result\\\":{\\\"limited\\\":$limited}}\"\nexit 0\n";
+
+#[test]
+fn a_respawned_extension_does_not_get_a_fresh_rate_limit() {
+    let app = App::new("ext-rate-respawn", json!({"autoConcurrency": 0}));
+    script_ext(&app, RATE_SCRIPT, |m| m["events"] = json!([]));
+    let first = app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    assert!(first["result"]["limited"].as_u64().unwrap() < 30);
+    std::thread::sleep(Duration::from_millis(300));
+    let second = app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    assert_eq!(second["result"]["limited"], 30, "{second}");
+}
+
+const FORKING: &str = "read l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\nsleep 7777 </dev/null &\necho $! > \"$OVERSEER_EXT_DATA/gc\"\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile read l; do case \"$l\" in *shutdown*) exit 0;; esac; done\n";
+
+fn grandchild(app: &App) -> u32 {
+    std::fs::read_to_string(app.fx.state.join("extension-data/script/gc"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_process_the_extension_started_dies_with_it_after_kill_9_and_a_restart() {
+    let mut app = App::new("ext-grandchild", json!({"autoConcurrency": 0}));
+    script_ext(&app, FORKING, |m| m["events"] = json!([]));
+    app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    let gc = grandchild(&app);
+    assert!(alive(gc));
+    app.crash_and_restart();
+    wait(|| !alive(gc));
+}
+
+#[test]
+fn stopping_an_extension_also_stops_what_it_started_even_if_that_holds_stdout() {
+    let app = App::new("ext-grandchild-stop", json!({"autoConcurrency": 0}));
+    script_ext(&app, FORKING, |m| m["events"] = json!([]));
+    app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    let gc = grandchild(&app);
+    app.ok("POST", "/v1/extensions/script/disable", Value::Null);
+    wait(|| !alive(gc));
+}
+
 fn real_wasmtime() -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
