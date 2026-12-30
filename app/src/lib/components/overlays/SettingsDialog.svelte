@@ -481,6 +481,12 @@
               <input type="checkbox" class="switch" checked={settings.gpuTerminal} onchange={(e) => saveSettings({ gpuTerminal: e.currentTarget.checked })} />
             </label>
           {/if}
+          {#if row('terminal', 'kittyGraphics')}
+            <label class="row" class:hit={hit('terminal', 'kittyGraphics')}>
+              <span>{t('settings.kittyGraphics')}<small>{t('settings.kittyGraphicsHint')}</small></span>
+              <input type="checkbox" class="switch" checked={settings.kittyGraphics} onchange={(e) => saveSettings({ kittyGraphics: e.currentTarget.checked })} />
+            </label>
+          {/if}
           {#if row('terminal', 'shiftEnter')}
             <label class="row" class:hit={hit('terminal', 'shiftEnter')}>
               <span>{t('settings.shiftEnterNewline')}<small>{t('settings.shiftEnterNewlineHint')} <code>bindkey '^[^M' self-insert-unmeta</code></small></span>
