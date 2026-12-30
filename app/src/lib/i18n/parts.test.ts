@@ -1,3 +1,4 @@
+import { acpEn } from './parts/acp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { core } from './parts/core';
 import { en } from './en';
@@ -22,6 +23,7 @@ const LAZY: Record<string, Part> = {
   localnet: { ns: ['localnet.'], dict: localnetEn, use: 'localnet.use' },
   delegation: { ns: ['delegation.'], dict: delegationEn, use: 'delegation.use' },
   proof: { ns: ['proofs.'], dict: proofEn, use: 'proof.use' },
+  acp: { ns: ['acp.'], dict: acpEn, use: 'acp.use' },
   review: { ns: ['review.', 'git.', 'map.', 'panel.', 'live.'], keep: ['review.failed', 'review.thread', 'review.thread_deleted', 'review.unresolved', 'git.changed', 'git.button'], dict: reviewEn, use: 'review.use' },
   mobile: { ns: ['mobile.', 'connect.', 'demo.', 'apk.'], keep: ['mobile.term.'], dict: mobileEn, use: 'mobile.use' },
   dialogs: {

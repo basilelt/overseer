@@ -6,7 +6,7 @@ import { isShellItem } from '../agents';
 import { TEXT_FIELD } from '../review/walk-key';
 import { indexBy } from '../index-by';
 
-export type TabKind = 'agent' | 'chat' | 'shell' | 'browser' | 'review' | 'graph' | 'worktrees' | 'system' | 'usage' | 'prs';
+export type TabKind = 'agent' | 'chat' | 'shell' | 'browser' | 'review' | 'graph' | 'worktrees' | 'system' | 'usage' | 'prs' | 'acp';
 
 export interface TabInfo {
   key: string;
@@ -60,6 +60,11 @@ registerTabKind('prs', {
   load: () => import('../components/github/PrReviewsTab.svelte').then((m) => m.default as TabComponent),
 });
 
+registerTabKind('acp', {
+  prefix: 'acp:',
+  load: () => import('../acp/AcpTab.svelte').then((m) => m.default as TabComponent),
+});
+
 export function tabInfo(key: string, items: SidebarItem[], mode?: (item: SidebarItem) => 'chat' | 'terminal'): TabInfo | null {
   for (const [kind, def] of Object.entries(TAB_KINDS) as [TabKind, TabKindDef][]) {
     if (key.startsWith(def.prefix)) return { key, kind, arg: key.slice(def.prefix.length) };
@@ -85,7 +90,7 @@ export function followTerm(key: string, items: SidebarItem[], termOf: Map<string
   return next && next.key !== key ? next.key : null;
 }
 
-export function newTabKey(kind: 'browser' | 'review' | 'graph' | 'worktrees' | 'system' | 'usage' | 'prs', arg: string): string {
+export function newTabKey(kind: 'browser' | 'review' | 'graph' | 'worktrees' | 'system' | 'usage' | 'prs' | 'acp', arg: string): string {
   return `${TAB_KINDS[kind]!.prefix}${arg}`;
 }
 

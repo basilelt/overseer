@@ -1,0 +1,704 @@
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+pub struct Entry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub bin: &'static str,
+    pub args: &'static [&'static str],
+    pub npx: &'static str,
+    pub uvx: &'static str,
+    pub home: &'static str,
+    pub agent: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Source {
+    Override,
+    Binary(PathBuf),
+    Npx,
+    Uvx,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub source: Source,
+}
+
+pub static CATALOG: &[Entry] = &[
+    Entry {
+        id: "amp",
+        name: "Amp",
+        bin: "amp-acp",
+        args: &[],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/tao12345666333/amp-acp",
+        agent: "amp",
+    },
+    Entry {
+        id: "agy",
+        name: "Google Antigravity",
+        bin: "agy",
+        args: &["acp", "--process-per-session"],
+        npx: "",
+        uvx: "",
+        home: "",
+        agent: "agy",
+    },
+    Entry {
+        id: "auggie",
+        name: "Auggie CLI",
+        bin: "auggie",
+        args: &["--acp"],
+        npx: "@augmentcode/auggie",
+        uvx: "",
+        home: "https://github.com/augmentcode/auggie",
+        agent: "",
+    },
+    Entry {
+        id: "autohand",
+        name: "Autohand Code",
+        bin: "autohand",
+        args: &["--acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/autohandai/code-cli",
+        agent: "",
+    },
+    Entry {
+        id: "bob",
+        name: "Bob",
+        bin: "bob",
+        args: &["acp"],
+        npx: "@ibm/bob",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "claude",
+        name: "Claude Agent",
+        bin: "claude-agent-acp",
+        args: &[],
+        npx: "@agentclientprotocol/claude-agent-acp",
+        uvx: "",
+        home: "https://github.com/agentclientprotocol/claude-agent-acp",
+        agent: "claude",
+    },
+    Entry {
+        id: "cline",
+        name: "Cline",
+        bin: "cline",
+        args: &["--acp"],
+        npx: "cline",
+        uvx: "",
+        home: "https://github.com/cline/cline",
+        agent: "",
+    },
+    Entry {
+        id: "codebuddy-code",
+        name: "Codebuddy Code",
+        bin: "codebuddy",
+        args: &["--acp"],
+        npx: "@tencent-ai/codebuddy-code",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "codex",
+        name: "Codex",
+        bin: "codex-acp",
+        args: &[],
+        npx: "@agentclientprotocol/codex-acp",
+        uvx: "",
+        home: "https://github.com/agentclientprotocol/codex-acp",
+        agent: "codex",
+    },
+    Entry {
+        id: "cortex-code",
+        name: "Cortex Code",
+        bin: "cortex",
+        args: &["acp", "serve"],
+        npx: "",
+        uvx: "",
+        home: "https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code",
+        agent: "",
+    },
+    Entry {
+        id: "corust-agent",
+        name: "Corust Agent",
+        bin: "corust-agent-acp",
+        args: &[],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/Corust-ai/corust-agent-release",
+        agent: "",
+    },
+    Entry {
+        id: "crow-cli",
+        name: "crow-cli",
+        bin: "crow-cli",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/crow-cli/crow-cli",
+        agent: "",
+    },
+    Entry {
+        id: "cursor",
+        name: "Cursor",
+        bin: "cursor-agent",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "",
+        agent: "cursor",
+    },
+    Entry {
+        id: "deepagents",
+        name: "DeepAgents",
+        bin: "deepagents-acp",
+        args: &[],
+        npx: "deepagents-acp",
+        uvx: "",
+        home: "https://github.com/langchain-ai/deepagentsjs",
+        agent: "",
+    },
+    Entry {
+        id: "devin",
+        name: "Devin",
+        bin: "devin",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/CognitionAI/devin-cli",
+        agent: "",
+    },
+    Entry {
+        id: "dimcode",
+        name: "DimCode",
+        bin: "dimcode",
+        args: &["acp"],
+        npx: "dimcode",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "dirac",
+        name: "Dirac",
+        bin: "dirac",
+        args: &["--acp"],
+        npx: "dirac-cli",
+        uvx: "",
+        home: "https://github.com/dirac-run/dirac",
+        agent: "",
+    },
+    Entry {
+        id: "droid",
+        name: "Factory Droid",
+        bin: "droid",
+        args: &["exec", "--output-format", "acp-daemon"],
+        npx: "droid",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "fast-agent",
+        name: "fast-agent",
+        bin: "fast-agent-acp",
+        args: &["-x"],
+        npx: "",
+        uvx: "fast-agent-acp",
+        home: "https://github.com/evalstate/fast-agent",
+        agent: "",
+    },
+    Entry {
+        id: "gemini",
+        name: "Gemini CLI",
+        bin: "gemini",
+        args: &["--acp"],
+        npx: "@google/gemini-cli",
+        uvx: "",
+        home: "https://github.com/google-gemini/gemini-cli",
+        agent: "gemini",
+    },
+    Entry {
+        id: "copilot",
+        name: "GitHub Copilot",
+        bin: "copilot",
+        args: &["--acp"],
+        npx: "@github/copilot",
+        uvx: "",
+        home: "https://github.com/github/copilot-cli",
+        agent: "copilot",
+    },
+    Entry {
+        id: "gitlab-duo",
+        name: "GitLab Duo",
+        bin: "duo",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://gitlab.com/gitlab-org/editor-extensions/gitlab-lsp",
+        agent: "",
+    },
+    Entry {
+        id: "glm-acp-agent",
+        name: "GLM Agent",
+        bin: "glm-acp-agent",
+        args: &[],
+        npx: "glm-acp-agent",
+        uvx: "",
+        home: "https://github.com/stefandevo/glm-acp-agent",
+        agent: "",
+    },
+    Entry {
+        id: "goose",
+        name: "goose",
+        bin: "goose",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/block/goose",
+        agent: "",
+    },
+    Entry {
+        id: "grok",
+        name: "Grok Build",
+        bin: "grok",
+        args: &["agent", "stdio"],
+        npx: "@xai-official/grok",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "harn",
+        name: "Harn",
+        bin: "harn",
+        args: &["serve", "acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/burin-labs/harn",
+        agent: "",
+    },
+    Entry {
+        id: "junie",
+        name: "Junie",
+        bin: "junie",
+        args: &["--acp=true"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/JetBrains/junie-acp-release",
+        agent: "",
+    },
+    Entry {
+        id: "kilo",
+        name: "Kilo",
+        bin: "kilo",
+        args: &["acp"],
+        npx: "@kilocode/cli",
+        uvx: "",
+        home: "https://github.com/Kilo-Org/kilocode",
+        agent: "",
+    },
+    Entry {
+        id: "kimchi",
+        name: "Kimchi",
+        bin: "kimchi",
+        args: &["--mode", "acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/getkimchi/kimchi",
+        agent: "",
+    },
+    Entry {
+        id: "kimi",
+        name: "Kimi CLI (Legacy)",
+        bin: "kimi",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/MoonshotAI/kimi-cli",
+        agent: "",
+    },
+    Entry {
+        id: "kimi-code",
+        name: "Kimi Code",
+        bin: "kimi-code",
+        args: &["acp"],
+        npx: "@moonshot-ai/kimi-code",
+        uvx: "",
+        home: "https://github.com/MoonshotAI/kimi-code",
+        agent: "",
+    },
+    Entry {
+        id: "kiro",
+        name: "Kiro CLI",
+        bin: "kiro-cli",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/kirodotdev/Kiro",
+        agent: "",
+    },
+    Entry {
+        id: "minimax-code",
+        name: "MiniMax Code",
+        bin: "minimax-code",
+        args: &["acp"],
+        npx: "@minimax-ai/code-acp",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "minion-code",
+        name: "Minion Code",
+        bin: "minion-code",
+        args: &["acp"],
+        npx: "",
+        uvx: "minion-code",
+        home: "https://github.com/femto/minion-code",
+        agent: "",
+    },
+    Entry {
+        id: "vibe",
+        name: "Mistral Vibe",
+        bin: "vibe-acp",
+        args: &[],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/mistralai/mistral-vibe",
+        agent: "vibe",
+    },
+    Entry {
+        id: "muse-code",
+        name: "Muse Code",
+        bin: "muse",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "nova",
+        name: "Nova",
+        bin: "nova",
+        args: &["acp"],
+        npx: "@compass-ai/nova",
+        uvx: "",
+        home: "https://github.com/Compass-Agentic-Platform/nova",
+        agent: "",
+    },
+    Entry {
+        id: "opencode",
+        name: "OpenCode",
+        bin: "opencode",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/anomalyco/opencode",
+        agent: "opencode",
+    },
+    Entry {
+        id: "pi-acp",
+        name: "pi ACP",
+        bin: "pi-acp",
+        args: &[],
+        npx: "pi-acp",
+        uvx: "",
+        home: "https://github.com/svkozak/pi-acp",
+        agent: "",
+    },
+    Entry {
+        id: "poolside",
+        name: "Poolside",
+        bin: "pool",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/poolsideai/pool",
+        agent: "",
+    },
+    Entry {
+        id: "qoder",
+        name: "Qoder CLI",
+        bin: "qodercli",
+        args: &["--acp"],
+        npx: "@qoder-ai/qodercli",
+        uvx: "",
+        home: "",
+        agent: "",
+    },
+    Entry {
+        id: "qwen",
+        name: "Qwen Code",
+        bin: "qwen",
+        args: &["--acp"],
+        npx: "@qwen-code/qwen-code",
+        uvx: "",
+        home: "https://github.com/QwenLM/qwen-code",
+        agent: "",
+    },
+    Entry {
+        id: "sigit",
+        name: "siGit Code",
+        bin: "sigit",
+        args: &[],
+        npx: "@smbcloud/sigit",
+        uvx: "",
+        home: "https://github.com/getsigit/sigit",
+        agent: "",
+    },
+    Entry {
+        id: "stakpak",
+        name: "Stakpak",
+        bin: "stakpak",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/stakpak/agent",
+        agent: "",
+    },
+    Entry {
+        id: "vtcode",
+        name: "VT Code",
+        bin: "vtcode",
+        args: &["acp"],
+        npx: "",
+        uvx: "",
+        home: "https://github.com/vinhnx/VTCode",
+        agent: "",
+    },
+];
+
+pub fn get(id: &str) -> Option<&'static Entry> {
+    CATALOG.iter().find(|e| e.id == id)
+}
+
+fn env_key(id: &str) -> String {
+    let id: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("OVERSEER_ACP_{id}")
+}
+
+fn find(bin: &str, path: &str) -> Option<PathBuf> {
+    let exts = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+    } else {
+        String::new()
+    };
+    std::env::split_paths(path).find_map(|dir| {
+        std::iter::once("")
+            .chain(exts.split(';').filter(|e| !e.is_empty()))
+            .map(|e| dir.join(format!("{bin}{e}")))
+            .find(|p| p.is_file())
+    })
+}
+
+pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launch> {
+    if let Some(c) = custom {
+        let mut parts = c.split_whitespace().map(String::from);
+        let program = parts.next()?;
+        return Some(Launch {
+            program,
+            args: parts.collect(),
+            source: Source::Override,
+        });
+    }
+    let args: Vec<String> = e.args.iter().map(|s| s.to_string()).collect();
+    if let Some(p) = find(e.bin, path) {
+        return Some(Launch {
+            program: p.to_string_lossy().into_owned(),
+            args,
+            source: Source::Binary(p),
+        });
+    }
+    if !e.npx.is_empty() {
+        if let Some(npx) = find("npx", path) {
+            let mut a = vec!["-y".to_string(), e.npx.to_string()];
+            a.extend(args);
+            return Some(Launch {
+                program: npx.to_string_lossy().into_owned(),
+                args: a,
+                source: Source::Npx,
+            });
+        }
+    }
+    if !e.uvx.is_empty() {
+        if let Some(uvx) = find("uvx", path) {
+            let mut a = vec![e.uvx.to_string()];
+            a.extend(args);
+            return Some(Launch {
+                program: uvx.to_string_lossy().into_owned(),
+                args: a,
+                source: Source::Uvx,
+            });
+        }
+    }
+    None
+}
+
+pub fn resolve(e: &Entry) -> Option<Launch> {
+    let custom = std::env::var(env_key(e.id)).ok();
+    resolve_with(
+        e,
+        &crate::shellenv::path(),
+        custom.as_deref().filter(|c| !c.trim().is_empty()),
+    )
+}
+
+pub fn install_hint(e: &Entry) -> String {
+    if !e.npx.is_empty() {
+        format!("npm install -g {}", e.npx)
+    } else if !e.uvx.is_empty() {
+        format!("uv tool install {}", e.uvx)
+    } else if !e.home.is_empty() {
+        format!("see {}", e.home)
+    } else {
+        format!("install {}", e.name)
+    }
+}
+
+pub fn list_json() -> Value {
+    let rows: Vec<Value> = CATALOG
+        .iter()
+        .map(|e| {
+            let l = resolve(e);
+            json!({
+                "id": e.id,
+                "name": e.name,
+                "agent": if e.agent.is_empty() { Value::Null } else { json!(e.agent) },
+                "installed": matches!(l.as_ref().map(|l| &l.source), Some(Source::Binary(_) | Source::Override)),
+                "available": l.is_some(),
+                "via": l.as_ref().map(|l| match l.source {
+                    Source::Override => "override",
+                    Source::Binary(_) => "binary",
+                    Source::Npx => "npx",
+                    Source::Uvx => "uvx",
+                }),
+                "install": install_hint(e),
+            })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str, files: &[&str]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sb-acp-cat-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in files {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn ids_are_unique_and_launchable() {
+        let mut seen = std::collections::HashSet::new();
+        for e in CATALOG {
+            assert!(seen.insert(e.id), "duplicate {}", e.id);
+            assert!(!e.bin.is_empty(), "{} has no bin", e.id);
+            assert!(!e.name.is_empty());
+        }
+        assert!(CATALOG.len() >= 40);
+    }
+
+    #[test]
+    fn overseer_agents_map_to_known_ids() {
+        for e in CATALOG.iter().filter(|e| !e.agent.is_empty()) {
+            assert!(crate::agents::get(e.agent).is_some(), "{}", e.agent);
+        }
+    }
+
+    #[test]
+    fn binary_on_path_wins_over_npx() {
+        let d = tmp("bin", &["gemini", "npx"]);
+        let l = resolve_with(get("gemini").unwrap(), d.to_str().unwrap(), None).unwrap();
+        assert_eq!(l.args, vec!["--acp".to_string()]);
+        assert!(matches!(l.source, Source::Binary(_)));
+    }
+
+    #[test]
+    fn npx_is_the_fallback_with_the_agent_args() {
+        let d = tmp("npx", &["npx"]);
+        let l = resolve_with(get("gemini").unwrap(), d.to_str().unwrap(), None).unwrap();
+        assert_eq!(l.source, Source::Npx);
+        assert_eq!(l.args, vec!["-y", "@google/gemini-cli", "--acp"]);
+    }
+
+    #[test]
+    fn uvx_is_used_when_only_it_exists() {
+        let d = tmp("uvx", &["uvx"]);
+        let l = resolve_with(get("fast-agent").unwrap(), d.to_str().unwrap(), None).unwrap();
+        assert_eq!(l.source, Source::Uvx);
+        assert_eq!(l.args, vec!["fast-agent-acp", "-x"]);
+    }
+
+    #[test]
+    fn nothing_found_is_none() {
+        let d = tmp("none", &[]);
+        assert!(resolve_with(get("goose").unwrap(), d.to_str().unwrap(), None).is_none());
+        assert!(resolve_with(get("gemini").unwrap(), d.to_str().unwrap(), None).is_none());
+    }
+
+    #[test]
+    fn override_wins_and_splits_words() {
+        let l = resolve_with(
+            get("goose").unwrap(),
+            "",
+            Some("/opt/x/goose-dev acp --flag"),
+        )
+        .unwrap();
+        assert_eq!(l.program, "/opt/x/goose-dev");
+        assert_eq!(l.args, vec!["acp", "--flag"]);
+        assert_eq!(l.source, Source::Override);
+        assert!(resolve_with(get("goose").unwrap(), "", Some("  ")).is_none());
+    }
+
+    #[test]
+    fn env_key_is_shouty() {
+        assert_eq!(env_key("kimi-code"), "OVERSEER_ACP_KIMI_CODE");
+    }
+
+    #[test]
+    fn hints_name_the_package() {
+        assert_eq!(
+            install_hint(get("gemini").unwrap()),
+            "npm install -g @google/gemini-cli"
+        );
+        assert_eq!(
+            install_hint(get("fast-agent").unwrap()),
+            "uv tool install fast-agent-acp"
+        );
+        assert!(install_hint(get("goose").unwrap()).starts_with("see https://"));
+    }
+
+    #[test]
+    fn list_has_a_row_per_entry() {
+        let v = list_json();
+        assert_eq!(v.as_array().unwrap().len(), CATALOG.len());
+        assert_eq!(v[0]["id"], "amp");
+    }
+}

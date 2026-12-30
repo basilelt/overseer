@@ -2494,6 +2494,34 @@ exits: Resume then reopens the session it was last in (`lines.session_now`). Two
   (contract §6b). The daemon parses a chat only after someone opened it, incrementally, and
   forgets it after 15 minutes without readers.
 
+### 14.12 ACP sessions (chat with any ACP agent)
+
+The daemon is an ACP (Agent Client Protocol) client. An ACP session is a separate kind of session
+from the terminal agents: the daemon starts the agent process, talks JSON-RPC to it over stdio and
+keeps the history in `state_dir/acp/<id>/` (`meta.json` and `events.jsonl`), and the app shows it as a
+chat tab.
+
+- **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
+  is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
+  agents first, then those that can run through `npx` or `uvx`, then the others with their install
+  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  and an optional first message.
+- **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
+  (click the bin twice).
+- **In the tab**: the conversation (reusing the chat view's messages, tool rows and diffs), a plan
+  that updates as the agent works, a mode switch when the agent offers modes, **Stop** while a turn
+  runs (Esc in the box does the same), and a permission card above the box whenever the agent
+  asks: one button per option it offers plus **Cancel**. A request also lands in the notification
+  center while the window is in the background.
+- **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
+  (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
+  per method the agent offers).
+- **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
+  poll answered when something happens); a stopped, failed or hidden session makes no request.
+- **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
+  `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
+  `resume`, `authenticate`, `config` and `permissions/{reqId}`.
+
 ## 15. Web app and `overseer relay`
 
 The web app at <https://basilelt.github.io/overseer/app/> (built from `app/` with

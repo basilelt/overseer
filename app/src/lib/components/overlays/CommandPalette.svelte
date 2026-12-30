@@ -93,7 +93,7 @@
   const actions: Cmd[] = [
     ...listed('review-close'),
     ...sessionActions,
-    ...listed('kanban', 'agents', 'connect'),
+    ...listed('acp-new', 'acp-open', 'kanban', 'agents', 'connect'),
     ...(desktop ? listed('add-host') : []),
     ...app.others.map((l): Cmd => ({ id: `host:${l.key}`, label: t('palette.showHost', { name: hostName(l.target) }), icon: Server, section: 'actions', run: () => app.switchHost(l.key) })),
     ...listed('disconnect', 'theme', 'panel', 'live-review', 'source-control', 'split-right', 'split-down', 'settings', 'skills', 'logs', 'feedback', 'record', 'tour', 'organize', 'voice', 'voice-mute', 'ws-new', 'folder-new', 'rescan-folders'),
