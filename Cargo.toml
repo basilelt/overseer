@@ -19,8 +19,13 @@ libc = "0.2"
 hmac = "0.13"
 sha2 = "0.11"
 overseer-api = { path = "api" }
+overseer-ext = { path = "ext/sdk" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+
+[[example]]
+name = "hello_extension"
+path = "ext/examples/hello/src/main.rs"
 
 [profile.release]
 strip = true
