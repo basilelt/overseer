@@ -224,9 +224,9 @@ pub fn mkdir_private(p: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn is_dedicated(state_dir: &Path) -> bool {
+fn is_dedicated(state_dir: &Path, home: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    !real(&home()).starts_with(real(state_dir))
+    !real(home).starts_with(real(state_dir))
 }
 
 pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
@@ -235,7 +235,7 @@ pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(p)?.permissions().mode();
-        if mode & 0o077 != 0 && mode & 0o1000 == 0 && is_dedicated(p) {
+        if mode & 0o077 != 0 && mode & 0o1000 == 0 && is_dedicated(p, &home()) {
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
         }
     }
@@ -1819,10 +1819,13 @@ mod tests {
         private_state_dir(&base.join("new/state")).unwrap();
         let made = std::fs::metadata(base.join("new/state")).unwrap();
         assert_eq!(made.permissions().mode() & 0o777, 0o700);
-        assert!(!is_dedicated(&home()) && !is_dedicated(Path::new("/")));
-        let link = base.join("home-link");
-        std::os::unix::fs::symlink(home(), &link).unwrap();
-        assert!(!is_dedicated(&link));
+        let (user, link) = (base.join("user"), base.join("user-link"));
+        std::fs::create_dir_all(user.join("state")).unwrap();
+        std::os::unix::fs::symlink(&user, &link).unwrap();
+        for above in [&user, &link, &base] {
+            assert!(!is_dedicated(above, &user) && !is_dedicated(above, &link));
+        }
+        assert!(is_dedicated(&user.join("state"), &link));
         let _ = std::fs::remove_dir_all(&base);
     }
 
