@@ -137,6 +137,14 @@
   :global(.phone) .copy {
     opacity: 1;
   }
+  :global(.phone) .copy {
+    position: relative;
+  }
+  :global(.phone) .copy::after {
+    content: '';
+    position: absolute;
+    inset: -12px -11px;
+  }
   .copy:hover {
     background: var(--surface-hover);
     color: var(--text);

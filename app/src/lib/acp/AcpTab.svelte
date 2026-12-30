@@ -409,8 +409,11 @@
   }
   .phone .head :global(.icon-btn),
   .phone .mode {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+  .phone .name {
+    display: none;
   }
   .list {
     flex: 1;

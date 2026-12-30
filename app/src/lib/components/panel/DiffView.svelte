@@ -157,13 +157,13 @@
     padding-right: 12px;
   }
   .kw {
-    color: var(--st-testing);
+    color: var(--hl-keyword);
   }
   .str {
-    color: var(--st-working);
+    color: var(--hl-string);
   }
   .num {
-    color: var(--diff-hunk);
+    color: var(--hl-number);
   }
   .com {
     color: var(--text-3);
