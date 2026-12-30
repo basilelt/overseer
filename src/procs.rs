@@ -28,6 +28,31 @@ fn linux() -> bool {
     cfg!(target_os = "linux")
 }
 
+#[cfg(target_os = "linux")]
+fn runs_as(pid: u32, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dir = format!("/proc/{pid}");
+    if std::fs::metadata(&dir).is_ok_and(|m| m.uid() == uid) {
+        return true;
+    }
+    std::fs::read_to_string(format!("{dir}/status")).is_ok_and(|s| {
+        s.lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+            == Some(uid)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn own(pid: u32) -> bool {
+    runs_as(pid, unsafe { libc::geteuid() })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn own(_pid: u32) -> bool {
+    true
+}
+
 fn cmdline(pid: u32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
     Some(
@@ -79,7 +104,7 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 impl Probe for System {
     fn info(&self, pid: u32) -> Option<ProcInfo> {
         if linux() {
-            let argv = cmdline(pid)?;
+            let argv = own(pid).then(|| cmdline(pid)).flatten()?;
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let after = &stat[stat.rfind(')')? + 1..];
             let start = after.split_whitespace().nth(19).map(str::to_string);
@@ -135,7 +160,7 @@ impl Probe for System {
             };
             dir.flatten()
                 .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-                .filter(|c| self.ppid(*c) == Some(pid))
+                .filter(|c| self.ppid(*c) == Some(pid) && own(*c))
                 .filter_map(|c| Some((c, cmdline(c).filter(|a| !a.is_empty())?)))
                 .collect()
         } else {
@@ -193,6 +218,7 @@ impl Probe for System {
             };
             dir.flatten()
                 .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+                .filter(|pid| own(*pid))
                 .filter_map(|pid| Some((pid, cmdline(pid)?)))
                 .collect()
         } else {
@@ -635,6 +661,60 @@ mod tests {
         child.wait().unwrap();
         let started = started.expect("start_ms");
         assert!((now_ms() - started).abs() < 5_000, "{started}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_process_scan_keeps_to_the_processes_of_the_daemon_user() {
+        let uid = unsafe { libc::geteuid() };
+        let me = std::process::id();
+        assert!(runs_as(me, uid));
+        assert!(!runs_as(me, uid + 1));
+        assert!(!runs_as(u32::MAX, uid));
+        assert!(System.info(me).is_some());
+        let all = System.list();
+        assert!(all.iter().any(|(p, _)| *p == me));
+        let foreign = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .ok()
+                .and_then(|s| {
+                    let l = s.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+                    l.split_whitespace().nth(1)?.parse::<u32>().ok()
+                })
+                .is_some_and(|u| u != uid)
+        };
+        let kept: Vec<_> = all.iter().filter(|(p, _)| foreign(*p)).collect();
+        assert!(kept.is_empty(), "{kept:?}");
+        if foreign(1) {
+            assert!(System.info(1).is_none());
+            assert!(System.children(1).iter().all(|(p, _)| !foreign(*p)));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_the_kernel_marks_non_dumpable_stays_visible() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ov-procs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("sleep");
+        let copied = std::process::Command::new("cp")
+            .arg("/bin/sleep")
+            .arg(&bin)
+            .status();
+        assert!(copied.unwrap().success());
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let mut child = std::process::Command::new(&bin).arg("5").spawn().unwrap();
+        let pid = child.id();
+        let info = System.info(pid);
+        let kids = System.children(std::process::id());
+        let all = System.list();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(info.is_some());
+        assert!(kids.iter().any(|(p, _)| *p == pid));
+        assert!(all.iter().any(|(p, _)| *p == pid));
     }
 
     fn v(s: &[&str]) -> Vec<String> {
