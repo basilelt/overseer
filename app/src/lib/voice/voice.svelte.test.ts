@@ -87,6 +87,26 @@ describe('voice controller', () => {
     expect(vstate.suspended).toBe(true);
   });
 
+  it('unbinds the presence listener when the microphone fails', async () => {
+    const { openMic } = await import('./mic');
+    (openMic as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error('no'), { code: 'mic-denied' }));
+    voice.start();
+    await tick();
+    expect(vstate.phase).toBe('off');
+    expect(hoisted.pres.size).toBe(0);
+    voice.start();
+    await tick();
+    expect(hoisted.pres.size).toBe(1);
+  });
+
+  it('unbinds the presence listener when the microphone is lost', async () => {
+    voice.start();
+    await tick();
+    hoisted.handlers?.onLost();
+    expect(vstate.phase).toBe('off');
+    expect(hoisted.pres.size).toBe(0);
+  });
+
   it('starts paused when the app is already hidden', async () => {
     hoisted.visible.value = false;
     voice.start();

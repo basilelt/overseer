@@ -27,6 +27,8 @@ mod install;
 mod localnet;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod mediaperm;
 mod mux;
 #[cfg_attr(desktop, allow(dead_code))]
 mod native;
@@ -43,6 +45,7 @@ mod sshg;
 mod transport;
 #[cfg(desktop)]
 mod updater;
+mod voice_http;
 #[cfg(desktop)]
 mod window;
 mod ws;
@@ -71,6 +74,8 @@ pub fn run() {
             if matches!(p.event(), tauri::webview::PageLoadEvent::Started)
                 && wv.label() == wv.window().label()
             {
+                #[cfg(target_os = "linux")]
+                mediaperm::allow_microphone(wv);
                 if let Some(state) = tauri::Manager::try_state::<commands::AppState>(wv) {
                     state.page_reloaded(wv.label());
                 }
@@ -87,6 +92,8 @@ pub fn run() {
                 }
             }
             tauri::WindowEvent::Destroyed => {
+                #[cfg(target_os = "linux")]
+                mediaperm::forget(w.label());
                 if w.label() == MAIN {
                     diag::focus(false);
                     diag::visibility(false);
@@ -123,6 +130,8 @@ pub fn run() {
             commands::conn_disconnect,
             commands::conn_answer,
             commands::conn_drop_slots,
+            voice_http::voice_post,
+            voice_http::voice_probe,
             commands::conn_wake,
             commands::conn_restart_server,
             commands::ssh_hosts,
@@ -198,6 +207,8 @@ pub fn run() {
         commands::conn_connect,
         commands::conn_disconnect,
         commands::conn_answer,
+        voice_http::voice_post,
+        voice_http::voice_probe,
         commands::conn_wake,
         commands::conn_restart_server,
         commands::upload_file,

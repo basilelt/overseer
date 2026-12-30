@@ -116,7 +116,7 @@ pub fn single_checksum(text: &str, file: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn client() -> Result<Client, ApkError> {
+pub(crate) fn builder() -> reqwest::ClientBuilder {
     // ring is deprecated in rustls 0.23.48 for lacking post-quantum key exchange; aws-lc-rs would need cmake/nasm in every target toolchain.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -128,8 +128,10 @@ pub(crate) fn client() -> Result<Client, ApkError> {
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .tls_certs_only(roots)
-        .build()
-        .map_err(failed)
+}
+
+pub(crate) fn client() -> Result<Client, ApkError> {
+    builder().build().map_err(failed)
 }
 
 pub(crate) async fn get(client: &Client, url: &str) -> Result<Response, ApkError> {

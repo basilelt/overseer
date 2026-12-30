@@ -1,3 +1,4 @@
+import { voiceFetch } from './net';
 import { encodeWav } from './wav';
 
 export const CAPTURE_RATE = 16000;
@@ -52,7 +53,7 @@ export function recognitionCtor(w: Record<string, unknown> = globalThis as unkno
   return (w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null) as RecognitionCtor | null;
 }
 
-export function pickStt(c: SttConfig, Ctor: RecognitionCtor | null = recognitionCtor(), fetcher: typeof fetch = (...a) => fetch(...a)): Stt | null {
+export function pickStt(c: SttConfig, Ctor: RecognitionCtor | null = recognitionCtor(), fetcher: typeof fetch = voiceFetch): Stt | null {
   const endpoint = c.url.trim() ? endpointStt(c, fetcher) : null;
   if (c.mode === 'endpoint') return endpoint;
   if (c.mode === 'browser') return Ctor ? browserStt(Ctor, c.lang) : null;

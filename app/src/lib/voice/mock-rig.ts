@@ -20,7 +20,8 @@ export function rig(over: Partial<VoiceDeps> & { text?: string; pcmMs?: number }
   const sess = { finish: vi.fn(async () => over.text ?? 'fix the bug'), cancel: vi.fn() };
   const stt: Stt = { kind: 'endpoint', start: vi.fn(() => sess) };
   let ended: () => void = () => {};
-  const speaker = { supported: true, speak: vi.fn((_t: string, _l: string, _r: number, end: () => void) => (ended = end)), stop: vi.fn() };
+  let started: () => void = () => {};
+  const speaker = { supported: true, speak: vi.fn((_t: string, _l: string, _r: number, end: () => void, onStart?: () => void) => ((ended = end), (started = onStart ?? (() => {})))), stop: vi.fn() };
   const cfg: VoiceConfig = { silenceMs: 400, speak: true, lang: 'en', rate: 1 };
   const deps: VoiceDeps = {
     open: vi.fn(async (handlers: MicHandlers) => {
@@ -53,6 +54,7 @@ export function rig(over: Partial<VoiceDeps> & { text?: string; pcmMs?: number }
     frames,
     handlers: () => h,
     endSpeech: () => ended(),
+    startSpeech: () => started(),
     async start() {
       v.dispatch({ type: 'enable' });
       await vi.advanceTimersByTimeAsync(0);
