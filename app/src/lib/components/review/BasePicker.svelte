@@ -134,7 +134,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    box-shadow: var(--shadow-lg, 0 8px 24px rgb(0 0 0 / 0.18));
+    box-shadow: var(--shadow-pop);
   }
   input {
     margin: 8px;

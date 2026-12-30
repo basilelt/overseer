@@ -88,7 +88,7 @@
   .bubble {
     max-width: min(85%, 720px);
     padding: 8px 12px;
-    border-radius: 14px 14px 4px 14px;
+    border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
     background: var(--accent-soft);
     color: var(--text);
   }

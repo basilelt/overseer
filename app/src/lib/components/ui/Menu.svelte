@@ -177,7 +177,7 @@
     max-height: 80dvh;
     overflow-y: auto;
     padding: 6px 8px calc(8px + var(--safe-bottom));
-    border-radius: 14px 14px 0 0;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     animation: menu-up 160ms cubic-bezier(0.2, 0, 0, 1);
   }
   :global(.phone) button {

@@ -303,7 +303,7 @@
     color: var(--text-3);
   }
   .status.ok {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .row-actions {
     display: flex;
@@ -319,7 +319,7 @@
     font-size: var(--fs-sm);
   }
   .tag.good {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .tag.bad {
     color: var(--st-failed);

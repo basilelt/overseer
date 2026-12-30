@@ -114,7 +114,7 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    color: #fff;
+    color: var(--white);
     transition: transform var(--ease);
   }
   .swatches button[aria-checked='true'] {

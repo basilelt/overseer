@@ -74,7 +74,7 @@
     width: 100%;
     max-height: 280px;
     border-radius: var(--radius);
-    background: #000;
+    background: var(--black);
   }
   .small {
     font-size: var(--fs-xs);

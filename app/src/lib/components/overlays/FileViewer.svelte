@@ -150,7 +150,7 @@
   video {
     width: 100%;
     max-height: 62vh;
-    background: #000;
+    background: var(--black);
     border-radius: var(--radius);
   }
   audio {

@@ -223,7 +223,7 @@
     width: 100%;
     max-width: 100%;
     transform: none;
-    border-radius: 14px 14px 0 0;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     padding: 16px 16px calc(14px + var(--safe-bottom));
   }
   .card.sheet.top {

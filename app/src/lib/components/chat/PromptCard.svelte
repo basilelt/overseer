@@ -282,7 +282,7 @@
   .desc {
     font-size: var(--fs-xs);
     font-weight: 400;
-    opacity: 0.75;
+    opacity: 0.92;
   }
   .box {
     flex: none;

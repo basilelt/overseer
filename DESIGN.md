@@ -8,10 +8,17 @@ colors:
   bg-dark: "#0b0b0c"
   surface-dark: "#141416"
   text: "#18181b"
+  text-2: "#52525b"
+  text-3: "#62626b"
+  text-3-dark: "#8a8a94"
+  surface-2: "#f4f4f5"
+  border: "#e4e4e7"
+  border-dark: "#232327"
   text-dark: "#ededef"
   state-input: "#16a34a"
   state-working: "#2563eb"
   state-testing: "#9333ea"
+  state-done: "#71717a"
   state-failed: "#dc2626"
   state-paused: "#d97706"
   warn: "#b45309"
@@ -26,6 +33,10 @@ typography:
     fontFamily: "Inter, system-ui, sans-serif"
     fontSize: "12px"
     fontWeight: 500
+  title:
+    fontFamily: "Inter, system-ui, sans-serif"
+    fontSize: "14px"
+    fontWeight: 600
   mono:
     fontFamily: "JetBrains Mono, ui-monospace, monospace"
     fontSize: "12px"
@@ -41,6 +52,36 @@ rounded:
 spacing:
   unit: "4px"
 components:
+  button:
+    backgroundColor: "{colors.bg}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.base}"
+    height: "28px"
+    padding: "0 10px"
+  button-primary:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.bg}"
+    rounded: "{rounded.base}"
+    height: "28px"
+  icon-button:
+    textColor: "{colors.text-2}"
+    rounded: "{rounded.base}"
+    size: "28px"
+  switch:
+    backgroundColor: "{colors.surface-2}"
+    rounded: "{rounded.lg}"
+    width: "34px"
+    height: "20px"
+  switch-on:
+    backgroundColor: "{colors.accent}"
+  modal:
+    backgroundColor: "{colors.bg}"
+    rounded: "{rounded.lg}"
+  chip:
+    textColor: "{colors.text-2}"
+    rounded: "{rounded.xl}"
+    height: "22px"
+    padding: "0 8px"
   input:
     backgroundColor: "{colors.bg}"
     textColor: "{colors.text}"
@@ -71,10 +112,10 @@ Neutral zinc ramp plus one blue accent. All values are CSS custom properties on 
 ### Neutral
 - **bg / bg-subtle / surface / surface-2** (`--bg`, `--bg-subtle`, `--surface`, `--surface-2`): page, panels, raised rows. Hover and active steps are `--surface-hover` and `--surface-active`.
 - **border / border-strong**: 1px separators and control outlines.
-- **text / text-2 / text-3**: primary, secondary, tertiary text. `--text-3` still meets 4.5:1 in both themes (pinned by `theme.contrast.test.ts`).
+- **text / text-2 / text-3**: primary, secondary, tertiary text. `--text-3` is `#62626b` light and `#8a8a94` dark (about 5:1 on the surfaces); the previous dark `#63636b` measured 3.3:1 on `--bg` and was raised. Custom palettes alias `--text-3` to `--text-2`. `theme.contrast.test.ts` pins it.
 
 ### Accent and state
-- **accent** (`--accent`, `--accent-soft`, `--accent-fg`, `--focus`): primary action, selection, focus ring.
+- **accent** (`--accent`, `--accent-soft`, `--accent-fg`, `--focus`): primary action, selection, focus ring. `--accent-solid` is the fill behind white text: equal to `--accent` in light, a deepened blue in dark where `#3b82f6` with white measures only 3.7:1.
 - **Session states** (`--st-input`, `--st-working`, `--st-testing`, `--st-failed`, `--st-done`, `--st-held`, `--st-paused`): the only places green, purple, red and amber appear on their own.
 - **warn** (`--warn`): usage and system warnings; **note-ink/bg/border**: notes and pending review.
 - **diff-*, hl-*, heat-*, lane-*, link-***: diff, syntax highlighting, review heat map, git lanes, graph links.
@@ -104,11 +145,15 @@ Half-pixel sizes are not part of the scale. Phones raise tap targets, not font t
 
 ## Layout
 
-4px base unit; gaps and paddings are multiples of 2 and 4. Desktop is a sidebar, workspace tabs with split panes and a side panel; phone is a single column with a bottom shell and sheets; tablets use the desktop layout. Z-index uses the `--z-*` layers in `app.css`.
+4px base unit; gaps and paddings are multiples of 2 and 4. Desktop is a sidebar, workspace tabs with split panes and a side panel; phone is a single column with a bottom shell and sheets; tablets use the desktop layout. Phone layout is switched by the `:root.phone` class (`?phone=1` forces it), not by a media query; the only width query is `max-width: 1100px` for narrow desktop windows. Z-index uses the `--z-*` layers in `app.css` (modal 50, popover 60, tour 80, toast 100).
 
 ## Elevation & Depth
 
 Tonal layering for in-flow surfaces. `--shadow` (soft drop plus 1px ring) only for menus, popovers, dialogs and toasts. Scrims use `--overlay`.
+
+**Shadow Vocabulary:** `--shadow` light `0 8px 28px rgba(0,0,0,0.12), 0 0 0 1px var(--border)`; dark `0 12px 36px rgba(0,0,0,0.5), 0 0 0 1px var(--border-strong)`. `--overlay` is `rgba(9,9,11,0.32)` light and `rgba(0,0,0,0.5)` dark.
+
+**The Flat Rule.** In-flow rows, cards and panels never carry a shadow; depth is a surface step.
 
 ## Shapes
 
@@ -126,8 +171,17 @@ Tonal layering for in-flow surfaces. `--shadow` (soft drop plus 1px ring) only f
 - **Inputs:** 1px `--border`, `--radius`, `6px 9px` padding, border becomes `--accent` on focus. Keyboard focus is a 2px `--focus` outline everywhere.
 - **Buttons:** transparent or `--surface-2` with `--surface-hover` on hover; primary uses `--accent` with `--accent-fg`. Transitions use `--ease` (140ms).
 - **Chips and pills:** `--fs-sm`, 1px border, `--radius-pill` or `--radius-xl`; warn and crit tones use `--warn` and `--st-failed`.
-- **Switch:** `input.switch` global style.
+- **Switch:** `input.switch` global style, 34x20px track (`--radius-lg`), 14px knob; on = `--accent` fill, indeterminate = half-travel knob; phone enlarges to 48x28px; disabled is 0.45 opacity.
+- **Icon buttons:** 28px square, `--radius`, `--text-2` turning `--text` on hover, `.active` sits on `--surface-active`. Phone minimum is 44px (`--touch`).
+- **Buttons sizes:** 28px high on desktop (`.btn`), 44px minimum on phone; disabled is 0.5 opacity; hover steps are suppressed under `(hover: none)`.
+- **Dashed chip:** workspace-space chips use a 22px height, 1px dashed `--ws-frame-border` and `--radius-xl`, filling on hover.
 - **Modal / Menu / Toast:** `components/ui/`; floating layers use `--shadow`.
+
+### Motion
+
+One easing token, `--ease` (140ms `cubic-bezier(0.2, 0, 0, 1)`), for hover, border and background transitions. Menus rise in 160ms (`menu-up`), sheets in 180ms (`sheet-up`); other keyframes are `spin`, `pulse`, `slide-in`, `rise`, `flash`. `prefers-reduced-motion` removes all transitions and animations; a hidden window pauses every animation and an inactive one pauses spinners and pulses.
+
+**The Idle Rule.** Nothing animates unless a state is changing; hidden and inactive windows pause every animation.
 
 ## Do's and Don'ts
 
@@ -135,6 +189,8 @@ Tonal layering for in-flow surfaces. `--shadow` (soft drop plus 1px ring) only f
 - **Do** read colors, sizes and radii from the tokens in `app/src/app.css`.
 - **Do** check both themes and the phone viewport (`?phone=1`) after any visual change.
 - **Do** reuse `components/ui/` primitives before writing a new one.
+- **Do** pair white text only with `--accent-solid`, never `--accent`, in dark.
+- **Do** keep a 44px (`--touch`) target on phone for every control.
 
 ### Don't:
 - **Don't** add raw colors, px font sizes or px radii: `src/lib/design/guard.test.ts` fails and only ever allows fewer.
