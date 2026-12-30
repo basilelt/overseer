@@ -110,7 +110,8 @@ pub fn run_with(
     timeout: Duration,
     setup: impl FnOnce(&mut Command),
 ) -> Res<String> {
-    let name = args[if args[0] == "-c" { 2 } else { 0 }];
+    let set = usize::from(bin == "git" && args.first() == Some(&"-c"));
+    let name = args.get(2 * set).copied().unwrap_or_default();
     let mut cmd = Command::new(bin);
     setup(&mut cmd);
     if let Some(d) = dir {
