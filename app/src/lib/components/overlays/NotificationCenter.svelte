@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Component } from 'svelte';
   import Bell from '@lucide/svelte/icons/bell';
+  import Blocks from '@lucide/svelte/icons/blocks';
   import BellOff from '@lucide/svelte/icons/bell-off';
   import Settings from '@lucide/svelte/icons/settings';
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
@@ -33,6 +34,7 @@
     update: Download,
     upload: Upload,
     error: CircleAlert,
+    extension: Blocks,
   };
   const host = $derived(app.conn.target.kind === 'local' ? t('host.local') : app.conn.target.label || app.conn.target.host || '');
   const now = Date.now();

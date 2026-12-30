@@ -413,6 +413,8 @@ export interface Version {
 }
 
 export type EventType =
+  | 'extensions.changed'
+  | 'extension.notice'
   | 'line.created'
   | 'line.updated'
   | 'line.state_changed'
