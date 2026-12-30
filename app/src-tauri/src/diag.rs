@@ -221,6 +221,18 @@ pub fn redact(s: &str) -> String {
             spans.push((i + 3, end));
         }
     }
+    for p in ["AKIA", "ASIA"] {
+        for (i, _) in s.match_indices(p) {
+            let end = i + 20;
+            let key = b.get(i + 4..end).is_some_and(|k| {
+                k.iter()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            });
+            if key && (i == 0 || !is_word(b[i - 1])) && !b.get(end).is_some_and(|c| is_word(*c)) {
+                spans.push((i, end));
+            }
+        }
+    }
     for (i, _) in lower.match_indices("bearer ") {
         let start = run_until(b, i + 7, |c| c == b' ');
         let end = run_until(b, start, |c| {
