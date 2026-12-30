@@ -273,8 +273,18 @@ fn fetch(s: &Source) -> Res<Vec<Value>> {
     }
     let run = |bin: &str, args: &[&str]| {
         crate::github::run_with(bin, None, args, TIMEOUT, |c| match bin {
-            "gh" => GH.limit_tokens(c, &GH.home()),
-            "glab" => GLAB.limit_tokens(c, host.as_deref().unwrap_or(&GLAB.home())),
+            "gh" => {
+                let home = if s.implicit { GH.pin(c) } else { GH.home() };
+                GH.limit_tokens(c, &home);
+            }
+            "glab" => {
+                let home = match &host {
+                    Some(h) => h.clone(),
+                    None if s.implicit => GLAB.pin(c),
+                    None => GLAB.home(),
+                };
+                GLAB.limit_tokens(c, &home);
+            }
             _ => {}
         })
         .map_err(|(c, e, _)| (c, e))

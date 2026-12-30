@@ -91,6 +91,13 @@ fn hosts(yaml: &str, under: Option<&str>) -> Vec<String> {
     out
 }
 
+fn chosen(yaml: &str) -> Option<String> {
+    yaml.lines()
+        .find_map(|l| l.strip_prefix("host:"))
+        .map(|v| bare(v.trim().trim_matches(['"', '\''])))
+        .filter(|h| !h.is_empty())
+}
+
 impl Cli {
     fn named(&self) -> Option<String> {
         self.host_env
@@ -102,24 +109,40 @@ impl Cli {
 
     pub fn knows(&self, host: &str) -> bool {
         host == self.default
-            || self.named().as_deref() == Some(host)
+            || self.home() == host
             || (self.config)()
                 .iter()
                 .filter_map(|f| std::fs::read_to_string(f).ok())
                 .any(|y| hosts(&y, self.under).iter().any(|h| h == host))
     }
 
+    fn configured(&self) -> Option<String> {
+        self.under?;
+        (self.config)()
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .find_map(|y| chosen(&y))
+    }
+
     pub fn home(&self) -> String {
-        self.named().unwrap_or_else(|| self.default.into())
+        self.named()
+            .or_else(|| self.configured())
+            .unwrap_or_else(|| self.default.into())
+    }
+
+    pub fn pin(&self, cmd: &mut Command) -> String {
+        cmd.env(self.host_env[0], self.default);
+        self.default.into()
     }
 
     pub fn limit_tokens(&self, cmd: &mut Command, host: &str) {
         for k in self.foreign {
             cmd.env_remove(k);
         }
-        let own = match self.named() {
-            Some(n) => n == host,
-            None => !self.token_is_default || host == self.default,
+        let own = if self.token_is_default {
+            self.home() == host
+        } else {
+            self.named().is_none_or(|n| n == host)
         };
         if !own {
             for k in self.tokens {
@@ -139,6 +162,11 @@ mod tests {
         assert_eq!(hosts(gh, None), ["github.com", "ghe.acme.io"]);
         let glab = "git_protocol: ssh\nhosts:\n    # known\n    gitlab.com:\n        token: x\n    git.acme.io:8443:\n        api_protocol: https\n        user:\nother:\n    nope.io:\n";
         assert_eq!(hosts(glab, Some("hosts")), ["gitlab.com", "git.acme.io"]);
+        assert_eq!(
+            chosen("git_protocol: ssh\nhost: \"git.acme.io\"\nhosts:\n    host: x\n").as_deref(),
+            Some("git.acme.io")
+        );
+        assert_eq!(chosen("host:\nhosts:\n    a.b:\n"), None);
         assert!(hosts("hosts:\n", Some("hosts")).is_empty());
         assert!(hosts("not yaml", None).is_empty());
     }

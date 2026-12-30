@@ -34,18 +34,22 @@ pub struct Git {
     cache: HashMap<String, Option<WtInfo>>,
 }
 
-pub fn limit_for(args: &[&str]) -> Duration {
+fn subcommand<'a>(args: &[&'a str]) -> &'a str {
     let mut it = args.iter();
-    let sub = loop {
+    loop {
         match it.next() {
             Some(&"-c") | Some(&"-C") => {
                 it.next();
             }
             Some(a) if a.starts_with('-') => {}
-            Some(a) => break *a,
+            Some(a) => break a,
             None => break "",
         }
-    };
+    }
+}
+
+pub fn limit_for(args: &[&str]) -> Duration {
+    let sub = subcommand(args);
     match sub {
         "commit" | "merge" | "fetch" | "push" | "pull" | "rebase" | "stash" | "worktree"
         | "checkout" | "switch" | "cherry-pick" | "am" | "clone" | "gc" | "revert" => {
@@ -86,9 +90,37 @@ const OWN_SETTINGS: [&str; 10] = [
     "core.hooksPath=/dev/null",
 ];
 
+fn reads(args: &[&str]) -> bool {
+    matches!(
+        subcommand(args),
+        "blame"
+            | "cat-file"
+            | "config"
+            | "describe"
+            | "diff"
+            | "diff-files"
+            | "diff-index"
+            | "diff-tree"
+            | "for-each-ref"
+            | "grep"
+            | "log"
+            | "ls-files"
+            | "ls-tree"
+            | "merge-base"
+            | "merge-tree"
+            | "reflog"
+            | "rev-list"
+            | "rev-parse"
+            | "show"
+            | "status"
+    )
+}
+
 pub fn own_settings(args: &[&str]) -> &'static [&'static str] {
-    if limit_for(args) == TIMEOUT {
+    if reads(args) {
         &OWN_SETTINGS
+    } else if limit_for(args) == TIMEOUT {
+        &OWN_SETTINGS[..8]
     } else {
         &OWN_SETTINGS[..6]
     }

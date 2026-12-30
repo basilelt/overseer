@@ -260,15 +260,77 @@ impl Lang {
                 "if", "for", "while", "switch", "catch", "return", "function", "await", "new",
                 "typeof", "super", "this",
             ];
-            if after.starts_with('(')
-                && t.trim_end().ends_with('{')
-                && !control.contains(&n.as_str())
-            {
+            if after.starts_with('(') && opens_body(after) && !control.contains(&n.as_str()) {
                 return Some(("fn", n));
             }
         }
         None
     }
+}
+
+fn opens_body(params: &str) -> bool {
+    let mut depth = 0;
+    let end = params.char_indices().find_map(|(i, c)| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        (depth == 0).then_some(i + 1)
+    });
+    end.is_some_and(|i| {
+        let rest = params[i..].trim();
+        rest.ends_with('{') && !rest.contains("=>")
+    })
+}
+
+const FREE_SPACING: &[&str] = &["java", "c", "h", "cc", "cpp", "hpp", "cs", "kt", "php"];
+
+pub fn free_spacing(path: &str) -> bool {
+    of(path) != Lang::Other
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| FREE_SPACING.contains(&e))
+}
+
+pub fn movable(lang: Lang, line: &str) -> bool {
+    let t = line.trim_start();
+    if let Some((kind, _)) = lang.def(t) {
+        return kind != "const" || t.trim_end().ends_with("=> {");
+    }
+    if lang != Lang::Other {
+        return false;
+    }
+    let Some((head, _)) = t.split_once('(') else {
+        return false;
+    };
+    let mut words = head.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let control = [
+        "else",
+        "return",
+        "new",
+        "throw",
+        "do",
+        "try",
+        "await",
+        "case",
+        "delete",
+        "goto",
+        "if",
+        "while",
+        "for",
+        "switch",
+        "catch",
+        "synchronized",
+        "lock",
+        "using",
+        "fixed",
+    ];
+    words.next().is_some()
+        && !control.contains(&first)
+        && !head.contains(['=', '.', '"', ';', '{', '}', '#'])
+        && opens_body(&t[head.len()..])
 }
 
 fn strip_generics(s: &str) -> String {
@@ -458,6 +520,8 @@ pub fn directive(line: &str) -> bool {
     t.starts_with("#!")
         || [
             "+build",
+            "@dart",
+            "@flow",
             "@jsx",
             "@ts-",
             "@vite",
@@ -466,24 +530,34 @@ pub fn directive(line: &str) -> bool {
             "c8 ",
             "cgo ",
             "coding",
+            "define ",
+            "dependencies",
             "cython:",
             "deno-",
             "eslint",
             "export ",
+            "flake8",
             "fmt:",
             "go:",
+            "ignore",
+            "include ",
             "isort:",
             "istanbul",
             "mypy:",
             "nolint",
             "noqa",
+            "nosec",
+            "oxlint",
             "pragma",
             "prettier-",
             "pylint",
+            "pyre-",
             "pyright:",
             "reference ",
+            "requires-python",
             "ruff:",
             "svelte-ignore",
+            "tslint",
             "type:",
             "v8 ",
             "webpack",

@@ -36,7 +36,7 @@ pub fn suggestions(body: &str) -> (String, Vec<Vec<String>>) {
     let mut sugg: Vec<Vec<String>> = vec![];
     let mut cur: Option<Vec<String>> = None;
     let mut open = 0;
-    for l in body.lines() {
+    for l in body.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
         let mark = fence(l);
         if open > 0 {
             let end = mark.is_some_and(|(n, lang)| n >= open && lang.is_empty());
@@ -267,6 +267,8 @@ mod tests {
         ] {
             assert_eq!(split_suggestion(body).1.unwrap().join("\n"), want, "{body}");
         }
+        let (_, s) = split_suggestion("```suggestion\r\nx\r\n");
+        assert_eq!(s.unwrap(), ["x", ""]);
         assert!(split_suggestion("  ```suggestion\nx\n```").1.is_none());
     }
 }

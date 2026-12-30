@@ -151,7 +151,11 @@ fn squeeze(text: &str) -> String {
             gap = true;
             continue;
         }
-        if gap && lang::is_ident(c) && out.ends_with(lang::is_ident) {
+        let glued = |c: char| "+-*/&|<>=!?.%^:".contains(c);
+        if gap
+            && ((lang::is_ident(c) && out.ends_with(lang::is_ident))
+                || (glued(c) && out.ends_with(glued)))
+        {
             out.push(' ');
         }
         gap = false;
@@ -167,31 +171,64 @@ fn indent(s: &str) -> &str {
     &s[..s.len() - s.trim_start().len()]
 }
 
-fn same_code(lg: Lang, a: &str, b: &str, strict: bool) -> bool {
-    if lg == Lang::Other {
-        return a == b || (!strict && a.trim_start() == b.trim_start());
-    }
-    (!strict || indent(a) == indent(b)) && squeeze(a) == squeeze(b)
+fn maybe_regex(s: &str) -> bool {
+    s.match_indices('/').any(|(i, _)| {
+        let next = s[i + 1..].chars().next();
+        let before = s[..i].trim_end();
+        next.is_some_and(|c| !"/*>".contains(c))
+            && (before.is_empty()
+                || before.ends_with(|c| "(,=:[!&|?{};>".contains(c))
+                || before.ends_with("return"))
+    })
 }
 
-fn rewrapped(old: &[&str], new: &[&str]) -> bool {
+fn same_code(path: &str, a: &str, b: &str, strict: bool) -> bool {
+    if strict && indent(a) != indent(b) {
+        return false;
+    }
+    let exact = !lang::free_spacing(path)
+        || a.trim_start().starts_with('#')
+        || (matches!(lang::of(path), Lang::Ts | Lang::Svelte) && maybe_regex(a));
+    if exact {
+        a.trim_start() == b.trim_start()
+    } else {
+        squeeze(a) == squeeze(b)
+    }
+}
+
+fn rewrapped(lg: Lang, old: &[&str], new: &[&str]) -> bool {
     let bound = |l: &&str| {
         let t = l.trim_end();
         let word = t.rsplit(|c| !lang::is_ident(c)).next().unwrap_or("");
         matches!(word, "return" | "break" | "continue" | "throw" | "yield")
             || ["//", "#", "--", "++"].iter().any(|m| t.contains(m))
+            || (matches!(lg, Lang::Ts | Lang::Svelte) && maybe_regex(t))
     };
     let open = |ls: &[&str]| {
+        let mut depth = 0i32;
+        let mut tag = false;
         ls.windows(2).any(|w| {
-            !w[0]
-                .trim_end()
-                .ends_with(|c| "([{,;=+-*/&|?:<>.!%".contains(c))
-                && !w[1].trim_start().starts_with(|c| ")]}.,?:;&|=".contains(c))
+            for c in w[0].chars() {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    '{' | '}' => depth = 0,
+                    _ => {}
+                }
+            }
+            let (a, b) = (w[0].trim(), w[1].trim_start());
+            let mut head = a.chars();
+            tag |= head.next() == Some('<') && head.next().is_some_and(char::is_alphabetic);
+            tag &= !a.ends_with('>') || a.ends_with("=>");
+            depth <= 0
+                && !tag
+                && !a.ends_with(|c| "([{,;=+-*/&|?:<>.!%".contains(c))
+                && !b.starts_with(|c| ")]}.,?:;&|=+-*/%<>".contains(c))
         })
     };
-    !old.iter().chain(new).any(bound)
-        && !open(old)
-        && !open(new)
+    let joined = matches!(lg, Lang::Rust | Lang::Dart) || (!open(old) && !open(new));
+    joined
+        && !old.iter().chain(new).any(bound)
         && squeeze(&old.join("\n")) == squeeze(&new.join("\n"))
 }
 
@@ -206,35 +243,100 @@ fn spans_lines(h: &Hunk) -> bool {
 }
 
 fn comments(lg: Lang, h: &Hunk, literal: bool) -> Vec<bool> {
+    let whole = |i: usize| {
+        let t = h.lines[i].text.trim();
+        let marks: &[&str] = if lg == Lang::Python {
+            &["\"\"\"", "'''"]
+        } else {
+            &["/*", "<!--"]
+        };
+        let Some(open) = marks.iter().find(|m| t.starts_with(**m)) else {
+            return !t.starts_with("*/") && !t.starts_with("-->");
+        };
+        if lg != Lang::Python {
+            return t.ends_with("*/") || t.ends_with("-->");
+        }
+        let l = &h.lines[i];
+        let first = l.old.or(l.new) == Some(1);
+        let after_def = h.lines[..i]
+            .iter()
+            .rev()
+            .filter(|p| p.kind == l.kind || p.kind == "ctx")
+            .map(|p| p.text.trim())
+            .find(|p| !p.is_empty())
+            .is_some_and(|p| {
+                p.ends_with(':')
+                    && ["def ", "async def ", "class ", ")"]
+                        .iter()
+                        .any(|k| p.starts_with(k))
+            });
+        t.len() >= 6 && t.ends_with(*open) && (first || after_def)
+    };
     let mut out: Vec<bool> = h
         .lines
         .iter()
-        .map(|l| {
+        .enumerate()
+        .map(|(i, l)| {
             lg.is_comment(&l.text)
+                && whole(i)
                 && !(literal && l.text.trim_start().starts_with(['#', '/']))
                 && !lang::directive(&l.text)
         })
         .collect();
+    if literal || lg == Lang::Python || lg == Lang::Doc || lg == Lang::Other {
+        return out;
+    }
     for skip in ["del", "add"] {
-        let mut open = h
-            .lines
+        let side: Vec<usize> = (0..h.lines.len())
+            .filter(|&i| h.lines[i].kind != skip)
+            .collect();
+        let text = |i: usize| h.lines[i].text.trim();
+        let inner = |i: usize| h.lines[i].kind != "ctx" || lg.in_block(text(i));
+        let mut from = side
             .iter()
-            .filter(|l| l.kind != skip)
-            .find(|l| !lg.in_block(&l.text) || l.text.contains("*/"))
-            .is_some_and(|l| {
-                let t = l.text.trim_start();
-                t.starts_with("*/") || (lg.in_block(t) && t.contains("*/"))
-            });
-        for (i, l) in h.lines.iter().enumerate().filter(|(_, l)| l.kind != skip) {
-            let t = l.text.trim_start();
-            if t.starts_with("/*") {
-                open = true;
-            } else if open && lg.in_block(&l.text) {
-                out[i] = true;
-            } else if !t.is_empty() {
-                open = false;
+            .position(|&i| !lg.in_block(text(i)) || text(i).contains("*/"))
+            .filter(|&k| text(side[k]).contains("*/") && !text(side[k]).starts_with("/*"))
+            .map(|_| 0);
+        let headless = from.is_some();
+        for (k, &i) in side.iter().enumerate() {
+            let t = text(i);
+            let close = match from {
+                None => {
+                    if t.starts_with("/*") || t.starts_with("<!--") {
+                        from = Some(k);
+                    } else {
+                        continue;
+                    }
+                    if t.starts_with("/*") {
+                        "*/"
+                    } else {
+                        "-->"
+                    }
+                }
+                Some(s) if text(side[s]).starts_with("<!--") => "-->",
+                Some(_) => "*/",
+            };
+            let Some((_, after)) = t.split_once(close) else {
+                continue;
+            };
+            let s = from.take().unwrap_or(k);
+            let headless = headless && s == 0 && !text(side[0]).starts_with("/*");
+            let body = &side[s..=k];
+            let clean = after.trim().is_empty()
+                && body
+                    .iter()
+                    .all(|&j| !lang::directive(text(j)) && (j == side[s] || j == i || inner(j)));
+            for &j in body.iter().filter(|_| clean) {
+                out[j] = !headless || lg.in_block(text(j)) && !text(j).contains("*/");
             }
-            open &= !t.contains("*/");
+        }
+        if let Some(s) = from {
+            for &j in side[s..]
+                .iter()
+                .take_while(|&&j| j == side[s] || lg.in_block(text(j)))
+            {
+                out[j] |= lg.in_block(text(j)) && h.lines[side[s]].kind == "ctx";
+            }
         }
     }
     out
@@ -310,7 +412,11 @@ fn local(f: &File) -> Local {
                 let mut v: Vec<String> = changed
                     .iter()
                     .filter(|&&i| ls[i].add == add && ls[i].norm != 0)
-                    .map(|&i| squeeze(&h.lines[i].text))
+                    .map(|&i| {
+                        let t = &h.lines[i].text;
+                        let at = if strict { indent(t) } else { "" };
+                        format!("{at}{}", squeeze(t))
+                    })
                     .collect();
                 v.sort_unstable();
                 v
@@ -341,10 +447,10 @@ fn local(f: &File) -> Local {
                 continue;
             }
             if !strict
-                && lg != Lang::Other
+                && lang::free_spacing(&f.path)
                 && !dels.is_empty()
                 && !adds.is_empty()
-                && rewrapped(&texts(&dels), &texts(&adds))
+                && rewrapped(lg, &texts(&dels), &texts(&adds))
             {
                 for l in &mut ls[start..i] {
                     l.early.get_or_insert("format");
@@ -354,7 +460,7 @@ fn local(f: &File) -> Local {
             if dels.len() == adds.len() {
                 for (&d, &a) in dels.iter().zip(&adds) {
                     let (old, new) = (&h.lines[d].text, &h.lines[a].text);
-                    if ls[d].norm == ls[a].norm && same_code(lg, old, new, strict) {
+                    if ls[d].norm == ls[a].norm && same_code(&f.path, old, new, strict) {
                         ls[d].early.get_or_insert("format");
                         ls[a].early.get_or_insert("format");
                     } else if let Some(p) = renamed_ident(old, new) {
@@ -438,11 +544,42 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         .collect();
     let langs: Vec<Lang> = files.iter().map(|f| lang::of(&f.path)).collect();
     let whole = |fi: usize, hi: usize, start: usize, last: usize| {
-        files[fi].hunks[hi].lines[start..=last]
+        let mut lines = files[fi].hunks[hi].lines[start..=last]
             .iter()
-            .map(|l| l.text.trim_start())
-            .find(|t| !t.is_empty() && !t.starts_with(['#', '@']) && !langs[fi].is_comment(t))
-            .is_none_or(|t| langs[fi].def(t).is_some_and(|(kind, _)| kind != "const"))
+            .zip(&ls[fi].hunks[hi][start..=last])
+            .filter(|(l, x)| {
+                let t = l.text.trim_start();
+                x.alnum > 0
+                    && !t.starts_with(['#', '@', ')', '}'])
+                    && !t.starts_with("where")
+                    && x.late != "comment"
+                    && !langs[fi].is_comment(t)
+            })
+            .map(|(l, _)| l.text.as_str());
+        let Some(first) = lines.next() else {
+            return true;
+        };
+        let top = indent(first).len();
+        lang::movable(langs[fi], first)
+            && lines.all(|l| indent(l).len() > top || lang::movable(langs[fi], l))
+    };
+    let step = |(f, h, l): Loc, back: bool| -> Option<Loc> {
+        let hunk = &ls[f].hunks[h];
+        let mut k = l;
+        loop {
+            k = if back { k.checked_sub(1)? } else { k + 1 };
+            let x = hunk.get(k)?;
+            if x.block != hunk[l].block || !x.change || x.add != hunk[l].add {
+                return None;
+            }
+            if x.norm != 0 {
+                return Some((f, h, k));
+            }
+        }
+    };
+    let same = |a: Loc, b: Loc| {
+        let norm = |(f, h, l): Loc| ls[f].hunks[h][l].norm;
+        norm(a) == norm(b) && same_code(&files[b.0].path, text(a), text(b), strict[b.0])
     };
     let neutral = |l: &L| l.norm == 0 || l.alnum == 0;
     let mut seen: [HashMap<u64, Vec<(Loc, usize)>>; 2] = Default::default();
@@ -470,51 +607,55 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                     .iter()
                     .find(|&&(loc, b)| {
                         (loc.0, b) != (fi, l.block)
-                            && same_code(langs[fi], text(loc), text((fi, hi, li)), strict[fi])
+                            && same_code(&files[fi].path, text(loc), text((fi, hi, li)), strict[fi])
                     })
                     .map(|&(loc, _)| loc)
             };
-            let mut close = |run: &mut Option<(usize, usize, usize, usize, Loc)>, upto: usize| {
-                if let Some((start, mut last, lines, alnum, loc)) = run.take() {
-                    if (lines >= 3 || alnum >= 20) && (loc.0 != fi || whole(fi, hi, start, last)) {
-                        while last + 1 < upto && neutral(&h[last + 1]) {
-                            last += 1;
-                        }
-                        for k in start..=last {
-                            out.insert((fi, hi, k), loc);
-                        }
-                    }
-                }
-            };
-            let mut run = None;
-            let mut seg_end = 0;
-            for k in 0..h.len() {
-                let l = &h[k];
-                if k >= seg_end {
-                    close(&mut run, seg_end);
-                    seg_end = k + 1;
-                    while seg_end < h.len()
-                        && h[seg_end].change == l.change
-                        && h[seg_end].add == l.add
-                    {
-                        seg_end += 1;
-                    }
-                }
-                if !l.change {
+            let mut k = 0;
+            while k < h.len() {
+                if !h[k].change || neutral(&h[k]) {
+                    k += 1;
                     continue;
                 }
-                match (neutral(l), other(k)) {
-                    (true, _) => {}
-                    (false, Some(loc)) => {
-                        let r = run.get_or_insert((k, k, 0, 0, loc));
-                        r.1 = k;
-                        r.2 += 1;
-                        r.3 += l.alnum;
+                let Some(mut from) = other(k) else {
+                    k += 1;
+                    continue;
+                };
+                let (mut start, mut last) = (k, k);
+                let (mut lines, mut alnum) = (1, h[k].alnum);
+                while let (Some(a), Some(b)) = (step(from, false), step((fi, hi, last), false)) {
+                    if !same(a, b) {
+                        break;
                     }
-                    (false, None) => close(&mut run, seg_end),
+                    (from, last) = (a, b.2);
+                    lines += !neutral(&h[last]) as usize;
+                    alnum += h[last].alnum;
+                }
+                k = last + 1;
+                let Some(mut first) = other(start) else {
+                    continue;
+                };
+                if !(lines >= 3 || alnum >= 20) || (first.0 == fi && !whole(fi, hi, start, last)) {
+                    continue;
+                }
+                while let (Some(a), Some(b)) = (step(first, true), step((fi, hi, start), true)) {
+                    if !neutral(&h[b.2]) || !same(a, b) || out.contains_key(&b) {
+                        break;
+                    }
+                    (first, start) = (a, b.2);
+                }
+                let side = h[last].add;
+                while h
+                    .get(last + 1)
+                    .is_some_and(|l| l.change && l.add == side && l.norm == 0)
+                {
+                    last += 1;
+                }
+                k = last + 1;
+                for l in start..=last {
+                    out.insert((fi, hi, l), first);
                 }
             }
-            close(&mut run, seg_end);
         }
     }
     out
@@ -809,10 +950,7 @@ mod tests {
         for (path, line) in [
             ("a.rs", "/* why */"),
             ("a.rs", "    /// doc { x }"),
-            ("a.ts", "/** Starts a block"),
             ("a.py", "\"\"\"One line.\"\"\""),
-            ("a.py", "\"\"\"Starts a docstring"),
-            ("a.py", "\"\"\""),
             ("a.svelte", "<!-- note -->"),
         ] {
             let got = kind_of(path, &format!("@@ -1,0 +1,1 @@\n+{line}\n"));
@@ -885,6 +1023,19 @@ mod tests {
     #[test]
     fn changes_that_only_look_mechanical_are_logic() {
         for (path, body) in [
+            ("a.ts", "+/*\n if (!allowed(u)) throw new Error();\n+*/\n"),
+            ("a.go", "+/*\n check(u)\n+*/\n"),
+            ("a.svelte", "+<!--\n {#if allowed}\n+-->\n"),
+            ("a.py", "+\"\"\"\n check(u)\n+\"\"\"\n"),
+            (
+                "a.py",
+                " cur.execute(\n-\"\"\"SELECT name FROM users\"\"\"\n+\"\"\"DELETE FROM users\"\"\"\n )\n",
+            ),
+            ("a.dart", "+// ignore: unawaited_futures\n"),
+            ("a.go", "+// #include <stdio.h>\n"),
+            ("a.py", " if DEBUG:\n-    import tools\n+import tools\n"),
+            ("a.ts", "-s.match(/a  b/);\n+s.match(/a b/);\n"),
+            ("a.go", "-x := a - -b\n+x := a--b\n"),
             ("a.sh", "-rm -rf a/b\n+rm -rf a /b\n"),
             ("a.conf", "-allow = a b\n+allow = ab\n"),
             ("a.go", "-x := a\n-y()\n+x := a y()\n"),
@@ -899,6 +1050,103 @@ mod tests {
         }
         let order = "@@ -1,4 +1,4 @@\n-  if (!allowed(user, project)) return;\n   run();\n+  if (!allowed(user, project)) return;\n";
         assert!(!kind_of("a.ts", order).contains(&"move"));
+    }
+
+    #[test]
+    fn a_move_keeps_the_order_of_its_lines_and_carries_whole_definitions() {
+        let moved = |path: &str, old: &str, new: &str| {
+            let lines =
+                |s: &str, k: &str| -> String { s.lines().map(|l| format!("{k}{l}\n")).collect() };
+            let f = file(
+                path,
+                &format!(
+                    "@@ -1,9 +1,9 @@\n{} keep();\n{}",
+                    lines(old, "-"),
+                    lines(new, "+")
+                ),
+            );
+            analyze(&[f]).by_kind
+        };
+        for (path, body) in [
+            (
+                "a.ts",
+                "/**\n * Adds two numbers.\n */\nfunction add(a, b) {\n  return a + b;\n}",
+            ),
+            (
+                "a.ts",
+                "const addNumbers = (a, b) => {\n  return total(a + b);\n};",
+            ),
+            (
+                "a.ts",
+                "  save(user: User): void {\n    this.store.write(user);\n  }",
+            ),
+            (
+                "A.java",
+                "  public void save(User u) {\n    store.write(u);\n  }",
+            ),
+            (
+                "a.rs",
+                "}\n\n#[test]\nfn adds() {\n    assert_eq!(add(1, 2), 3);\n",
+            ),
+        ] {
+            let got = moved(path, body, body);
+            assert_eq!(got.keys().collect::<Vec<_>>(), [&"move"], "{path} {got:?}");
+        }
+        for (path, old, new) in [
+            (
+                "a.ts",
+                "function save(u) {\n  assertAllowed(u);\n  writeEverything(u);\n}",
+                "function save(u) {\n  writeEverything(u);\n  assertAllowed(u);\n}",
+            ),
+            (
+                "a.ts",
+                "function f(a) {\n  if (allowed(a)) {\n    prepare(a);\n  }\n  deleteEverything(a);\n}",
+                "function f(a) {\n  if (allowed(a)) {\n    prepare(a);\n  deleteEverything(a);\n  }\n}",
+            ),
+        ] {
+            let got = moved(path, old, new);
+            assert!(got.get("logic").is_some_and(|n| *n >= 2), "{got:?}");
+        }
+        for (path, body) in [
+            (
+                "a.ts",
+                "requireRole(user, 'admin', () => {\n  audit(user);\n});",
+            ),
+            (
+                "a.ts",
+                "function f() {\n  g();\n}\nassertAllowed(currentUser);",
+            ),
+            ("A.java", "if (allowed(user)) {\n  prepareTheUser(user);\n}"),
+        ] {
+            let got = moved(path, body, body);
+            assert_eq!(got.get("move"), None, "{path} {body} {got:?}");
+        }
+        let a = file("a.ts", "@@ -1,3 +1,0 @@\n-assertAllowed(user);\n-writeEverything(user);\n-notifyOwner(user);\n");
+        let b = file("b.ts", "@@ -1,0 +1,3 @@\n+writeEverything(user);\n+notifyOwner(user);\n+assertAllowed(user);\n");
+        let t = analyze(&[a, b]);
+        assert!(t.by_kind["logic"] >= 2, "{:?}", t.by_kind);
+    }
+
+    #[test]
+    fn ordinary_rewraps_and_spacing_stay_low_risk() {
+        for (path, body) in [
+            (
+                "a.tsx",
+                "-<Row a={1} b={2} />\n+<Row\n+  a={1}\n+  b={2}\n+/>\n",
+            ),
+            (
+                "a.rs",
+                "-let x = first + second;\n+let x = first\n+    + second;\n",
+            ),
+            ("A.java", "-total=first+second;\n+total = first + second;\n"),
+        ] {
+            let got = kind_of(path, &format!("@@ -1,1 +1,4 @@\n{body}"));
+            assert!(got.iter().all(|k| *k == "format"), "{path} {got:?}");
+        }
+        assert_eq!(
+            kind_of("a.ts", "@@ -1,0 +1,4 @@\n+/*\n+ Free text\n+*/\n+run();\n"),
+            ["comment", "comment", "comment", "logic"]
+        );
     }
 
     #[test]

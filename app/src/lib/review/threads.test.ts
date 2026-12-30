@@ -91,6 +91,7 @@ describe('suggestions', () => {
     expect(body).toBe('Use js\n\n````suggestion\n```js\nx\n```\n````');
     expect(suggestionsOf(body)).toEqual([lines]);
     expect(suggestionsOf('```md\n```suggestion\n```\n```suggestion\nx\n```')).toEqual([['x']]);
+    expect(suggestionsOf('```suggestion\r\nx\r\n')).toEqual([['x', '']]);
     expect(suggestionsOf('  ```suggestion\nx\n```')).toEqual([]);
   });
 

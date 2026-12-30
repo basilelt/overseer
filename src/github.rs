@@ -340,7 +340,14 @@ pub fn prepare(
         {
             let _ = git(
                 &d,
-                &["merge", "--ff-only", "--quiet", "FETCH_HEAD"],
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "merge",
+                    "--ff-only",
+                    "--quiet",
+                    "FETCH_HEAD",
+                ],
                 FETCH_TIMEOUT,
             );
         }
