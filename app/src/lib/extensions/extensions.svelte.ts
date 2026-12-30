@@ -27,11 +27,11 @@ export function reloadExtensions(client: Client | null): Promise<void> {
     while (done !== generation && latest) {
       done = generation;
       const c = latest;
-      let list: ExtInfo[] = [];
+      let list = extensions.list;
       try {
         list = await c.request<ExtInfo[]>('GET', '/v1/extensions');
-      } catch {
-        list = [];
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) list = [];
       }
       if (done === generation && latest) extensions.list = list;
     }

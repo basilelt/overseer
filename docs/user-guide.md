@@ -170,16 +170,22 @@ All four set `OVERSEER_STATE_DIR` to `~/.local/state/overseer`. The systemd file
 `systemd --user` units:
 
 ```
-mkdir -p ~/.config/systemd/user ~/.local/state/overseer
+mkdir -p ~/.config/systemd/user
+mkdir -p -m 700 ~/.local/state/overseer
 cp deploy/systemd/overseer-*.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now overseer-daemon.service overseer-sync.service
 ```
 
+The daemon closes its state dir to other users each time it starts, whichever service file started
+it (not when `OVERSEER_STATE_DIR` names your home folder, one above it or a
+sticky folder such as `/tmp`). The files set no `umask`, since agents and shells started by the daemon would inherit it.
+
 On macOS, replace every `USERNAME` in the plists (and adjust the `PATH` they set, Homebrew first),
 then:
 
 ```
+mkdir -p -m 700 ~/.local/state/overseer
 cp deploy/launchd/io.github.basilelt.overseer.*.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.basilelt.overseer.daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.basilelt.overseer.sync.plist
@@ -526,6 +532,9 @@ See 3.4 and 3.5.
 overseer daemon --http 127.0.0.1:0     # port 0: any free port, new at each start; loopback only
 overseer board                         # prints the Board URL (with its token)
 ```
+
+The daemon's log and the journal name the address only; the link that opens comes from
+`overseer board`.
 
 The daemon serves the Board at `GET /board` on its socket and, with `--http`, on a loopback port.
 A new token is generated at each start; open the URL printed by `overseer board` (also in
@@ -1162,6 +1171,10 @@ In the app:
   ```
 
   (bash and fish do this by default or ignore it; Overseer never edits your dotfiles.)
+- **Pasted text** keeps its lines and tabs; escape and other control characters are left out. When
+  the program asks for bracketed paste (agent CLIs, bash, zsh, fish), a paste always arrives as one
+  block, and so does text of several lines that a phone keyboard inserts at once (a clipboard
+  suggestion, dictation): nothing runs until you press Enter.
 - **Images and files**: paste an image (Cmd+V, or Ctrl+Shift+V on Linux and Windows, with a screenshot
   on the clipboard; right-click a terminal for Copy and Paste; the desktop app shows no other
   webview menu with Back, Forward or Reload, only the native menu in text fields and an app Copy
@@ -1171,6 +1184,7 @@ In the app:
   it. Other files are typed short, `~/.overseer/u/a1b2c3.pdf`; images keep their absolute path
   so Claude Code recognises them and shows `[Image #1]` instead of the path. Nothing is submitted:
   press Enter yourself. Dropping a file on a local terminal types its own path without copying it.
+  The app's own copy of a pasted file stays in its cache folder, readable only by you, for 10 days.
   A toast shows the upload (with progress for large files). Folders cannot be uploaded. The
   daemon's answer carries both forms: `{"path": "/home/me/.overseer/u/a1b2c3.png", "short":
   "~/.overseer/u/a1b2c3.png", "name", "size"}`.
@@ -1344,7 +1358,8 @@ files…**. Gemini CLI definitions come from `~/.gemini/agents` and `<project>/.
 Antigravity definitions come from `~/.gemini/config/agents` and `<project>/.agents/agents`;
 Claude uses `~/.claude/agents` and `<project>/.claude/agents`. Project files take precedence over
 user files. Overseer previews the frontmatter lines it would change, and writes only the files
-you tick, keeping a `.bak-<stamp>` copy of each in `<state>/backups/`. Gemini CLI does not expose a native launch
+you tick, keeping a `.bak-<stamp>` copy of each in `<state>/backups/`. A project definition that is a
+link to a file outside the project is reported and left as it is; change that file directly. Gemini CLI does not expose a native launch
 effort flag, so profiles cannot set Gemini effort.
 
 Profiles live in the daemon's state dir (`profiles.json`), so the desktop and phone apps share
@@ -2410,8 +2425,8 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 
 - **Command palette > Extensions** lists what is installed. Type the path of an extension folder
   (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
-  and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, use
-  the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
+  and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, follow
+  what happens in Overseer, with the events it receives, use the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
   **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
 - An enabled extension adds its commands to the palette as "Name: command", and its panels as
   "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
@@ -2421,7 +2436,11 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   commands, open its panel, an agent calls its tool or an event it subscribed to happens, and stops
   after two minutes without use. With no extension installed Overseer starts no thread or process
   for them.
-- An extension that changes the access it asks for is switched off until you enable it again.
+- An extension that asks for more or other access than you approved is off until you enable it again;
+  the dialog says what is new, and a message with **Review** tells you when the app opens. **Keep off**
+  ends the reminder. This also happens once, after the update to 1.0, to an extension that listens to
+  events you did not approve yet: receiving them is now part of the access you approve. Extensions
+  that listen to no events stay on.
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was
@@ -2429,7 +2448,8 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
   `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
 - Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
-  `POST /v1/extensions/{id}/enable|disable`, `DELETE /v1/extensions/{id}`,
+  `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
+  409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,
   `POST /v1/extensions/{id}/panels/{panel}/render|action`,
   `POST /v1/extensions/{id}/tools/{tool}`, `GET /v1/extensions/tools`,
@@ -2561,7 +2581,10 @@ choice is remembered per tab. Other agents always show the terminal.
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
-  `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback.
+  `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback. The
+  whole request is shown and scrolls inside the card; a line says so when its beginning is no
+  longer on the terminal screen. Each answer reads the screen again first: if the prompt changed
+  in the meantime, the card shows the new one and sends nothing.
 - **Hold / Close** in the header stop the agent through the daemon with the usual checks
   (section 4, `hold`). A held or stopped line shows its conversation read-only with **Resume**.
 - **Which conversation**: a running line is one Claude process. Its chat and activity read the
@@ -2593,7 +2616,9 @@ chat tab.
 - **In the tab**: the conversation (reusing the chat view's messages, tool rows and diffs), a plan
   that updates as the agent works, a mode switch when the agent offers modes, **Stop** while a turn
   runs (Esc in the box does the same), and a permission card above the box whenever the agent
-  asks: one button per option it offers plus **Cancel**. A request also lands in the notification
+  asks: what the agent says it wants to do, then the full command, its folder, every file with its
+  change and the other arguments (they scroll inside the card), and one button per option it offers
+  plus **Cancel**. A request also lands in the notification
   center while the window is in the background.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button

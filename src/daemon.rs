@@ -1490,7 +1490,7 @@ pub fn run(
         Ok(a) => a,
     };
     let state_dir = crate::default_state_dir();
-    crate::mkdir_private(&state_dir).map_err(|e| e.to_string())?;
+    crate::private_state_dir(&state_dir).map_err(|e| e.to_string())?;
     let saved = takeover.map(crate::upgrade::load).transpose()?;
     let held = match take_lock(&state_dir, saved.as_ref()) {
         Ok(h) => h,
@@ -1764,7 +1764,7 @@ fn supervised() -> bool {
 }
 
 pub fn running(state_dir: &Path) -> bool {
-    std::fs::create_dir_all(state_dir).is_ok() && lock(state_dir).is_err()
+    crate::mkdir_private(state_dir).is_ok() && lock(state_dir).is_err()
 }
 
 // DETACHED_PROCESS leaves the daemon without a console, so Windows opens a new
@@ -1775,7 +1775,7 @@ const WINDOWS_DETACH_FLAGS: u32 = 0x0800_0000 | 0x0000_0200;
 
 pub fn detach(args: &[String]) -> Result<PathBuf, String> {
     let state_dir = crate::default_state_dir();
-    crate::mkdir_private(&state_dir).map_err(|e| e.to_string())?;
+    crate::private_state_dir(&state_dir).map_err(|e| e.to_string())?;
     let path = socket_path(&state_dir);
     if args.iter().any(|a| a == "--replace") && running(&state_dir) {
         replace(&state_dir, &path)?;

@@ -23,7 +23,7 @@
   let open = $state(false);
   let full = $state(false);
   const Icon = $derived(ICONS[tool.kind] ?? Wrench);
-  const diff = $derived(open ? miniDiff(tool.diff) : null);
+  const files = $derived(open ? [{ path: tool.path, diff: tool.diff }, ...(tool.more ?? [])].map((f) => ({ path: f.path, diff: miniDiff(f.diff) })) : []);
   const out = $derived(open && tool.output ? (full ? { text: tool.output, more: 0 } : clip(tool.output)) : null);
   const expandable = $derived(hasDetail(tool));
   const file = $derived(tool.path && !toolSummary(tool).includes(basename(tool.path)) ? basename(tool.path) : '');
@@ -34,23 +34,25 @@
     <span class="st {tool.state}" title={t(`chat.state.${tool.state}`)}></span>
     <span class="ic"><Icon size={13} /></span>
     <span class="sum">{toolSummary(tool)}</span>
-    {#if file}<span class="file faint">{file}</span>{/if}
+    {#if file || tool.more}<span class="file faint">{file}{tool.more ? ` +${tool.more.length}` : ''}</span>{/if}
     {#if tool.kind === 'task' && tool.detail}<span class="file faint">{tool.detail}</span>{/if}
     {#if expandable}<span class="chev"><ChevronRight size={13} /></span>{/if}
   </button>
   {#if open}
     <div class="body">
-      {#if tool.path && fileKind(tool.path)}<button class="path link" onclick={() => openFile(tool.path!, undefined, lineOf?.())}>{tool.path}</button>{:else if tool.path}<div class="path faint">{tool.path}</div>{/if}
-      {#if tool.command}<pre class="cmd">$ {tool.command}</pre>{/if}
-      {#if diff}
-        <div class="diff">
-          <div class="stat"><span class="add">+{diff.added}</span> <span class="del">−{diff.removed}</span></div>
-          {#each diff.lines as l, i (i)}
-            <div class="dl {l.kind}"><span class="sg">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' '}</span>{l.text}</div>
-          {/each}
-          {#if diff.more}<div class="more faint">{t('chat.moreLines', { n: diff.more })}</div>{/if}
-        </div>
-      {/if}
+      {#each files as { path, diff }, i (i)}
+        {#if path && fileKind(path)}<button class="path link" onclick={() => openFile(path, undefined, lineOf?.())}>{path}</button>{:else if path}<div class="path faint">{path}</div>{/if}
+        {#if i === 0 && tool.command}<pre class="cmd">$ {tool.command}</pre>{/if}
+        {#if diff}
+          <div class="diff">
+            <div class="stat"><span class="add">+{diff.added}</span> <span class="del">−{diff.removed}</span></div>
+            {#each diff.lines as l, j (j)}
+              <div class="dl {l.kind}"><span class="sg">{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' '}</span>{l.text}</div>
+            {/each}
+            {#if diff.more}<div class="more faint">{t('chat.moreLines', { n: diff.more })}</div>{/if}
+          </div>
+        {/if}
+      {/each}
       {#if out}
         <pre class="out">{out.text}</pre>
         {#if out.more || tool.truncated}

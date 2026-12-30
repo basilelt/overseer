@@ -44,10 +44,11 @@
   import { hint as keyHint } from '../../commands/keyboard';
   import { termMenuItems } from '../../terminal/termmenu';
   import { readClip } from '../../terminal/clipboard';
+  import { bracketed } from '../../terminal/paste';
   import { guardAutoScroll } from '../../terminal/selection-scroll';
   import { settle } from '../../settle';
   import { openFile } from '../../preview';
-  import { bracketed, clipboardFiles, fileInfos, insertText, planDrop, planPaste, refusalMessage, uploadedPath, type Refusal } from '../../uploads';
+  import { clipboardFiles, fileInfos, insertText, planDrop, planPaste, refusalMessage, uploadedPath, type Refusal } from '../../uploads';
   import { preload } from '../../idle';
   import { busy } from '../../diag/busy';
   import { errorText } from '../../error-text';
@@ -406,7 +407,7 @@
           replies.send(p.send ?? d);
         };
         term.onData(typed);
-        stopIme = attachIme(el, typed);
+        stopIme = attachIme(el, typed, () => term?.hasBracketedPaste() ?? false);
         term.attachCustomKeyEventHandler((e) => {
           const conn = io;
           if (e.type !== 'keydown' || !conn) return false;
@@ -579,7 +580,7 @@
       text: async () => (await app.client?.pasteText()) ?? '',
       image: async () => (await import('../../terminal/clipboard-image')).clipboardImage(),
     });
-    if (clip.kind === 'text') write(term?.hasBracketedPaste() ? `\x1b[200~${clip.text}\x1b[201~` : clip.text);
+    if (clip.kind === 'text') write(bracketed(clip.text, term?.hasBracketedPaste() ?? false));
     else if (clip.kind === 'image') pickFiles?.([clip.file]);
     else app.notify(t('mobile.term.pasteFailed'));
   }

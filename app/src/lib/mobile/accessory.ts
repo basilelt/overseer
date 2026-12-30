@@ -78,7 +78,7 @@ export function pressKey(key: AccessoryKey, mods: Mods, doubleTap = false): Pres
 }
 
 export function applyMods(text: string, mods: Mods): Press {
-  if (!text || (mods.ctrl === 'off' && mods.alt === 'off')) return { send: text, mods };
+  if (!text || (mods.ctrl === 'off' && mods.alt === 'off') || text.startsWith('\x1b[200~')) return { send: text, mods };
   const [first, rest] = [text.slice(0, 1), text.slice(1)];
   let out = first;
   if (mods.ctrl !== 'off') out = ctrlChar(first) ?? first;

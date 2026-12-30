@@ -8,13 +8,19 @@ const err = (p: Promise<unknown>) => p.catch((e) => e);
 describe('mock /v1/extensions answers like the daemon', () => {
   it('lists the example extension, off and asleep', async () => {
     const [e] = await make().request<Record<string, unknown>[]>('GET', '/v1/extensions');
-    expect(e).toMatchObject({ id: 'hello', enabled: false, running: false, runtime: 'native', capabilities: ['notify', 'lines.read'] });
+    expect(e).toMatchObject({ id: 'hello', enabled: false, running: false, runtime: 'native', capabilities: ['notify', 'lines.read', 'events.read'], events: ['workspace.*'], needsApproval: false, newAccess: [] });
   });
 
   it('refuses everything on a disabled extension with 409', async () => {
     const m = make();
     expect(await err(m.request('POST', '/v1/extensions/hello/commands/greet', {}))).toMatchObject({ status: 409, message: 'extension hello is not enabled' });
     expect(await err(m.request('POST', '/v1/extensions/hello/panels/main/render', {}))).toMatchObject({ status: 409 });
+  });
+
+  it('refuses an approval of other access than it asks for', async () => {
+    const m = make();
+    expect(await err(m.request('POST', '/v1/extensions/hello/enable', { capabilities: ['notify'] }))).toMatchObject({ status: 409, message: 'the access extension hello asks for has changed; review it again' });
+    expect(await m.request('POST', '/v1/extensions/hello/enable', { capabilities: ['events.read', 'notify', 'lines.read'] })).toMatchObject({ enabled: true });
   });
 
   it('404s an unknown extension, command and panel, and 400s a bad id', async () => {

@@ -659,7 +659,13 @@ fn open_http(sa: SocketAddr, state_dir: &Path) -> Result<(TcpListener, String), 
     let tok = token()?;
     let url = format!("http://{}:{port}/board?token={tok}", sa.ip());
     write_url_file(state_dir, &json!({"url": url}))?;
-    crate::dlog::line("info", &format!("overseer daemon: board on {url}"));
+    crate::dlog::line(
+        "info",
+        &format!(
+            "overseer daemon: board on http://{}:{port}; `overseer board` prints the link to open",
+            sa.ip()
+        ),
+    );
     Ok((l, tok))
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Modal from '../ui/Modal.svelte';
   import { extensionsApi } from '../../extensions/api';
   import { extensions, reloadExtensions } from '../../extensions/extensions.svelte';
@@ -19,19 +20,21 @@
   let logText = $state('');
 
   const api = () => extensionsApi(app.requireClient());
-  const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', net: 'cap.net' };
+  const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', 'events.read': 'cap.events_read', net: 'cap.net' };
   const capLabel = (c: string) => (CAPS[c] ? xt(CAPS[c]) : c);
   const stateOf = (e: ExtInfo) => (e.error ? 'invalid' : e.enabled ? (e.running ? 'running' : 'idle') : e.needsApproval ? 'needsApproval' : 'off');
+
+  onMount(() => void reloadExtensions(app.requireClient()));
 
   async function guard(job: () => Promise<unknown>) {
     busy = true;
     error = '';
     try {
       await job();
-      await reloadExtensions(app.requireClient());
     } catch (e) {
       error = errorText(e);
     } finally {
+      await reloadExtensions(app.requireClient());
       busy = false;
     }
   }
@@ -43,9 +46,9 @@
       app.notify(xt('installed', { name: e.name }));
     });
 
-  const enable = (id: string) =>
+  const enable = ({ id, capabilities }: ExtInfo) =>
     guard(async () => {
-      await api().enable(id);
+      await api().enable(id, capabilities ?? []);
       granting = null;
     });
 
@@ -100,15 +103,20 @@
           {#if e.description}<p class="desc">{e.description}</p>{/if}
           <p class="faint">{xt('provides', { commands: e.commands?.length ?? 0, panels: e.panels?.length ?? 0, tools: e.tools?.length ?? 0 })}</p>
           {#if e.runtime}<p class="faint">{xt(`runtime.${e.runtime}`)}</p>{/if}
+          {#if e.needsApproval && e.newAccess?.length && granting !== e.id}
+            <p>{xt('newAccess')}</p>
+            <ul class="caps">{#each e.newAccess as c (c)}<li>{capLabel(c)}</li>{/each}{#if e.events?.length && e.newAccess.some((c) => c.endsWith('.read'))}<li>{xt('listens')} <span class="mono">{e.events.join(', ')}</span></li>{/if}</ul>
+          {/if}
         {/if}
         {#if granting === e.id}
           <div class="grant">
             <span>{xt('grant', { name: e.name })}</span>
             <ul class="caps">
               {#each e.capabilities ?? [] as c}<li>{capLabel(c)}</li>{:else}<li>{xt('noCaps')}</li>{/each}
+              {#if e.events?.length}<li>{xt('listens')} <span class="mono">{e.events.join(', ')}</span></li>{/if}
             </ul>
             <div class="row">
-              <button class="btn primary" disabled={busy} onclick={() => enable(e.id)}>{xt('confirmEnable')}</button>
+              <button class="btn primary" disabled={busy} onclick={() => enable(e)}>{xt('confirmEnable')}</button>
               <button class="btn" onclick={() => (granting = null)}>{xt('cancel')}</button>
             </div>
           </div>
@@ -119,6 +127,7 @@
                 <button class="btn" disabled={busy} onclick={() => disable(e.id)}>{xt('disable')}</button>
               {:else}
                 <button class="btn primary" disabled={busy} onclick={() => (granting = e.id)}>{xt('enable')}</button>
+                {#if e.needsApproval}<button class="btn" disabled={busy} onclick={() => disable(e.id)}>{xt('keepOff')}</button>{/if}
               {/if}
             {/if}
             {#if removing === e.id}

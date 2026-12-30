@@ -37,6 +37,9 @@ interface RawResponse {
   body: unknown;
 }
 
+/** How long typed text waits for the write before it, in case that one never answers. */
+export const WRITE_WAIT_MS = 3000;
+
 export class TauriDaemon implements DaemonClient {
   readonly kind = 'tauri' as const;
 
@@ -82,11 +85,39 @@ export class TauriDaemon implements DaemonClient {
       else if (m.length === 0) onClose?.();
     };
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));
+    // Tauri runs concurrent commands in any order, so typed text goes out one command at a time.
+    let queued = '';
+    let sending = 0;
+    let turn = 0;
+    let closed = false;
+    const detach = () => void invoke(CMD.termDetach, this.s({ attach })).catch(() => {});
+    const flush = () => {
+      if (!queued) return closed ? detach() : undefined;
+      const data = queued;
+      queued = '';
+      const mine = (sending = ++turn);
+      const done = () => {
+        clearTimeout(late);
+        if (sending !== mine) return;
+        sending = 0;
+        flush();
+      };
+      const late = setTimeout(done, WRITE_WAIT_MS);
+      invoke(CMD.termWrite, this.s({ attach, data })).then(done, done);
+    };
     return {
-      write: (data) => void invoke(CMD.termWrite, this.s({ attach, data })).catch(() => {}),
+      write: (data) => {
+        if (closed) return;
+        queued += data;
+        if (!sending) flush();
+      },
       resize: (cols, rows, cell) => void invoke(CMD.termResize, this.s({ attach, cols, rows, cellWidth: cell?.width, cellHeight: cell?.height })).catch(() => {}),
       background: (on) => void invoke(CMD.termBackground, this.s({ attach, background: on })).catch(() => {}),
-      close: () => void invoke(CMD.termDetach, this.s({ attach })).catch(() => {}),
+      close: () => {
+        if (closed) return;
+        closed = true;
+        if (!sending) flush();
+      },
     };
   }
 

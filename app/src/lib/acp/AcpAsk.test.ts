@@ -62,6 +62,32 @@ describe('permission card', () => {
   });
 });
 
+describe('what the permission card shows', () => {
+  const full = (toolCall: object) => html({ ...ask(), toolCall: { toolCallId: 'c', ...toolCall } } as never).split('<!--').map((p, i) => (i ? p.slice(p.indexOf('-->') + 3) : p)).join('');
+
+  it('shows the whole command, its folder and every file above the buttons', () => {
+    const command = `rm -rf ${'x/'.repeat(4000)}end`;
+    const h = full({ rawInput: { command, cwd: '/srv' }, content: [{ type: 'diff', path: '/a.ts', oldText: 'o', newText: 'n' }, { type: 'diff', path: '/b.ts', newText: 'n' }], locations: [{ path: '/c.ts' }] });
+    expect(h).toContain(command);
+    for (const p of ['In /srv', '/a.ts', '/b.ts', '/c.ts', '- o', '+ n']) expect(h).toContain(p);
+    expect(h.indexOf('data-details')).toBeLessThan(h.indexOf('data-option'));
+  });
+
+  it('marks the title as the words of the agent', () => {
+    expect(full({ rawInput: { command: 'ls' } })).toMatch(/The agent says<\/span> Edit file/);
+  });
+
+  it('says so when the agent gave no details', () => {
+    expect(full({})).toContain('gave no details');
+    expect(html(ask())).toContain('gave no details');
+    expect(full({ rawInput: { command: 'ls' } })).not.toContain('gave no details');
+  });
+
+  it('escapes what it shows', () => {
+    expect(full({ rawInput: { command: '<img src=x>' } })).not.toContain('<img');
+  });
+});
+
 describe('permission card on a phone', () => {
   it('centres the label of the stretched touch buttons', () => {
     const src = readFileSync(new URL('./AcpAsk.svelte', import.meta.url), 'utf8');
