@@ -11,6 +11,14 @@ use std::sync::Once;
 static INIT: Once = Once::new();
 static N: AtomicUsize = AtomicUsize::new(0);
 
+fn pull(head: Option<&str>) -> github::Pull<'_> {
+    github::Pull {
+        repo: "acme/api",
+        number: 7,
+        head,
+    }
+}
+
 fn tmp() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("gh-{}", std::process::id()))
 }
@@ -235,7 +243,7 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
-    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
+    let p = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(())).unwrap();
     assert_eq!(
         Path::new(&p.root),
         clones.join("acme/api").canonicalize().unwrap()
@@ -263,7 +271,7 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     )
     .unwrap();
     git(Path::new(&p.worktree), &["reset", "-q", "--hard", "HEAD~1"]);
-    let again = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
+    let again = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(())).unwrap();
     assert_eq!(again.worktree, p.worktree);
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!ran.exists());
@@ -273,7 +281,7 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
         &["worktree", "remove", "--force", &p.worktree],
     );
     git(Path::new(&p.root), &["branch", "-f", "review/pr-7", "main"]);
-    let third = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
+    let third = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(())).unwrap();
     assert_eq!(
         git(Path::new(&third.worktree), &["rev-parse", "HEAD"]),
         head
@@ -295,7 +303,8 @@ fn an_existing_checkout_follows_the_pull_request_or_says_why_not() {
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
-    let prepare = |want: Option<&str>| github::prepare(&c, &gh, &clones, None, "acme/api", 7, want);
+    let prepare =
+        |want: Option<&str>| github::prepare(&c, &gh, &clones, None, &pull(want), &|_, _| Ok(()));
     let src = d.join("src");
     let push = |file: &str, from: &str| {
         git(&src, &["checkout", "-q", "--detach", from]);
@@ -372,9 +381,8 @@ fn reuses_a_known_local_clone() {
         &gh,
         &d.join("reviews"),
         Some(local.to_string_lossy().into_owned()),
-        "acme/api",
-        7,
-        None,
+        &pull(None),
+        &|_, _| Ok(()),
     )
     .unwrap();
     assert_eq!(Path::new(&p.root), local);
@@ -390,7 +398,7 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
-    assert!(github::prepare(&c, &bad, &clones, None, "acme/api", 7, None).is_err());
+    assert!(github::prepare(&c, &bad, &clones, None, &pull(None), &|_, _| Ok(())).is_err());
     assert!(!clones.join("acme/api").exists());
     assert!(!clones.join("acme/api.partial").exists());
     let gh = script(
@@ -400,7 +408,7 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
             bare.display()
         ),
     );
-    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
+    let p = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(())).unwrap();
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!clones.join("acme/api.partial").exists());
 }
@@ -423,7 +431,7 @@ fn agent_configuration_changed_by_a_pull_request_is_named() {
         git(&work, &["add", "-A", "-f"]);
         git(&work, &["commit", "-q", "-m", "c"]);
     };
-    let found = |base: Option<&str>| github::agent_config(&s(&work), base).unwrap().files;
+    let found = |base: Option<&str>| github::agent_config(&s(&work), base, "HEAD").unwrap().files;
 
     write("docs/rules.md", "one\n");
     write(".claude/settings.json", "{}\n");
@@ -556,7 +564,9 @@ fn files_that_agent_configuration_reaches_are_named_too() {
         git(&work, &["reset", "-q", "--hard", &clean]);
         write(p, "changed\n");
         commit();
-        github::agent_config(&s(&work), Some("main")).unwrap().files
+        github::agent_config(&s(&work), Some("main"), "HEAD")
+            .unwrap()
+            .files
     };
     for p in [
         "real/settings.json",

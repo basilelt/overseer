@@ -309,3 +309,26 @@ fn a_confirmation_counts_for_the_base_it_was_given_for() {
     let (code, v) = app.req("POST", &format!("{REVIEW}/8/review"), body);
     assert_eq!(code, 409, "{v}");
 }
+
+#[test]
+fn a_checkout_in_use_keeps_its_agent_files_until_the_change_is_confirmed() {
+    let app = App::new("run-move", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let v = app.ok(
+        "POST",
+        &format!("{REVIEW}/7/review"),
+        json!({"agent": "claude"}),
+    );
+    let wt = Path::new(v["worktree"].as_str().unwrap()).to_path_buf();
+    push(&app, 7, ".mcp.json", "{\"mcpServers\":{}}\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(v["files"], json!([".mcp.json"]));
+    assert!(!wt.join(".mcp.json").exists());
+    app.ok(
+        "POST",
+        &format!("{REVIEW}/7/review"),
+        json!({"agent": "claude", "acceptConfig": v["accept"]}),
+    );
+    assert!(wt.join(".mcp.json").exists());
+}
