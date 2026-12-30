@@ -11,7 +11,7 @@
   import { defaultCwd, filterAgents, sortSessions } from './pick';
   import type { AcpAgent, AcpSession } from './types';
 
-  let { onclose, mode }: { onclose: () => void; mode: 'new' | 'open' } = $props();
+  let { onclose, mode = app.overlayArg === 'open' ? 'open' : 'new' }: { onclose: () => void; mode?: 'new' | 'open' } = $props();
 
   let agents = $state<AcpAgent[] | null>(null);
   let sessions = $state<AcpSession[] | null>(null);

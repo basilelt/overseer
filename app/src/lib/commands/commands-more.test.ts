@@ -13,7 +13,11 @@ const m = vi.hoisted(() => ({
   openPrReviews: vi.fn(),
   toggleLiveReview: vi.fn(),
   replayTour: vi.fn(),
+  toggle: vi.fn(),
+  toggleMute: vi.fn(),
 }));
+
+vi.mock('../voice/voice.svelte', () => ({ voice: { toggle: m.toggle, toggleMute: m.toggleMute } }));
 
 vi.mock('../workspace/wsactions', async (orig) => ({ ...(await orig<object>()), broadcastTo: m.broadcastTo, createFolder: m.createFolder, createGroup: m.createGroup, holdAll: m.holdAll, rescanFolders: m.rescanFolders }));
 vi.mock('../review/open', async (orig) => ({ ...(await orig<object>()), openReview: m.openReview, openReviewBeside: m.openReviewBeside, closeSideReview: m.closeSideReview, reviewTargetFor: m.reviewTargetFor }));
@@ -31,6 +35,7 @@ import { beside } from '../review/beside.svelte';
 import { app } from '../state.svelte';
 import { updater } from '../updater.svelte';
 import { ui } from '../mobile/ui.svelte';
+import { vstate } from '../voice/voice-state.svelte';
 
 beforeAll(() => registerMore());
 
@@ -204,5 +209,31 @@ describe('commands that have no phone layout', () => {
   it('hides them in the mobile app whatever the window width', () => {
     vi.spyOn(app, 'mobile', 'get').mockReturnValue(true);
     for (const id of desktopOnly) expect(command(id).available(), id).toBe(false);
+  });
+});
+
+describe('voice commands', () => {
+  afterEach(() => {
+    vstate.phase = 'off';
+    vstate.muted = false;
+  });
+
+  it('starts and stops hands-free voice from one palette entry', async () => {
+    expect(command('voice').label?.()).toBe('Start hands-free voice');
+    await command('voice').run();
+    expect(m.toggle).toHaveBeenCalledTimes(1);
+    vstate.phase = 'listening';
+    expect(command('voice').label?.()).toBe('Stop hands-free voice');
+  });
+
+  it('offers mute only while voice is on and flips its label', async () => {
+    expect(command('voice-mute').available()).toBe(false);
+    vstate.phase = 'listening';
+    expect(command('voice-mute').available()).toBe(true);
+    expect(command('voice-mute').label?.()).toBe('Mute the microphone');
+    vstate.muted = true;
+    expect(command('voice-mute').label?.()).toBe('Unmute the microphone');
+    await command('voice-mute').run();
+    expect(m.toggleMute).toHaveBeenCalledTimes(1);
   });
 });

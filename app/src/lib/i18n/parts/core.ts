@@ -855,7 +855,6 @@ export const core = {
   'mobile.connect.showKey': 'Show device key',
   'mobile.key.title': 'Device key',
   'mobile.key.intro': 'This phone signs in with its own SSH key, created on first launch and kept in the system keystore. The private key never leaves the device.',
-  'mobile.key.public': 'Public key',
   'mobile.key.fingerprint': 'Fingerprint',
   'mobile.key.copyPublic': 'Copy public keys',
   'mobile.key.copyCommand': 'Copy install command',
@@ -1837,7 +1836,7 @@ export const core = {
   'cost.tasksOne': '1 task · {done} finished',
   'cost.avg': '{cost} per finished task',
   'cost.avgShort': 'avg {cost}',
-  'tabs.acp': 'ACP session',
+  'tabs.acp': 'ACP',
   'palette.acpNew': 'New ACP agent session',
   'palette.acpOpen': 'Open ACP session',
 };

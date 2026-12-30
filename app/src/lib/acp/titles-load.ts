@@ -1,6 +1,15 @@
-import { acpTitles, titleOf } from './titles.svelte';
+import { acpTitles } from './titles.svelte';
+import type { AcpSession } from './types';
 import { acpApi } from './api';
 import type { AcpApi } from './routes';
+
+export function titleOf(s: Pick<AcpSession, 'title' | 'name' | 'agent'>): string {
+  return s.title?.trim() || s.name || s.agent;
+}
+
+export function resetAcpTitles() {
+  acpTitles.clear();
+}
 
 let titlesLoading = false;
 let titlesAt = -Infinity;

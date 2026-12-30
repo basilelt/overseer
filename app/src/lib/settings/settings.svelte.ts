@@ -86,6 +86,14 @@ export interface Settings {
   hostAsk: boolean;
   hostChoice: Record<string, HostChoice>;
   hostReconnect: boolean;
+  voiceAutostart?: boolean;
+  voiceBackground?: boolean;
+  voiceSpeak?: boolean;
+  voiceSilenceMs?: number;
+  voiceStt?: 'auto' | 'browser' | 'endpoint';
+  voiceSttUrl?: string;
+  voiceSttModel?: string;
+  voiceSttKey?: string;
   windowHosts?: HostTarget[];
   hostsFolded?: string[];
 }

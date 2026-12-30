@@ -24,6 +24,8 @@ import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
 import GitPullRequestArrow from '@lucide/svelte/icons/git-pull-request-arrow';
 import Globe from '@lucide/svelte/icons/globe';
 import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+import Mic from '@lucide/svelte/icons/mic';
+import MicOff from '@lucide/svelte/icons/mic-off';
 import Megaphone from '@lucide/svelte/icons/megaphone';
 import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
 import Pause from '@lucide/svelte/icons/pause';
@@ -58,6 +60,8 @@ import { replayTour } from '../tour/replay';
 import { tt } from '../tour/strings';
 import { ust } from '../usage/strings';
 import { updater, ut } from '../updater.svelte';
+import '../i18n/parts/settings.use';
+import { vstate } from '../voice/voice-state.svelte';
 import { broadcastTo, createGroup, holdAll } from '../workspace/wsactions';
 
 const label = (key: Key) => () => t(key);
@@ -112,6 +116,8 @@ const scope = () => ({ kind: 'workspace', id: app.workspaceId }) as const;
 
 const APK = { id: 'apk-updates', icon: RefreshCw, label: () => at('check'), available: () => __SELF_UPDATE__ && apk.enabled && apk.updates, run: () => apk.check(true) } as const satisfies CommandDef;
 
+const voiceModule = () => import('../voice/voice.svelte').then((m) => m.voice);
+
 const hasProject = () => app.connected && app.projects.length > 0;
 
 export const more = [
@@ -147,6 +153,8 @@ export const more = [
   { id: 'ports', icon: EthernetPort, label: label('palette.ports'), available: connected, run: () => app.open('ports') },
   { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local' && app.os !== 'web', run: () => app.open('ports', 'forward') },
   { id: 'updates', icon: RefreshCw, label: () => ut('check'), available: () => updater.enabled && !app.mobile, run: () => updater.check(true) },
+  { id: 'voice', icon: Mic, label: () => t(vstate.phase === 'off' ? 'settings.voice.palette' : 'settings.voice.paletteStop'), available: connected, run: async () => (await voiceModule()).toggle() },
+  { id: 'voice-mute', icon: MicOff, label: () => t(vstate.muted ? 'settings.voice.paletteUnmute' : 'settings.voice.paletteMute'), available: () => vstate.phase !== 'off', run: async () => (await voiceModule()).toggleMute() },
   { id: 'notifications', icon: Bell, label: label('center.title'), run: () => app.open('notifications') },
   ...(__SELF_UPDATE__ ? [APK] : []),
 ] as const satisfies readonly CommandDef[];

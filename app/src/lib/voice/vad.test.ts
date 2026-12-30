@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { FRAME_MS, Vad } from './vad';
+
+const feed = (v: Vad, level: number, ms: number) => {
+  const out: (string | null)[] = [];
+  for (let i = 0; i < ms / FRAME_MS; i++) out.push(v.push(level));
+  return out.filter(Boolean);
+};
+
+describe('Vad', () => {
+  it('stays silent on a quiet room', () => {
+    const v = new Vad();
+    expect(feed(v, 0.003, 5000)).toEqual([]);
+    expect(v.speaking).toBe(false);
+  });
+
+  it('starts after a sustained burst and ends after the pause', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    expect(feed(v, 0.1, 400)).toEqual(['pre', 'start']);
+    expect(v.speaking).toBe(true);
+    expect(feed(v, 0.002, 600)).toEqual([]);
+    expect(feed(v, 0.002, 400)).toEqual(['end']);
+    expect(v.speaking).toBe(false);
+  });
+
+  it('ignores a click shorter than the start window', () => {
+    const v = new Vad();
+    feed(v, 0.003, 300);
+    expect(feed(v, 0.2, 60)).toEqual([]);
+    expect(feed(v, 0.003, 300)).toEqual([]);
+  });
+
+  it('keeps the turn open across short pauses', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    feed(v, 0.1, 400);
+    expect(feed(v, 0.002, 500)).toEqual([]);
+    feed(v, 0.1, 200);
+    expect(feed(v, 0.002, 500)).toEqual([]);
+    expect(v.speaking).toBe(true);
+  });
+
+  it('adapts its threshold to a noisy room', () => {
+    const v = new Vad();
+    feed(v, 0.02, 3000);
+    expect(feed(v, 0.03, 600)).toEqual([]);
+    expect(feed(v, 0.2, 400)).toEqual(['pre', 'start']);
+  });
+
+  it('needs louder and longer speech while the assistant talks', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    expect(feed(v, 0.03, 600)).toEqual([]);
+    expect(feed(v, 0.2, 200)).toEqual([]);
+    expect(feed(v, 0.2, 200)).toEqual(['start']);
+  });
+
+  it('honours a configured pause length and reset', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setHang(300);
+    feed(v, 0.1, 400);
+    expect(feed(v, 0.002, 400)).toEqual(['end']);
+    feed(v, 0.1, 400);
+    v.reset();
+    expect(v.speaking).toBe(false);
+  });
+
+  it('does not mistake the assistant playback for the user, however long it plays', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    let events = 0;
+    for (let i = 0; i < 3000; i++) if (v.push(0.04 + 0.03 * Math.abs(Math.sin(i / 7)))) events++;
+    expect(events).toBe(0);
+    expect(v.echoLevel).toBeGreaterThan(0.05);
+  });
+
+  it('still lets a clearly louder user barge in over the playback level', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    for (let i = 0; i < 500; i++) v.push(0.05);
+    expect(feed(v, 0.3, 400)).toEqual(['start']);
+  });
+
+  it('forgets the playback level when the assistant stops talking', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 400);
+    v.setStrict(false);
+    expect(v.echoLevel).toBe(0);
+    feed(v, 0.003, 300);
+    expect(feed(v, 0.1, 300)).toContain('start');
+  });
+
+  it('warns early after two loud frames and drops it when the burst was only a click', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    expect(feed(v, 0.2, 40)).toEqual(['pre']);
+    expect(feed(v, 0.003, 40)).toEqual(['drop']);
+    expect(feed(v, 0.2, 400)).toEqual(['pre', 'start']);
+  });
+
+  it('lets the user barge in after a few seconds of playback even when they started loud', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.03, 6000);
+    feed(v, 0.2, 200);
+    feed(v, 0.02, 20);
+    expect(feed(v, 0.2, 8000)).toEqual(['start']);
+  });
+
+  it('still blocks playback whose audio begins late after speech was requested', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.003, 600);
+    expect(feed(v, 0.05, 12000)).toEqual([]);
+  });
+});

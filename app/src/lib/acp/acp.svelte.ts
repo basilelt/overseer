@@ -2,7 +2,8 @@ import { DaemonError } from '../daemon/client';
 import type { AcpApi as Full } from './routes';
 import { onPresence, presence } from '../presence';
 import { EMPTY_VIEW, reduce, type AcpView } from './reduce';
-import { acpTitles, titleOf } from './titles.svelte';
+import { acpTitles } from './titles.svelte';
+import { titleOf } from './titles-load';
 import type { AcpEvent, AcpSession } from './types';
 
 export { acpTitles, titleOf };
