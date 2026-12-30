@@ -118,10 +118,10 @@ fn rest_end(b: &[u8], key: usize, value: usize) -> usize {
 /// Text quoted inside a quoted text has its quotes behind `depth` backslashes.
 fn quoted_end(b: &[u8], start: usize, quote: u8, depth: usize) -> usize {
     let mut slashes = 0;
-    for j in start..b.len() {
-        match b[j] {
+    for (j, c) in b.iter().copied().enumerate().skip(start) {
+        match c {
             b'\n' | b'\r' => return j,
-            c if c == quote && slashes % (2 * depth + 2) == depth => return j - depth,
+            _ if c == quote && slashes % (2 * depth + 2) == depth => return j - depth,
             b'\\' => slashes += 1,
             _ => slashes = 0,
         }
