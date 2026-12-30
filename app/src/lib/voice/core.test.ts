@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_TURN_MS, MIN_UTTERANCE_MS, NoSession, speakBudgetMs, STT_TIMEOUT_MS } from './core';
+import { MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, speakBudgetMs, STT_TIMEOUT_MS } from './core';
 import { QUIET, rig, SPEECH } from './mock-rig';
 import { SttError } from './stt';
 
@@ -370,5 +370,142 @@ describe('VoiceSession', () => {
     const n = r.states.length;
     r.frames(QUIET, 5000);
     expect(r.states.length).toBe(n);
+  });
+
+  describe('echo of the spoken reply', () => {
+    const REPLY = 'I added the regression test in the login test file. It fails on the old code and passes with the fix.';
+
+    async function speaking(r: ReturnType<typeof rig>) {
+      await r.start();
+      await r.say();
+      await settle();
+      await settle();
+      await settle();
+      expect(r.v.state.phase).toBe('speaking');
+    }
+
+    async function interrupt(r: ReturnType<typeof rig>, heard: string) {
+      r.sess.finish.mockResolvedValue(heard);
+      r.frames(QUIET, 2000);
+      r.frames(0.4, 500);
+      r.frames(0.4, 100);
+      r.frames(QUIET, 1200);
+      await settle();
+      await settle();
+    }
+
+    it('does not send its own reply back to the session when the microphone hears it', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      r.startSpeech();
+      await interrupt(r, 'I added the regression test in the login test file. It fails on the URL code and passes with a fix.');
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.v.state.phase).toBe('listening');
+    });
+
+    it('does not send the garbled start of its own reply', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      await interrupt(r, 'I edit.');
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not send a recognizer hallucination heard over the reply', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      await interrupt(r, 'Thank you very much.');
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers what the user said over the reply without the echo', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      await interrupt(r, 'Wait, stop that is the wrong approach. It fails on the old code and passes with the fix.');
+      expect(r.speaker.stop).toHaveBeenCalled();
+      expect(r.deps.send).toHaveBeenLastCalledWith(expect.stringMatching(/^Wait, stop that is the wrong approach\.?$/));
+    });
+
+    it('delivers the same words once the reply is over, even when they quote it', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      r.endSpeech();
+      await vi.advanceTimersByTimeAsync(2000);
+      r.sess.finish.mockResolvedValue('Fix the old code so it passes with the fix.');
+      r.frames(QUIET, 600);
+      await r.say();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenLastCalledWith('Fix the old code so it passes with the fix.');
+    });
+
+    it('keeps filtering after the reply was cut short by the interruption itself', async () => {
+      const r = rig({ reply: vi.fn(async () => REPLY) });
+      await speaking(r);
+      r.frames(QUIET, 2000);
+      r.frames(0.4, 600);
+      expect(r.speaker.stop).toHaveBeenCalled();
+      r.sess.finish.mockResolvedValue('It fails on the old code and passes with the fix.');
+      r.frames(QUIET, 1200);
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('microphone permission wait', () => {
+    const pending = () => {
+      let grant!: (m: unknown) => void;
+      let deny!: (e: unknown) => void;
+      const p = new Promise((res, rej) => ((grant = res), (deny = rej)));
+      return { p, grant, deny };
+    };
+
+    it('reports waiting only when the prompt stays open past the grace period, and clears it on grant', async () => {
+      const g = pending();
+      const onMicWait = vi.fn();
+      const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
+      r.v.dispatch({ type: 'enable' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS - 50);
+      expect(onMicWait).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(onMicWait).toHaveBeenLastCalledWith(true);
+      g.grant(r.mic);
+      await settle();
+      expect(onMicWait).toHaveBeenLastCalledWith(false);
+      expect(onMicWait).toHaveBeenCalledTimes(2);
+    });
+
+    it('never flickers waiting when the microphone opens at once', async () => {
+      const onMicWait = vi.fn();
+      const r = rig({ onMicWait });
+      await r.start();
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS * 2);
+      expect(onMicWait).not.toHaveBeenCalled();
+    });
+
+    it('clears waiting when the permission is denied', async () => {
+      const g = pending();
+      const onMicWait = vi.fn();
+      const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
+      r.v.dispatch({ type: 'enable' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      g.deny(Object.assign(new Error('no'), { code: 'mic-denied' }));
+      await settle();
+      expect(onMicWait).toHaveBeenLastCalledWith(false);
+      expect(r.v.state.error).toBe('mic-denied');
+    });
+
+    it('clears waiting when voice is stopped while the prompt is open', async () => {
+      const g = pending();
+      const onMicWait = vi.fn();
+      const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
+      r.v.dispatch({ type: 'enable' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      r.v.dispatch({ type: 'disable' });
+      expect(onMicWait).toHaveBeenLastCalledWith(false);
+      g.grant(r.mic);
+      await settle();
+      expect(r.mic.close).toHaveBeenCalled();
+    });
   });
 });

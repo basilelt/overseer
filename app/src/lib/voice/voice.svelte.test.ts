@@ -123,6 +123,24 @@ describe('voice controller', () => {
     expect(vstate.error).toBeNull();
   });
 
+  it('publishes the permission wait to the pill and clears it once the microphone opens', async () => {
+    vi.useFakeTimers();
+    try {
+      const { openMic } = await import('./mic');
+      let grant!: (m: unknown) => void;
+      (openMic as ReturnType<typeof vi.fn>).mockImplementationOnce(() => new Promise((r) => (grant = r)));
+      voice.start();
+      expect(vstate.micWait).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(vstate.micWait).toBe(true);
+      grant(hoisted.mic);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vstate.micWait).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads the selected session through the agent port', () => {
     expect(port.selectedLine()).toBe('l1');
     expect(port.state('l1')).toEqual({ busy: false, needsInput: false });

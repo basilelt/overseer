@@ -70,6 +70,9 @@ class Voice {
     config,
     words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
     onState: publish,
+    onMicWait: (w) => {
+      vstate.micWait = w;
+    },
   });
   private off: (() => void) | null = null;
   private watch: (() => void) | null = null;
