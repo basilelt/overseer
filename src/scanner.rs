@@ -194,10 +194,6 @@ pub fn wait_poke(limit: Duration) -> bool {
     }
 }
 
-pub fn cached() -> Vec<Line> {
-    S.last()
-}
-
 pub fn take_scanning() -> bool {
     SCANNING.with(|s| s.replace(false))
 }

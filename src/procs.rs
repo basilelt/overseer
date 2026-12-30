@@ -370,6 +370,7 @@ fn stat_field(pid: u32, n: usize) -> Option<String> {
     after.split_whitespace().nth(n).map(str::to_string)
 }
 
+#[cfg(test)]
 #[cfg(unix)]
 pub fn alive_not_zombie(pid: i32) -> bool {
     (unsafe { libc::kill(pid, 0) } == 0)
