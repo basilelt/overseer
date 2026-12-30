@@ -255,6 +255,7 @@ pub static AGENTS: &[Agent] = &[
             "--full-auto",
             "--yolo",
             "--dangerously-bypass-approvals-and-sandbox",
+            "--approve-for-me",
         ],
         config: Some(ConfigDir {
             env: Some("CODEX_HOME"),
@@ -284,7 +285,7 @@ pub static AGENTS: &[Agent] = &[
         hooks_need_cli: true,
         profile: ProfileKind::MarkdownSubagents,
         auto_approve: Some(&["--approval-mode=yolo"]),
-        approval_overrides: &["--approval-mode", "--yolo", "-y"],
+        approval_overrides: &["--approval-mode", "--approvalMode", "--yolo", "-y"],
         config: Some(ConfigDir {
             env: None,
             default: ".gemini",
@@ -539,7 +540,7 @@ fn takes_value(id: &str, name: &str) -> bool {
             name,
             "--ask-for-approval" | "-a" | "--sandbox" | "-s" | "--config" | "-c"
         ),
-        "gemini" => name == "--approval-mode",
+        "gemini" => matches!(name, "--approval-mode" | "--approvalMode"),
         "agy" => name == "--mode",
         "vibe" => name == "--agent",
         _ => false,
@@ -559,7 +560,7 @@ fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
     Some(match id {
         "claude" if name == "--permission-mode" => match v.as_str() {
             "plan" => Level::ReadOnly,
-            "acceptedits" | "auto" | "bypasspermissions" | "dontask" => Level::Permissive,
+            "auto" | "bypasspermissions" => Level::Permissive,
             _ => Level::Ask,
         },
         "codex" => {
@@ -583,21 +584,22 @@ fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
                 Level::Ask
             }
         }
-        "gemini" if name == "--approval-mode" => match v.as_str() {
+        "gemini" if matches!(name, "--approval-mode" | "--approvalMode") => match v.as_str() {
             "plan" => Level::ReadOnly,
-            "yolo" | "auto_edit" => Level::Permissive,
+            "yolo" => Level::Permissive,
             _ => Level::Ask,
         },
         "agy" if name == "--mode" => match v.as_str() {
             "plan" => Level::ReadOnly,
-            "auto" | "accept-edits" => Level::Permissive,
+            "auto" => Level::Permissive,
             _ => Level::Ask,
         },
         "vibe" if name == "--agent" => match v.as_str() {
             "plan" => Level::ReadOnly,
-            "auto-approve" | "accept-edits" => Level::Permissive,
+            "auto-approve" => Level::Permissive,
             _ => Level::Ask,
         },
+        "claude" if name == "--allow-dangerously-skip-permissions" => Level::Ask,
         _ => Level::Permissive,
     })
 }
@@ -612,9 +614,16 @@ fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
     let mut i = 0;
     while i < extra.len() {
         let arg = &extra[i];
-        let (name, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)));
+        let attached = id == "codex"
+            && arg.len() > 2
+            && !arg.starts_with("--")
+            && matches!(&arg[..2], "-a" | "-s" | "-c");
+        let (name, inline) = if attached {
+            (&arg[..2], Some(arg[2..].trim_start_matches('=')))
+        } else {
+            arg.split_once('=')
+                .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)))
+        };
         let config = id == "codex" && matches!(name, "-c" | "--config");
         let sandbox = id == "codex" && matches!(name, "-s" | "--sandbox");
         if strip_only.contains(&name) {
@@ -677,14 +686,27 @@ pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     }
 }
 
-pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
+fn strip(id: &str, extra: &[String], keep: Option<Level>) -> Vec<String> {
     let hits = scan(id, extra);
     extra
         .iter()
         .enumerate()
-        .filter(|(i, _)| !hits.iter().any(|h| (h.start..h.start + h.len).contains(i)))
+        .filter(|(i, _)| {
+            !hits.iter().any(|h| {
+                (h.start..h.start + h.len).contains(i)
+                    && !keep.is_some_and(|k| h.level.is_some_and(|l| l <= k))
+            })
+        })
         .map(|(_, a)| a.clone())
         .collect()
+}
+
+pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
+    strip(id, extra, None)
+}
+
+pub fn capped_args(id: &str, extra: &[String], read_only: bool) -> Vec<String> {
+    strip(id, extra, (!read_only).then_some(Level::ReadOnly))
 }
 
 pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
@@ -1481,7 +1503,35 @@ mod cap_tests {
 
     #[test]
     fn levels_come_from_every_equivalent_switch() {
-        let cases: [(&str, &[&str], bool, Level); 14] = [
+        let cases: &[(&str, &[&str], bool, Level)] = &[
+            (
+                "claude",
+                &["--permission-mode", "acceptEdits"],
+                true,
+                Level::Ask,
+            ),
+            (
+                "claude",
+                &["--permission-mode", "dontAsk"],
+                true,
+                Level::Ask,
+            ),
+            (
+                "claude",
+                &["--allow-dangerously-skip-permissions"],
+                true,
+                Level::Ask,
+            ),
+            ("gemini", &["--approval-mode=auto_edit"], true, Level::Ask),
+            (
+                "gemini",
+                &["--approvalMode", "yolo"],
+                false,
+                Level::Permissive,
+            ),
+            ("codex", &["-anever"], false, Level::Permissive),
+            ("codex", &["-sread-only"], false, Level::ReadOnly),
+            ("codex", &["--approve-for-me"], false, Level::Permissive),
             (
                 "codex",
                 &["-c", "approval_policy=\"never\""],
@@ -1527,7 +1577,7 @@ mod cap_tests {
             ),
             ("opencode", &[], true, Level::Permissive),
         ];
-        for (id, a, auto, want) in cases {
+        for &(id, a, auto, want) in cases {
             assert_eq!(approval_level(id, &args(a), auto), want, "{id} {a:?}");
         }
     }
@@ -1560,6 +1610,54 @@ mod cap_tests {
             without_approval_overrides(
                 "codex",
                 &args(&["--config=sandbox_mode=read-only", "-m", "y"])
+            ),
+            args(&["-m", "y"])
+        );
+    }
+
+    #[test]
+    fn an_ask_cap_keeps_stricter_flags_and_a_read_only_cap_keeps_none() {
+        let a = args(&[
+            "--permission-mode",
+            "plan",
+            "--dangerously-skip-permissions",
+            "--model",
+            "x",
+        ]);
+        assert_eq!(
+            capped_args("claude", &a, false),
+            args(&["--permission-mode", "plan", "--model", "x"])
+        );
+        assert_eq!(capped_args("claude", &a, true), args(&["--model", "x"]));
+        assert_eq!(
+            capped_args(
+                "codex",
+                &args(&["-anever", "-capproval_policy=never", "-m", "y"]),
+                false
+            ),
+            args(&["-m", "y"])
+        );
+    }
+
+    #[test]
+    fn an_ask_cap_keeps_a_read_only_flag_and_drops_the_rest() {
+        let a = args(&[
+            "--permission-mode",
+            "plan",
+            "--dangerously-skip-permissions",
+            "--model",
+            "x",
+        ]);
+        assert_eq!(
+            capped_args("claude", &a, false),
+            args(&["--permission-mode", "plan", "--model", "x"])
+        );
+        assert_eq!(capped_args("claude", &a, true), args(&["--model", "x"]));
+        assert_eq!(
+            capped_args(
+                "codex",
+                &args(&["-anever", "-capproval_policy=never", "-m", "y"]),
+                false
             ),
             args(&["-m", "y"])
         );

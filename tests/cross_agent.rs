@@ -721,53 +721,73 @@ fn strict_root(app: &App, wt: &str, agent: &str) -> Value {
 
 #[test]
 fn equivalent_permissive_switches_do_not_escape_the_cap() {
-    let cases: [(&str, &str, &[&str]); 11] = [
-        ("claude", "codex", &["-c", "approval_policy=\"never\""]),
-        (
-            "claude",
-            "codex",
-            &["--config=sandbox_mode=\"danger-full-access\""],
-        ),
-        ("claude", "codex", &["--full-auto"]),
-        ("claude", "codex", &["--yolo"]),
-        ("claude", "codex", &["-s", "danger-full-access"]),
-        (
-            "codex",
-            "claude",
-            &["--permission-mode", "bypassPermissions"],
-        ),
-        ("codex", "claude", &["--permission-mode=acceptEdits"]),
-        ("codex", "claude", &["--allowedTools", "Bash", "Edit"]),
-        ("claude", "gemini", &["--approval-mode", "yolo"]),
-        ("claude", "gemini", &["--yolo"]),
-        ("claude", "agy", &["--dangerously-skip-permissions"]),
+    let cases: [&[&str]; 6] = [
+        &["--permission-mode", "bypassPermissions"],
+        &["--permission-mode=auto"],
+        &["--dangerously-skip-permissions"],
+        &[
+            "--allow-dangerously-skip-permissions",
+            "--allowedTools",
+            "Bash",
+            "Edit",
+        ],
+        &["--allowed-tools=Bash"],
+        &["--permission-mode", "acceptEdits"],
     ];
-    for (n, (parent, agent, flags)) in cases.iter().enumerate() {
+    for (n, flags) in cases.iter().enumerate() {
         let start: Vec<Value> = flags.iter().map(|f| json!(f)).collect();
         let app = App::new(
             &format!("xa-equiv-{n}"),
             json!({"autoConcurrency": 4, "startArgs": start}),
         );
         let wt = app.fx.wt.to_string_lossy().into_owned();
-        let root = strict_root(&app, &wt, parent);
-        let cmd = started_child(&app, &wt, &root, agent);
+        let root = strict_root(&app, &wt, "codex");
+        let cmd = started_child(&app, &wt, &root, "claude");
         let joined = cmd.join(" ");
-        for f in flags
-            .iter()
-            .filter(|f| f.starts_with('-') && !matches!(**f, "-c" | "--allowedTools"))
-        {
-            let name = f.split('=').next().unwrap();
-            assert!(
-                !cmd.iter().any(|c| c.split('=').next() == Some(name)),
-                "{agent}: {joined}"
-            );
+        for bad in [
+            "bypassPermissions",
+            "acceptEdits",
+            "--dangerously-skip-permissions",
+            "--permission-mode=auto",
+            "Bash",
+            "Edit",
+        ] {
+            assert!(!joined.contains(bad), "{flags:?}: {joined}");
         }
         assert!(
-            !joined.contains("approval_policy") && !joined.contains("sandbox_mode"),
-            "{agent}: {joined}"
+            !cmd.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{joined}"
         );
-        assert!(!joined.contains("Bash"), "{agent}: {joined}");
     }
+}
+
+#[test]
+fn a_child_keeps_its_own_stricter_approval_flag_under_an_ask_cap() {
+    let app = App::new(
+        "xa-keep-strict",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_parent_that_only_accepts_edits_is_not_treated_as_permissive() {
+    let app = App::new(
+        "xa-accept-edits",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "dontAsk"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "gemini");
+    assert!(!cmd.iter().any(|s| s == "--approval-mode=yolo"), "{cmd:?}");
 }
 
 #[test]

@@ -1058,7 +1058,7 @@ pub fn argv(
     session: &str,
     prompt: Option<&str>,
     auto_approve: bool,
-    capped: bool,
+    cap: crate::delegation::Cap,
 ) -> Vec<String> {
     let a = crate::agents::get(&t.agent).unwrap_or(&crate::agents::AGENTS[0]);
     let mut extra: Vec<String> = if a.start_args {
@@ -1066,8 +1066,8 @@ pub fn argv(
     } else {
         vec![]
     };
-    if capped {
-        extra = crate::agents::without_approval_overrides(a.id, &extra);
+    if cap != crate::delegation::Cap::None {
+        extra = crate::agents::capped_args(a.id, &extra, cap == crate::delegation::Cap::ReadOnly);
     }
     extra.extend(p.extra.iter().cloned());
     a.launch(&crate::agents::Launch {
@@ -1228,7 +1228,8 @@ fn launch(
     let by_flag = agent.prompt.is_some();
     let mut p = applied(ctx, &t);
     if capped {
-        p.extra = crate::agents::without_approval_overrides(agent.id, &p.extra);
+        p.extra =
+            crate::agents::capped_args(agent.id, &p.extra, cap == crate::delegation::Cap::ReadOnly);
         p.env = crate::agents::capped_env(agent.id, p.env);
     }
     let injected = match agent.mcp {
@@ -1264,7 +1265,7 @@ fn launch(
         &session,
         by_flag.then_some(prompt.as_str()),
         auto_approve,
-        capped,
+        cap,
     );
     let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
@@ -1276,7 +1277,7 @@ fn launch(
             set.extend(ctx.config.start_args.iter().cloned());
         }
         let set = if capped {
-            crate::agents::without_approval_overrides(agent.id, &set)
+            crate::agents::capped_args(agent.id, &set, cap == crate::delegation::Cap::ReadOnly)
         } else {
             set
         };

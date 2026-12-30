@@ -284,6 +284,13 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
     out
 }
 
+fn agent_made(state_dir: &Path, task: &str) -> bool {
+    Registry::open(state_dir)
+        .ok()
+        .and_then(|reg| crate::tasks::get(&reg, task).ok())
+        .is_some_and(|t| t.origin.as_deref() == Some("agent"))
+}
+
 pub fn continue_prompt(cause: &str) -> String {
     format!(
         "Overseer: the {cause} while you were working, so your last turn, its sub-agents and \
@@ -369,6 +376,17 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
+        let applied = match (agent, &s.task_id) {
+            (Some(a), Some(task))
+                if a.id == crate::agents::OPENCODE && agent_made(state_dir, task) =>
+            {
+                crate::profiles::Applied {
+                    env: crate::agents::capped_env(a.id, applied.env.clone()),
+                    ..applied
+                }
+            }
+            _ => applied,
+        };
         let env = match &s.task_id {
             Some(task) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
             _ => applied.env,

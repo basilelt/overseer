@@ -239,7 +239,7 @@ pub fn when_started(t: &Term, text: &str, startup: StartupPrompt) {
             return;
         }
     }
-    if awaits_prompt(t) && !empty_prompt(t, PROMPT_WAIT, PROMPT_POLL) {
+    if awaits_prompt(t) && !empty_prompt_when_changed(t, PROMPT_WAIT, PROMPT_POLL) {
         if !t.exited() {
             crate::dlog::line(
                 "warn",
@@ -251,7 +251,7 @@ pub fn when_started(t: &Term, text: &str, startup: StartupPrompt) {
     submit(t, text, READY_WAIT, CONFIRM_POLL, CONFIRM_AFTER);
 }
 
-const PROMPT_WAIT: Duration = Duration::from_secs(600);
+const PROMPT_WAIT: Duration = Duration::from_secs(86_400);
 const PROMPT_POLL: Duration = Duration::from_millis(250);
 
 fn awaits_prompt(t: &Term) -> bool {
@@ -274,6 +274,27 @@ fn empty_prompt(t: &Term, limit: Duration, poll: Duration) -> bool {
         }
         if crate::hold::input_text(&t.grid().ansi()).is_some_and(|s| s.is_empty()) {
             return true;
+        }
+        if begin.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+fn empty_prompt_when_changed(t: &Term, limit: Duration, poll: Duration) -> bool {
+    let begin = Instant::now();
+    let mut seen = u64::MAX;
+    loop {
+        if t.exited() {
+            return false;
+        }
+        let w = t.written();
+        if w != seen {
+            seen = w;
+            if crate::hold::input_text(&t.grid().ansi()).is_some_and(|s| s.is_empty()) {
+                return true;
+            }
         }
         if begin.elapsed() >= limit {
             return false;
