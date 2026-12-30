@@ -256,7 +256,20 @@ macro_rules! insert_row {
     };
 }
 
-pub(crate) use {col_at, columns, insert_row};
+macro_rules! update_row {
+    ($conn:expr, $table:literal, $key:ident = $kv:expr; $first:ident = $fv:expr $(, $c:ident = $v:expr)* $(,)?) => {
+        $conn.execute(
+            concat!("UPDATE ", $table, " SET ", stringify!($first), " = :", stringify!($first)
+                $(, ", ", stringify!($c), " = :", stringify!($c))*,
+                " WHERE ", stringify!($key), " = :", stringify!($key)),
+            &[(concat!(":", stringify!($key)), &$kv as &dyn rusqlite::ToSql),
+                (concat!(":", stringify!($first)), &$fv as &dyn rusqlite::ToSql)
+                $(, (concat!(":", stringify!($c)), &$v as &dyn rusqlite::ToSql))*],
+        )
+    };
+}
+
+pub(crate) use {col_at, columns, insert_row, update_row};
 
 pub fn sql<T>(r: rusqlite::Result<T>) -> Result<T, (u16, String)> {
     r.map_err(|e| (500, e.to_string()))
@@ -1047,7 +1060,7 @@ mod column_tests {
     }
 
     #[test]
-    fn insert_binds_each_column_by_name() {
+    fn insert_and_update_bind_each_column_by_name() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("CREATE TABLE t (id TEXT PRIMARY KEY, name TEXT, rank REAL)")
             .unwrap();
@@ -1056,6 +1069,7 @@ mod column_tests {
         assert_eq!(n, 1);
         let dup = insert_row!(c, "INSERT INTO", "t", " ON CONFLICT DO NOTHING"; id = "a", name = "y", rank = 1.0).unwrap();
         assert_eq!(dup, 0);
+        update_row!(c, "t", id = "a"; name = None::<String>, rank = 9.0).unwrap();
         let got: (Option<String>, f64) = c
             .query_row(&format!("SELECT {SELECT} FROM t"), [], |r| {
                 Ok((
@@ -1064,7 +1078,7 @@ mod column_tests {
                 ))
             })
             .unwrap();
-        assert_eq!(got, (Some("x".into()), 2.5));
+        assert_eq!(got, (None, 9.0));
     }
 
     #[test]
