@@ -3,7 +3,7 @@ import { SESSION_STATUSES, TASK_STATUSES, isDone, isQueued, isRunning, isUnstart
 import type { Task, TaskMessage, TaskStatus } from '../types';
 
 export * from './kanban-core';
-import { isSession, isCancelled, rankOf, sortColumn, byId, blockers, startable } from './kanban-core';
+import { isSession, rankOf, sortColumn, byId, blockers, startable } from './kanban-core';
 
 export interface Filter {
   search?: string;
@@ -137,7 +137,7 @@ export function cardStatus(task: Task, next: Set<string>, tasks: Map<string, Tas
   if (isUnstarted(task.status)) {
     const waiting = blockers(task, tasks);
     if (waiting.length) {
-      const cancelled = waiting.filter(isCancelled).map((d) => d.number);
+      const cancelled = waiting.filter((d) => d.error === 'cancelled').map((d) => d.number);
       return { kind: 'blocked', waiting: waiting.map((d) => d.number), cancelled: cancelled.length ? cancelled : undefined };
     }
   }

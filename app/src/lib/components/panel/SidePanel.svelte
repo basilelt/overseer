@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { plainSnippet } from '../../activity';
   import { t, type Key } from '../../i18n.svelte';
+  import '../../i18n/parts/delegation.use';
   import { chipBeside, chipLabel } from '../../profiles/profiles';
   import { app } from '../../state.svelte';
   import type { Diff, SessionCost as Cost } from '../../types';
@@ -50,7 +51,7 @@
   const delegated = $derived(delegations(app.data.tasks, ownTask));
   const delegator = $derived(delegatedBy(app.data.tasks, ownTask));
   const delegatedMeta = $derived(
-    [live(delegated) ? t('panel.delegationsLive', { n: live(delegated) }) : String(delegated.length), delegatedCost(delegated) != null ? formatCost(delegatedCost(delegated)) : ''].filter(Boolean).join(' · ')
+    [live(delegated) ? t('delegation.live', { n: live(delegated) }) : String(delegated.length), delegatedCost(delegated) != null ? formatCost(delegatedCost(delegated)) : ''].filter(Boolean).join(' · ')
   );
   const todosDone = $derived(act?.todos.filter((x) => x.state === 'completed').length ?? 0);
 
@@ -229,7 +230,7 @@
       </p>
       {#if act?.cost}<p class="profile faint mono" data-tour="session-cost" title={t('cost.hint', { date: act.cost.pricesAsOf })}>{costLine(act.cost)}</p>{/if}
       {#if chip}<p class="profile faint" title={t('profile.label')}>{chipLabel(chip, (e) => t('profile.effortOf', { effort: t(`effort.${e}` as Key).toLowerCase() }))}</p>{/if}
-      {#if delegator}<p class="profile faint"><button class="link" onclick={() => app.open('taskDetail', delegator.id)}>{t('panel.delegatedBy', { n: delegator.number, agent: agentName(app.agents, delegator.agent) })}</button></p>{/if}
+      {#if delegator}<p class="profile faint"><button class="link" onclick={() => app.open('taskDetail', delegator.id)}>{t('delegation.by', { n: delegator.number, agent: agentName(app.agents, delegator.agent) })}</button></p>{/if}
       <PlanLimits agent={line.line.agent} />
     </header>
     <PanelActions {line} />
@@ -266,7 +267,7 @@
         <p class="empty faint">{t('panel.noActivity')}</p>
       {/if}
       {#if delegated.length}
-        <Section id="delegations" order={orderOf('delegations')} title={t('panel.delegations')} meta={delegatedMeta}>
+        <Section id="delegations" order={orderOf('delegations')} title={t('delegation.title')} meta={delegatedMeta}>
           <Delegations items={delegated} />
         </Section>
       {/if}
