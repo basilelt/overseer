@@ -163,7 +163,7 @@
   }
   .state {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   .state.running {
@@ -175,7 +175,7 @@
   }
   p {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .desc {
     color: var(--text-2);
@@ -201,7 +201,7 @@
     padding: 8px 12px;
     border-radius: var(--radius);
     background: var(--surface-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .caps {
     margin: 4px 0;
@@ -219,7 +219,7 @@
     padding: 8px;
     max-height: 200px;
     overflow: auto;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     background: var(--surface-2);
     border-radius: var(--radius);
     white-space: pre-wrap;

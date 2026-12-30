@@ -68,7 +68,7 @@
   }
   h3 {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
   p {
@@ -84,16 +84,16 @@
     background: var(--bg-2, var(--surface-2));
     border-radius: var(--radius);
     overflow: auto;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     user-select: text;
     -webkit-user-select: text;
   }
   .badge {
     padding: 1px 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface-2);
     color: var(--text-2);
-    font-size: 11px;
+    font-size: var(--fs-sm);
   }
   ul {
     margin: 0;
@@ -103,12 +103,12 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   th {
     text-align: left;
     font-weight: 500;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     padding: 0 8px 6px;
     border-bottom: 1px solid var(--border);
@@ -135,7 +135,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-sm);
   }
   a {
     color: var(--accent);
