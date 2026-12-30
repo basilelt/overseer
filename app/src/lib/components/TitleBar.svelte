@@ -101,7 +101,7 @@
     padding-left: 78px;
   }
   .logo {
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     box-shadow: 0 0 0 1px var(--border-strong);
   }
   .group {
@@ -118,7 +118,7 @@
   .views button {
     height: 24px;
     padding: 0 10px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-weight: 500;
     transition:
@@ -139,7 +139,7 @@
   }
   .run {
     height: 26px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     letter-spacing: 0.03em;
   }
 </style>

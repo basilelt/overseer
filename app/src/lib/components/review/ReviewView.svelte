@@ -461,7 +461,7 @@
     height: 44px;
     padding: 0 12px 0 14px;
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .ref {
@@ -541,7 +541,7 @@
   .meter {
     width: 48px;
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-active);
     overflow: hidden;
   }
@@ -588,7 +588,7 @@
     align-items: baseline;
     gap: 8px;
     padding: 3px 0;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .lpop b {
     font-weight: 600;
@@ -609,7 +609,7 @@
   .sw {
     width: 10px;
     height: 10px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     align-self: center;
   }
   .upnext {
@@ -625,7 +625,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     overflow: hidden;
   }
@@ -645,7 +645,7 @@
     width: 22px;
     height: 22px;
     margin-right: -6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-3);
   }
   .sort:hover {
@@ -663,7 +663,7 @@
     padding: 0 8px;
     border-radius: var(--radius);
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .live:hover {
     background: var(--surface-hover);
@@ -704,7 +704,7 @@
   }
   .stitle {
     padding: 12px 14px 2px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--text-3);
@@ -719,7 +719,7 @@
   }
   .note {
     margin: 0 0 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .state {
     flex: 1;
@@ -741,14 +741,14 @@
   }
   .missing strong {
     color: var(--text);
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .missing .hint {
     max-width: 420px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .missing .path {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     word-break: break-all;
   }
   .chip {
@@ -756,17 +756,17 @@
     align-items: center;
     gap: 4px;
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .ro {
     display: flex;
     align-items: center;
     gap: 6px;
     margin: 0 0 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .empty {
     max-width: 760px;
@@ -792,7 +792,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin-bottom: 6px;
     text-align: left;
   }
@@ -832,10 +832,10 @@
   .picker select {
     width: 100%;
     height: 44px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .tap {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .phone .files {
     padding: 0 0 16px;
@@ -876,7 +876,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
     white-space: nowrap;
   }

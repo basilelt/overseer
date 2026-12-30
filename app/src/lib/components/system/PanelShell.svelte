@@ -69,7 +69,7 @@
   }
   .sheet h2 {
     margin: 0;
-    font-size: 16px;
+    font-size: var(--fs-xl);
     font-weight: 600;
   }
   .body {

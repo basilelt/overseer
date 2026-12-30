@@ -74,7 +74,7 @@
   }
   h3 {
     margin: 0 0 6px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
     color: var(--text);
   }
@@ -84,12 +84,12 @@
     line-height: 1.45;
   }
   .note {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   details {
     margin-top: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   summary {
@@ -121,7 +121,7 @@
   pre {
     margin: 8px 0 0;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--text-2);

@@ -208,7 +208,7 @@
     width: 100%;
     height: 100%;
     border: 0;
-    background: #fff;
+    background: var(--white);
   }
   .empty {
     height: 100%;
@@ -227,7 +227,7 @@
     background: var(--surface);
     box-shadow: var(--shadow);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     pointer-events: none;
   }
 </style>

@@ -796,7 +796,7 @@
     border: 0;
     background: transparent;
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     padding: 4px 2px;
   }
   .find.miss input {
@@ -866,7 +866,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .sized {
@@ -878,12 +878,12 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     cursor: pointer;
   }
   .phone .sized {
     min-height: 32px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .fit {
     color: var(--accent);
@@ -902,7 +902,7 @@
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow);
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .picker {
     display: none;
@@ -917,11 +917,11 @@
     gap: 5px;
     padding: 4px 10px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     box-shadow: var(--shadow);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: pointer;
   }
   .phone .latest {
@@ -937,7 +937,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     box-shadow: var(--shadow);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
 </style>

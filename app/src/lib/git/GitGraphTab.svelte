@@ -412,7 +412,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .search {
     display: flex;
@@ -436,11 +436,11 @@
     border: 0;
     outline: 0;
     background: none;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text);
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .icon-btn.sm {
@@ -451,7 +451,7 @@
     flex: 1;
   }
   .total {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .body {
@@ -473,7 +473,7 @@
     border-bottom: 2px solid transparent;
     background: none;
     color: var(--text-2);
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
   .ptabs button.on {
     color: var(--text);
@@ -496,7 +496,7 @@
     border-bottom: 1px solid var(--border);
     background: var(--accent-soft);
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
     text-align: left;
   }
   .wip .c-graph {
@@ -567,11 +567,11 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .lbl {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -595,7 +595,7 @@
     height: 28px;
     border-bottom: 1px solid var(--border);
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     letter-spacing: 0.02em;
     text-transform: uppercase;
@@ -630,7 +630,7 @@
   .row {
     height: 28px;
     cursor: default;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .row:hover {
     background: var(--surface-hover);
@@ -669,12 +669,12 @@
   }
   .c-sha {
     color: var(--text-3);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   mark {
     background: var(--accent-soft);
     color: var(--accent);
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
   }
   .ref {
     flex: none;
@@ -683,11 +683,11 @@
     gap: 3px;
     height: 18px;
     padding: 0 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border-strong);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
   }
   .ref.k-head {
@@ -710,10 +710,10 @@
     gap: 4px;
     height: 18px;
     padding: 0 6px 0 5px;
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--surface-2);
     color: var(--text);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .st {
     width: 6px;
@@ -732,18 +732,18 @@
   }
   .ticket {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .pr {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     text-decoration: none;
     padding: 0 5px;
     height: 18px;
     line-height: 17px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border);
   }
   .pr.merged {

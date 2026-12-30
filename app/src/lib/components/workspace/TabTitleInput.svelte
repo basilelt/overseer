@@ -59,7 +59,7 @@
     color: var(--text);
     background: var(--surface);
     border: 1px solid var(--accent);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     outline: none;
   }
 </style>

@@ -54,24 +54,24 @@
     gap: 12px;
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0;
   }
   .faint.small {
-    font-size: 11px;
+    font-size: var(--fs-sm);
   }
   .check {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .check span {
     display: grid;
   }
   .check small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-sm);
   }
   .spacer {
     flex: 1;

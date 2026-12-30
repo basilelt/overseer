@@ -239,13 +239,13 @@
   }
   .title {
     font-weight: 600;
-    font-size: 16px;
+    font-size: var(--fs-xl);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .subtitle {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -258,10 +258,10 @@
     min-height: 36px;
     padding: 0 10px;
     border: 1px solid var(--border);
-    border-radius: 18px;
+    border-radius: var(--radius-2xl);
     background: var(--surface);
     color: var(--text);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -288,10 +288,10 @@
     min-height: 36px;
     padding: 0 10px;
     border: 1px solid var(--border);
-    border-radius: 18px;
+    border-radius: var(--radius-2xl);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .hl {
     overflow: hidden;
@@ -357,7 +357,7 @@
     justify-content: center;
     gap: 2px;
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
   }
   .bottom button.on {
@@ -375,10 +375,10 @@
     min-width: 17px;
     height: 17px;
     padding: 0 4px;
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--st-input);
-    color: #fff;
-    font-size: 10.5px;
+    color: var(--white);
+    font-size: var(--fs-xs);
     font-weight: 600;
     line-height: 17px;
     text-align: center;
