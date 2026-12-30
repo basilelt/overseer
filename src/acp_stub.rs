@@ -25,6 +25,7 @@ struct Stub {
     mode: String,
     sid: String,
     queue: Vec<Value>,
+    mcp: Value,
 }
 
 impl Stub {
@@ -193,6 +194,14 @@ impl Stub {
                     o["result"]["output"].as_str().unwrap_or("").trim()
                 ));
             }
+            "mcp-servers" => {
+                let v = self.mcp.to_string();
+                self.say(&v);
+            }
+            "mcp-call" => {
+                let r = mcp_call(&self.mcp, a, b);
+                self.say(&format!("mcp:{r}"));
+            }
             "unknown" => {
                 let r = self.ask("nope/unknown", json!({}));
                 self.say(&format!("unknown:{}", r["error"]["code"]));
@@ -262,6 +271,64 @@ impl Stub {
     }
 }
 
+fn mcp_call(servers: &Value, tool: &str, args: &str) -> String {
+    use std::process::{Command, Stdio};
+    let Some(srv) = servers.get(0) else {
+        return "no-server".into();
+    };
+    let mut cmd = Command::new(srv["command"].as_str().unwrap_or(""));
+    cmd.args(
+        srv["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    for e in srv["env"].as_array().into_iter().flatten() {
+        if let (Some(k), Some(v)) = (e["name"].as_str(), e["value"].as_str()) {
+            cmd.env(k, v);
+        }
+    }
+    let Ok(mut child) = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return "spawn-failed".into();
+    };
+    let arguments: Value = serde_json::from_str(if args.is_empty() { "{}" } else { args })
+        .unwrap_or_else(|_| json!({}));
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    for m in [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "stub", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
+    ] {
+        let _ = writeln!(stdin, "{m}");
+    }
+    let _ = stdin.flush();
+    let mut out = "no-answer".to_string();
+    for l in std::io::BufReader::new(stdout)
+        .lines()
+        .map_while(Result::ok)
+    {
+        let Ok(v) = serde_json::from_str::<Value>(&l) else {
+            continue;
+        };
+        if v["id"] == 2 {
+            let t = v["result"]["content"][0]["text"].as_str().unwrap_or("");
+            out = format!("{}:{t}", v["result"]["isError"]);
+            break;
+        }
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    out
+}
+
 pub fn run(args: &[String]) -> i32 {
     let flag = |f: &str| args.iter().any(|a| a == f);
     let (tx, rx) = channel();
@@ -282,6 +349,7 @@ pub fn run(args: &[String]) -> i32 {
         mode: "default".into(),
         sid: String::new(),
         queue: Vec::new(),
+        mcp: json!([]),
     };
     if flag("--need-vt-env") && std::env::var("VT_ACP_ENABLED").as_deref() != Ok("1") {
         eprintln!("Agent Client Protocol integration is disabled");
@@ -354,6 +422,11 @@ pub fn run(args: &[String]) -> i32 {
                     s.fail(id, -32000, "Authentication required");
                     continue;
                 }
+                if flag("--no-mcp") && p["mcpServers"].as_array().is_some_and(|a| !a.is_empty()) {
+                    s.fail(id, -32602, "mcpServers not supported");
+                    continue;
+                }
+                s.mcp = p["mcpServers"].clone();
                 sessions += 1;
                 s.sid = format!("stub-{sessions}");
                 let sid = s.sid.clone();
@@ -364,6 +437,10 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
             Some("session/load") | Some("session/resume") => {
+                if flag("--no-mcp") && p["mcpServers"].as_array().is_some_and(|a| !a.is_empty()) {
+                    s.fail(id, -32602, "mcpServers not supported");
+                    continue;
+                }
                 if flag("--hang-load") && m["method"] == "session/load" {
                     continue;
                 }
@@ -387,6 +464,7 @@ pub fn run(args: &[String]) -> i32 {
                     continue;
                 }
                 s.sid = p["sessionId"].as_str().unwrap_or("").to_string();
+                s.mcp = p["mcpServers"].clone();
                 if m["method"] == "session/load" {
                     s.say("replayed history");
                 }

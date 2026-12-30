@@ -671,7 +671,8 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
     let parent = match &b["parentId"] {
         Value::Null => None,
         Value::String(p) => {
-            let parent = get(&reg, p).map_err(|_| bad(format!("parentId {p} is not a task")))?;
+            let parent = crate::delegation::owner(ctx, &reg, p)
+                .map_err(|_| bad(format!("parentId {p} is not a task")))?;
             if crate::task_agents::is_organizer(&parent) {
                 return Err(bad("the organizer may not create tasks"));
             }
@@ -898,7 +899,11 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                     && t.origin.as_deref() == Some("agent")
                 {
                     _spawn = Some(crate::delegation::spawn_lock());
-                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
+                    if let Some(p) = t
+                        .parent_id
+                        .as_deref()
+                        .and_then(|p| crate::delegation::owner(ctx, &reg, p).ok())
+                    {
                         if p.quorum.is_none() {
                             crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
                         }
