@@ -169,13 +169,13 @@
   }
   h4 {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
   .small {
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .row {
     display: flex;
@@ -216,7 +216,7 @@
     right: 0;
     bottom: 0;
     padding: 2px 6px;
-    font-size: 11px;
+    font-size: var(--fs-sm);
     text-align: left;
     white-space: nowrap;
     overflow: hidden;
@@ -232,7 +232,7 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: rgba(0, 0, 0, 0.6);
+    background: var(--overlay);
   }
   :global(.phone) .veil {
     padding: 8px;
@@ -258,7 +258,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .who strong {
     overflow: hidden;
@@ -282,7 +282,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     user-select: text;
     -webkit-user-select: text;
   }
