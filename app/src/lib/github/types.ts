@@ -39,6 +39,7 @@ export interface ConfigAsk {
   files: string[];
   accept: string;
   autoApprove: boolean;
+  host: string;
 }
 
 export type GhErrorCode = 'missing' | 'auth' | 'failed' | 'timeout' | 'bad';

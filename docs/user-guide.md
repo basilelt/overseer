@@ -369,6 +369,9 @@ Station counters as one text line. `--json` prints the full status object (`stat
 
 Prints the Board URL (with its token) of the running daemon; see section 5.
 
+Names and folders that contain control characters are shown with `�` in their place in the text
+output; `--json` keeps them as they are.
+
 ### `resume`
 
 Relaunches a line that is not running, in its cwd, with its original flags:
@@ -378,7 +381,10 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
 
-`--print` only prints the command. A running line is refused (attach to its pane instead).
+`--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
+shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
+character in it (a line break, for example) is refused, as no quoting carries it safely everywhere.
+A running line is refused (attach to its pane instead).
 
 `--attach` (what a remote resume runs on the far side): resume in the held pane or a new detached
 session `sb-...`, then `tmux attach` to it; a line already running in a pane is attached to.
@@ -1757,7 +1763,8 @@ request, the event stream, every terminal and every forwarded port over that one
 Static Linux binaries: `make dist` (`dist/overseer-<version>-x86_64-unknown-linux-musl`, and
 `aarch64-…` when `aarch64-linux-musl-gcc` is installed or on an arm64 runner); macOS binaries are
 built on the macOS CI runner. On Windows the daemon listens on loopback TCP with a token in
-`<state>\daemon.json` instead of a socket (ADR 0023).
+`<state>\daemon.json` instead of a socket (ADR 0023). A state folder outside your Windows profile
+(`OVERSEER_STATE_DIR`) is opened to you, SYSTEM and administrators only.
 
 ### 14.4a Ports
 
@@ -2489,7 +2496,9 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
   and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, follow
   what happens in Overseer, with the events it receives, use the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
-  **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
+  **Remove** deletes it and its data. Installing over an extension that is already there asks first
+  and says what replaces what, and whether its data is kept: yes when it comes from the same folder as
+  before (or has the same name, when it was installed by a version that did not record the folder), no otherwise, and you can change that before confirming. **Log** shows what it wrote to its error output.
 - An enabled extension adds its commands to the palette as "Name: command", and its panels as
   "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
   (text, tables, lists, buttons, inputs), never as web content. Its agent tools appear next to the
@@ -2506,10 +2515,15 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was
-  granted.
+  granted. It may keep up to 1 GiB and 100,000 files there; past that it is stopped with a message that names the folder
+  (raise `extensionDataMib` in `config.json` for more).
+- A link in a panel shows the site it leads to. When the extension has no network access, Overseer
+  shows the full address and asks before opening it.
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
-  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
-- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
+  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog. In a script,
+  `install --replace` replaces without asking; `--keep-data` or `--clear-data` decides on the data.
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, keepData?}` (409 with
+  `replaces` when the id is taken and `replace` is not `true`, or when `id` is not the one in the folder),
   `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
   409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,
@@ -2719,6 +2733,7 @@ overseer relay --listen 127.0.0.1:8022
 - `--max-conns N` (default 16) connections to a target at once; more get a 503. When clients reach the
   relay directly, one address (one /64 for IPv6) gets at most three quarters of them; behind a proxy on
   the same machine, as below, all clients share them. A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+  A client that sends nothing for 60 s is asked for a sign of life, and one that does not answer within another 60 s loses its slot.
 
 Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
 TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
@@ -2740,7 +2755,11 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
    shows the browser's public key and a command to append it to `~/.ssh/authorized_keys`. An existing
    unencrypted OpenSSH ed25519 key can be imported instead (it is imported without the ability to
    read it back).
-4. After that, reloads, sleep and network changes reconnect on their own.
+4. After that, reloads, sleep, network changes and daemon restarts reconnect on their own, and the
+   board is read again each time. While the server cannot be reached the app shows "Reconnecting" and
+   waits longer between tries, up to 30 s. It does not try while the page is in the background or the
+   device is offline, and starts again at once when you come back. Only a changed host key, a refused
+   device key or a server without `overseer` stops it and asks you to act.
 
 ### Security model
 

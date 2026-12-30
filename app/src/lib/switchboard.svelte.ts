@@ -1,5 +1,6 @@
 import { app } from './state.svelte';
 import { hostId } from './hooks';
+import { loadStatus } from './host/status';
 import { applySettings, dismissForever, isDismissed, shouldOffer } from './switchboard';
 import type { SwitchboardResult, SwitchboardStatus } from './types';
 import { errorText } from './error-text';
@@ -15,15 +16,7 @@ export const switchboard = $state<{ status: SwitchboardStatus | null; host: stri
 });
 
 export async function loadSwitchboard(force = false) {
-  if (!app.connected || app.conn.phase !== 'connected') return;
-  const host = hostId(app.conn);
-  if (!force && switchboard.host === host && switchboard.status) return;
-  switchboard.host = host;
-  try {
-    switchboard.status = await app.api.switchboardStatus();
-  } catch {
-    switchboard.status = null;
-  }
+  await loadStatus(switchboard, (a) => a.switchboardStatus(), force);
 }
 
 export async function offerSwitchboard() {

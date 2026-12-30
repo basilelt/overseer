@@ -1,6 +1,8 @@
 use overseer::actions::Launch;
 use overseer::install;
+use overseer::util::{printable, printable_text};
 use overseer::{actions, board, daemon, doctor, hooks, procs::System, remote, scan, Ctx, Line};
+use overseer::{complain, say};
 use serde_json::Value;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -44,7 +46,7 @@ fn usage() -> ExitCode {
 }
 
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    eprintln!("overseer: {e}");
+    complain!("overseer: {e}");
     ExitCode::FAILURE
 }
 
@@ -110,6 +112,9 @@ fn table(lines: &[Line], now_ms: i64) -> String {
             l.resume_command.clone(),
         ]);
     }
+    for cell in rows.iter_mut().flatten() {
+        *cell = printable(cell);
+    }
     let widths: Vec<usize> = (0..10)
         .map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))
         .collect();
@@ -164,7 +169,10 @@ fn ls(ctx: &Ctx, args: &[String]) -> ExitCode {
     if let Some(u) = remote::user(&ctx.state_dir).filter(|_| !local_only) {
         match remote::lines(ctx, &u, owner.as_deref()) {
             Ok(r) => rows.extend(r),
-            Err(e) => eprintln!("overseer: api unreachable, showing this station only: {e}"),
+            Err(e) => complain!(
+                "overseer: api unreachable, showing this station only: {}",
+                printable_text(&e)
+            ),
         }
     }
     rows.sort_by_key(|(l, _)| -l.last_activity_ms);
@@ -179,7 +187,7 @@ fn ls(ctx: &Ctx, args: &[String]) -> ExitCode {
     } else {
         let lines: Vec<Line> = rows.into_iter().map(|(l, _)| l).collect();
         println!("{}", table(&lines, ctx.now_ms));
-        println!("\n{}", actions::status_line(&st));
+        say!("\n{}", actions::status_line(&st));
     }
     ExitCode::SUCCESS
 }
@@ -187,12 +195,10 @@ fn ls(ctx: &Ctx, args: &[String]) -> ExitCode {
 fn confirm(id: &str) -> bool {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
-        eprintln!("overseer: not a terminal; pass --yes to resume {id}");
+        complain!("overseer: not a terminal; pass --yes to resume {id}");
         return false;
     }
-    eprint!("resume line {id}? [y/N] ");
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s).is_ok() && s.trim().eq_ignore_ascii_case("y")
+    overseer::util::answers_yes(&format!("resume line {id}?"))
 }
 
 fn resume(ctx: &Ctx, q: &str, print: bool, launch: Launch) -> ExitCode {
@@ -207,22 +213,25 @@ fn resume(ctx: &Ctx, q: &str, print: bool, launch: Launch) -> ExitCode {
     }
     match actions::resume(ctx, q, print, launch) {
         Ok(p) if print && p.r#where == "running" => {
-            println!("tmux attach -t {}", p.pane.as_deref().unwrap_or_default());
+            say!("tmux attach -t {}", p.pane.as_deref().unwrap_or_default());
             ExitCode::SUCCESS
         }
-        Ok(p) if print => {
-            println!("{}", p.shell());
-            ExitCode::SUCCESS
-        }
+        Ok(p) if print => match p.shell() {
+            Ok(line) => {
+                say!("{line}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
         Ok(p) => {
             let pane = p
                 .pane
                 .as_deref()
                 .map(|x| format!(" {x}"))
                 .unwrap_or_default();
-            println!("resumed {} ({}{pane})", p.line_id, p.r#where);
+            say!("resumed {} ({}{pane})", p.line_id, p.r#where);
             if let (Launch::Attach, Some(s)) = (launch, &p.session) {
-                println!("attach with: tmux attach -t {s}");
+                say!("attach with: tmux attach -t {s}");
             }
             ExitCode::SUCCESS
         }
@@ -239,7 +248,7 @@ fn report(r: &actions::Report, verb: &str, json: bool, apply: bool) -> ExitCode 
         } else {
             " (dry run; add --yes to act)"
         };
-        println!("{verb} {}{mode}\n{}", r.line_id, r.text());
+        say!("{verb} {}{mode}\n{}", r.line_id, r.text());
     }
     ExitCode::from(r.exit_code())
 }
@@ -281,26 +290,26 @@ fn hooks_cmd(args: &[String]) -> ExitCode {
     for o in install::run(&install::targets(), only, &r, available) {
         let path = o.path.display();
         if let Some(s) = &o.skipped {
-            println!("== {path}: {} ({s}), skipped", o.agent);
+            say!("== {path}: {} ({s}), skipped", o.agent);
             continue;
         }
         if let Some(e) = &o.error {
-            eprintln!("overseer: {path}: {e}; file left unchanged");
+            complain!("overseer: {path}: {e}; file left unchanged");
             code = ExitCode::FAILURE;
             continue;
         }
         if !o.changed {
-            println!("== {path}: nothing to do");
+            say!("== {path}: nothing to do");
             continue;
         }
         if !apply {
-            println!("== {path} (dry run; --apply to write, with a backup)");
-            print!("{}", o.diff);
+            say!("== {path} (dry run; --apply to write, with a backup)");
+            print!("{}", printable_text(&o.diff));
             continue;
         }
-        println!("== {path}: written");
+        say!("== {path}: written");
         if let Some(b) = &o.backup {
-            println!("   backup: {}", b.display());
+            say!("   backup: {}", b.display());
         }
         if overseer::agents::get(o.agent).is_some_and(|a| a.retrust_hooks)
             && mode == install::Mode::Install
@@ -329,14 +338,14 @@ fn uninstall_cmd(ctx: &Ctx, apply: bool, had_state: bool) -> ExitCode {
                 Ok(())
             };
             if let Err(e) = finished {
-                eprintln!("overseer: {e}");
+                complain!("overseer: {e}");
                 return ExitCode::FAILURE;
             }
             v
         }
     };
     for l in overseer::uninstall::lines(&v) {
-        println!("{l}");
+        say!("{l}");
     }
     if v["dryRun"] == true {
         println!("dry run: nothing was changed; add --apply to remove everything listed above");
@@ -359,7 +368,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if let Err(e) = overseer::cli::check(cmd, rest) {
-        eprintln!("overseer: {e}\n{USAGE}");
+        complain!("overseer: {e}\n{USAGE}");
         return ExitCode::from(2);
     }
     match cmd {
@@ -445,7 +454,7 @@ fn main() -> ExitCode {
                 if flag("--json") {
                     println!("{st}");
                 } else {
-                    println!("{}", actions::status_line(&st));
+                    say!("{}", actions::status_line(&st));
                 }
                 ExitCode::SUCCESS
             }
@@ -486,15 +495,17 @@ fn main() -> ExitCode {
                 Err(e) => return fail(e),
             };
             if !flag("--local") {
-                eprintln!(
+                complain!(
                     "overseer: {k}: line {} on station {} (owner {})",
-                    l.id, l.station_id, l.owner
+                    l.id,
+                    l.station_id,
+                    l.owner
                 );
                 return resume(&ctx, &l.id, flag("--print"), Launch::Attach);
             }
             match overseer::runner::patch_local(&ctx, &l, flag("--print")) {
                 Ok(s) => {
-                    println!("{s}");
+                    say!("{s}");
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -531,7 +542,7 @@ fn main() -> ExitCode {
             };
             match actions::set_env(&ctx, q, e) {
                 Ok((id, e)) => {
-                    println!("{id} env {}", e.as_deref().unwrap_or("none"));
+                    say!("{id} env {}", e.as_deref().unwrap_or("none"));
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -543,7 +554,7 @@ fn main() -> ExitCode {
             };
             match actions::link(&ctx, q, k) {
                 Ok((id, t)) => {
-                    println!(
+                    say!(
                         "{id} -> {}",
                         t.as_deref().unwrap_or("no ticket (inferred from branch)")
                     );
@@ -558,7 +569,7 @@ fn main() -> ExitCode {
             };
             match actions::pin(&ctx, q, !flag("--off")) {
                 Ok(id) => {
-                    println!("{id} {}", if flag("--off") { "unpinned" } else { "pinned" });
+                    say!("{id} {}", if flag("--off") { "unpinned" } else { "pinned" });
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -576,7 +587,8 @@ fn main() -> ExitCode {
         "doctor" => {
             let items = doctor::run(&ctx);
             for i in &items {
-                println!("{:<5} {:<18} {}", i.level, i.name, i.detail);
+                let detail = printable(&i.detail);
+                println!("{:<5} {:<18} {detail}", i.level, i.name);
             }
             if items.iter().any(|i| i.level == "fail") {
                 ExitCode::FAILURE

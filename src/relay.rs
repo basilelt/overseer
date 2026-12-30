@@ -11,6 +11,7 @@ use tungstenite::{Message, WebSocket};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(60);
 const REJECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DRAIN: u64 = 64 << 10;
 const MAX_FRAME: usize = 256 << 10;
@@ -351,9 +352,17 @@ fn handle(mut s: TcpStream, peer: IpAddr, cfg: &Config, tunnels: &Arc<Tunnels>, 
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    r.get_mut().untimed(None);
+    r.get_mut().untimed(Some(silence()));
     let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
     pump(s, r, up, slot);
+}
+
+fn silence() -> Duration {
+    std::env::var("OVERSEER_RELAY_SILENCE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(SILENCE, Duration::from_millis)
 }
 
 fn hang_up(a: &TcpStream, b: &TcpStream) {
@@ -405,8 +414,13 @@ fn pump(s: TcpStream, r: Input, up: TcpStream, _slot: Slot) {
 
 fn ws_to_tcp(r: ReadOnly<Input>, mut up: TcpStream, writer: &Shared, s: &TcpStream) {
     let mut ws = WebSocket::from_raw_socket(r, Role::Server, Some(ws_config()));
+    let mut asked = false;
     loop {
-        match ws.read() {
+        let got = ws.read();
+        if got.is_ok() {
+            asked = false;
+        }
+        match got {
             Ok(Message::Binary(b)) => {
                 if up.write_all(&b).is_err() {
                     break;
@@ -420,6 +434,17 @@ fn ws_to_tcp(r: ReadOnly<Input>, mut up: TcpStream, writer: &Shared, s: &TcpStre
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::Interrupted => {}
+            // A client that vanished behind a TLS front keeps its TCP connection open, so only
+            // an unanswered ping frees its slot.
+            Err(tungstenite::Error::Io(e))
+                if !asked && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                asked = true;
+                let ping = Message::Ping(Vec::new().into());
+                if lock(writer).send(ping).is_err() {
+                    break;
+                }
+            }
             Err(_) => break,
         }
     }

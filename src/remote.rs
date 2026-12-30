@@ -1,10 +1,11 @@
 use crate::actions::find_line;
 use crate::sync::{api_arg, check_plain, endpoint, private_file, safe_id, warn_plain};
-use crate::util::{parse_rfc3339, shell_quote};
+use crate::util::parse_rfc3339;
 use crate::wire::{
     STATE_ACTIVE, STATE_HELD, STATE_HUNG_UP, STATE_IDLE, STATUS_FAILED, STATUS_REFUSED,
     STATUS_SUCCEEDED,
 };
+use crate::{complain, say};
 use crate::{mkdir_private, Ctx, Line};
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Read, Write};
@@ -289,13 +290,14 @@ pub fn resume(ctx: &Ctx, u: &User, q: &str, print: bool) -> Result<(), String> {
     let l = find(ctx, u, q)?;
     let argv = ssh_argv(ctx, &l)?;
     if print {
-        let quoted: Vec<String> = argv.iter().map(|a| shell_quote(a)).collect();
-        println!("{}", quoted.join(" "));
+        let line = crate::util::shell_line(None, &argv, crate::util::uses_powershell())?;
+        say!("{line}");
         return Ok(());
     }
-    eprintln!(
+    complain!(
         "overseer: {} is on station {}; connecting with ssh",
-        l.id, l.station_id
+        l.id,
+        l.station_id
     );
     let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
     Err(format!("exec ssh: {err}"))
@@ -318,19 +320,19 @@ pub fn cli_login(args: &[String]) -> ExitCode {
     let (api, insecure) = match api_arg(args) {
         Some((url, i)) if url.starts_with("http://") => (url.trim_end_matches('/'), i),
         _ => {
-            eprintln!(
+            complain!(
                 "usage: overseer login --api http://HOST:PORT [--insecure]  (user token on stdin)"
             );
             return ExitCode::from(2);
         }
     };
     if let Err(e) = check_plain(api, insecure) {
-        eprintln!("overseer: {e}");
+        complain!("overseer: {e}");
         return ExitCode::from(2);
     }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
-        eprintln!("overseer: no user token on stdin");
+        complain!("overseer: no user token on stdin");
         return ExitCode::from(2);
     }
     let u = User {
@@ -350,11 +352,11 @@ pub fn cli_login(args: &[String]) -> ExitCode {
     });
     match r {
         Ok(n) => {
-            println!("logged in to {api} ({n} stations)");
+            say!("logged in to {api} ({n} stations)");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             ExitCode::FAILURE
         }
     }
@@ -448,7 +450,7 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(10));
         let silent = peer(|_| {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(600));
             Err(ErrorKind::Other.into())
         });
         assert_eq!(

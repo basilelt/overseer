@@ -22,12 +22,13 @@ export interface DragDeps {
 
 async function patchFolder(id: string, patch: Partial<Folder>) {
   const prev = app.ws;
+  const here = app.here();
   app.ws = { ...prev, folders: prev.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) };
   try {
     const next = await app.api.patchFolder(id, patch);
     app.ws = { ...app.ws, folders: app.ws.folders.map((f) => (f.id === next.id ? next : f)) };
   } catch (err) {
-    app.ws = prev;
+    if (here()) app.ws = prev;
     app.notify(errorText(err), 'error');
   }
 }

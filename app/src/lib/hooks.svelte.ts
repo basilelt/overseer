@@ -1,6 +1,7 @@
 import './i18n/parts/dialogs.use';
 import { agentName } from './agents';
-import { hostId, outcome } from './hooks';
+import { outcome } from './hooks';
+import { loadStatus } from './host/status';
 import { t } from './i18n.svelte';
 import { saveSettings, settings } from './settings/settings.svelte';
 import { app } from './state.svelte';
@@ -10,15 +11,7 @@ import { errorText } from './error-text';
 export const hooks = $state<{ status: HooksStatus | null; host: string | null; later: string[]; busy: boolean }>({ status: null, host: null, later: [], busy: false });
 
 export async function loadHooks(force = false) {
-  if (!app.connected || app.conn.phase !== 'connected') return;
-  const host = hostId(app.conn);
-  if (!force && hooks.host === host && hooks.status) return;
-  hooks.host = host;
-  try {
-    hooks.status = await app.api.hooksStatus();
-  } catch {
-    hooks.status = null;
-  }
+  await loadStatus(hooks, (a) => a.hooksStatus(), force);
 }
 
 const names = (id: string) => agentName(app.agents, id);

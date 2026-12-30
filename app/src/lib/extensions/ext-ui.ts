@@ -11,7 +11,7 @@ export function str(v: unknown): string {
 
 export function safeUrl(v: unknown): string | null {
   const s = str(v);
-  return /^https?:\/\//i.test(s) ? s : null;
+  return /^https?:\/\//i.test(s) && URL.canParse(s) ? new URL(s).href : null;
 }
 
 export function clean(root: unknown): UiNode | null {
