@@ -322,10 +322,13 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--no-modes") {
                     s.reply(id, json!({"sessionId": sid}));
                 } else {
-                    s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+                    s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}, "models": {"currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "Model one"}, {"modelId": "m2", "name": "Model two"}]}}));
                 }
             }
             Some("session/load") | Some("session/resume") => {
+                if flag("--hang-load") && m["method"] == "session/load" {
+                    continue;
+                }
                 if !authed {
                     s.fail(id, -32000, "Authentication required");
                     continue;
