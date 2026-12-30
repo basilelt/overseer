@@ -713,13 +713,13 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
     let origin = pick(b, "origin", &["user", "agent"], "user")?;
     if origin == "agent" {
         if let Some(p) = parent.as_ref() {
-            if p.project != project {
-                return Err(bad(format!(
-                    "a delegated task must run in your own project ({})",
-                    p.project
-                )));
-            }
             if status == status::AUTO && p.quorum.is_none() {
+                if p.project != project {
+                    return Err(bad(format!(
+                        "a delegated task must run in your own project ({})",
+                        p.project
+                    )));
+                }
                 if !crate::agents::get(agent).is_some_and(crate::agents::is_installed) {
                     return Err(bad(format!("agent {agent} is not installed")));
                 }

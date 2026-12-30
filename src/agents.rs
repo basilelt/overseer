@@ -525,6 +525,14 @@ pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     }
 }
 
+const TAKES_VALUE: [&str; 5] = [
+    "--ask-for-approval",
+    "--approval-mode",
+    "--mode",
+    "--agent",
+    "--permission-mode",
+];
+
 pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
     let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
     let mut out = vec![];
@@ -540,7 +548,7 @@ pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
             .split_once('=')
             .map_or((arg.as_str(), false), |(n, _)| (n, true));
         if overrides.contains(&name) {
-            skip_value = !inline;
+            skip_value = !inline && TAKES_VALUE.contains(&name);
             continue;
         }
         out.push(arg.clone());

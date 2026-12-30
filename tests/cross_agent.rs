@@ -260,10 +260,16 @@ fn a_delegation_stays_in_the_callers_project_and_needs_an_installed_agent() {
     let (code, v) = app.req(
         "POST",
         "/v1/tasks",
-        json!({"title": "x", "project": other.canonicalize().unwrap(), "parentId": root, "origin": "agent", "agent": "codex"}),
+        json!({"title": "x", "project": other.canonicalize().unwrap(), "parentId": root, "origin": "agent", "agent": "codex", "status": "auto"}),
     );
     assert_eq!(code, 400, "{v}");
     assert!(v["error"].as_str().unwrap().contains("own project"), "{v}");
+    let (code, v) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "filed", "project": other.canonicalize().unwrap(), "parentId": root, "origin": "agent"}),
+    );
+    assert_eq!(code, 201, "filing a task elsewhere stays allowed: {v}");
     let (code, v) = app.req(
         "POST",
         "/v1/tasks",
