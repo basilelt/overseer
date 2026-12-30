@@ -19,6 +19,7 @@ pub struct Resolved {
     pub server_alive_count_max: u32,
     pub connect_timeout: Option<u32>,
     pub address_family: String,
+    pub forward_agent: bool,
 }
 
 fn none(v: Option<&String>) -> Option<String> {
@@ -72,6 +73,9 @@ pub fn parse(alias: &str, out: &str) -> Resolved {
             .get("addressfamily")
             .cloned()
             .unwrap_or_else(|| "any".into()),
+        forward_agent: one
+            .get("forwardagent")
+            .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("no")),
     }
 }
 

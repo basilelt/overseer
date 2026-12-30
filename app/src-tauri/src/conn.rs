@@ -94,6 +94,8 @@ pub struct ConnState {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved: Option<String>,
+    #[serde(rename = "agentForward", skip_serializing_if = "Option::is_none")]
+    pub agent_forward: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,6 +132,9 @@ impl Reporter {
         if s.resolved.is_none() && s.target == last.target {
             s.resolved.clone_from(&last.resolved);
         }
+        if s.target == last.target {
+            s.agent_forward = s.agent_forward.or(last.agent_forward);
+        }
         let changed = describe_change(&last, &s);
         *last = s.clone();
         drop(last);
@@ -150,10 +155,18 @@ impl Reporter {
         if last.resolved.as_deref() != Some(r) {
             crate::diag::info(
                 "conn",
-                format!("{} resolved: {r}", target_label(&last.target)),
+                format!(
+                    "{} resolved: {}",
+                    target_label(&last.target),
+                    without_proxy_command(r)
+                ),
             );
         }
         last.resolved = Some(r.to_string());
+    }
+
+    fn remember_agent_forward(&self, on: Option<bool>) {
+        self.last.lock().unwrap().agent_forward = on;
     }
 
     pub fn prompt(&self, p: Option<Prompt>) {
@@ -171,6 +184,19 @@ impl Reporter {
     }
 }
 
+fn without_proxy_command(s: &str) -> String {
+    const LEAD: &str = " via ProxyCommand `";
+    s.split('\n')
+        .map(|l| match (l.find(LEAD), l.rfind('`')) {
+            (Some(i), Some(end)) if end >= i + LEAD.len() => {
+                format!("{}{}", &l[..i + LEAD.len() - 2], &l[end + 1..])
+            }
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Clone, Default)]
 pub struct Ctx {
     pub resource_dir: Option<PathBuf>,
@@ -180,6 +206,7 @@ pub struct Ctx {
     pub askpass: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
+    pub forward_agent: bool,
 }
 
 pub fn backoff(attempt: u32) -> Duration {
@@ -550,7 +577,7 @@ fn describe_change(last: &ConnState, s: &ConnState) -> Option<String> {
             u.running, u.installed, u.terms, u.reason
         ));
     }
-    Some(out)
+    Some(without_proxy_command(&out))
 }
 
 fn step(rep: &Reporter, target: &Target, phase: &'static str, detail: Option<String>) {
@@ -893,6 +920,7 @@ pub fn ssh_options(ctx: &Ctx, replace: bool) -> ssh::Options {
             install::binary_candidates(p, res.as_deref(), bin.as_deref(), exe.as_deref())
         }),
         replace,
+        forward_agent: ctx.forward_agent,
     }
 }
 
@@ -917,6 +945,7 @@ async fn establish_ssh(
     };
     let tunnel =
         Arc::new(ssh::connect(host, &ssh_options(ctx, replace), on_prompt, &on_step).await?);
+    rep.remember_agent_forward(tunnel.agent_forward);
     opened_remote(tunnel).await
 }
 
@@ -1258,6 +1287,45 @@ mod tests {
     }
 
     #[test]
+    fn a_later_state_keeps_the_agent_choice_of_its_host() {
+        let seen: Arc<Mutex<Vec<ConnState>>> = Arc::default();
+        let s = seen.clone();
+        let host = |h: &str| Target {
+            kind: "ssh".into(),
+            host: Some(h.into()),
+            label: h.into(),
+        };
+        let rep = Reporter::new(Arc::new(move |c| s.lock().unwrap().push(c)), &host("a"));
+        rep.remember_agent_forward(Some(false));
+        rep.set(ConnState::new("connected", &host("a")));
+        rep.remember_agent_forward(None);
+        rep.set(ConnState::new("connected", &host("a")));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].agent_forward, Some(false));
+        assert_eq!(seen[1].agent_forward, None);
+    }
+
+    #[test]
+    fn logged_lines_leave_the_proxy_command_out() {
+        assert_eq!(
+            without_proxy_command(
+                "ssh: closed\n(h → 10.0.0.2:22 as bob via ProxyCommand `nc -X `cat p` %h`, agent /a, from ssh -G)"
+            ),
+            "ssh: closed\n(h → 10.0.0.2:22 as bob via ProxyCommand, agent /a, from ssh -G)"
+        );
+        let plain = "h → 10.0.0.2:22 via ProxyJump b";
+        assert_eq!(without_proxy_command(plain), plain);
+        let t = Target::default();
+        let failed = ConnState {
+            error: Some("closed\n(h via ProxyCommand `nc --auth pw`, from ssh -G)".into()),
+            ..ConnState::new("error", &t)
+        };
+        let line = describe_change(&ConnState::new("connecting", &t), &failed).unwrap();
+        assert!(line.contains("via ProxyCommand, from ssh -G"), "{line}");
+        assert!(!line.contains("pw"), "{line}");
+    }
+
+    #[test]
     fn conn_state_serializes_like_the_frontend_type() {
         let s = ConnState {
             phase: "installing",
@@ -1269,11 +1337,12 @@ mod tests {
             version: Some("0.1.0".into()),
             detail: Some("linux-x86_64 (8.0 MB)".into()),
             resolved: Some("devbox → d:22".into()),
+            agent_forward: Some(false),
             ..Default::default()
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
-            serde_json::json!({"phase":"installing","target":{"kind":"ssh","host":"devbox","label":"devbox"},"version":"0.1.0","detail":"linux-x86_64 (8.0 MB)","resolved":"devbox → d:22"})
+            serde_json::json!({"phase":"installing","target":{"kind":"ssh","host":"devbox","label":"devbox"},"version":"0.1.0","detail":"linux-x86_64 (8.0 MB)","resolved":"devbox → d:22","agentForward":false})
         );
         let t: Target =
             serde_json::from_value(serde_json::json!({"kind":"local","label":"Local"})).unwrap();
