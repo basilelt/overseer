@@ -819,6 +819,33 @@ describe('a reconnect under stress', () => {
     await r.d.disconnect();
   });
 
+  it('does not reopen a stream that ends normally while the page is hidden or offline', async () => {
+    timers();
+    let visible = true;
+    let online = true;
+    let streams = 0;
+    const events = { keep: (p: (s: string) => void, end: () => void) => (p('retry: 1\n\n'), void setTimeout(end, 1200)) };
+    const r = rig((req) => (req.path === '/v1/events' ? (streams++, events) : base(req)), {}, { sleep: wakeable, visible: () => visible, online: () => online });
+    await steps(r.connect());
+    const stop = r.d.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(streams).toBeGreaterThan(1);
+    for (const park of [() => (visible = false), () => ((visible = true), (online = false))]) {
+      park();
+      await vi.advanceTimersByTimeAsync(5000);
+      const before = streams;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(streams).toBe(before);
+    }
+    online = true;
+    const before = streams;
+    void r.d.wake();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(streams).toBe(before + 1);
+    stop();
+    await r.d.disconnect();
+  });
+
   it('leaves a refused event stream alone while the page is hidden, and opens it on the way back', async () => {
     timers();
     let visible = true;

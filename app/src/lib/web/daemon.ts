@@ -548,8 +548,7 @@ export class WebDaemon implements DaemonClient {
         if (stopped || this.link !== l) continue;
         this.live = false;
         this.emit({ phase: 'reconnecting', target: this.target!, attempt: fails || 1 });
-        if (!fails) continue;
-        await this.pause(backoffMs(fails));
+        if (fails) await this.pause(backoffMs(fails));
         while (!stopped && this.link === l && !(this.d.visible() && this.d.online())) await this.pause(null);
       }
     };
