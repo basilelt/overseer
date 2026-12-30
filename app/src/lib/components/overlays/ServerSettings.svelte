@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hostId } from '../../hooks';
   import '../../i18n/parts/settings.use';
   import { untrack } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -18,7 +19,9 @@
   const target = $derived(app.conn.target);
   const remote = $derived(target.kind !== 'local');
 
+  const openHost = $derived(app.connected && app.conn.phase === 'connected' ? hostId(app.conn) : null);
   $effect(() => {
+    void openHost;
     untrack(() => loadLifecycle(true));
     untrack(() => loadLid(true));
   });

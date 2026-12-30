@@ -4,8 +4,10 @@ import { MockDaemon } from '../daemon/mock';
 import { hooks, loadHooks } from '../hooks.svelte';
 import { lid, loadLid, setLid } from '../lifecycle/lid.svelte';
 import { lifecycle, loadLifecycle, patchLifecycle } from '../lifecycle/lifecycle.svelte';
+import { setPresence } from '../presence';
 import { reviewCounts } from '../review/counts.svelte';
-import { settings } from '../settings/settings.svelte';
+import { pushAutoConcurrency } from '../settings/auto-concurrency';
+import { saveSettings, settings } from '../settings/settings.svelte';
 import { app } from '../state.svelte';
 import { loadSwitchboard, switchboard } from '../switchboard.svelte';
 import type { ConnState, HostTarget } from '../types';
@@ -69,6 +71,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   resetUninstall();
+  setPresence({ visible: true });
   await app.disconnect();
   settings.explicitlyDisconnected = false;
   settings.extraProjects = [];
@@ -138,7 +141,7 @@ describe('an answer of the previous host that comes after the switch', () => {
   it('does not add its projects, workspaces, terminals or review threads', async () => {
     const projects = hold('GET /v1/projects');
     const resumed = hold('POST /v1/lines/ln_01/resume');
-    const threads = hold('GET /v1/review/threads');
+    const threads = hold('GET /v1/review/comments');
     app.onEvent({ id: 'e1', type: 'task.created', at: '', data: { project: '/late' } });
     const line = app.items.find((i) => i.lineId)!;
     first.override[`POST /v1/lines/${line.lineId}/resume`] = first.override['POST /v1/lines/ln_01/resume'];
@@ -151,13 +154,62 @@ describe('an answer of the previous host that comes after the switch', () => {
     projects([{ path: '/late', name: 'late' }]);
     ws({ workspaces: [], folders: [], groups: [] });
     resumed({ id: 'late', argv: [] });
-    threads([{ id: 'late', worktree: '/late', status: 'open' }]);
+    threads([{ id: 'late', worktree: '/late', status: 'sent' }]);
     await reload;
     expect(await resume).toBeNull();
     expect(app.projects).toEqual(before.projects);
     expect(app.ws).toEqual(before.ws);
     expect(app.data.terms).toHaveLength(before.terms);
     expect(JSON.stringify(reviewCounts.byWorktree)).not.toContain('/late');
+  });
+
+  it('asks again for the review threads when the same client opens another host', async () => {
+    let answers = 0;
+    first.override['GET /v1/review/comments'] = () => [{ id: `t${++answers}`, worktree: `/host${answers}`, status: 'sent' }];
+    reviewCounts.ensure();
+    await vi.waitFor(() => expect(reviewCounts.byWorktree).toEqual({ '/host1': 1 }));
+    const settle = hold('GET /v1/review/comments');
+    await open(first, B);
+    reviewCounts.ensure();
+    expect(reviewCounts.byWorktree).toEqual({});
+    first.override['GET /v1/review/comments'] = () => [{ id: 't2', worktree: '/host2', status: 'sent' }];
+    await open(first, A);
+    reviewCounts.ensure();
+    settle([{ id: 'late', worktree: '/late', status: 'sent' }]);
+    await vi.waitFor(() => expect(reviewCounts.byWorktree).toEqual({ '/host2': 1 }));
+  });
+
+  it('does not add its workspace after a change, done or refused', async () => {
+    for (const late of [{ id: 'late', name: 'late' }, new Error('gone')]) {
+      const w = app.ws.workspaces[0];
+      const settle = hold(`PATCH /v1/workspaces/${encodeURIComponent(w.id)}`);
+      const change = app.patchWorkspace(w.id, { name: 'new' });
+      await open(second, B);
+      app.ws = { ...app.ws, workspaces: [] };
+      settle(late);
+      await change;
+      expect(app.ws.workspaces).toEqual([]);
+      await open(first, A);
+    }
+  });
+
+  it('is not kept as a status while the new host still connects', async () => {
+    first.override['GET /v1/lifecycle'] = () => ({ old: true });
+    await loadLifecycle();
+    app.connected = false;
+    app.conn = { phase: 'connecting', target: B };
+    await loadLifecycle(true);
+    expect(lifecycle.status).toBeNull();
+  });
+
+  it('does not replace the parallel task limit', async () => {
+    const settle = hold('PUT /v1/tasks/auto-concurrency');
+    const push = pushAutoConcurrency(app.api, 9, app.here());
+    await open(second, B);
+    saveSettings({ autoConcurrency: 3 });
+    settle({ value: 9 });
+    await push;
+    expect(settings.autoConcurrency).toBe(3);
   });
 
   it('does not add its new sessions, folders and projects', async () => {
@@ -187,6 +239,7 @@ describe('an answer of the previous host that comes after the switch', () => {
     await applyUninstall();
     expect(uninstall.phase).toBe('confirm');
     expect(second.calls).toHaveLength(1);
+    expect(uninstall.target).toEqual(B);
     expect(app.connected).toBe(true);
   });
 });
@@ -235,6 +288,21 @@ describe('a refresh with a request that failed', () => {
     const left = tries();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(tries()).toBe(left);
+  });
+
+  it('waits while the window is hidden', async () => {
+    vi.useFakeTimers();
+    second.override['GET /v1/lines'] = () => {
+      throw new DaemonError(500, 'busy');
+    };
+    await open(second, B);
+    setPresence({ visible: false });
+    second.calls = [];
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(second.calls).toEqual([]);
+    setPresence({ visible: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.calls.filter((c) => c === 'GET /v1/lines')).toHaveLength(1);
   });
 
   it('is not tried again for a route an older daemon does not have', async () => {

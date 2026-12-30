@@ -34,7 +34,7 @@
   import { BUNDLED_FONT, clampLineHeight, FONT_SUGGESTIONS } from '../../theme/fonts';
   import type { AgentInfo, Effort, HookAgentStatus } from '../../types';
   import type { StatuslineStatus } from '../../usage/types';
-  import { hookable } from '../../hooks';
+  import { hookable, hostId } from '../../hooks';
   import { hooks, loadHooks, setHooks } from '../../hooks.svelte';
   import { installTargets, SKILLS, startInstall, type SkillId } from '../../skills';
   import { loadSwitchboard, switchboard } from '../../switchboard.svelte';
@@ -135,7 +135,9 @@
     if (skillBusy) return;
     skillBusy = true;
     try {
-      app.followSession(await startInstall(app.api.createTerm, skill, agent, t('skills.done')));
+      const here = app.here();
+      const term = await startInstall(app.api.createTerm, skill, agent, t('skills.done'));
+      if (here()) app.followSession(term);
       onclose();
     } catch (e) {
       app.notify(errorText(e), 'error');
@@ -147,7 +149,9 @@
     const state = h.installed && !h.current ? t('hooks.outdated') : !h.configured && !h.installed ? t('hooks.unavailable') : '';
     return [t(`hooks.mech.${h.mechanism}`), state, h.note].filter(Boolean).join(' · ');
   }
+  const openHost = $derived(app.connected && app.conn.phase === 'connected' ? hostId(app.conn) : null);
   $effect(() => {
+    void openHost;
     untrack(() => {
       loadHooks(true);
       loadSwitchboard(true);
@@ -209,43 +213,44 @@
     });
   });
   async function setAutoConcurrency(el: HTMLInputElement, v: number) {
+    const here = app.here();
     try {
-      await pushAutoConcurrency(app.api, v);
+      await pushAutoConcurrency(app.api, v, here);
     } catch (e) {
-      el.value = String(settings.autoConcurrency);
+      if (here()) el.value = String(settings.autoConcurrency);
       app.notify(errorText(e), 'error');
     }
   }
   async function setProofImages(el: HTMLInputElement) {
     const on = el.checked;
+    const here = app.here();
     try {
-      const here = app.here();
       const r = await app.api.setProofImagesInPr(on);
       if (here()) saveSettings({ proofImagesInPr: r.value });
     } catch (e) {
-      el.checked = !on;
+      if (here()) el.checked = !on;
       app.notify(errorText(e), 'error');
     }
   }
   async function setAgentTasks(el: HTMLInputElement) {
     const on = el.checked;
+    const here = app.here();
     try {
-      const here = app.here();
       const r = await app.api.setAgentTasks(on);
       if (here()) saveSettings({ agentTasks: r.enabled });
     } catch (e) {
-      el.checked = !on;
+      if (here()) el.checked = !on;
       app.notify(errorText(e), 'error');
     }
   }
   async function setAutoOrganize(el: HTMLInputElement) {
     const on = el.checked;
+    const here = app.here();
     try {
-      const here = app.here();
       const r = await app.api.setAutoOrganize(on);
       if (here()) saveSettings({ autoOrganize: r.enabled });
     } catch (e) {
-      el.checked = !on;
+      if (here()) el.checked = !on;
       app.notify(errorText(e), 'error');
     }
   }

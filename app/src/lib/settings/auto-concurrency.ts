@@ -15,8 +15,8 @@ export async function pullAutoConcurrency(api: Concurrency, here: () => boolean)
   saveSettings({ autoConcurrency: r.value, autoConcurrencySynced: true });
 }
 
-export async function pushAutoConcurrency(api: Concurrency, value: number): Promise<number> {
+export async function pushAutoConcurrency(api: Concurrency, value: number, here: () => boolean): Promise<number> {
   const r = await api.setAutoConcurrency(value);
-  saveSettings({ autoConcurrency: r.value, autoConcurrencySynced: true });
+  if (here()) saveSettings({ autoConcurrency: r.value, autoConcurrencySynced: true });
   return r.value;
 }

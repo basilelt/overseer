@@ -51,9 +51,9 @@ describe('auto concurrency sync', () => {
 
   it('stores what the daemon accepted and leaves the value alone when it refuses', async () => {
     const { pushAutoConcurrency, settings } = await load(null);
-    expect(await pushAutoConcurrency(a, 4)).toBe(4);
+    expect(await pushAutoConcurrency(a, 4, () => true)).toBe(4);
     expect(settings.autoConcurrency).toBe(4);
-    await expect(pushAutoConcurrency(a, 17)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('value must be an integer from 1 to 16') });
+    await expect(pushAutoConcurrency(a, 17, () => true)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('value must be an integer from 1 to 16') });
     expect(settings.autoConcurrency).toBe(4);
   });
 });

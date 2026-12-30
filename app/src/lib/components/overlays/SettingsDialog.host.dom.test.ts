@@ -3,9 +3,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { setClient } from '../../daemon/client';
 import { MockDaemon } from '../../daemon/mock';
+import { hooks } from '../../hooks.svelte';
+import { lifecycle } from '../../lifecycle/lifecycle.svelte';
 import { settings } from '../../settings/settings.svelte';
 import { app } from '../../state.svelte';
 import type { ConnState, HostTarget } from '../../types';
+import { switchboard } from '../../switchboard.svelte';
+import ServerSettings from './ServerSettings.svelte';
 import SettingsDialog from './SettingsDialog.svelte';
 
 const ROUTES: Record<string, unknown> = {
@@ -38,6 +42,18 @@ async function open(d: Daemon, target: HostTarget) {
   app.client = d;
   await app.connect(target);
 }
+
+it('loads the status of the host it is on when that changes while it is open', async () => {
+  await open(new Daemon({ live: false, delayMs: 0 }), { kind: 'ssh', host: 'a', label: 'a' });
+  dialog = mount(SettingsDialog, { target: document.body, props: { onclose: () => {} } });
+  const server = mount(ServerSettings, { target: document.body, props: {} });
+  flushSync();
+  await vi.waitFor(() => expect([hooks.host, switchboard.host, lifecycle.host]).toEqual(['ssh:a', 'ssh:a', 'ssh:a']));
+  await open(new Daemon({ live: false, delayMs: 0 }), { kind: 'ssh', host: 'box', label: 'box' });
+  flushSync();
+  await vi.waitFor(() => expect([hooks.host, switchboard.host, lifecycle.host]).toEqual(['ssh:box', 'ssh:box', 'ssh:box']));
+  await unmount(server);
+});
 
 afterEach(async () => {
   if (dialog) await unmount(dialog);

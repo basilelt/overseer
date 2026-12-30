@@ -57,7 +57,7 @@ export interface ToastAction {
 const LOCAL: HostTarget = { kind: 'local', label: 'Local' };
 // Bounded backoff after a failed workspaces load (e.g. SQLite locked during an upgrade), then stop.
 const WS_RETRY_MS = [1000, 2000, 5000, 10000];
-const REFRESH_RETRY_MS = [...WS_RETRY_MS, 30_000, 60_000];
+const REFRESH_RETRY_MS = [...WS_RETRY_MS, 30_000, 60_000, 300_000];
 
 function withAdded(terms: Term[], added: Map<string, Term>): Term[] {
   const missing = [...added.values()].filter((t) => !terms.some((x) => x.id === t.id));
@@ -420,8 +420,17 @@ class AppState {
 
   private retryRefresh() {
     clearTimeout(this.refreshRetry);
+    const here = this.here();
+    const run = () => {
+      if (here() && this.connected && this.conn.phase === 'connected') void this.refresh();
+    };
     this.refreshRetry = setTimeout(() => {
-      if (this.connected && this.conn.phase === 'connected') void this.refresh();
+      if (presence().visible) return run();
+      const off = onPresence((p) => {
+        if (!p.visible) return;
+        off();
+        run();
+      });
     }, REFRESH_RETRY_MS[Math.min(this.refreshAttempt++, REFRESH_RETRY_MS.length - 1)]);
   }
 
@@ -434,18 +443,21 @@ class AppState {
     this.uploading = true;
     const colors: Record<string, string> = {};
     const added: Project[] = [];
-    const sent = new Set<string>();
+    const done = new Set<string>();
     const here = this.here();
     for (const p of legacy) {
-      const created = await a.createProject(p.path).catch(() => null);
+      const created = await a.createProject(p.path).catch((e) => {
+        if (e instanceof DaemonError && e.status >= 400 && e.status < 500) done.add(p.path);
+        return null;
+      });
       if (!created) continue;
       added.push(created);
-      sent.add(p.path);
+      done.add(p.path);
       if (p.color) colors[created.path] = p.color;
     }
     this.uploading = false;
-    if (!sent.size) return;
-    saveSettings({ extraProjects: settings.extraProjects.filter((p) => !sent.has(p.path)), projectColors: { ...settings.projectColors, ...colors } });
+    if (!done.size) return;
+    saveSettings({ extraProjects: settings.extraProjects.filter((p) => !done.has(p.path)), projectColors: { ...settings.projectColors, ...colors } });
     if (!here()) return;
     for (const p of added) this.addProject(p);
   }
@@ -576,10 +588,12 @@ class AppState {
     if (!prev) return;
     this.upsertWorkspace({ ...prev, ...patch });
     if (!this.wsPersistent) return;
+    const here = this.here();
     try {
-      this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
+      const next = await this.api.patchWorkspace(id, patch);
+      if (here()) this.upsertWorkspace(next);
     } catch (e) {
-      this.upsertWorkspace(prev);
+      if (here()) this.upsertWorkspace(prev);
       this.notify(errorText(e), 'error');
     }
   }
