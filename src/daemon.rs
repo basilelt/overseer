@@ -1389,13 +1389,22 @@ fn listen(path: &Path, adopt: Option<i32>) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
+fn write_endpoint(path: &Path, text: &str) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::File::create(path)?;
+    #[cfg(windows)]
+    crate::winacl::only_owner(path, false);
+    f.write_all(text.as_bytes())
+}
+
+#[cfg(not(unix))]
 fn listen(path: &Path, adopt: Option<i32>) -> Result<(), String> {
     let _ = adopt;
     let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind: {e}"))?;
     let addr = l.local_addr().map_err(|e| e.to_string())?;
     let tok = crate::board::token()?;
     let info = json!({"addr": addr.to_string(), "token": tok, "pid": std::process::id()});
-    std::fs::write(path, info.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_endpoint(path, &info.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
     let gate = gate();
     crate::dlog::supervise("listener", move || {
         for s in l.incoming() {

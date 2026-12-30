@@ -51,6 +51,7 @@ async function overPair(count: number): Promise<Run> {
         peakInput = Math.max(peakInput, (mux as unknown as { input: { length: number } }).input.length);
       },
       () => r(),
+      undefined,
       parser,
     ),
   );
@@ -126,7 +127,7 @@ describe('SSE over the mux', () => {
     );
     const mux = new Mux(client);
     const parser = new SseParser();
-    const ended = new Promise<boolean>((r) => void openSse(mux, undefined, () => {}, r, parser));
+    const ended = new Promise<boolean>((r) => void openSse(mux, undefined, () => {}, r, undefined, parser));
     expect(await ended).toBe(false);
     expect((parser as unknown as { buf: string }).buf.length).toBeLessThanOrEqual(MAX_EVENT + MAX_PAYLOAD);
     mux.close();

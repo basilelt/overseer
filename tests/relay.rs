@@ -40,11 +40,16 @@ fn echo() -> String {
 }
 
 fn relay(args: &[&str]) -> Relay {
+    relay_env(args, &[])
+}
+
+fn relay_env(args: &[&str], env: &[(&str, &str)]) -> Relay {
     let mut child = Command::new(env!("CARGO_BIN_EXE_overseer"))
         .arg("relay")
         .args(["--listen", "127.0.0.1:0"])
         .args(args)
         .env_clear()
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -268,6 +273,25 @@ fn connections_over_the_limit_get_503_and_slots_come_back() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(c.is_some(), "slot was not released");
+}
+
+#[test]
+fn a_client_that_vanished_gives_its_slot_back_and_a_quiet_one_keeps_it() {
+    let e = echo();
+    let env = [("OVERSEER_RELAY_SILENCE_MS", "300")];
+    let r = relay_env(&["--allow", &e, "--max-conns", "2"], &env);
+    let _vanished = open(&r, "/ssh");
+    let mut quiet = open(&r, "/ssh");
+    let full = raw(&r.addr, "GET /healthz HTTP/1.1\r\n\r\n");
+    assert_eq!(status(&full), 503, "{full}");
+    for _ in 0..6 {
+        assert!(matches!(quiet.read().unwrap(), Message::Ping(_)));
+        quiet.flush().unwrap();
+    }
+    let free = raw(&r.addr, "GET /healthz HTTP/1.1\r\n\r\n");
+    assert_eq!(status(&free), 200, "{free}");
+    quiet.send(Message::binary(vec![7])).unwrap();
+    while quiet.read().unwrap() != Message::binary(vec![7]) {}
 }
 
 fn in_two_halves(addr: &str, req: &str) -> String {

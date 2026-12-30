@@ -30,6 +30,6 @@ describe('WebError', () => {
 
   it('treats only the errors a retry cannot fix as fatal', () => {
     for (const c of ['hostKeyChanged', 'deviceKey', 'notInstalled', 'noRelay'] as const) expect(FATAL_CODES).toContain(c);
-    for (const c of ['timeout', 'relayUnreachable', 'notReachable'] as const) expect(FATAL_CODES).not.toContain(c);
+    for (const c of ['timeout', 'relayUnreachable', 'notReachable', 'noAnswer', 'noDaemon', 'badAnswer'] as const) expect(FATAL_CODES).not.toContain(c);
   });
 });

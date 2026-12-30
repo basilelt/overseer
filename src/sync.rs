@@ -1,5 +1,6 @@
 use crate::sys::OpenOptionsExt;
 use crate::util::format_rfc3339;
+use crate::{complain, say};
 use crate::{load_config, mkdir_private, procs::System, scan, Ctx};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -92,14 +93,14 @@ pub(crate) fn check_plain(api: &str, insecure: bool) -> Result<(), String> {
 pub(crate) fn warn_plain(file: &str, command: &str, v: &Value) {
     let api = v["api"].as_str().unwrap_or_default();
     if let Err(e) = check_plain(api, v["insecure"] == true) {
-        eprintln!("overseer: {file}: {e}. Run `overseer {command}` again to record the choice; it keeps working until then");
+        complain!("overseer: {file}: {e}. Run `overseer {command}` again to record the choice; it keeps working until then");
     }
 }
 
 fn print_notice(frame: &Value) {
     if let Some(n) = frame["notice"].as_str() {
         let n: String = n.chars().filter(|c| !c.is_control()).collect();
-        eprintln!("overseer: sync: {n}");
+        complain!("overseer: sync: {n}");
     }
 }
 
@@ -713,17 +714,17 @@ pub fn cli_enroll(args: &[String]) -> ExitCode {
     let (api, insecure) = match api_arg(args) {
         Some((url, i)) if url.starts_with("http://") || url.starts_with("ws://") => (url, i),
         _ => {
-            eprintln!("usage: overseer enroll --api http://HOST:PORT [--insecure]  (station token on stdin)");
+            complain!("usage: overseer enroll --api http://HOST:PORT [--insecure]  (station token on stdin)");
             return ExitCode::from(2);
         }
     };
     if let Err(e) = check_plain(api, insecure) {
-        eprintln!("overseer: {e}");
+        complain!("overseer: {e}");
         return ExitCode::from(2);
     }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
-        eprintln!("overseer: no station token on stdin");
+        complain!("overseer: no station token on stdin");
         return ExitCode::from(2);
     }
     let state = crate::default_state_dir();
@@ -739,14 +740,14 @@ pub fn cli_enroll(args: &[String]) -> ExitCode {
         });
     match r {
         Ok(()) => {
-            println!(
+            say!(
                 "station {} enrolled with {api}",
                 load_config(&state).station_id
             );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             ExitCode::FAILURE
         }
     }
@@ -757,13 +758,13 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
         [] => false,
         [a] if a == "--once" => true,
         _ => {
-            eprintln!("usage: overseer sync [--once]");
+            complain!("usage: overseer sync [--once]");
             return ExitCode::from(2);
         }
     };
     let state = crate::default_state_dir();
     let Some(mut link) = creds(&state) else {
-        eprintln!("overseer: not enrolled, run `overseer enroll --api URL` first");
+        complain!("overseer: not enrolled, run `overseer enroll --api URL` first");
         return ExitCode::FAILURE;
     };
     warn_creds(&link);
@@ -771,7 +772,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
     let mut client = match Client::open(&state, &station) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -782,13 +783,13 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             Some(new) if new != link => {
                 station = load_config(&state).station_id;
                 client.leave(&station);
-                eprintln!("overseer: sync: enrolled again, connecting to {}", new.api);
+                complain!("overseer: sync: enrolled again, connecting to {}", new.api);
                 warn_creds(&new);
                 link = new;
                 backoff = Duration::from_secs(1);
             }
             None if !enrolled(&state) => {
-                eprintln!(
+                complain!(
                     "overseer: this station is not enrolled any more, stopping; run `overseer enroll --api URL`"
                 );
                 return ExitCode::FAILURE;
@@ -804,19 +805,19 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
         let scanned: Option<Vec<Value>> = match scan(&ctx) {
             Ok(l) => Some(l.iter().map(|l| l.to_json()["line"].clone()).collect()),
             Err(e) => {
-                eprintln!("overseer: scan failed, nothing pushed: {e}");
+                complain!("overseer: scan failed, nothing pushed: {e}");
                 None
             }
         };
         if let Some(Err(e)) = scanned.as_ref().map(|l| client.push(l)) {
-            eprintln!("overseer: sync: {e}");
+            complain!("overseer: sync: {e}");
         }
         let lines = scanned.as_deref().unwrap_or_default();
         if !client.connected() {
             let r = Ws::connect(&link.api, &station, &link.token)
                 .and_then(|ws| client.connect_to(&link.api, Box::new(ws), version, ctx.now_ms));
             if let Err(e) = r {
-                eprintln!("overseer: sync: {e}");
+                complain!("overseer: sync: {e}");
             }
         }
         if client.connected() {
@@ -828,7 +829,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             };
             match client.pump(wait, hb, ctx.now_ms) {
                 Ok(()) => backoff = Duration::from_secs(1),
-                Err(e) => eprintln!("overseer: sync: {e}"),
+                Err(e) => complain!("overseer: sync: {e}"),
             }
         }
         if once {
@@ -840,7 +841,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
             }
             let ok = client.connected() && client.unacked() == 0;
-            println!(
+            say!(
                 "station {station}: {} lines, acked seq {}{}",
                 lines.len(),
                 client.acked(),

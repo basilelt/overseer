@@ -183,6 +183,36 @@ impl Fx {
         self.base.join("state")
     }
 
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_overseer"))
+            .args(args)
+            .env(
+                "OVERSEER_TMUX_SOCKET",
+                format!("sb-test-none-{}", std::process::id()),
+            )
+            .env("OVERSEER_TMUX_SNAPSHOT", self.base.join("none.json"))
+            .env("OVERSEER_STATE_DIR", self.state())
+            .env("CLAUDE_CONFIG_DIR", self.claude())
+            .env("CODEX_HOME", self.codex())
+            .env("HOME", &self.base)
+            .env("USER", "tester")
+            .env("SHELL", "/bin/bash")
+            .output()
+            .unwrap()
+    }
+
+    fn move_line(&self, sid: &str, dir: &str) -> PathBuf {
+        let cwd = self.base.join(dir);
+        std::fs::create_dir_all(&cwd).unwrap();
+        let file = self.claude().join(format!("projects/p/{sid}.jsonl"));
+        let text = std::fs::read_to_string(&file).unwrap().replace(
+            "\"/nonexistent/overseer-fixture\"",
+            &serde_json::to_string(&cwd).unwrap(),
+        );
+        std::fs::write(file, text).unwrap();
+        cwd
+    }
+
     fn probe(&self) -> Fake {
         Fake(vec![
             (
@@ -807,23 +837,73 @@ fn codex_npm_wrapper_and_native_child_are_one_session() {
 }
 
 #[test]
+fn a_folder_name_is_printed_as_text_and_json_keeps_it_as_it_is() {
+    let fx = Fx::new();
+    let cwd = fx.move_line(S4, "café עברית 🎉 \u{1b}[31mred\u{7}");
+    std::fs::create_dir_all(fx.state()).unwrap();
+    std::fs::write(
+        fx.state().join("config.json"),
+        json!({"stationId": "st\u{1b}]0;x\u{7}"}).to_string(),
+    )
+    .unwrap();
+    for args in [&["status"][..], &["doctor"], &["resume", "no\u{1b}[8m"]] {
+        let out = fx.cli(args);
+        let all = [out.stdout, out.stderr].concat();
+        assert!(!all.is_empty() && !all.contains(&0x1b), "{args:?}");
+    }
+    let out = fx.cli(&["ls", "--all"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("café עברית 🎉 \u{fffd}[31mred\u{fffd}"),
+        "{text}"
+    );
+    assert!(!text.contains(['\u{1b}', '\u{7}']), "{text}");
+    let out = fx.cli(&["ls", "--all", "--json"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v
+        .to_string()
+        .contains(serde_json::to_string(&cwd).unwrap().trim_matches('"')));
+
+    let out = fx.cli(&["resume", S4, "--print"]);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success());
+    assert!(err.contains("control character"), "{err}");
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn a_printed_resume_command_reaches_a_folder_with_any_printable_name() {
+    let fx = Fx::new();
+    let cwd = fx.move_line(S4, "it's $HOME `id` \\ é");
+    let bin = fx.base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("claude"), "#!/bin/sh\npwd\n").unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = fx.cli(&["resume", S4, "--print"]);
+    let line = String::from_utf8(out.stdout).unwrap();
+    for shell in ["bash", "zsh", "fish"] {
+        let Ok(o) = Command::new(shell)
+            .args(["-c", line.trim()])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &fx.base)
+            .output()
+        else {
+            continue;
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout).trim_end(),
+            cwd.to_string_lossy(),
+            "{shell}: {line} {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}
+
+#[test]
 fn json_output_matches_line_contract() {
     let fx = Fx::new();
     let run = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_overseer"))
-            .args(["ls", "--json", "--all"])
-            .env(
-                "OVERSEER_TMUX_SOCKET",
-                format!("sb-test-none-{}", std::process::id()),
-            )
-            .env("OVERSEER_TMUX_SNAPSHOT", fx.base.join("none.json"))
-            .env("OVERSEER_STATE_DIR", fx.state())
-            .env("CLAUDE_CONFIG_DIR", fx.claude())
-            .env("CODEX_HOME", fx.codex())
-            .env("HOME", &fx.base)
-            .env("USER", "tester")
-            .output()
-            .unwrap();
+        let out = fx.cli(&["ls", "--json", "--all"]);
         assert!(
             out.status.success(),
             "{}",

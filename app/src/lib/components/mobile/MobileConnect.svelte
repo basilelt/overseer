@@ -84,8 +84,8 @@
     screen = next;
   }
 
-  function connect(h: SavedHost) {
-    if (busy && current === h.id) return go('progress');
+  function connect(h: SavedHost, anew = false) {
+    if (!anew && busy && current === h.id) return go('progress');
     lastTarget = { kind: 'direct', host: h.id, label: h.label };
     reached = [];
     go('progress');
@@ -120,7 +120,7 @@
       const known = new Set(hosts.map((h) => h.id));
       hosts = all;
       const saved = r.host.id ? all.find((h) => h.id === r.host.id) : all.find((h) => !known.has(h.id));
-      if (andConnect && saved) connect(saved);
+      if (andConnect && saved) connect(saved, true);
       else screen = 'list';
     } catch (e) {
       saveError = errorText(e);
@@ -136,6 +136,7 @@
     }
     armed = false;
     try {
+      if (app.conn.phase !== 'idle' && app.conn.target.host === h.id) await app.disconnect();
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
       screen = 'list';
     } catch (e) {

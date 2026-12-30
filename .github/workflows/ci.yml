@@ -267,6 +267,12 @@ jobs:
 
       - run: cargo clippy --locked --target x86_64-pc-windows-msvc --lib --bins -- -D warnings
 
+      - run: cargo build --locked --target x86_64-pc-windows-msvc --bin overseer
+
+      - name: Access to a state folder outside the profile
+        shell: pwsh
+        run: scripts/windows-state-access.ps1 target/x86_64-pc-windows-msvc/debug/overseer.exe
+
       - name: Desktop app
         working-directory: app/src-tauri
         shell: bash
