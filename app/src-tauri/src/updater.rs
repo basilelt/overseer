@@ -9,8 +9,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::release_http::{
-    asset_url, client, failed, get, manifest_url, network, release_url, signed_sums, stream_to,
-    sums_valid_match, ApkError, CheckResult, GITHUB, RELEASE_KEY, REPO,
+    asset_url, client, failed, manifest_url, release_url, signed_sums, stream_to, sums_valid_match,
+    ApkError, CheckResult, GITHUB, RELEASE_KEY, REPO,
 };
 
 #[cfg(any(target_os = "macos", test))]
