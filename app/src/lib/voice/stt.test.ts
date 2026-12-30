@@ -63,7 +63,7 @@ describe('endpointStt', () => {
   it('defaults the model and sends no key header when there is none', async () => {
     const f = ok({ text: 'x' });
     await endpointStt({ ...cfg, url: 'u' }, f as unknown as typeof fetch).start().finish(utt);
-    const init = f.mock.calls[0][1] as unknown as RequestInit;
+    const init = (f.mock.calls[0] as unknown as [string, RequestInit])[1];
     expect((init.body as FormData).get('model')).toBe('whisper-1');
     expect(init.headers).toBeUndefined();
   });

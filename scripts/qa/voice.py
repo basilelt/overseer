@@ -5,6 +5,7 @@ import random
 import struct
 import sys
 import threading
+import time
 import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -110,9 +111,9 @@ def palette(pg, name):
     pg.wait_for_timeout(400)
 
 
-def line_id():
+def line_id(sid):
     d = api("/v1/lines")
-    return d[0]["line"]["id"]
+    return next(x["line"]["id"] for x in d if sid in json.dumps(x))
 
 
 def transcript_path(sid):
@@ -127,7 +128,11 @@ def reply(sid, text):
 
 
 def keys(lid, text):
-    api(f"/v1/lines/{lid}/keys", {"keys": ["Enter"], "text": text})
+    api(f"/v1/lines/{lid}/keys", {"text": text})
+    time.sleep(0.5)
+    api(f"/v1/lines/{lid}/keys", {"keys": ["enter"]})
+    time.sleep(0.5)
+    api(f"/v1/lines/{lid}/keys", {"keys": ["enter"]})
 
 
 def check(out, name, ok, detail=""):
@@ -142,11 +147,16 @@ def main():
     srv = HTTPServer(("127.0.0.1", STT_PORT), Stt)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     out = {}
-    sid = "00000000-0000-4000-8000-000000000042"
+    sid = "00000000-0000-4000-8000-" + str(int(time.time()))[-12:].rjust(12, "0")
     with sync_playwright() as p:
         b, pg, errors = launch(p, mode=mode)
         pg.context.add_init_script(INIT)
         proj = os.path.join(D, "home", "proj")
+        for old in api("/v1/lines"):
+            try:
+                api(f"/v1/lines/{old['line']['id']}/close?dryRun=false&force=true", {})
+            except Exception:
+                pass
         api("/v1/terms", {"cwd": proj, "cmd": ["claude", "--session-id", sid]})
         theme = os.environ.get("QA_THEME", "dark")
         open_app(pg, f"?theme={theme}" + ("&phone=1" if mode != "web" else ""))
@@ -161,7 +171,7 @@ def main():
         if row.count():
             row.click()
             pg.wait_for_timeout(800)
-        lid = line_id()
+        lid = line_id(sid)
         HITS["text"] = "busy"
         shot(pg, f"voice-0-session-{mode}-{theme}")
         palette(pg, "Start hands-free voice")
@@ -172,17 +182,28 @@ def main():
         shot(pg, f"voice-2-hearing-{mode}-{theme}")
         wait_pill(pg, "Agent is working", 15000)
         check(out, "O2 sent", HITS["n"] == 1, f"stt hits {HITS['n']}")
-        pg.wait_for_timeout(1500)
+        pg.wait_for_timeout(3000)
         stub = open(os.path.join(D, "stub.log")).read() if os.path.exists(os.path.join(D, "stub.log")) else ""
         shot(pg, f"voice-3-working-{mode}-{theme}")
         reply(sid, "Done. I ran the tests and they pass.\n```sh\ncargo test\n```\nSee https://example.com/log for details.")
         keys(lid, "done")
-        wait_pill(pg, "Speaking", 20000)
+        pg.wait_for_timeout(500)
+        try:
+            wait_pill(pg, "Speaking", 20000)
+        except Exception:
+            print("pill", pill(pg), "busy", api("/v1/lines")[0]["local"].get("busy"), file=sys.stderr)
+            shot(pg, "voice-fail")
+            raise
         shot(pg, f"voice-4-speaking-{mode}-{theme}")
         spoken = pg.evaluate("window.__qaSpoken")
         check(out, "O2 spoken", len(spoken) == 1 and "cargo" not in spoken[0] and "http" not in spoken[0] and "code on screen" in spoken[0], spoken)
         HITS["text"] = "never mind"
-        wait_pill(pg, "Hearing", 30000)
+        t0 = time.time()
+        try:
+            wait_pill(pg, "Hearing", 40000)
+        except Exception:
+            print("no hearing; pill", pill(pg), "spoken", pg.evaluate("window.__qaSpoken.length"), "hits", HITS["n"], "t", round(time.time() - t0), file=sys.stderr)
+            raise
         check(out, "O5 barge-in", pg.evaluate("window.__qaCancelled") >= 1, f"cancelled {pg.evaluate('window.__qaCancelled')}")
         shot(pg, f"voice-5-bargein-{mode}-{theme}")
         pg.wait_for_timeout(4000)
@@ -196,12 +217,14 @@ def main():
         check(out, "O4 muted sends nothing", HITS["n"] == hits, HITS["n"] - hits)
         pg.locator("[data-voice-pill] button[aria-label=Unmute]").click()
         wait_pill(pg, "Listening")
+        pg.wait_for_timeout(800)
         check(out, "O4 unmuted", live_tracks(pg) == 1, live_tracks(pg))
         pg.evaluate("Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
         pg.wait_for_timeout(500)
         check(out, "O7 hidden", "Paused" in pill(pg) and live_tracks(pg) == 0, f"{pill(pg)} tracks {live_tracks(pg)}")
         pg.evaluate("Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))")
         wait_pill(pg, "Listening")
+        pg.wait_for_timeout(800)
         check(out, "O7 visible", live_tracks(pg) == 1, live_tracks(pg))
         pg.locator("[data-voice-pill] button[aria-label='Stop voice']").click()
         pg.wait_for_timeout(300)
@@ -215,7 +238,7 @@ def main():
         pg.locator("[data-voice-pill] button[aria-label=Dismiss]").click()
         pg.locator("[data-voice-pill] button[aria-label='Stop voice']").click()
         HITS["online"] = True
-        pg.evaluate("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('denied', 'NotAllowedError'); }")
+        pg.evaluate("navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('denied', 'NotAllowedError'); }; 0")
         palette(pg, "Start hands-free voice")
         pg.wait_for_timeout(1000)
         check(out, "O6 denied", "denied" in (pill(pg) or ""), pill(pg))

@@ -40,30 +40,34 @@
     padding: 4px 6px 4px 12px;
     max-width: calc(100vw - 32px);
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
-    font-size: 12px;
+    box-shadow: var(--shadow-pop);
+    font-size: var(--fs-sm);
   }
   .pill.phone {
-    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    bottom: auto;
+    top: calc(56px + env(safe-area-inset-top, 0px));
+    width: max-content;
   }
   .pill.lifted {
     bottom: calc(60px + env(safe-area-inset-bottom, 0px));
   }
   .pill.phone.lifted {
-    bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+    top: calc(100px + env(safe-area-inset-top, 0px));
+    bottom: auto;
   }
   .pill.err {
     border-color: var(--st-failed);
   }
   .text {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .pill.err .text {
     white-space: normal;
-    max-width: 52ch;
+    max-width: min(52ch, calc(100vw - 150px));
   }
   .pill:not(.err) .text {
     white-space: nowrap;

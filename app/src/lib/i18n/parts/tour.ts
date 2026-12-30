@@ -141,4 +141,7 @@ export const tourEn = {
   'tour.feedbackCli.title': 'Pick the CLI that files your issues',
   'tour.feedbackCli.body': 'Send with opens the report with your default agent CLI. Send with… next to it files the same report with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
   'tour.feedbackCli.phone': 'Send with opens the report with your default agent CLI. Send with… files it with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
+  'tour.voice.title': 'Talk to your agents hands-free',
+  'tour.voice.body': 'Open the command palette and run Start hands-free voice. Overseer listens until you pause, sends what you said to the open session, then reads a short summary of the reply and lets you interrupt it by talking. A pill shows when it is listening, with an instant mute. Settings, Agents, Voice sets the pause length, background listening and the transcription server.',
+  'tour.voice.phone': 'Open More and tap Start hands-free voice, then talk to the open session. A pill shows when it listens, with an instant mute, and the microphone closes when you lock the phone. Settings, Agents, Voice sets the transcription server phones need.',
 };
