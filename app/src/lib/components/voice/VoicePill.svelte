@@ -3,13 +3,14 @@
   import MicOff from '@lucide/svelte/icons/mic-off';
   import X from '@lucide/svelte/icons/x';
   import Check from '@lucide/svelte/icons/check';
+  import '../../i18n/parts/settings.use';
   import { t, type Key } from '../../i18n.svelte';
   import { phoneOrMobile } from '../../mobile/phone.svelte';
   import { rec } from '../../record/record-state.svelte';
   import { vstate } from '../../voice/voice-state.svelte';
   import { voice } from '../../voice/voice.svelte';
 
-  const label = $derived<Key>(vstate.error ? `voice.error.${vstate.error}` : vstate.muted ? 'voice.muted' : vstate.suspended ? 'voice.paused' : `voice.${vstate.phase as 'listening'}`);
+  const label = $derived<Key>(vstate.error ? `settings.voice.error.${vstate.error}` : vstate.muted ? 'settings.voice.muted' : vstate.suspended ? 'settings.voice.paused' : `settings.voice.${vstate.phase as 'listening'}`);
   const live = $derived(!vstate.muted && !vstate.suspended && (vstate.phase === 'hearing' || vstate.phase === 'speaking'));
 </script>
 
@@ -17,13 +18,13 @@
   <span class="dot" class:live class:muted={vstate.muted || vstate.suspended} class:speak={vstate.phase === 'speaking'} aria-hidden="true"></span>
   <span class="text">{t(label)}</span>
   {#if vstate.phase !== 'off'}
-    <button class="icon-btn" aria-pressed={vstate.muted} aria-label={t(vstate.muted ? 'voice.unmute' : 'voice.mute')} title={t(vstate.muted ? 'voice.unmute' : 'voice.mute')} onclick={() => voice.toggleMute()}>
+    <button class="icon-btn" aria-pressed={vstate.muted} aria-label={t(vstate.muted ? 'settings.voice.unmute' : 'settings.voice.mute')} title={t(vstate.muted ? 'settings.voice.unmute' : 'settings.voice.mute')} onclick={() => voice.toggleMute()}>
       {#if vstate.muted}<MicOff size={14} />{:else}<Mic size={14} />{/if}
     </button>
-    <button class="icon-btn" aria-label={t('voice.stop')} title={t('voice.stop')} onclick={() => voice.stop()}><X size={14} /></button>
+    <button class="icon-btn" aria-label={t('settings.voice.stop')} title={t('settings.voice.stop')} onclick={() => voice.stop()}><X size={14} /></button>
   {/if}
   {#if vstate.error}
-    <button class="icon-btn" aria-label={t('voice.dismiss')} title={t('voice.dismiss')} onclick={() => voice.dismissError()}><Check size={14} /></button>
+    <button class="icon-btn" aria-label={t('settings.voice.dismiss')} title={t('settings.voice.dismiss')} onclick={() => voice.dismissError()}><Check size={14} /></button>
   {/if}
 </div>
 

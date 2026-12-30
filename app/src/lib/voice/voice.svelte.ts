@@ -1,4 +1,5 @@
 import { app } from '../state.svelte';
+import '../i18n/parts/settings.use';
 import { t } from '../i18n.svelte';
 import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
@@ -45,7 +46,7 @@ class Voice {
     send: (text) => sendTo(port, text),
     reply: (ticket, signal) => awaitReply(port, ticket, signal),
     config,
-    words: () => ({ code: t('voice.codeOnScreen'), more: t('voice.moreOnScreen') }),
+    words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
     onState: publish,
   });
   private off: (() => void) | null = null;
