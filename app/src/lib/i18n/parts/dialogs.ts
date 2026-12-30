@@ -3,7 +3,6 @@ export const dialogsEn = {
   'tab.endTitle': 'End this session?',
   'tab.endBody': 'Closing the tab ends “{name}”. Hide the tab instead to keep it running in the background.',
   'tab.end': 'End session',
-  'card.goal': 'Goal',
   'model.default': 'Default',
   'model.custom': 'Other…',
   'pane.emptyTitle': 'Nothing open here',
