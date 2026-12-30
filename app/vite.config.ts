@@ -51,9 +51,9 @@ const PATCHES: [string | RegExp, string][] = [
   // Pasted and committed text goes through the same framing as src/lib/terminal/paste.ts (paste.test.ts holds both to one table).
   [
     '((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1 ? this.onDataCallback("\\x1B[200~" + A + "\\x1B[201~") : this.onDataCallback(A);\n  }',
-    'A = A.replace(/\\x1b\\[20[01]~|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]/g, ""), A && this.onDataCallback((((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1) ? "\\x1B[200~" + A + "\\x1B[201~" : A);\n  }\n  emitTypedText(A) {\n    var g;\n    if (A.length < 2 || !/[\\x00-\\x1f\\x7f-\\x9f]/.test(A))\n      return this.onDataCallback(A);\n    this.emitPasteData((((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1) ? A : A.replace(/\\r?\\n/g, "\\r"));\n  }',
+    'A = A.replace(/\\x1b\\[20[01]~|[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f-\\x9f]/g, ""), A && this.onDataCallback((((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1) ? "\\x1B[200~" + A + "\\x1B[201~" : A);\n  }\n  emitComposedText(A) {\n    const g = /^([^\\x00-\\x1f\\x7f-\\x9f]*)\\r?\\n$/.exec(A);\n    g ? this.onDataCallback(g[1] + "\\r") : this.emitTypedText(A);\n  }\n  emitTypedText(A) {\n    var g;\n    if (A.length < 2 || !/[\\x00-\\x1f\\x7f-\\x9f]/.test(A))\n      return this.onDataCallback(A);\n    this.emitPasteData((((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1) ? A : A.replace(/\\r?\\n/g, "\\r"));\n  }',
   ],
-  ['this.onDataCallback(Q), this.recordCompositionData(Q);', 'this.emitTypedText(Q), this.recordCompositionData(Q);'],
+  ['this.onDataCallback(Q), this.recordCompositionData(Q);', 'this.emitComposedText(Q), this.recordCompositionData(Q);'],
   ['this.onDataCallback(E), g && this.recordBeforeInputData(g);', 'g ? (this.emitTypedText(g.length > 1 ? g : E), this.recordBeforeInputData(g)) : this.onDataCallback(E);'],
 ];
 

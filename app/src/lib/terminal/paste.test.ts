@@ -99,6 +99,17 @@ describe.each(keyboards)('%s', (_, send) => {
   });
 });
 
+describe('Enter pressed while a word is composed', () => {
+  it.each([true, false])('sends the word, then Enter (framed paste: %s)', (on) => {
+    expect(composed('make\n', on)).toBe('make\r');
+    expect(composed('\n', on)).toBe('\r');
+  });
+
+  it('keeps several lines in one frame', () => {
+    expect(composed('one\ntwo\n', true)).toBe(`${START}one\ntwo\n${END}`);
+  });
+});
+
 it('keeps the frame of a paste when a sticky modifier is on', () => {
   const mods = { ctrl: 'off', alt: 'once' } as never;
   expect(applyMods(`${START}x${END}`, mods)).toEqual({ send: `${START}x${END}`, mods });
