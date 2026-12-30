@@ -1018,7 +1018,7 @@ fn running(tag: &str) -> usize {
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|l| l.contains(tag) && l.contains("acp-stub") && !l.contains("overseer-acp"))
+        .filter(|l| l.contains(tag) && l.contains("acp-stub") && !l.contains("acp-guard"))
         .count()
 }
 
@@ -1202,7 +1202,10 @@ fn daemon_dies_with_its_agents(tag: &str, sig: i32) {
     unsafe { libc::kill(app.daemon_pid() as i32, sig) };
     assert!(
         gone(&pids),
-        "agent or its grandchild outlived the daemon: {pids:?}"
+        "agent or its grandchild outlived the daemon: {:?}",
+        pids.iter()
+            .map(|p| std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1294,4 +1297,63 @@ fn a_non_auth_32000_on_prompt_is_a_normal_error_even_with_auth_methods() {
                 .any(|e| e.to_string().contains("overloaded"))
     );
     assert_eq!(state(&app, &id)["state"], "ready");
+}
+
+fn sig_ignored(pid: u32) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("SigIgn:"))
+        .map(|v| u64::from_str_radix(v.trim(), 16).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn the_agent_and_its_children_keep_sigint_and_sigquit_enabled() {
+    let app = app("acp-orphan-sigs", &[("QWEN", "--grandchild")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    for pid in agent_pids(&app) {
+        assert_eq!(
+            sig_ignored(pid) & 0b110,
+            0,
+            "SIGINT/SIGQUIT ignored in {pid}"
+        );
+    }
+}
+
+#[test]
+fn a_grandchild_dies_when_the_agent_itself_is_killed() {
+    let app = app("acp-orphan-agentkill", &[("QWEN", "--grandchild")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let pids = agent_pids(&app);
+    unsafe { libc::kill(pids[0] as i32, libc::SIGKILL) };
+    assert!(gone(&pids[1..]), "the grandchild outlived its agent");
+}
+
+#[test]
+fn a_stale_pidfile_never_kills_an_unrelated_group_in_the_project() {
+    let mut app = app("acp-orphan-spare", &[]);
+    let mut other = std::process::Command::new("sleep");
+    other.arg("300").current_dir(&app.fx.wt);
+    std::os::unix::process::CommandExt::process_group(&mut other, 0);
+    let mut child = other.spawn().unwrap();
+    let dir = app.fx.state.join("acp-pids");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("stale"),
+        format!(
+            "{}\tThu Jan  1 00:00:00 1970\tvtcode\t{}",
+            child.id(),
+            app.fx.wt.display()
+        ),
+    )
+    .unwrap();
+    app.crash_and_restart();
+    std::thread::sleep(Duration::from_millis(500));
+    let survived = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(survived, "an unrelated process was killed by the reap");
 }

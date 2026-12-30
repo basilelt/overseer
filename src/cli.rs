@@ -159,7 +159,8 @@ pub fn check(cmd: &str, rest: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const UNCHECKED: [&str; 11] = [
+    const UNCHECKED: [&str; 12] = [
+        "acp-guard",
         "login",
         "enroll",
         "sync",

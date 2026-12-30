@@ -756,7 +756,7 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
                     }
                 }
                 #[cfg(target_os = "linux")]
-                if pid > 1 {
+                if pid > 1 && (same || unsafe { libc::kill(pid as i32, 0) } != 0) {
                     for m in group_members_in(pid, Path::new(dir)) {
                         unsafe { libc::kill(m, libc::SIGKILL) };
                     }
