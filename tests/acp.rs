@@ -888,3 +888,148 @@ fn turn_numbers_continue_after_a_restart() {
     let r = app.ok("POST", &path(&id, "/prompt"), json!({"text": "three"}));
     assert_eq!(r["turn"], 3);
 }
+
+fn all_state(app: &App, id: &str) -> Value {
+    let s = state(app, id);
+    json!({
+        "state": s["state"], "error": s["error"], "plan": s["plan"],
+        "mode": s["modes"]["currentModeId"], "model": s["models"]["currentModelId"],
+        "title": s["title"],
+    })
+}
+
+#[test]
+fn plan_modes_models_and_the_error_survive_a_daemon_restart() {
+    let mut app = app("acp-reload-state", &[]);
+    let id = ready(&app);
+    say(&app, &id, "plan");
+    say(&app, &id, "crash");
+    until(&app, &id, "stopped");
+    let before = all_state(&app, &id);
+    assert_eq!(before["plan"][0]["content"], "step one");
+    assert_eq!(before["mode"], "plan");
+    assert_eq!(before["model"], "m1");
+    assert!(before["error"].as_str().unwrap().contains("exited"));
+    app.crash_and_restart();
+    assert_eq!(all_state(&app, &id), before);
+    let row = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    let row = row
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id.as_str())
+        .unwrap()
+        .clone();
+    assert!(row["error"].as_str().unwrap().contains("exited"));
+}
+
+#[test]
+fn a_failed_session_is_still_failed_with_its_reason_after_a_restart() {
+    let mut app = app("acp-reload-failed", &[("KIMI", "--die")]);
+    let id = start(&app, "kimi");
+    until(&app, &id, "failed");
+    app.crash_and_restart();
+    let s = state(&app, &id);
+    assert_eq!(s["state"], "failed");
+    assert!(s["error"].as_str().unwrap().contains("stub refuses"), "{s}");
+}
+
+#[test]
+fn an_evicted_session_comes_back_with_its_plan_mode_models_and_error() {
+    let app = capped("acp-evicted", 4);
+    let first = started(&app);
+    say(&app, &first, "plan");
+    say(&app, &first, "crash");
+    until(&app, &first, "stopped");
+    let before = all_state(&app, &first);
+    assert_eq!(before["plan"][0]["content"], "step one");
+    for _ in 0..80 {
+        let id = start(&app, "goose");
+        app.ok("POST", &path(&id, "/stop"), Value::Null);
+    }
+    assert_eq!(all_state(&app, &first), before);
+}
+
+fn running(tag: &str) -> usize {
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "command"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.contains(tag) && l.contains("acp-stub"))
+        .count()
+}
+
+#[test]
+fn claim_stop_claim_storms_never_leave_an_agent_outside_the_cap() {
+    let tag = "qa-storm-acp3";
+    let envs = [
+        (
+            "OVERSEER_ACP_GOOSE".to_string(),
+            format!("{} acp-stub {tag}", bin()),
+        ),
+        ("OVERSEER_ACP_MAX_LIVE".to_string(), "2".to_string()),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let app = App::with_env("acp-claim-storm", json!({"autoConcurrency": 0}), &refs);
+    let ids: Vec<String> = (0..2).map(|_| started(&app)).collect();
+    std::thread::scope(|sc| {
+        for id in &ids {
+            for _ in 0..3 {
+                sc.spawn(|| {
+                    for _ in 0..60 {
+                        app.req("POST", &path(id, "/resume"), Value::Null);
+                        app.req("POST", &path(id, "/stop"), Value::Null);
+                        app.req("POST", &path(id, "/resume"), Value::Null);
+                    }
+                });
+            }
+        }
+    });
+    for id in &ids {
+        app.req("POST", &path(id, "/stop"), Value::Null);
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(running(tag), 0, "agents outlived their stopped sessions");
+    for id in &ids {
+        app.req("POST", &path(id, "/resume"), Value::Null);
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let live = ids
+        .iter()
+        .filter(|id| matches!(state(&app, id)["state"].as_str(), Some("ready" | "busy")))
+        .count();
+    assert_eq!(running(tag), live, "one agent per live session");
+    for id in &ids {
+        app.req("POST", &path(id, "/stop"), Value::Null);
+    }
+}
+
+#[test]
+fn a_session_load_that_never_answers_falls_back_to_a_fresh_context_with_the_transcript() {
+    let envs = [
+        (
+            "OVERSEER_ACP_KIMI".to_string(),
+            format!("{} acp-stub --hang-load", bin()),
+        ),
+        (
+            "OVERSEER_ACP_LOAD_TIMEOUT_MS".to_string(),
+            "600".to_string(),
+        ),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let app = App::with_env("acp-hang-load", json!({"autoConcurrency": 0}), &refs);
+    let id = start(&app, "kimi");
+    until(&app, &id, "ready");
+    say(&app, &id, "remember 777");
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    let end = say(&app, &id, "what was it?");
+    assert!(end["text"].as_str().unwrap().contains("User: remember 777"));
+    let n = events(&app, &id)
+        .into_iter()
+        .find(|e| e["t"] == "notice")
+        .unwrap();
+    assert!(n["message"].as_str().unwrap().contains("in time"), "{n}");
+    assert_eq!(state(&app, &id)["state"], "ready");
+}

@@ -215,4 +215,16 @@ describe('acp reducer plan across turns', () => {
     const a = reduce(EMPTY_VIEW, [ev({ t: 'prompt', content: [] }), upd({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'pending' }] })]);
     expect(a.plan).toHaveLength(1);
   });
+
+  it('ignores a late update for a tool block that compaction already dropped', async () => {
+    seq = 0;
+    const { MAX_BLOCKS } = await import('./limits');
+    const first = upd({ sessionUpdate: 'tool_call', toolCallId: 'old', title: 'Run ls', status: 'in_progress' });
+    const flood = Array.from({ length: MAX_BLOCKS + 5 }, (_, i) => ev({ t: 'notice', message: `n${i}` } as never));
+    const v = reduce(EMPTY_VIEW, [first, ...flood]);
+    expect(v.blocks.some((b) => b.kind === 'tool')).toBe(false);
+    const late = reduce(v, [upd({ sessionUpdate: 'tool_call_update', toolCallId: 'old', status: 'completed' })]);
+    expect(late.blocks.some((b) => b.kind === 'tool')).toBe(false);
+    expect(late.blocks).toHaveLength(v.blocks.length);
+  });
 });

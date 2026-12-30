@@ -79,6 +79,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--future",
                 "--noise-first",
                 "--no-modes",
+                "--hang-load",
             ],
             max: 2,
             ..NONE

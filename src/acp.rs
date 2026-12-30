@@ -48,6 +48,15 @@ fn init_timeout() -> Duration {
     )
 }
 
+fn load_timeout() -> Duration {
+    Duration::from_millis(
+        std::env::var("OVERSEER_ACP_LOAD_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(120_000),
+    )
+}
+
 fn live_cap() -> usize {
     std::env::var("OVERSEER_ACP_MAX_LIVE")
         .ok()
@@ -400,6 +409,8 @@ struct Inner {
     replay: bool,
     seed: Option<String>,
     idle_gen: u64,
+    boot: u64,
+    abandoned: Option<String>,
     reqs: usize,
     log_lines: usize,
     meta: Meta,
@@ -604,6 +615,10 @@ impl Session {
             ev["error"] = json!(e);
         }
         self.push(g, ev);
+        if matches!(p, Proc::Stopped | Proc::Failed) {
+            let v = self.meta_value(g);
+            self.write_meta(&v);
+        }
     }
 
     fn conn(&self) -> Option<Arc<Conn>> {
@@ -655,7 +670,13 @@ impl Session {
 
     fn save(&self) {
         let g = self.inner();
-        let v = json!({
+        let v = self.meta_value(&g);
+        drop(g);
+        self.write_meta(&v);
+    }
+
+    fn meta_value(&self, g: &Inner) -> Value {
+        json!({
             "id": self.id,
             "agent": self.entry.id,
             "cwd": self.cwd.to_string_lossy(),
@@ -667,13 +688,30 @@ impl Session {
             "parent": self.parent,
             "readOnly": self.read_only.load(std::sync::atomic::Ordering::SeqCst),
             "modes": g.meta.modes,
+            "models": g.meta.models,
+            "configOptions": g.meta.config,
+            "commands": g.meta.commands,
+            "plan": g.meta.plan,
+            "capabilities": g.meta.caps,
+            "agentInfo": g.meta.agent_info,
+            "authMethods": g.meta.auth_methods,
+            "error": g.error,
+            "lastState": if g.proc == Proc::Failed { "failed" } else { "stopped" },
             "createdAt": self.created_ms,
             "updatedAt": g.updated_ms,
-        });
-        drop(g);
-        let tmp = self.dir.join("meta.json.tmp");
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, self.meta_file());
+        })
+    }
+
+    fn write_meta(&self, v: &Value) {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let tmp = self.dir.join(format!(
+            "meta.json.{}.tmp",
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&tmp, v.to_string()).is_ok()
+            && std::fs::rename(&tmp, self.meta_file()).is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -714,6 +752,9 @@ impl Session {
             if mine != theirs {
                 return;
             }
+        }
+        if g.abandoned.is_some() && g.abandoned.as_deref() == params["sessionId"].as_str() {
+            return;
         }
         let u = &params["update"];
         if !u.is_object() {
@@ -1095,7 +1136,7 @@ impl Session {
         self.set_proc(&mut g, next, Some(msg));
     }
 
-    fn spawn_agent(self: &Arc<Self>) -> Result<Arc<Conn>, String> {
+    fn spawn_agent(self: &Arc<Self>, epoch: u64) -> Result<Arc<Conn>, String> {
         let launch = acp_catalog::resolve(self.entry).ok_or_else(|| {
             format!(
                 "{} is not installed: {}",
@@ -1128,7 +1169,7 @@ impl Session {
         });
         let gen = {
             let mut g = self.inner();
-            if g.proc != Proc::Starting {
+            if g.proc != Proc::Starting || g.boot != epoch {
                 drop(g);
                 kill_pid(pid);
                 let _ = child.wait();
@@ -1290,6 +1331,16 @@ impl Session {
         self.set_proc(&mut g, Proc::Failed, Some(msg));
     }
 
+    fn fail_at(&self, epoch: u64, msg: String) {
+        let mut g = self.inner();
+        if g.boot != epoch || !matches!(g.proc, Proc::Starting | Proc::Auth) {
+            return;
+        }
+        g.busy = false;
+        g.gen += 1;
+        self.set_proc(&mut g, Proc::Failed, Some(msg));
+    }
+
     fn arm_idle(self: &Arc<Self>) {
         let mine = {
             let mut g = self.inner();
@@ -1317,9 +1368,9 @@ impl Session {
         self.inner().idle_gen += 1;
     }
 
-    fn claim_locked(&self, g: &mut Inner) -> Res<bool> {
+    fn claim_locked(&self, g: &mut Inner) -> Res<Option<u64>> {
         if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
-            return Ok(false);
+            return Ok(None);
         }
         if !g.permit {
             if !acquire_permit() {
@@ -1327,20 +1378,21 @@ impl Session {
             }
             g.permit = true;
         }
+        g.boot += 1;
         self.set_proc(g, Proc::Starting, None);
-        Ok(true)
+        Ok(Some(g.boot))
     }
 
-    fn claim(&self) -> Res<bool> {
+    fn claim(&self) -> Res<Option<u64>> {
         let mut g = self.inner();
         self.claim_locked(&mut g)
     }
 
-    fn run_boot(self: &Arc<Self>) {
-        let conn = match self.spawn_agent() {
+    fn run_boot(self: &Arc<Self>, epoch: u64) {
+        let conn = match self.spawn_agent(epoch) {
             Ok(c) => c,
             Err(e) if e.is_empty() => return,
-            Err(e) => return self.fail(e),
+            Err(e) => return self.fail_at(epoch, e),
         };
         self.ro_applied.store(false, Ordering::SeqCst);
         let init = conn.call("initialize", self.init_params(), Some(init_timeout()));
@@ -1349,23 +1401,31 @@ impl Session {
             Err(CallError::Closed | CallError::Write(_)) => return,
             Err(e) => {
                 conn.kill();
-                return self.fail(format!("initialize failed: {}", e.text()));
+                return self.fail_at(epoch, format!("initialize failed: {}", e.text()));
             }
         };
         let version = init["protocolVersion"].as_u64().unwrap_or(0);
         if version == 0 || version > PROTOCOL_VERSION {
             conn.kill();
-            return self.fail(format!(
-                "the agent speaks ACP version {version}, Overseer speaks {PROTOCOL_VERSION}"
-            ));
+            return self.fail_at(
+                epoch,
+                format!(
+                    "the agent speaks ACP version {version}, Overseer speaks {PROTOCOL_VERSION}"
+                ),
+            );
         }
         {
             let mut g = self.inner();
+            if g.boot != epoch || g.proc != Proc::Starting {
+                drop(g);
+                conn.kill();
+                return;
+            }
             g.meta.caps = init["agentCapabilities"].clone();
             g.meta.agent_info = init["agentInfo"].clone();
             g.meta.auth_methods = init["authMethods"].clone();
         }
-        self.open(&conn);
+        self.open(&conn, epoch);
     }
 
     fn fresh(
@@ -1376,14 +1436,14 @@ impl Session {
     ) -> Result<(String, Value), CallError> {
         {
             let mut g = self.inner();
-            g.acp_id = None;
+            g.abandoned = g.acp_id.take();
             g.seed = transcript(&g.events);
         }
         conn.call("session/new", base, t)
             .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
     }
 
-    fn open(self: &Arc<Self>, conn: &Arc<Conn>) {
+    fn open(self: &Arc<Self>, conn: &Arc<Conn>, epoch: u64) {
         let existing = self.inner().acp_id.clone();
         let (caps_load, caps_resume) = {
             let g = self.inner();
@@ -1410,7 +1470,7 @@ impl Session {
                     let mut p = base.clone();
                     p["sessionId"] = json!(id);
                     self.inner().replay = true;
-                    let r = conn.call(method, p, t);
+                    let r = conn.call(method, p, Some(load_timeout()));
                     self.inner().replay = false;
                     match r {
                         Ok(v) => {
@@ -1418,6 +1478,10 @@ impl Session {
                             break;
                         }
                         Err(CallError::Rpc(c, m, _)) if c != AUTH_REQUIRED => last = Some(m),
+                        Err(CallError::Timeout) => {
+                            last = Some(CallError::Timeout.text());
+                            break;
+                        }
                         Err(e) => {
                             reloaded = Some(Err(e));
                             break;
@@ -1450,11 +1514,17 @@ impl Session {
             Ok((id, v)) => {
                 if id.is_empty() {
                     conn.kill();
-                    return self.fail("the agent returned no sessionId".into());
+                    return self.fail_at(epoch, "the agent returned no sessionId".into());
                 }
                 {
                     let mut g = self.inner();
+                    if g.boot != epoch || g.proc != Proc::Starting {
+                        drop(g);
+                        conn.kill();
+                        return;
+                    }
                     g.acp_id = Some(id);
+                    g.abandoned = None;
                     if v["modes"].is_object() {
                         g.meta.modes = v["modes"].clone();
                     }
@@ -1467,11 +1537,6 @@ impl Session {
                     if let Some(n) = notice {
                         self.push(&mut g, json!({"t": "notice", "message": n}));
                     }
-                    if g.proc != Proc::Starting {
-                        drop(g);
-                        conn.kill();
-                        return;
-                    }
                     self.set_proc(&mut g, Proc::Ready, None);
                     drop(g);
                     self.arm_idle();
@@ -1480,12 +1545,14 @@ impl Session {
             }
             Err(CallError::Rpc(c, m, _)) if c == AUTH_REQUIRED => {
                 let mut g = self.inner();
-                self.set_proc(&mut g, Proc::Auth, Some(m));
+                if g.boot == epoch && g.proc == Proc::Starting {
+                    self.set_proc(&mut g, Proc::Auth, Some(m));
+                }
             }
             Err(CallError::Closed | CallError::Write(_)) => {}
             Err(e) => {
                 conn.kill();
-                self.fail(format!("cannot open the session: {}", e.text()));
+                self.fail_at(epoch, format!("cannot open the session: {}", e.text()));
             }
         }
     }
@@ -1494,6 +1561,7 @@ impl Session {
         let conn = self
             .conn()
             .ok_or((409, "the agent is not running".to_string()))?;
+        let epoch;
         {
             let mut g = self.inner();
             if g.proc != Proc::Auth {
@@ -1507,6 +1575,8 @@ impl Session {
             if !known {
                 return Err((400, format!("unknown auth method {method}")));
             }
+            g.boot += 1;
+            epoch = g.boot;
             self.set_proc(&mut g, Proc::Starting, None);
         }
         let r = conn.call(
@@ -1516,12 +1586,12 @@ impl Session {
         );
         if let Err(e) = r {
             let mut g = self.inner();
-            if g.proc == Proc::Starting {
+            if g.proc == Proc::Starting && g.boot == epoch {
                 self.set_proc(&mut g, Proc::Auth, Some(e.text()));
             }
             return Err((502, format!("authentication failed: {}", e.text())));
         }
-        self.open(&conn);
+        self.open(&conn, epoch);
         Ok(self.json())
     }
 
@@ -1560,7 +1630,7 @@ impl Session {
         if let Err(e) = spawned {
             let mut g = self.inner();
             g.busy = false;
-            if claimed {
+            if claimed.is_some() {
                 self.set_proc(&mut g, Proc::Failed, Some(e.to_string()));
             }
             return Err((500, e.to_string()));
@@ -1568,7 +1638,7 @@ impl Session {
         Ok(json!({"turn": turn}))
     }
 
-    fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>, claimed: bool) {
+    fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>, claimed: Option<u64>) {
         let finish = |stop: &str, error: Option<String>| {
             let mut g = self.inner();
             if !g.busy {
@@ -1586,8 +1656,8 @@ impl Session {
             self.arm_idle();
         };
         self.arm_idle_busy();
-        if claimed || self.claim().unwrap_or(false) {
-            self.run_boot();
+        if let Some(epoch) = claimed.or_else(|| self.claim().unwrap_or(None)) {
+            self.run_boot(epoch);
         }
         {
             let g = self.inner();
@@ -1697,13 +1767,16 @@ impl Session {
         if let Some(c) = r["configOptions"].as_array() {
             g.meta.config = json!(c);
         }
+        drop(g);
+        self.save();
         Ok(json!({"ok": true}))
     }
 
     pub fn stop(&self) {
-        let conn = self.conn();
+        let conn;
         {
             let mut g = self.inner();
+            conn = self.conn();
             g.stopping = true;
             g.gen += 1;
             self.cancel_perms(&mut g);
@@ -1772,13 +1845,13 @@ impl Session {
     }
 
     pub fn revive(self: &Arc<Self>) -> Res<()> {
-        if !self.claim()? {
+        let Some(epoch) = self.claim()? else {
             return Ok(());
-        }
+        };
         let me = self.clone();
         std::thread::Builder::new()
             .name("acp-boot".into())
-            .spawn(move || me.run_boot())
+            .spawn(move || me.run_boot(epoch))
             .map(|_| ())
             .map_err(|e| {
                 self.fail(e.to_string());
@@ -1888,6 +1961,8 @@ fn new_inner(
         replay: false,
         seed: None,
         idle_gen: 0,
+        boot: 0,
+        abandoned: None,
         reqs: 0,
         log_lines: 0,
         meta: Meta {
@@ -1962,6 +2037,7 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
     {
         let mut g = session.inner();
         g.permit = true;
+        g.boot = 1;
         session.set_proc(&mut g, Proc::Starting, None);
     }
     {
@@ -1973,7 +2049,7 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
     let me = session.clone();
     if let Err(e) = std::thread::Builder::new()
         .name("acp-boot".into())
-        .spawn(move || me.run_boot())
+        .spawn(move || me.run_boot(1))
     {
         session.fail(e.to_string());
         return Err((500, e.to_string()));
@@ -1990,7 +2066,8 @@ fn evict(m: &mut HashMap<String, Arc<Session>>) {
         .filter(|(_, s)| Arc::strong_count(s) == 1)
         .filter_map(|(id, s)| {
             let g = s.inner();
-            (g.proc == Proc::Stopped && !g.busy).then(|| (g.updated_ms, id.clone()))
+            (matches!(g.proc, Proc::Stopped | Proc::Failed) && !g.busy)
+                .then(|| (g.updated_ms, id.clone()))
         })
         .collect();
     idle.sort();
@@ -2058,13 +2135,30 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         meta["title"].as_str().map(String::from),
     );
     inner.turn = last_turn;
-    if meta["modes"].is_object() {
-        inner.meta.modes = meta["modes"].clone();
+    for (key, slot) in [
+        ("modes", &mut inner.meta.modes),
+        ("models", &mut inner.meta.models),
+        ("configOptions", &mut inner.meta.config),
+        ("commands", &mut inner.meta.commands),
+        ("plan", &mut inner.meta.plan),
+        ("agentInfo", &mut inner.meta.agent_info),
+        ("authMethods", &mut inner.meta.auth_methods),
+    ] {
+        if !meta[key].is_null() {
+            *slot = meta[key].clone();
+        }
     }
     inner.meta.caps = json!({
         "loadSession": meta["loadSession"].as_bool().unwrap_or(false),
         "sessionCapabilities": if meta["resumeSession"].as_bool().unwrap_or(false) { json!({"resume": {}}) } else { json!({}) }
     });
+    if meta["capabilities"].is_object() {
+        inner.meta.caps = meta["capabilities"].clone();
+    }
+    inner.error = meta["error"].as_str().map(String::from);
+    if meta["lastState"] == "failed" {
+        inner.proc = Proc::Failed;
+    }
     let s = Arc::new(Session {
         id: id.to_string(),
         entry,
@@ -2128,7 +2222,8 @@ pub fn list(state: &Path) -> Value {
                     "name": acp_catalog::get(m["agent"].as_str().unwrap_or("")).map(|a| a.name),
                     "cwd": m["cwd"],
                     "parent": m["parent"],
-                    "state": "stopped",
+                    "state": if m["lastState"] == "failed" { "failed" } else { "stopped" },
+                    "error": m["error"],
                     "title": m["title"],
                     "createdAt": m["createdAt"],
                     "updatedAt": m["updatedAt"],
@@ -2242,14 +2337,14 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
             (200, json!({"ok": true}))
         }),
         ("POST", ["v1", "acp", "sessions", id, "resume"]) => get(state, id).and_then(|s| {
-            if !s.claim()? {
+            let Some(epoch) = s.claim()? else {
                 let name = s.inner().proc.name();
                 return Err((409, format!("the session is {name}")));
-            }
+            };
             let me = s.clone();
             if let Err(e) = std::thread::Builder::new()
                 .name("acp-boot".into())
-                .spawn(move || me.run_boot())
+                .spawn(move || me.run_boot(epoch))
             {
                 s.fail(e.to_string());
                 return Err((500, e.to_string()));
@@ -2759,12 +2854,12 @@ mod tests {
     fn claim_lets_one_boot_through_at_a_time() {
         let (s, _c) = fake("claim", "sleep 5");
         s.inner().proc = Proc::Stopped;
-        assert_eq!(s.claim(), Ok(true));
-        assert_eq!(s.claim(), Ok(false));
+        assert_eq!(s.claim(), Ok(Some(1)));
+        assert_eq!(s.claim(), Ok(None));
         s.inner().proc = Proc::Failed;
-        assert_eq!(s.claim(), Ok(true));
+        assert_eq!(s.claim(), Ok(Some(2)));
         s.inner().proc = Proc::Ready;
-        assert_eq!(s.claim(), Ok(false));
+        assert_eq!(s.claim(), Ok(None));
         let mut g = s.inner();
         s.set_proc(&mut g, Proc::Stopped, None);
     }
@@ -2787,9 +2882,14 @@ mod tests {
         live.inner().proc = Proc::Ready;
         live.inner().updated_ms = -2;
         m.insert(live.id.clone(), live);
+        let (failed, _c) = fake("evfailed", "true");
+        failed.inner().proc = Proc::Failed;
+        failed.inner().updated_ms = -3;
+        m.insert(failed.id.clone(), failed);
         let held = m.get("Tev0").unwrap().clone();
         evict(&mut m);
         assert_eq!(m.len(), KEEP_STOPPED);
+        assert!(!m.contains_key("Tevfailed"));
         assert!(m.contains_key("Tevbusy"));
         assert!(m.contains_key("Tevlive"));
         assert!(m.contains_key("Tev0"));
@@ -2804,7 +2904,11 @@ mod tests {
             let mut m: HashMap<String, Arc<Session>> = HashMap::new();
             for i in 0..n {
                 let (s, _c) = fake(&format!("ew{n}x{i}"), "true");
-                s.inner().proc = Proc::Stopped;
+                s.inner().proc = if i % 2 == 0 {
+                    Proc::Stopped
+                } else {
+                    Proc::Failed
+                };
                 m.insert(s.id.clone(), s);
             }
             evict(&mut m);
@@ -2815,17 +2919,85 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_boot_cannot_touch_a_newer_claim() {
+        let (s, _c) = fake("stale-boot", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        let first = s.claim().unwrap().unwrap();
+        s.stop();
+        let second = s.claim().unwrap().unwrap();
+        assert!(second > first);
+        s.fail_at(first, "late failure".into());
+        assert_eq!(s.inner().proc, Proc::Starting);
+        s.fail_at(second, "real failure".into());
+        assert_eq!(s.inner().proc, Proc::Failed);
+        assert!(!s.inner().permit);
+    }
+
+    #[test]
+    fn a_failed_boot_ignores_the_exit_of_its_own_killed_process() {
+        let (s, _c) = fake("fail-gen", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        let epoch = s.claim().unwrap().unwrap();
+        let gen = s.inner().gen;
+        s.fail_at(epoch, "bad version".into());
+        s.claim().unwrap();
+        s.on_exit(gen, "killed by a signal".into());
+        assert_eq!(s.inner().proc, Proc::Starting);
+        assert_eq!(s.inner().error, None);
+    }
+
+    #[test]
+    fn updates_for_an_abandoned_session_are_not_logged() {
+        let (s, _c) = fake("abandoned", "sleep 5");
+        s.inner().acp_id = Some("old".into());
+        {
+            let mut g = s.inner();
+            g.abandoned = g.acp_id.take();
+        }
+        s.on_update(&json!({"sessionId": "old", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late"}}}));
+        assert!(s.inner().events.is_empty());
+        s.on_update(&json!({"sessionId": "new", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}));
+        assert_eq!(s.inner().events.len(), 1);
+    }
+
+    #[test]
+    fn meta_round_trips_the_error_plan_and_failed_state() {
+        let state = tmp("meta-rt");
+        let cwd = tmp("meta-rt-cwd");
+        let dir = acp_dir(&state).join("01RT");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"agent": "goose", "cwd": cwd, "lastState": "failed", "error": "boom",
+                "plan": [{"content": "a"}], "models": {"currentModelId": "m"},
+                "commands": [{"name": "x"}], "configOptions": [{"id": "c"}]})
+            .to_string(),
+        )
+        .unwrap();
+        let v = get(&state, "01RT").unwrap().json();
+        assert_eq!(v["state"], "failed");
+        assert_eq!(v["error"], "boom");
+        assert_eq!(v["plan"][0]["content"], "a");
+        assert_eq!(v["models"]["currentModelId"], "m");
+        assert_eq!(v["commands"][0]["name"], "x");
+        assert_eq!(v["configOptions"][0]["id"], "c");
+        let row = list(&state);
+        assert_eq!(row[0]["state"], "failed");
+        let _ = remove(&state, "01RT");
+    }
+
+    #[test]
     fn permits_are_taken_once_per_live_agent_and_returned_on_stop() {
         let (s, _c) = fake("permit", "sleep 5");
         s.inner().proc = Proc::Stopped;
-        assert_eq!(s.claim(), Ok(true));
+        assert_eq!(s.claim(), Ok(Some(s.inner().boot)));
         assert!(s.inner().permit);
         let mut g = s.inner();
         s.set_proc(&mut g, Proc::Failed, None);
         assert!(!g.permit);
         s.set_proc(&mut g, Proc::Stopped, None);
         drop(g);
-        assert_eq!(s.claim(), Ok(true));
+        assert_eq!(s.claim(), Ok(Some(s.inner().boot)));
         s.stop();
         assert!(!s.inner().permit);
     }
