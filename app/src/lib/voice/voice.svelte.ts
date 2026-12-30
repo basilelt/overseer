@@ -8,7 +8,7 @@ import { awaitReply, sendTo, type AgentPort } from './agent';
 import { VoiceSession, type VoiceConfig } from './core';
 import { openMic } from './mic';
 import { pickStt } from './stt';
-import { browserSpeaker } from './tts';
+import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
 import { vstate } from './voice-state.svelte';
 
@@ -63,7 +63,7 @@ function publish(s: TurnState) {
 class Voice {
   private session = new VoiceSession({
     open: openMic,
-    speaker: browserSpeaker(),
+    speaker: pickSpeaker(),
     stt: () => pickStt({ mode: settings.voiceStt ?? 'auto', url: settings.voiceSttUrl ?? '', key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
     send: (text) => sendTo(port, text),
     reply: (ticket, signal) => awaitReply(port, ticket, signal),

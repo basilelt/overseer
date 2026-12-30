@@ -31,21 +31,20 @@ describe('openMic', () => {
   it('asks for echo cancellation and releases the stream when audio cannot start', async () => {
     const stop = vi.fn();
     const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [{ stop }] });
+    const addModule = vi.fn(() => Promise.reject(new Error('no worklet')));
     vi.stubGlobal('AudioWorkletNode', class {});
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
     vi.stubGlobal(
       'AudioContext',
       class {
-        audioWorklet = { addModule: () => Promise.reject(new Error('no worklet')) };
+        audioWorklet = { addModule: addModule };
         close = () => Promise.resolve();
       },
     );
-    URL.createObjectURL = vi.fn(() => 'blob:x');
-    URL.revokeObjectURL = vi.fn();
     await expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-unavailable' });
     expect(getUserMedia.mock.calls[0][0].audio).toMatchObject({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
     expect(stop).toHaveBeenCalled();
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:x');
+    expect(addModule.mock.calls[0][0]).toMatch(/^https?:\/\/.*voice-worklet\.js$/);
   });
 
   it('refuses a suspended audio context instead of listening deaf', async () => {

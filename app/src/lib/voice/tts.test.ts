@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { browserSpeaker, chunks } from './tts';
+import { browserSpeaker, chunks, nativeSpeaker, pickSpeaker } from './tts';
 
 class Utter {
   lang = '';
@@ -64,3 +64,76 @@ describe('browserSpeaker', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('nativeSpeaker', () => {
+  function bridge() {
+    return { speak: vi.fn(), stop: vi.fn() };
+  }
+  function target() {
+    const fns = new Set<(e: Event) => void>();
+    return { addEventListener: (_: string, f: (e: Event) => void) => fns.add(f), removeEventListener: (_: string, f: (e: Event) => void) => fns.delete(f), fire: (detail: unknown) => fns.forEach((f) => f({ detail } as unknown as Event)), fns };
+  }
+
+  it('is supported only when the Android bridge exists', () => {
+    expect(nativeSpeaker(undefined, target()).supported).toBe(false);
+    expect(nativeSpeaker(bridge(), target()).supported).toBe(true);
+  });
+
+  it('speaks through the bridge and reports the end of that utterance only', () => {
+    const b = bridge();
+    const t = target();
+    const done = vi.fn();
+    const sp = nativeSpeaker(b, t);
+    sp.speak('Hello there.', 'fr', 1.2, done);
+    const id = b.speak.mock.calls[0][0] as number;
+    expect(b.speak).toHaveBeenCalledWith(id, 'Hello there.', 'fr', 1.2);
+    t.fire({ id: id + 1 });
+    expect(done).not.toHaveBeenCalled();
+    t.fire({ id });
+    expect(done).toHaveBeenCalledTimes(1);
+    t.fire({ id });
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(t.fns.size).toBe(0);
+  });
+
+  it('stop cancels the bridge and drops the pending end', () => {
+    const b = bridge();
+    const t = target();
+    const done = vi.fn();
+    const sp = nativeSpeaker(b, t);
+    sp.speak('Hello there.', '', 1, done);
+    const id = b.speak.mock.calls[0][0] as number;
+    sp.stop();
+    expect(b.stop).toHaveBeenCalled();
+    t.fire({ id });
+    expect(done).not.toHaveBeenCalled();
+    expect(t.fns.size).toBe(0);
+  });
+
+  it('a new utterance replaces the one in flight without ending it', () => {
+    const b = bridge();
+    const t = target();
+    const first = vi.fn();
+    const sp = nativeSpeaker(b, t);
+    sp.speak('One.', '', 1, first);
+    sp.speak('Two.', '', 1, vi.fn());
+    t.fire({ id: b.speak.mock.calls[0][0] });
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it('ends at once for empty text', () => {
+    const done = vi.fn();
+    nativeSpeaker(bridge(), target()).speak('  ', '', 1, done);
+    expect(done).toHaveBeenCalled();
+  });
+});
+
+describe('pickSpeaker', () => {
+  it('prefers the browser engine and falls back to the Android bridge', () => {
+    expect(pickSpeaker({ synth: {} as SpeechSynthesis, bridge: bridge0(), target: undefined }).kind).toBe('browser');
+    expect(pickSpeaker({ synth: undefined, bridge: bridge0(), target: undefined }).kind).toBe('native');
+    expect(pickSpeaker({ synth: undefined, bridge: undefined, target: undefined }).kind).toBe('browser');
+  });
+});
+
+const bridge0 = () => ({ speak: vi.fn(), stop: vi.fn() });

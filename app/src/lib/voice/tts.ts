@@ -51,3 +51,50 @@ export function browserSpeaker(synth: SpeechSynthesis | undefined = globalThis.s
     },
   };
 }
+
+export interface NativeTts {
+  speak(id: number, text: string, lang: string, rate: number): void;
+  stop(): void;
+}
+
+interface EndTarget {
+  addEventListener(type: string, fn: (e: Event) => void): void;
+  removeEventListener(type: string, fn: (e: Event) => void): void;
+}
+
+let nextId = 0;
+
+export function nativeSpeaker(bridge: NativeTts | undefined = (globalThis as { OverseerTts?: NativeTts }).OverseerTts, target: EndTarget = globalThis): Speaker {
+  let off: (() => void) | null = null;
+  const drop = () => {
+    off?.();
+    off = null;
+  };
+  return {
+    get supported() {
+      return !!bridge;
+    },
+    speak(text, lang, rate, onEnd) {
+      drop();
+      if (!bridge || !text.trim()) return onEnd();
+      const id = ++nextId;
+      const h = (e: Event) => {
+        if ((e as CustomEvent<{ id: number }>).detail?.id !== id) return;
+        drop();
+        onEnd();
+      };
+      target.addEventListener('overseer:tts-end', h);
+      off = () => target.removeEventListener('overseer:tts-end', h);
+      bridge.speak(id, text, lang, rate);
+    },
+    stop() {
+      drop();
+      bridge?.stop();
+    },
+  };
+}
+
+export function pickSpeaker(o: { synth?: SpeechSynthesis; bridge?: NativeTts; target?: EndTarget } = { synth: globalThis.speechSynthesis, bridge: (globalThis as { OverseerTts?: NativeTts }).OverseerTts }): Speaker & { kind: 'browser' | 'native' } {
+  if (!o.synth && o.bridge) return Object.assign(nativeSpeaker(o.bridge, o.target), { kind: 'native' as const });
+  return Object.assign(browserSpeaker(), { kind: 'browser' as const });
+}
