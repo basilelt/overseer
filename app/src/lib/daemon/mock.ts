@@ -6,6 +6,7 @@ import { phoneParam } from '../mobile/layout';
 import { MockGit } from '../git/mockGit';
 import { MockScm } from '../git/mockScm';
 import { bigDiff, bigPatch, MockReview } from '../review/mock';
+import { MockExtensions } from '../extensions/mock';
 import { chatPage, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
 import type { Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
 import { mockSystem } from '../system/mock';
@@ -834,6 +835,7 @@ export class MockDaemon implements DaemonClient {
   queued: { id: string; target: string; text: string; at: number }[] = [];
   delivered: { target: string; text: string }[] = [];
   private subs = new Set<(e: DaemonEvent) => void>();
+  ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
   acp = new MockAcp();
   private seq = 0;
@@ -909,6 +911,10 @@ export class MockDaemon implements DaemonClient {
     if (path.startsWith('/v1/acp/')) {
       const a = this.acp.route(method, path, new URLSearchParams(qs), body);
       if (a !== undefined) return a;
+    }
+    if (path.startsWith('/v1/extensions')) {
+      const x = this.ext.route(method, path, body);
+      if (x !== undefined) return x;
     }
     if (method === 'GET' && path === '/v1/system') return mockSystem(qs);
     if (method === 'GET' && path === '/v1/usage') return mockUsage(qs);

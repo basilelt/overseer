@@ -4,8 +4,9 @@ import { core } from './parts/core';
 import { en } from './en';
 import { settingsEn } from './parts/settings';
 import { tourEn } from './parts/tour';
+import { extEn } from './parts/ext';
 
-const LAZY = { settings: { prefix: 'settings.', dict: settingsEn, use: 'settings.use' }, tour: { prefix: 'tour.', dict: tourEn, use: 'tour.use' }, acp: { prefix: 'acp.', dict: acpEn, use: 'acp.use' } };
+const LAZY = { settings: { prefix: 'settings.', dict: settingsEn, use: 'settings.use' }, tour: { prefix: 'tour.', dict: tourEn, use: 'tour.use' }, ext: { prefix: 'ext.', dict: extEn, use: 'ext.use' }, acp: { prefix: 'acp.', dict: acpEn, use: 'acp.use' } };
 
 afterEach(() => {
   vi.resetModules();
@@ -13,7 +14,7 @@ afterEach(() => {
 
 describe('split English dictionary', () => {
   it('keeps every key once across the startup and lazy parts', () => {
-    const parts = [core, settingsEn, tourEn, acpEn];
+    const parts = [core, settingsEn, tourEn, extEn, acpEn];
     const total = parts.reduce((n, p) => n + Object.keys(p).length, 0);
     expect(Object.keys(en).length).toBe(total);
   });

@@ -1,0 +1,275 @@
+use crate::extensions::{self, MANIFEST};
+use crate::http::Request;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  overseer ext list
+  overseer ext new <name>
+  overseer ext check [<folder>]
+  overseer ext install <folder>
+  overseer ext enable|disable|remove <id>
+  overseer ext log <id>";
+
+fn call(method: &str, target: &str, body: Option<&Value>) -> Result<(u16, Value), String> {
+    let state = crate::default_state_dir();
+    let socket = crate::daemon::socket_path(&state);
+    if let Ok(r) = crate::daemon::request(&socket, method, target, body) {
+        return Ok(r);
+    }
+    let ctx = crate::Ctx::from_env(&crate::procs::System);
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let req = Request {
+        method: method.into(),
+        path: path.into(),
+        query: query
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+        headers: vec![],
+        body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+    };
+    Ok(crate::daemon::handle(&ctx, &req))
+}
+
+fn ask(method: &str, target: &str, body: Option<&Value>) -> Result<Value, String> {
+    let (code, v) = call(method, target, body)?;
+    if code >= 400 {
+        return Err(v["error"].as_str().unwrap_or("request failed").to_string());
+    }
+    Ok(v)
+}
+
+pub fn scaffold(dir: &Path, name: &str) -> Result<(), String> {
+    if !extensions::valid_id(name) {
+        return Err("the name must be 1-40 chars of a-z, 0-9 and -, starting with a letter".into());
+    }
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    let w =
+        |rel: &str, text: String| std::fs::write(dir.join(rel), text).map_err(|e| e.to_string());
+    w(
+        "Cargo.toml",
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\noverseer-ext = {{ git = \"https://github.com/basilelt/overseer\" }}\nserde_json = \"1\"\n"
+        ),
+    )?;
+    w(
+        MANIFEST,
+        serde_json::to_string_pretty(&json!({
+            "id": name, "name": name, "version": "0.1.0", "api": extensions::API,
+            "description": "", "runtime": "native", "entry": format!("target/release/{name}"),
+            "capabilities": ["notify"],
+            "commands": [{"id": "hello", "title": format!("Say hello from {name}")}],
+        }))
+        .map_err(|e| e.to_string())?
+            + "\n",
+    )?;
+    w(
+        "src/main.rs",
+        "use overseer_ext::{Extension, Host};\nuse serde_json::{json, Value};\n\nstruct Ext;\n\nimpl Extension for Ext {\n    fn command(&mut self, host: &mut Host, id: &str, _args: &Value) -> Result<Value, String> {\n        match id {\n            \"hello\" => {\n                host.notify(\"Hello\", \"It works\")?;\n                Ok(json!({}))\n            }\n            _ => Err(format!(\"unknown command {id}\")),\n        }\n    }\n}\n\nfn main() {\n    overseer_ext::run(Ext);\n}\n".into(),
+    )?;
+    w(".gitignore", "target/\n".into())
+}
+
+fn table(list: &Value) -> String {
+    let mut out = String::new();
+    for e in list.as_array().into_iter().flatten() {
+        let state = if e["error"].is_string() {
+            "invalid"
+        } else if e["enabled"] == true {
+            if e["running"] == true {
+                "running"
+            } else {
+                "enabled"
+            }
+        } else if e["needsApproval"] == true {
+            "needs approval"
+        } else {
+            "off"
+        };
+        let caps = e["capabilities"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .filter_map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{:<20} {:<10} {:<8} {:<15} {}\n",
+            e["id"].as_str().unwrap_or(""),
+            e["version"].as_str().unwrap_or("-"),
+            e["runtime"].as_str().unwrap_or("-"),
+            state,
+            if let Some(err) = e["error"].as_str() {
+                err
+            } else {
+                &caps
+            }
+        ));
+    }
+    out
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let fail = |e: String| {
+        eprintln!("overseer ext: {e}");
+        ExitCode::FAILURE
+    };
+    let usage = || {
+        eprintln!("{USAGE}");
+        ExitCode::from(2)
+    };
+    let abs = |p: &str| {
+        let p = Path::new(p);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        }
+    };
+    let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    match (args.first().map(String::as_str), rest.as_slice()) {
+        (Some("list"), []) => match ask("GET", "/v1/extensions", None) {
+            Ok(v) => {
+                print!("{}", table(&v));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        (Some("new"), [name]) => match scaffold(&abs(name), name) {
+            Ok(()) => {
+                println!("created {name}/: build with `cargo build --release`, then `overseer ext install {name}`");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        (Some("check"), r) if r.len() <= 1 => {
+            let dir = abs(r.first().copied().unwrap_or("."));
+            match extensions::read_manifest(&dir) {
+                Ok(m) => {
+                    println!("{} {} is valid (API {})", m.id, m.version, m.api);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        (Some("install"), [dir]) => {
+            match ask(
+                "POST",
+                "/v1/extensions/install",
+                Some(&json!({"path": abs(dir)})),
+            ) {
+                Ok(v) => {
+                    let caps = v["capabilities"].as_array().map(Vec::len).unwrap_or(0);
+                    println!(
+                        "installed {} {}; it stays off until `overseer ext enable {}` ({caps} capabilities)",
+                        v["id"].as_str().unwrap_or(""),
+                        v["version"].as_str().unwrap_or(""),
+                        v["id"].as_str().unwrap_or(""),
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        (Some(c @ ("enable" | "disable")), [id]) => {
+            match ask("POST", &format!("/v1/extensions/{id}/{c}"), None) {
+                Ok(v) => {
+                    if c == "enable" {
+                        let caps: Vec<&str> = v["capabilities"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        println!(
+                            "{id} enabled with: {}",
+                            if caps.is_empty() {
+                                "no capabilities".into()
+                            } else {
+                                caps.join(", ")
+                            }
+                        );
+                    } else {
+                        println!("{id} disabled");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        (Some("remove"), [id]) => match ask("DELETE", &format!("/v1/extensions/{id}"), None) {
+            Ok(_) => {
+                println!("{id} removed");
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        (Some("log"), [id]) => match ask("GET", &format!("/v1/extensions/{id}/log"), None) {
+            Ok(v) => {
+                println!("{}", v["log"].as_str().unwrap_or(""));
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(e),
+        },
+        _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("ov-extcli-{tag}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn a_scaffold_has_a_valid_manifest_once_built() {
+        let d = tmp("new");
+        let _ = std::fs::remove_dir_all(&d);
+        scaffold(&d, "my-ext").unwrap();
+        let text = std::fs::read_to_string(d.join(MANIFEST)).unwrap();
+        let m: extensions::Manifest = serde_json::from_str(&text).unwrap();
+        assert_eq!((m.id.as_str(), m.api), ("my-ext", extensions::API));
+        assert_eq!(m.entry, "target/release/my-ext");
+        assert!(m.validate(&d).unwrap_err().contains("does not exist"));
+        std::fs::create_dir_all(d.join("target/release")).unwrap();
+        std::fs::write(d.join("target/release/my-ext"), "x").unwrap();
+        m.validate(&d).unwrap();
+        assert!(std::fs::read_to_string(d.join("Cargo.toml"))
+            .unwrap()
+            .contains("overseer-ext"));
+        assert!(d.join("src/main.rs").is_file());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scaffolding_refuses_bad_names_and_existing_folders() {
+        let d = tmp("bad");
+        assert!(scaffold(&d, "Bad Name").is_err());
+        assert!(scaffold(&d, "../x").is_err());
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(scaffold(&d, "ok").unwrap_err().contains("already exists"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_list_shows_state_and_reason() {
+        let t = table(&json!([
+            {"id": "a", "version": "1", "runtime": "native", "enabled": true, "running": true, "capabilities": ["notify"]},
+            {"id": "b", "enabled": false, "error": "invalid manifest"},
+            {"id": "c", "version": "2", "runtime": "wasi", "enabled": false, "needsApproval": true, "capabilities": []},
+        ]));
+        assert!(t.contains("running") && t.contains("notify"));
+        assert!(t.contains("invalid") && t.contains("invalid manifest"));
+        assert!(t.contains("needs approval"));
+    }
+}

@@ -28,6 +28,22 @@ describe('escapeTarget', () => {
   });
 });
 
+describe('extension overlays', () => {
+  const base = { overlay: null, hasFile: false, phone: false };
+
+  it('opens the manager and a panel when it has a key', () => {
+    expect(mainOverlay({ ...base, overlay: 'extensions' })).toBe('extensions');
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: 'hello/main' })).toBe('extension');
+  });
+
+  it('opens no panel without a key', () => {
+    expect(mainOverlay({ ...base, overlay: 'extension' })).toBeNull();
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: null })).toBeNull();
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: 'a/b/c' })).toBeNull();
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: 'a' })).toBeNull();
+  });
+});
+
 describe('parentOverlay', () => {
   it('returns the uninstall dialog to settings', () => {
     expect(parentOverlay('uninstall')).toBe('settings');

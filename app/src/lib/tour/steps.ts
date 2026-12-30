@@ -2,7 +2,7 @@ import { compareVersions, seenVersion, type Mode } from './version';
 
 export { compareVersions, modeFor, seenVersion, TOUR_VERSION, type Mode } from './version';
 
-export type StepId = 'host' | 'workspaces' | 'tabs' | 'view' | 'panel' | 'kanban' | 'review' | 'chips' | 'notify' | 'profiles' | 'palette' | 'paletteKey' | 'organize' | 'settings' | 'feedback' | 'demo' | 'gpuTerminal' | 'worktreeCleanup' | 'switchboard' | 'clickCursor' | 'palettes' | 'skills' | 'autoApprove' | 'merged' | 'uninstall' | 'autoUpdate' | 'subjects' | 'sourceControl' | 'reviewMap' | 'lidClosed' | 'recordBug' | 'quorum' | 'installAgent' | 'agentMessaging' | 'mistralVibe' | 'cost' | 'taskType' | 'agentTasks' | 'hosts' | 'stickyNotes' | 'panelGit' | 'reviewKeys' | 'quorumAnyAgent' | 'usageAgents' | 'feedbackCli' | 'taskEdit' | 'limitPace' | 'workspaceCheckout' | 'deviceKey' | 'runProgress' | 'systemGpu' | 'acp';
+export type StepId = 'host' | 'workspaces' | 'tabs' | 'view' | 'panel' | 'kanban' | 'review' | 'chips' | 'notify' | 'profiles' | 'palette' | 'paletteKey' | 'organize' | 'settings' | 'feedback' | 'demo' | 'gpuTerminal' | 'worktreeCleanup' | 'switchboard' | 'clickCursor' | 'palettes' | 'skills' | 'autoApprove' | 'merged' | 'uninstall' | 'autoUpdate' | 'subjects' | 'sourceControl' | 'reviewMap' | 'lidClosed' | 'recordBug' | 'quorum' | 'installAgent' | 'agentMessaging' | 'mistralVibe' | 'cost' | 'taskType' | 'agentTasks' | 'hosts' | 'stickyNotes' | 'panelGit' | 'reviewKeys' | 'quorumAnyAgent' | 'usageAgents' | 'feedbackCli' | 'taskEdit' | 'limitPace' | 'workspaceCheckout' | 'deviceKey' | 'runProgress' | 'systemGpu' | 'extensions' | 'acp';
 
 export interface Step {
   id: StepId;
@@ -65,6 +65,7 @@ export const STEPS: Step[] = [
   { id: 'deviceKey', targets: ['host'], since: '0.40', phoneOnly: true },
   { id: 'runProgress', targets: ['run-progress', 'view'], since: '0.41' },
   { id: 'systemGpu', targets: ['system-metrics', 'chips'], since: '0.41' },
+  { id: 'extensions', targets: ['palette'], since: '0.41', center: true },
   { id: 'acp', targets: ['palette'], since: '0.41', center: true },
 ];
 

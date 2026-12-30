@@ -35,6 +35,8 @@
     workspaceNew: () => import('./WorkspaceDialog.svelte'),
     profiles: () => import('./ProfilesDialog.svelte'),
     ports: () => import('../ports/PortsPanel.svelte'),
+    extensions: () => import('../extensions/ExtensionsDialog.svelte'),
+    extension: () => import('../extensions/ExtensionPanel.svelte'),
     system: () => import('../system/SystemPanel.svelte'),
     usage: () => import('../usage/UsagePanel.svelte'),
     notifications: () => import('./NotificationCenter.svelte'),

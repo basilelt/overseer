@@ -975,6 +975,7 @@ pub fn handle(ctx: &Ctx, r: &Request) -> (u16, Value) {
         .or_else(|| crate::profiles::routes(ctx, r, &segs, &body))
         .or_else(|| crate::organize::routes(ctx, r, &segs, &body))
         .or_else(|| crate::task_sources::routes(ctx, r, &segs, &body))
+        .or_else(|| crate::extensions::routes(ctx, r, &segs, &body))
     {
         return v;
     }
@@ -1501,6 +1502,7 @@ pub fn run(
     }
     let sd = state_dir.clone();
     std::thread::spawn(move || crate::install::on_daemon_start(&sd));
+    crate::extensions::on_daemon_start(&state_dir);
     let ctx = Ctx::from_env(&probe);
     crate::lifecycle::restart_tasks(&ctx, &unstarted);
     let (cd, xd, gd) = (

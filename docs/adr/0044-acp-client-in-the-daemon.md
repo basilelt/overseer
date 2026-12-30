@@ -1,4 +1,4 @@
-# 0043 ACP sessions: the daemon is the Agent Client Protocol client
+# 0044 ACP sessions: the daemon is the Agent Client Protocol client
 
 Status: accepted
 

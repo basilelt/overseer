@@ -94,21 +94,21 @@ describe('tour store', () => {
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'acp']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'extensions', 'acp']);
     ui.layout = layout;
   });
 
   it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
-    saveSettings({ tourSeen: '0.39' });
-    const at = STEPS.findIndex((s) => s.id === 'acp');
-    const [acp] = STEPS.splice(at, 1);
+    const saved = [...STEPS];
+    STEPS.splice(0, STEPS.length, ...saved.filter((s) => !['extensions', 'acp'].includes(s.id)));
     try {
+      saveSettings({ tourSeen: '0.39' });
       await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips'].includes(n));
+      expect(tour.phase).toBeNull();
+      expect(settings.tourSeen).toBe(TOUR_VERSION);
     } finally {
-      STEPS.splice(at, 0, acp);
+      STEPS.splice(0, STEPS.length, ...saved);
     }
-    expect(tour.phase).toBeNull();
-    expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
 
   it('does not offer the new steps while an overlay is open, then offers them once it closes', async () => {
@@ -135,7 +135,7 @@ describe('tour store', () => {
 
   it('only keeps steps whose target is on screen', async () => {
     await tour.start('full', (n) => n === 'host' || n === 'kanban');
-    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'acp']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'extensions', 'acp']);
   });
 
   it('upgrades an old numeric version to the current release when finished', () => {
