@@ -224,16 +224,9 @@ pub fn mkdir_private(p: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn only_ours(state_dir: &Path) -> bool {
-    if home().starts_with(state_dir) {
-        return false;
-    }
-    state_dir.join(paths::REGISTRY_DB).exists()
-        || std::fs::read_dir(state_dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .all(|e| Path::new(&e.file_name()).extension() == Some("log".as_ref()))
-        })
+fn is_dedicated(state_dir: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    !real(&home()).starts_with(real(state_dir))
 }
 
 pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
@@ -242,7 +235,7 @@ pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(p)?.permissions().mode();
-        if mode & 0o077 != 0 && mode & 0o1000 == 0 && only_ours(p) {
+        if mode & 0o077 != 0 && mode & 0o1000 == 0 && is_dedicated(p) {
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
         }
     }
@@ -1817,14 +1810,19 @@ mod tests {
             std::fs::metadata(&d).unwrap().permissions().mode() & 0o7777
         };
         assert_eq!(after("empty", &[], 0o755), 0o700);
-        assert_eq!(after("launchd", &["daemon.log"], 0o755), 0o700);
-        assert_eq!(after("used", &["overseer.db", "x"], 0o775), 0o700);
-        assert_eq!(after("general", &["report.txt"], 0o755), 0o755);
+        assert_eq!(
+            after("enrolled", &["config.json", "sync.log"], 0o755),
+            0o700
+        );
+        assert_eq!(after("used", &["overseer.db"], 0o775), 0o700);
         assert_eq!(after("sticky", &[], 0o1777), 0o1777);
         private_state_dir(&base.join("new/state")).unwrap();
         let made = std::fs::metadata(base.join("new/state")).unwrap();
         assert_eq!(made.permissions().mode() & 0o777, 0o700);
-        assert!(!only_ours(&home()) && !only_ours(Path::new("/")));
+        assert!(!is_dedicated(&home()) && !is_dedicated(Path::new("/")));
+        let link = base.join("home-link");
+        std::os::unix::fs::symlink(home(), &link).unwrap();
+        assert!(!is_dedicated(&link));
         let _ = std::fs::remove_dir_all(&base);
     }
 

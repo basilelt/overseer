@@ -466,7 +466,6 @@ fn a_daemon_start_closes_the_state_dir_and_logs_the_board_without_its_token() {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fx::new("private-start", 0);
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    std::fs::write(fx.state.join("overseer.db"), "").unwrap();
     std::fs::set_permissions(&fx.state, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log = fx.base.join("raw.log");
     let mut c = Command::new("/bin/sh");

@@ -1936,4 +1936,32 @@ mod tests {
         assert!(now.contains("model: haiku\n") && now.contains("effort: low\n"));
         assert!(plan_files(&subagents(&ds, None), &c).is_empty());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_file_is_found_through_a_linked_root_and_refused_outside_it() {
+        let d = tmp("roots");
+        let (root, link) = (d.join("proj"), d.join("proj-link"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("in.md"), AGENT).unwrap();
+        std::fs::write(d.join("out.md"), AGENT).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        std::os::unix::fs::symlink(d.join("out.md"), root.join("out.md")).unwrap();
+        let edit = |path: PathBuf, scope| FileEdit {
+            path,
+            name: "x".into(),
+            scope,
+            changes: vec![],
+            after: String::new(),
+        };
+        let real = root.join("in.md").canonicalize().unwrap();
+        let through = |p: &Path, r: &Path| target_of(&edit(p.join("in.md"), "project"), Some(r));
+        assert_eq!(through(&link, &link).unwrap(), real);
+        assert_eq!(through(&link, &root).unwrap(), real);
+        assert_eq!(through(&root, &link).unwrap(), real);
+        let out = |scope| target_of(&edit(root.join("out.md"), scope), Some(&root));
+        assert!(out("project").unwrap_err().contains("outside the project"));
+        assert!(out("user").is_ok());
+        assert!(target_of(&edit(root.join("in.md"), "project"), None).is_err());
+    }
 }
