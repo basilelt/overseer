@@ -504,25 +504,37 @@ fn a_long_call_is_not_cut_short_by_events_that_find_no_room() {
     let app = App::with_env(
         "ext-longcall",
         json!({"autoConcurrency": 0}),
-        &[("OVERSEER_EXT_CALL_MS", "1000")],
+        &[("OVERSEER_EXT_CALL_MS", "2000")],
     );
-    let body = "while read l; do case \"$l\" in *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}';; *'\"tool/call\"'*) sleep 3; echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"text\":\"done\"}}';; esac; done\n";
+    let body = "while read l; do case \"$l\" in *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}';; *'\"tool/call\"'*) while [ ! -e \"$OVERSEER_EXT_DATA/go\" ]; do sleep 0.05; done; echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"text\":\"done\"}}';; esac; done\n";
     script_ext(&app, body, |m| {
         m["events"] = json!(["workspace.*"]);
         m["tools"] =
             json!([{"name": "work", "description": "Works", "inputSchema": {"type": "object"}}]);
     });
     let deep = (0..7).fold(app.fx.base.clone(), |d, _| d.join("n".repeat(200)));
+    let go = app.fx.state.join("extension-data/script/go");
+    let fill = 170;
+    let sent = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         let call = s.spawn(|| app.req("POST", "/v1/extensions/script/tools/work", json!({})));
-        let mut i = 0;
-        while !call.is_finished() {
-            poke_workspace_in(&app, &format!("w{i}"), &deep);
-            i += 1;
+        let poke = || {
+            let mut full: Option<Instant> = None;
+            while !full.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) {
+                let i = sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                poke_workspace_in(&app, &format!("w{i}"), &deep);
+                if i >= fill {
+                    full.get_or_insert_with(Instant::now);
+                }
+            }
+        };
+        let pokers: Vec<_> = (0..4).map(|_| s.spawn(poke)).collect();
+        for p in pokers {
+            p.join().unwrap();
         }
+        std::fs::write(&go, "").unwrap();
         let (code, v) = call.join().unwrap();
         assert_eq!((code, &v["text"]), (200, &json!("done")), "{v}");
-        assert!(i > 130, "only {i} events, too few to fill the queue");
     });
 }
 
