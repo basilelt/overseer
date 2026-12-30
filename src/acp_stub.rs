@@ -203,6 +203,10 @@ impl Stub {
                     self.say(&format!("{i} "));
                 }
             }
+            "orphan" => {
+                let _ = std::process::Command::new("sleep").arg("30").spawn();
+                std::process::exit(4);
+            }
             "bigout" => {
                 self.say(&"x".repeat(300_000));
             }

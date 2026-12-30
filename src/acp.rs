@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
@@ -25,6 +25,8 @@ const READ_CAP: u64 = 10 << 20;
 const WRITE_CAP: usize = 32 << 20;
 const TERM_OUTPUT: usize = 1 << 20;
 const MAX_TERMS: usize = 16;
+const MAX_REQS: usize = 64;
+const MAX_PERMS: usize = 32;
 const MAX_WAIT_MS: u64 = 60_000;
 const LOG_CAP: u64 = 16 << 20;
 const AUTH_REQUIRED: i64 = -32000;
@@ -75,7 +77,7 @@ impl CallError {
 
 pub struct Conn {
     stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Child>,
+    reaped: AtomicBool,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Result<Value, CallError>>>>,
     dead: AtomicBool,
@@ -155,8 +157,10 @@ impl Conn {
 
     fn kill(&self) {
         self.dead.store(true, Ordering::SeqCst);
+        if !self.reaped.load(Ordering::SeqCst) {
+            kill_pid(self.pid);
+        }
         lock(&self.stdin).take();
-        kill_tree(self.pid, &mut lock(&self.child));
     }
 }
 
@@ -173,11 +177,6 @@ fn kill_pid(pid: u32) {
             .stderr(Stdio::null())
             .status();
     }
-}
-
-fn kill_tree(pid: u32, child: &mut Child) {
-    kill_pid(pid);
-    let _ = child.kill();
 }
 
 fn spawn_group(c: &mut Command) {
@@ -276,6 +275,31 @@ struct Term {
     exit: Arc<(Mutex<Option<ExitStatus>>, Condvar)>,
 }
 
+impl Term {
+    fn kill(&self) {
+        if lock(&self.exit.0).is_none() {
+            kill_pid(self.pid);
+        }
+    }
+}
+
+fn cut(s: &mut String, n: usize) {
+    if s.len() > n {
+        let mut i = n;
+        while !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        s.truncate(i);
+    }
+}
+
+fn shape(v: &mut Value) -> &mut Value {
+    if !v.is_object() {
+        *v = json!({});
+    }
+    v
+}
+
 #[derive(Default)]
 struct Meta {
     modes: Value,
@@ -307,6 +331,8 @@ struct Inner {
     stopping: bool,
     replay: bool,
     idle_gen: u64,
+    reqs: usize,
+    log_lines: usize,
     meta: Meta,
     updated_ms: i64,
     log: Option<std::fs::File>,
@@ -360,6 +386,9 @@ pub fn scoped(root: &Path, p: &str, write: bool) -> Result<PathBuf, String> {
         match head.canonicalize() {
             Ok(r) => break r,
             Err(_) => match head.file_name().map(|n| n.to_os_string()) {
+                Some(_) if std::fs::symlink_metadata(&head).is_ok() => {
+                    return Err("path is a dangling symbolic link".into());
+                }
                 Some(n) => {
                     tail.push(n);
                     head.pop();
@@ -377,8 +406,7 @@ pub fn scoped(root: &Path, p: &str, write: bool) -> Result<PathBuf, String> {
         let rel = full.strip_prefix(root).unwrap_or(&full);
         if rel
             .components()
-            .next()
-            .is_some_and(|c| c.as_os_str() == ".git")
+            .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
         {
             return Err("writing inside .git is not allowed".into());
         }
@@ -402,10 +430,21 @@ impl Session {
             if f.write_all(line.as_bytes()).is_err() {
                 g.log = None;
             }
+            g.log_lines += 1;
         }
         g.events.push_back(ev);
         while g.events.len() > KEEP_EVENTS {
             g.events.pop_front();
+        }
+        if g.log.is_some() && g.log_lines > KEEP_EVENTS * 3 {
+            let body: String = g.events.iter().map(|e| format!("{e}\n")).collect();
+            let tmp = self.dir.join("events.jsonl.tmp");
+            if std::fs::write(&tmp, body).is_ok()
+                && std::fs::rename(&tmp, self.dir.join("events.jsonl")).is_ok()
+            {
+                g.log = open_log(&self.dir);
+                g.log_lines = g.events.len();
+            }
         }
         g.updated_ms = now_ms();
         self.cv.notify_all();
@@ -498,7 +537,7 @@ impl Session {
         match u["sessionUpdate"].as_str() {
             Some("current_mode_update") => {
                 if let Some(m) = u["currentModeId"].as_str() {
-                    g.meta.modes["currentModeId"] = json!(m);
+                    shape(&mut g.meta.modes)["currentModeId"] = json!(m);
                 }
             }
             Some("available_commands_update") => {
@@ -518,6 +557,7 @@ impl Session {
             Some("agent_message_chunk") if g.busy && !g.replay && g.reply.len() < REPLY_CAP => {
                 if let Some(t) = u["content"]["text"].as_str() {
                     g.reply.push_str(t);
+                    cut(&mut g.reply, REPLY_CAP);
                 }
             }
             _ => {}
@@ -565,7 +605,7 @@ impl Session {
         let (tx, rx) = channel();
         {
             let mut g = self.inner();
-            if g.proc == Proc::Stopped {
+            if matches!(g.proc, Proc::Stopped | Proc::Failed) || g.perms.len() >= MAX_PERMS {
                 return Ok(json!({"outcome": {"outcome": "cancelled"}}));
             }
             g.next_perm += 1;
@@ -724,6 +764,12 @@ impl Session {
         }
         let id = {
             let mut g = self.inner();
+            if g.terms.len() >= MAX_TERMS || matches!(g.proc, Proc::Stopped | Proc::Failed) {
+                drop(g);
+                kill_pid(pid);
+                let _ = child.wait();
+                return Err((INTERNAL, "too many terminals".into()));
+            }
             g.next_term += 1;
             let id = format!("t{}", g.next_term);
             g.terms.insert(
@@ -800,7 +846,7 @@ impl Session {
     }
 
     fn term_kill(&self, p: &Value) -> Result<Value, Rpc> {
-        self.term_get(p, |t| kill_pid(t.pid))?;
+        self.term_get(p, |t| t.kill())?;
         Ok(Value::Null)
     }
 
@@ -811,7 +857,7 @@ impl Session {
             .ok_or((INVALID_PARAMS, "terminalId is required".into()))?;
         let t = self.inner().terms.remove(id);
         if let Some(t) = t {
-            kill_pid(t.pid);
+            t.kill();
         }
         Ok(Value::Null)
     }
@@ -819,9 +865,19 @@ impl Session {
     fn handle(self: &Arc<Self>, conn: Arc<Conn>, id: Value, method: &str, params: Value) {
         let me = self.clone();
         let method = method.to_string();
-        let _ = std::thread::Builder::new()
-            .name("acp-req".into())
-            .spawn(move || {
+        {
+            let mut g = self.inner();
+            if g.reqs >= MAX_REQS {
+                drop(g);
+                conn.respond(id, Err((INTERNAL, "too many concurrent requests".into())));
+                return;
+            }
+            g.reqs += 1;
+        }
+        let spawned = std::thread::Builder::new().name("acp-req".into()).spawn({
+            let conn = conn.clone();
+            let id = id.clone();
+            move || {
                 let r = match method.as_str() {
                     "session/request_permission" => me.permission(&params),
                     "fs/read_text_file" => me.fs_read(&params),
@@ -834,7 +890,13 @@ impl Session {
                     m => Err((METHOD_NOT_FOUND, format!("method not found: {m}"))),
                 };
                 conn.respond(id, r);
-            });
+                me.inner().reqs -= 1;
+            }
+        });
+        if spawned.is_err() {
+            self.inner().reqs -= 1;
+            conn.respond(id, Err((INTERNAL, "cannot handle the request".into())));
+        }
     }
 
     fn on_exit(&self, gen: u64, status: String) {
@@ -848,7 +910,7 @@ impl Session {
         self.cancel_perms(&mut g);
         let terms: Vec<Term> = g.terms.drain().map(|(_, t)| t).collect();
         for t in &terms {
-            kill_pid(t.pid);
+            t.kill();
         }
         let was_busy = g.busy;
         g.busy = false;
@@ -912,7 +974,7 @@ impl Session {
         let stderr = child.stderr.take().ok_or("no stderr")?;
         let conn = Arc::new(Conn {
             stdin: Mutex::new(stdin),
-            child: Mutex::new(child),
+            reaped: AtomicBool::new(false),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -920,11 +982,17 @@ impl Session {
         });
         let gen = {
             let mut g = self.inner();
+            if g.proc != Proc::Starting {
+                drop(g);
+                kill_pid(pid);
+                let _ = child.wait();
+                return Err(String::new());
+            }
             g.gen += 1;
             g.stopping = false;
+            *lock(&self.conn) = Some(conn.clone());
             g.gen
         };
-        *lock(&self.conn) = Some(conn.clone());
         let me = self.clone();
         let cn = conn.clone();
         let err_thread = std::thread::Builder::new()
@@ -948,7 +1016,7 @@ impl Session {
             })
             .map_err(|e| e.to_string())?;
         let me = self.clone();
-        std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name("acp-read".into())
             .spawn(move || {
                 let mut r = BufReader::new(stdout);
@@ -964,7 +1032,12 @@ impl Session {
                                 continue;
                             }
                             match serde_json::from_str::<Value>(&t) {
-                                Ok(v) => me.dispatch(&cn, v),
+                                Ok(v) => {
+                                    let run = std::panic::AssertUnwindSafe(|| me.dispatch(&cn, v));
+                                    if std::panic::catch_unwind(run).is_err() {
+                                        me.emit(json!({"t": "error", "message": "an agent message could not be processed"}));
+                                    }
+                                }
                                 Err(_) => {
                                     bad += 1;
                                     if bad <= 5 {
@@ -976,20 +1049,38 @@ impl Session {
                         }
                     }
                 }
+            })
+            .map_err(|e| {
+                kill_pid(pid);
+                e.to_string()
+            })?;
+        let me = self.clone();
+        let cn = conn.clone();
+        let waiter = std::thread::Builder::new()
+            .name("acp-wait".into())
+            .spawn(move || {
+                let status = match child.wait() {
+                    Ok(s) => s
+                        .code()
+                        .map(|c| format!("code {c}"))
+                        .unwrap_or_else(|| "killed by a signal".into()),
+                    Err(e) => e.to_string(),
+                };
+                cn.reaped.store(true, Ordering::SeqCst);
                 cn.fail_pending();
                 lock(&cn.stdin).take();
-                let status = {
-                    let mut c = lock(&cn.child);
-                    kill_tree(cn.pid, &mut c);
-                    match c.wait() {
-                        Ok(s) => s.code().map(|c| format!("code {c}")).unwrap_or_else(|| "killed by a signal".into()),
-                        Err(e) => e.to_string(),
-                    }
-                };
-                let _ = err_thread.join();
+                let grace = std::time::Instant::now() + Duration::from_millis(300);
+                while !(reader.is_finished() && err_thread.is_finished())
+                    && std::time::Instant::now() < grace
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 me.on_exit(gen, status);
-            })
-            .map_err(|e| e.to_string())?;
+            });
+        if waiter.is_err() {
+            kill_pid(pid);
+            return Err("cannot watch the agent process".into());
+        }
         Ok(conn)
     }
 
@@ -1098,6 +1189,7 @@ impl Session {
     fn run_boot(self: &Arc<Self>) {
         let conn = match self.spawn_agent() {
             Ok(c) => c,
+            Err(e) if e.is_empty() => return,
             Err(e) => return self.fail(e),
         };
         let init = conn.call("initialize", self.init_params(), Some(init_timeout()));
@@ -1156,6 +1248,8 @@ impl Session {
                             "the agent could not reload the session ({m}); started a fresh context"
                         ));
                         let _ = d;
+                        self.inner().acp_id = None;
+                        self.inner().acp_id = None;
                         conn.call("session/new", base, t)
                             .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
                     }
@@ -1163,6 +1257,7 @@ impl Session {
                 }
             }
             Some(_) => {
+                self.inner().acp_id = None;
                 notice = Some("the agent cannot reload sessions; started a fresh context".into());
                 conn.call("session/new", base, t)
                     .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
@@ -1180,10 +1275,10 @@ impl Session {
                 {
                     let mut g = self.inner();
                     g.acp_id = Some(id);
-                    if !v["modes"].is_null() {
+                    if v["modes"].is_object() {
                         g.meta.modes = v["modes"].clone();
                     }
-                    if !v["models"].is_null() {
+                    if v["models"].is_object() {
                         g.meta.models = v["models"].clone();
                     }
                     if !v["configOptions"].is_null() {
@@ -1191,6 +1286,11 @@ impl Session {
                     }
                     if let Some(n) = notice {
                         self.push(&mut g, json!({"t": "notice", "message": n}));
+                    }
+                    if g.proc != Proc::Starting {
+                        drop(g);
+                        conn.kill();
+                        return;
                     }
                     self.set_proc(&mut g, Proc::Ready, None);
                     drop(g);
@@ -1211,27 +1311,36 @@ impl Session {
     }
 
     pub fn authenticate(self: &Arc<Self>, method: &str) -> Res<Value> {
-        if self.inner().proc != Proc::Auth {
-            return Err((409, "the session does not wait for authentication".into()));
-        }
         let conn = self
             .conn()
             .ok_or((409, "the agent is not running".to_string()))?;
-        let known = self
-            .inner()
-            .meta
-            .auth_methods
-            .as_array()
-            .is_some_and(|a| a.iter().any(|m| m["id"] == method));
-        if !known {
-            return Err((400, format!("unknown auth method {method}")));
+        {
+            let mut g = self.inner();
+            if g.proc != Proc::Auth {
+                return Err((409, "the session does not wait for authentication".into()));
+            }
+            let known = g
+                .meta
+                .auth_methods
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m["id"] == method));
+            if !known {
+                return Err((400, format!("unknown auth method {method}")));
+            }
+            self.set_proc(&mut g, Proc::Starting, None);
         }
-        conn.call(
+        let r = conn.call(
             "authenticate",
             json!({"methodId": method}),
             Some(init_timeout()),
-        )
-        .map_err(|e| (502, format!("authentication failed: {}", e.text())))?;
+        );
+        if let Err(e) = r {
+            let mut g = self.inner();
+            if g.proc == Proc::Starting {
+                self.set_proc(&mut g, Proc::Auth, Some(e.text()));
+            }
+            return Err((502, format!("authentication failed: {}", e.text())));
+        }
         self.open(&conn);
         Ok(self.json())
     }
@@ -1281,7 +1390,7 @@ impl Session {
             }
             g.busy = false;
             let mut text = g.reply.clone();
-            text.truncate(REPLY_CAP);
+            cut(&mut text, REPLY_CAP);
             let mut ev = json!({"t": "turn_end", "turn": turn, "stopReason": stop, "text": text});
             if let Some(e) = error {
                 ev["error"] = json!(e);
@@ -1355,10 +1464,10 @@ impl Session {
             .map_err(|e| (502, e.text()))?;
         let mut g = self.inner();
         if let Some(m) = body["modeId"].as_str() {
-            g.meta.modes["currentModeId"] = json!(m);
+            shape(&mut g.meta.modes)["currentModeId"] = json!(m);
         }
         if let Some(m) = body["modelId"].as_str() {
-            g.meta.models["currentModelId"] = json!(m);
+            shape(&mut g.meta.models)["currentModelId"] = json!(m);
         }
         if let Some(c) = r["configOptions"].as_array() {
             g.meta.config = json!(c);
@@ -1374,7 +1483,7 @@ impl Session {
             g.gen += 1;
             self.cancel_perms(&mut g);
             for (_, t) in g.terms.drain() {
-                kill_pid(t.pid);
+                t.kill();
             }
             if g.proc != Proc::Stopped {
                 self.set_proc(&mut g, Proc::Stopped, None);
@@ -1387,6 +1496,7 @@ impl Session {
     }
 
     pub fn events(&self, after: u64, wait: Duration) -> Value {
+        let after = after.min(u64::MAX / 2);
         let mut g = self.inner();
         if g.next_seq <= after + 1 && !wait.is_zero() {
             let (ng, _) = self
@@ -1438,11 +1548,15 @@ fn pump(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let mut o = lock(&out);
-                    let room = limit.saturating_sub(o.0.len());
-                    if n > room {
+                    o.0.extend_from_slice(&buf[..n]);
+                    if o.0.len() > limit {
+                        let mut drop_n = o.0.len() - limit;
+                        while drop_n < o.0.len() && (o.0[drop_n] & 0xC0) == 0x80 {
+                            drop_n += 1;
+                        }
+                        o.0.drain(..drop_n);
                         o.1 = true;
                     }
-                    o.0.extend_from_slice(&buf[..n.min(room)]);
                 }
             }
         }
@@ -1474,6 +1588,8 @@ fn new_inner(
         stopping: false,
         replay: false,
         idle_gen: 0,
+        reqs: 0,
+        log_lines: 0,
         meta: Meta {
             title,
             ..Meta::default()
@@ -1595,9 +1711,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     let entry = acp_catalog::get(meta["agent"].as_str().unwrap_or(""))
         .ok_or((410, "the agent is no longer known".to_string()))?;
     let cwd = PathBuf::from(meta["cwd"].as_str().unwrap_or(""));
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|_| (410, "the session folder no longer exists".to_string()))?;
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
     let (events, next) = load_events(&dir);
     let mut inner = new_inner(
         next,
@@ -1657,8 +1771,11 @@ pub fn list(state: &Path) -> Value {
 }
 
 pub fn remove(state: &Path, id: &str) -> Res<Value> {
-    let s = get(state, id)?;
-    s.stop();
+    if let Ok(s) = get(state, id) {
+        s.stop();
+    } else if !valid_id(id) || load_meta(&acp_dir(state).join(id)).is_none() {
+        return Err((404, format!("no ACP session {id}")));
+    }
     lock(sessions()).remove(id);
     let _ = std::fs::remove_dir_all(acp_dir(state).join(id));
     Ok(json!({"ok": true}))
@@ -1737,7 +1854,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
                     .events
                     .iter()
                     .rev()
-                    .find(|e| e["t"] == "turn_end")
+                    .find(|e| e["t"] == "turn_end" && e["turn"] == started["turn"])
                     .cloned();
                 return Ok((
                     200,
@@ -1923,9 +2040,12 @@ mod tests {
         let mut child = c.spawn().unwrap();
         let pid = child.id();
         let stdin = child.stdin.take();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         let conn = Arc::new(Conn {
             stdin: Mutex::new(stdin),
-            child: Mutex::new(child),
+            reaped: AtomicBool::new(false),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -2154,6 +2274,81 @@ mod tests {
         assert_eq!(s.configure(&json!({"modeId": "x"})).err().unwrap().0, 409);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn scoped_rejects_dangling_symlinks_and_nested_git() {
+        let d = tmp("scope5");
+        let out = tmp("scope5-out");
+        std::os::unix::fs::symlink(out.join("secret.txt"), d.join("link")).unwrap();
+        assert!(scoped(&d, d.join("link").to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, d.join("sub/.GIT/hooks/x").to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, d.join("sub/.gitignore").to_str().unwrap(), true).is_ok());
+    }
+
+    #[test]
+    fn cut_respects_char_boundaries() {
+        let mut s = format!("{}éé", "a".repeat(REPLY_CAP - 1));
+        cut(&mut s, REPLY_CAP);
+        assert_eq!(s.len(), REPLY_CAP - 1);
+        let mut short = "é".to_string();
+        cut(&mut short, 10);
+        assert_eq!(short, "é");
+    }
+
+    #[test]
+    fn odd_modes_do_not_panic_the_session() {
+        let (s, _c) = fake("modes", "sleep 5");
+        s.inner().meta.modes = json!("x");
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "m"}}));
+        assert_eq!(s.json()["modes"]["currentModeId"], "m");
+    }
+
+    #[test]
+    fn terminal_output_keeps_the_tail_on_a_char_boundary() {
+        let out = Arc::new(Mutex::new((Vec::new(), false)));
+        let h = pump(
+            std::io::Cursor::new("HEADHEADéTAIL".as_bytes().to_vec()),
+            out.clone(),
+            5,
+        );
+        h.join().unwrap();
+        let o = lock(&out);
+        assert!(o.1);
+        assert_eq!(String::from_utf8(o.0.clone()).unwrap(), "TAIL");
+    }
+
+    #[test]
+    fn kill_does_not_wait_for_a_blocked_write() {
+        let (s, c) = fake("blocked", "sleep 30");
+        let c2 = c.clone();
+        let big = "x".repeat(1 << 20);
+        let w = std::thread::spawn(move || {
+            c2.call("x", json!({"p": big}), Some(Duration::from_secs(20)))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let t = std::time::Instant::now();
+        s.stop();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let _ = w.join();
+    }
+
+    #[test]
+    fn terminals_are_capped_per_session() {
+        let (s, _c) = fake("terms", "sleep 5");
+        for i in 0..MAX_TERMS {
+            s.inner().terms.insert(
+                format!("t{i}"),
+                Term {
+                    pid: 0,
+                    out: Arc::new(Mutex::new((Vec::new(), false))),
+                    exit: Arc::new((Mutex::new(Some((Some(0), None))), Condvar::new())),
+                },
+            );
+        }
+        let r = s.term_create(&json!({"sessionId": "s1", "command": "true"}));
+        assert!(r.is_err());
+    }
+
     #[test]
     fn claim_lets_one_boot_through_at_a_time() {
         let (s, _c) = fake("claim", "sleep 5");
@@ -2241,8 +2436,13 @@ mod tests {
         )
         .unwrap();
         let l = list(&state);
-        assert_eq!(l[0]["id"], "01PERSIST");
-        assert_eq!(l[0]["state"], "stopped");
+        let row = l
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "01PERSIST")
+            .unwrap();
+        assert_eq!(row["state"], "stopped");
         let s = get(&state, "01PERSIST").unwrap();
         let v = s.events(0, Duration::ZERO);
         assert_eq!(v["events"].as_array().unwrap().len(), 2);
@@ -2253,7 +2453,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_folder_or_agent_is_gone() {
+    fn unknown_agent_is_gone_and_missing_folder_still_loads() {
         let state = tmp("gone");
         let dir = acp_dir(&state).join("01GONE");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2262,7 +2462,7 @@ mod tests {
             json!({"agent": "goose", "cwd": "/no/such/dir"}).to_string(),
         )
         .unwrap();
-        assert_eq!(get(&state, "01GONE").err().unwrap().0, 410);
+        assert!(get(&state, "01GONE").is_ok());
         let dir2 = acp_dir(&state).join("01GONE2");
         std::fs::create_dir_all(&dir2).unwrap();
         std::fs::write(

@@ -642,3 +642,44 @@ fn a_session_that_is_working_or_waiting_for_a_permission_is_not_reaped() {
     assert_eq!(state(&app, &id)["needsInput"], true);
     assert_eq!(state(&app, &id)["state"], "busy");
 }
+
+#[test]
+fn deleting_right_after_starting_leaves_no_agent_running() {
+    let app = app("acp-race", &[]);
+    for _ in 0..4 {
+        let id = start(&app, "goose");
+        app.ok("DELETE", &path(&id, ""), Value::Null);
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    assert!(list.as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_whose_folder_was_removed_can_still_be_listed_and_deleted() {
+    let mut app = app("acp-gone", &[]);
+    let dir = app.fx.base.join("scratch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": dir.to_string_lossy()}),
+    );
+    let id = v["id"].as_str().unwrap().to_string();
+    until(&app, &id, "ready");
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    app.crash_and_restart();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(app.req("GET", &path(&id, "/events"), Value::Null).0, 200);
+    app.ok("DELETE", &path(&id, ""), Value::Null);
+    assert_eq!(app.req("GET", &path(&id, ""), Value::Null).0, 404);
+}
+
+#[test]
+fn an_agent_that_exits_while_a_helper_keeps_its_pipes_open_is_still_detected() {
+    let app = app("acp-orphan", &[]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/prompt"), json!({"text": "orphan"}));
+    let s = until(&app, &id, "stopped");
+    assert!(s["error"].as_str().unwrap().contains("code 4"), "{s}");
+}

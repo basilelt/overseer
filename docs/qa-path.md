@@ -258,6 +258,21 @@ Each step is **Do → Expect**. Check every screenshot for overlaps, clipped tex
 - **M5b** With a Codex session of **C7** running: drop a sub-agent rollout next to its rollout under `$QA_DIR/home/.codex/sessions/…` (a `rollout-…-<sub-id>.jsonl` whose first `session_meta` payload has `thread_source: "subagent"` and `source.subagent.thread_spawn.parent_thread_id` set to the session's thread id, as Codex multi-agent v2 writes) → the sidebar still lists the session once, with its title, and no extra sub-agent session appears; `sandbox.sh crash`, then `start` → `stub.log` shows `codex resume <root thread id>` and never the sub-agent id, and the session comes back active on its own line with its title kept.
 - **M7** Wake from sleep: in `web` mode (the shim stands in for the desktop app), run `Object.defineProperty(window, 'innerWidth', { value: 500, configurable: true }); dispatchEvent(new Event('resize'))` (what a waking WebView can report) → the window keeps the desktop layout (no `phone` class on `<html>`, sidebar and tabs still shown). With `?phone=1` the phone layout still shows, and the `android` and `iphone` modes still get it. **(desktop)** On a Mac, sleep and wake with the app open → it comes back on the desktop layout with its sessions.
 
+### O. ACP sessions
+
+The sandbox puts the stub ACP agent on the daemon's `PATH` as `goose` (it runs `overseer acp-stub`). Prompts it understands: `tool`, `plan`, `perm`, `read <abs path>`, `write <abs path> <text>`, `term <cmd>`, `slow`, `garbage`, `crash`, `bigout`, `error`; anything else is echoed.
+
+- **O1** Palette > **New ACP agent session** → the list shows installed agents first (Goose among them) and, for an agent that is not installed, its install command. Pick Goose, keep the folder, type `hello` as the first message, **Start session** → a tab opens, shows Starting then Ready, and the reply `echo: hello` appears with your message above it.
+- **O2** Type `tool` Enter → a tool row `Run ls` ends done and expands to its output; type `plan` → a Plan block with progress, the mode switch shows Plan and the tab title becomes `Stub title`.
+- **O3** Type `perm` Enter → a Permission needed card docks above the box and the header says Waiting for you; **Allow** → the card turns into an Allowed line and the reply `perm:allow` follows. Repeat and click **Deny** (reply `perm:deny`) and **Cancel** (reply `perm:cancelled`). With the window unfocused, a request also appears in the notification center.
+- **O4** Type `slow`, then click the **Stop** button (and once with Esc) → the turn ends with Cancelled and the box takes a new message.
+- **O5** Stop the agent from the header, then **Resume** → the tab goes Starting, Ready, and the history is still there; a message sent to a stopped session resumes it too.
+- **O6** `sandbox.sh crash`, `start`, reload the tab → the session is Stopped with its whole history; **Resume** and a new message work.
+- **O7** Palette > **Open ACP session** → the session is listed with its state and folder; click the bin twice on another one → it disappears and its tab says the session no longer exists.
+- **O8** Type `crash` → the tab shows Failed with the error; type `error` on a fresh session → the turn ends with The turn failed. With the daemon killed, the tab shows that it is unreachable and recovers by itself after `start`.
+- **O9** Phone modes (`android`, `iphone`): the same flow from More > New ACP agent session; the composer stays above the keyboard, the permission buttons are at least 44 px tall and nothing is pushed off the screen.
+- **O10** Idle: with the tab open on a Ready session and nothing happening for 70 s, the only requests are one `events?...&wait=25000` long poll at a time; with the window hidden or the session stopped, none.
+
 ### N. Demo mode
 
 Run in `android` and `iphone` at least, and in `web`. Start from a fresh browser context, so the connect screen shows real data first.
