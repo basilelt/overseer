@@ -2325,9 +2325,11 @@ choice is remembered per tab. Other agents always show the terminal.
   description, state (running, done, failed, stopped), elapsed time, tokens, tool calls and, while
   it runs, its latest step. Open the card to see the sub-agent's own conversation (its prompt,
   tool steps and final report) nested inside, loaded on demand and kept live while it runs. While
-  sub-agents run, an **Agents** strip above the composer lists them like the CLI footer; click one
-  to jump to its card and open it. The elapsed time only ticks while a sub-agent runs and the
-  window is visible. Codex and Gemini have no sub-agent cards.
+  sub-agents run, or the agent works through a plan, a **run progress** strip above the composer
+  shows the current plan step (`Step 2/6` with one segment per step), the running tool, how many
+  sub-agents run and for how long. Click it to open the plan and a tree of the sub-agents with their
+  state, elapsed time, tokens and latest step; click a sub-agent to jump to its card. It hides when
+  nothing runs. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
 - The view follows new messages unless you scrolled up ("N new" pill). "Load earlier" fetches
   older entries; only a window of entries is kept on screen.
 - **Composer**: Enter sends on desktop (Shift+Enter for a new line), the send button on phone.
