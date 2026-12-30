@@ -64,14 +64,16 @@ it('closes the reply box once the reply is sent', async () => {
 
 it('keeps a summary changed while the review was being submitted', async () => {
   const sent = Promise.withResolvers<object>();
+  const onsubmitted = vi.fn();
   const store = { threads: [], submitting: null, delivery: null, submit: () => sent.promise } as unknown as ReviewStore;
-  made = mount(SubmitBar, { target: document.body, props: { store } });
+  made = mount(SubmitBar, { target: document.body, props: { store, onsubmitted } });
   document.querySelector<HTMLButtonElement>('.pending')!.click();
   flushSync();
   type('done');
   document.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   type('done, one more thing');
   sent.resolve({ delivery: null, threads: [] });
-  await settle();
+  await vi.waitFor(() => expect(onsubmitted).toHaveBeenCalled());
+  flushSync();
   expect(area()?.value).toBe('done, one more thing');
 });
