@@ -1328,26 +1328,30 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
         Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
         _ => None,
     };
-    if let (Some(t), Some(busy)) = (&task, &busy) {
-        let testing =
-            crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
-        if testing {
-            let _ = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
+    let reject = || {
+        if let (Some(t), Some(busy)) = (&task, &busy) {
+            let testing =
+                crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
+            if testing {
+                let _ = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
+            }
         }
-    }
+    };
     if items.is_empty() && body.is_none() {
+        reject();
         return Ok(json!({
             "delivery": {"id": did, "status": "none", "kind": kind, "target": null, "at": format_rfc3339(now), "threads": []},
             "threads": [], "text": "",
         }));
     }
-    sql(reg.conn.execute(
+    let tx = sql(reg.conn.unchecked_transaction())?;
+    sql(tx.execute(
         "INSERT INTO review_deliveries (id, worktree, kind, status, target, reason, line_id, task_id, text, threads, created_ms, updated_ms)
          VALUES (?1, ?2, ?3, 'queued', NULL, 'waiting for the agent', ?4, ?5, ?6, ?7, ?8, ?8)",
         params![did, tg.worktree, kind, tg.line_id, task.as_ref().map(|t| t.id.clone()), text, json!(ids).to_string(), now],
     ))?;
     for (mut t, _) in items {
-        sql(reg.conn.execute(
+        sql(tx.execute(
             "UPDATE review_comments SET pending = 0, updated_ms = ?2 WHERE thread_id = ?1 AND pending = 1",
             params![t.id, now],
         ))?;
@@ -1357,6 +1361,8 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
         t.updated_ms = now;
         save(&reg, &t)?;
     }
+    sql(tx.commit())?;
+    reject();
     QUEUE.push(crate::deliver::Job {
         id: did.clone(),
         target: tg.worktree.clone(),

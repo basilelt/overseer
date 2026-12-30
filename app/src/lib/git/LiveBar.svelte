@@ -10,17 +10,14 @@
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import { app } from '../state.svelte';
   import { beside } from '../review/beside.svelte';
-  import { reviewApi } from '../review/api';
   import { folder } from '../review/scope';
-  import { worktreeChoices } from './worktrees';
-  import type { Related } from '../review/types';
   import type { MenuItem } from '../commands/menu';
   import { gitApi } from './api';
   import { live, liveTarget, sessionTarget } from './live.svelte';
-  import { Scm, commitRequest, fileCount, primaryAction, showsBranch, touches } from './scm.svelte';
+  import { Scm, fileCount, primaryAction, showsBranch } from './scm.svelte';
   import SourceControl from './SourceControl.svelte';
   import { gt } from './strings';
-  import type { ScmSubmodule } from './types';
+  import { Places, commitChanges, reloadOnChange } from './wiring.svelte';
   import { isSubmitChord } from '../chord';
 
   const scm = new Scm(
@@ -33,8 +30,6 @@
   let confirmAll = $state(false);
   let filesOpen = $state(false);
   $effect(() => (filesOpen ? holdPopup() : undefined));
-  let related = $state.raw<Related | null>(null);
-  let subs = $state.raw<Record<string, ScmSubmodule[]>>({});
 
   const target = $derived(liveTarget());
   const s = $derived(scm.status);
@@ -42,6 +37,7 @@
   const total = $derived(fileCount(s));
   const primary = $derived(primaryAction(s, message));
   const session = $derived(sessionTarget());
+  const places = new Places(scm, () => session);
   const running = $derived(!!session?.lineId && app.items.some((i) => i.lineId === session.lineId && i.state === 'running'));
   const name = $derived(s ? folder(s.worktree) : '');
 
@@ -62,38 +58,12 @@
   });
 
   $effect(() => {
-    const t = session;
-    if (!t || !app.client) {
-      related = null;
-      return;
-    }
-    const api = reviewApi(app.client);
-    untrack(() => {
-      api
-        .related(t)
-        .then((r) => (related = r))
-        .catch(() => (related = null));
-    });
-  });
-
-  $effect(() => {
-    const st = s;
-    if (!st?.submodules?.length || subs[st.worktree]) return;
-    untrack(() => (subs = { ...subs, [st.worktree]: st.submodules }));
-  });
-
-  $effect(() => {
     const phase = app.conn.phase;
     untrack(() => scm.connection(phase));
   });
 
   onMount(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = app.onChange((_p, _n, e) => {
-      if (!touches(scm.status, e)) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => scm.load(), 300);
-    });
+    const off = reloadOnChange(scm);
     const away = (e: PointerEvent) => {
       if (filesOpen && !(e.target as HTMLElement).closest('.files-pop,.files-btn')) filesOpen = false;
     };
@@ -108,19 +78,14 @@
     window.addEventListener('keydown', esc);
     return () => {
       off();
-      clearTimeout(timer);
       window.removeEventListener('pointerdown', away);
       window.removeEventListener('keydown', esc);
     };
   });
 
   async function commit(o: { push?: boolean; amend?: boolean; all?: boolean } = {}) {
-    if (!s) return;
-    const r = await scm.commit(commitRequest(s, message, o));
-    if (r) {
-      message = '';
-      app.notify(gt('sc.committed', { sha: (r.commit ?? '').slice(0, 7) }));
-    }
+    const sent = message;
+    if ((await commitChanges(scm, sent, o)) && message === sent) message = '';
   }
 
   function runPrimary() {
@@ -148,7 +113,7 @@
   }
 
   function worktreeMenu(e: MouseEvent) {
-    const items: MenuItem[] = worktreeChoices(related, subs, s?.worktree).map((w) =>
+    const items: MenuItem[] = places.choices.map((w) =>
       w.submodule
         ? { label: `   ↳ ${gt('live.submodule', { name: w.name })}`, checked: w.current, run: () => (live.worktree = w.path) }
         : { label: `${w.name} · ${w.branch ?? 'HEAD'}`, hint: w.files ? gt('live.changed', { n: w.files }) : gt('live.clean'), checked: w.current, run: () => (live.worktree = w.path) },

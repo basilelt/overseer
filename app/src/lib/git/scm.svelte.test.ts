@@ -98,6 +98,21 @@ describe('Scm store', () => {
     expect(scm.status?.worktree).toBe('/new');
   });
 
+  it('stops loading when an action answers before a slow load', async () => {
+    const slow = Promise.withResolvers<ScmStatus>();
+    const status = { worktree: '/x' } as ScmStatus;
+    const api = { status: () => slow.promise, fetch: async () => ({ status }) } as unknown as GitApi;
+    const scm = new Scm(() => api);
+    scm.setTarget({ worktree: '/x' });
+    expect(scm.loading).toBe(true);
+    await scm.fetch();
+    expect(scm.loading).toBe(false);
+    slow.resolve({ worktree: '/late' } as ScmStatus);
+    await slow.promise;
+    expect(scm.status).toEqual(status);
+    expect(scm.loading).toBe(false);
+  });
+
   it('shows the load error and keeps no status', async () => {
     const api = { status: vi.fn(() => Promise.reject(new DaemonError(410, 'the worktree folder /x no longer exists'))) } as unknown as GitApi;
     const scm = new Scm(() => api);
