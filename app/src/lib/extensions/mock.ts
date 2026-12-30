@@ -39,21 +39,46 @@ export class MockExtensions {
 
   route(method: string, path: string, body: any): unknown {
     if (!path.startsWith('/v1/extensions')) return undefined;
-    const segs = path.split('/').slice(3).map(decodeURIComponent);
-    if (method === 'GET' && !segs.length) return structuredClone(this.list.map((e) => e.info));
-    if (method === 'POST' && segs[0] === 'install' && segs.length === 1) return this.install(body);
-    const [id, ...rest] = segs;
-    if (!id) return undefined;
+    let segs: string[];
+    try {
+      segs = path.split('/').slice(3).map(decodeURIComponent);
+    } catch {
+      throw new DaemonError(400, 'invalid extension id');
+    }
+    const is = (m: string, ...shape: (string | null)[]) => method === m && segs.length === shape.length && shape.every((x, i) => x === null || segs[i] === x);
+    if (is('GET')) return structuredClone(this.list.map((e) => e.info));
+    if (is('GET', 'tools')) return this.list.filter((e) => e.info.enabled).flatMap((e) => (e.info.tools ?? []).map((t) => ({ name: `ext_${e.info.id}_${t.name}`, extension: e.info.id, description: `[${e.info.name}] ${t.description}`, inputSchema: { type: 'object', properties: {} } })));
+    if (is('POST', 'install')) return this.install(body);
+    const id = segs[0];
+    if (!id || (segs.length === 1 && method !== 'DELETE')) return undefined;
     if (!ID.test(id)) throw new DaemonError(400, `invalid extension id ${id}`);
+    const kind = segs[1];
+    const shaped =
+      is('DELETE', null) ||
+      is('GET', null, 'log') ||
+      is('POST', null, 'enable') ||
+      is('POST', null, 'disable') ||
+      is('POST', null, 'commands', null) ||
+      is('POST', null, 'panels', null, 'render') ||
+      is('POST', null, 'panels', null, 'action') ||
+      is('POST', null, 'tools', null);
+    if (!shaped) return undefined;
+    if (kind === 'panels' && segs[3] === 'action' && typeof body?.action !== 'string') throw new DaemonError(400, 'action is required');
     const e = this.list.find((x) => x.info.id === id);
+    if (kind === 'log') return { log: '' };
     if (!e) throw new DaemonError(404, `no extension ${id}`);
-    if (method === 'DELETE' && !rest.length) return this.remove(e);
-    if (method === 'GET' && rest[0] === 'log') return { log: '' };
-    if (method === 'POST' && rest[0] === 'enable') return this.set(e, true);
-    if (method === 'POST' && rest[0] === 'disable') return this.set(e, false);
-    if (method === 'POST' && rest[0] === 'commands') return this.command(e, rest[1]);
-    if (method === 'POST' && rest[0] === 'panels') return this.panel(e, rest[1], rest[2], body);
-    return undefined;
+    if (method === 'DELETE') return this.remove(e);
+    if (kind === 'enable') return this.set(e, true);
+    if (kind === 'disable') return this.set(e, false);
+    if (kind === 'commands') return this.command(e, segs[2]);
+    if (kind === 'panels') return this.panel(e, segs[2], segs[3], body);
+    return this.tool(e, segs[2], body);
+  }
+
+  private tool(e: Entry, name: string, body: any) {
+    this.active(e);
+    if (!e.info.tools?.some((t) => t.name === name)) throw new DaemonError(404, `extension ${e.info.id} has no tool ${name}`);
+    return { text: String(body?.arguments?.text ?? '').toUpperCase() };
   }
 
   private changed(id: string) {
@@ -101,7 +126,6 @@ export class MockExtensions {
     this.active(e);
     if (!e.info.panels?.some((p) => p.id === panel)) throw new DaemonError(404, `extension ${e.info.id} has no panel ${panel}`);
     if (op === 'action') {
-      if (typeof body?.action !== 'string') throw new DaemonError(400, 'action is required');
       const note = body.inputs?.note;
       if (body.action === 'add' && typeof note === 'string' && note) e.notes.push(note);
     }

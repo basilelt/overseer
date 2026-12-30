@@ -15,7 +15,6 @@ describe('extensions api', () => {
   it('spells every route and encodes ids', async () => {
     const { calls, c } = capture();
     const a = extensionsApi(c);
-    await a.list();
     await a.install('/home/me/my ext');
     await a.enable('a b');
     await a.disable('x');
@@ -25,7 +24,6 @@ describe('extensions api', () => {
     await a.render('x', 'p/q');
     await a.action('x', 'p', 'add', 1, { note: 'n' });
     expect(calls).toEqual([
-      ['GET', '/v1/extensions'],
       ['POST', '/v1/extensions/install', { path: '/home/me/my ext' }],
       ['POST', '/v1/extensions/a%20b/enable'],
       ['POST', '/v1/extensions/x/disable'],
@@ -60,6 +58,27 @@ describe('extension store', () => {
     expect(extensions.list).toEqual([]);
     extensions.list = [{ id: 'x', name: 'x', enabled: true, running: false }];
     await reloadExtensions({ request: async () => Promise.reject(new DaemonError(404, 'no route')) });
+    expect(extensions.list).toEqual([]);
+  });
+
+  it('drops the answer of a load that a newer request replaced', async () => {
+    let release!: (v: unknown) => void;
+    const a = { request: () => new Promise((r) => (release = r)) } as never;
+    const b = { request: vi.fn(async () => [{ id: 'new', name: 'new', enabled: true, running: false }]) } as never;
+    const first = reloadExtensions(a);
+    const second = reloadExtensions(b);
+    release([{ id: 'old', name: 'old', enabled: true, running: false }]);
+    await Promise.all([first, second]);
+    expect(extensions.list.map((e) => e.id)).toEqual(['new']);
+  });
+
+  it('keeps the list empty when the host is reset while a load is running', async () => {
+    let release!: (v: unknown) => void;
+    const a = { request: () => new Promise((r) => (release = r)) } as never;
+    const first = reloadExtensions(a);
+    void reloadExtensions(null);
+    release([{ id: 'old', name: 'old', enabled: true, running: false }]);
+    await first;
     expect(extensions.list).toEqual([]);
   });
 

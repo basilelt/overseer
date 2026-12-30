@@ -7,6 +7,7 @@
   import Box from '@lucide/svelte/icons/box';
   import Blocks from '@lucide/svelte/icons/blocks';
   import X from '@lucide/svelte/icons/x';
+  import '../../i18n/parts/ext.use';
   import { t, type Key } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { bestSectionFirst, highlight, rank, type Match } from '../../fuzzy';

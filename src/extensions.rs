@@ -176,6 +176,9 @@ impl Manifest {
         if !valid_id(&self.id) {
             return Err("id must be 1-40 chars of a-z, 0-9 and -, starting with a letter".into());
         }
+        if matches!(self.id.as_str(), "tools" | "install") {
+            return Err(format!("{} is a reserved id", self.id));
+        }
         if self.name.trim().is_empty() || self.name.len() > 60 {
             return Err("name must be 1-60 characters".into());
         }
@@ -295,11 +298,13 @@ pub struct Found {
 }
 
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
-    let text = std::fs::read_to_string(dir.join(MANIFEST))
-        .map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
-    if text.len() > 256 * 1024 {
-        return Err(format!("{MANIFEST} is larger than 256 KiB"));
+    let path = dir.join(MANIFEST);
+    let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return Err(format!("{MANIFEST} must be a file of at most 256 KiB"));
     }
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
     let m: Manifest =
         serde_json::from_str(&text).map_err(|e| format!("invalid {MANIFEST}: {e}"))?;
     m.validate(dir)?;
@@ -444,6 +449,7 @@ struct Proc {
 
 struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
+    failures: Mutex<(u32, Option<Instant>)>,
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
@@ -456,19 +462,20 @@ fn slot(id: &str) -> Arc<Slot> {
         .or_insert_with(|| {
             Arc::new(Slot {
                 proc: Mutex::new(None),
+                failures: Mutex::new((0, None)),
             })
         })
         .clone()
 }
 
 pub fn running(id: &str) -> bool {
-    let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().and_then(|m| m.get(id)).is_some_and(|s| {
-        s.proc
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|p| !p.dead.load(Ordering::SeqCst))
+    let s = {
+        let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref().and_then(|m| m.get(id).cloned())
+    };
+    s.is_some_and(|s| match s.proc.try_lock() {
+        Ok(g) => g.as_ref().is_some_and(|p| !p.dead.load(Ordering::SeqCst)),
+        Err(_) => false,
     })
 }
 
@@ -527,7 +534,7 @@ fn command_for(m: &Manifest, dir: &Path, state: &Path) -> Result<Command, String
     Ok(c)
 }
 
-fn open_log(state: &Path, id: &str) -> Stdio {
+fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
     let path = log_file(state, id);
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
@@ -542,9 +549,30 @@ fn open_log(state: &Path, id: &str) -> Stdio {
     } else {
         o.append(true);
     }
-    o.open(&path)
-        .map(Stdio::from)
-        .unwrap_or_else(|_| Stdio::null())
+    let file = o.open(&path).ok();
+    let _ = std::thread::Builder::new()
+        .name(format!("ext-log-{id}"))
+        .spawn(move || {
+            let mut file = file;
+            let mut size = file
+                .as_ref()
+                .and_then(|f| f.metadata().ok())
+                .map_or(0, |m| m.len());
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let room = LOG_CAP.saturating_sub(size) as usize;
+                if let (Some(f), true) = (file.as_mut(), room > 0) {
+                    let take = n.min(room);
+                    if f.write_all(&buf[..take]).is_err() {
+                        file = None;
+                    }
+                    size += take as u64;
+                }
+            }
+        });
 }
 
 fn read_capped(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -628,6 +656,7 @@ impl Proc {
     }
 
     fn notify(&self, method: &str, params: Value) {
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let _ = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
     }
 
@@ -761,6 +790,8 @@ fn reader(p: Arc<Proc>, out: impl Read) {
         }
     }
     p.dead.store(true, Ordering::SeqCst);
+    p.stdin_open.store(false, Ordering::SeqCst);
+    let _ = p.tx.try_send(String::new());
     p.stop.notify_all();
     p.fail_pending("extension stopped");
     let mut c = p.child.lock().unwrap_or_else(|e| e.into_inner());
@@ -768,8 +799,11 @@ fn reader(p: Arc<Proc>, out: impl Read) {
     let _ = c.wait();
 }
 
-fn writer(p: Arc<Proc>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<String>) {
+fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<String>) {
     while let Ok(line) = rx.recv() {
+        if line.is_empty() {
+            break;
+        }
         if stdin
             .write_all(line.as_bytes())
             .and_then(|_| stdin.flush())
@@ -777,7 +811,7 @@ fn writer(p: Arc<Proc>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<Str
         {
             break;
         }
-        if !p.stdin_open.load(Ordering::SeqCst) && rx.try_recv().is_err() {
+        if !open.load(Ordering::SeqCst) && rx.try_recv().is_err() {
             break;
         }
     }
@@ -829,7 +863,7 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
     let mut cmd = command_for(m, dir, state).map_err(|e| (500, e))?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(open_log(state, &m.id));
+        .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| {
         let what = if m.runtime == "wasi" {
             "wasmtime (needed for wasi extensions) could not be started"
@@ -838,6 +872,9 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
         };
         (500, format!("{what}: {e}"))
     })?;
+    if let Some(e) = child.stderr.take() {
+        pump_log(state, &m.id, e);
+    }
     let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
         (Some(i), Some(o)) => (i, o),
         _ => {
@@ -861,7 +898,7 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
         stop_lock: Mutex::new(()),
         notices: Mutex::new(vec![]),
     });
-    let (a, b, c) = (p.clone(), p.clone(), p.clone());
+    let (a, open, c) = (p.clone(), p.stdin_open.clone(), p.clone());
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new()
             .name(format!("ext-{name}-{}", m.id))
@@ -869,14 +906,17 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
             .map_err(|e| (500, e.to_string()))
     };
     spawn("out", Box::new(move || reader(a, stdout)))?;
-    spawn("in", Box::new(move || writer(b, stdin, rx)))?;
+    spawn("in", Box::new(move || writer(open, stdin, rx)))?;
     let init = p.request(
         "initialize",
         json!({"api": API, "id": m.id, "capabilities": m.capabilities, "dataDir": data_dir(state, &m.id)}),
         INIT_TIMEOUT,
     );
     match init {
-        Ok(v) if v["api"].as_u64().is_none_or(|a| a as u32 <= API) => {}
+        Ok(v)
+            if v["api"]
+                .as_u64()
+                .is_none_or(|a| u32::try_from(a).is_ok_and(|a| a <= API)) => {}
         Ok(v) => {
             p.shutdown();
             return Err((
@@ -902,16 +942,36 @@ fn with_proc(
     id: &str,
     f: impl FnOnce(&Arc<Proc>) -> Result<Value, (u16, String)>,
 ) -> Result<Value, (u16, String)> {
-    let (m, dir) = find_enabled(state, id)?;
     let s = slot(id);
     let p = {
         let mut g = s.proc.lock().unwrap_or_else(|e| e.into_inner());
+        let (m, dir) = find_enabled(state, id)?;
         match g.as_ref().filter(|p| !p.dead.load(Ordering::SeqCst)) {
             Some(p) => p.clone(),
             None => {
-                let p = start(state, &m, &dir)?;
-                *g = Some(p.clone());
-                p
+                {
+                    let fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
+                    if fails.1.is_some_and(|t| Instant::now() < t) {
+                        return Err((
+                            503,
+                            format!("extension {id} failed to start; retrying shortly"),
+                        ));
+                    }
+                }
+                match start(state, &m, &dir) {
+                    Ok(p) => {
+                        *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = (0, None);
+                        *g = Some(p.clone());
+                        p
+                    }
+                    Err(e) => {
+                        let mut fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
+                        fails.0 += 1;
+                        let wait = 1u64 << fails.0.min(6);
+                        fails.1 = Some(Instant::now() + Duration::from_secs(wait));
+                        return Err(e);
+                    }
+                }
             }
         }
     };
@@ -1108,6 +1168,10 @@ pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
     if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
         return Err((409, format!("{} is already installed", m.id)));
     }
+    let mut on = read_enabled(state);
+    if on.remove(&m.id).is_some() {
+        write_enabled(state, &on).map_err(|e| (500, e))?;
+    }
     stop(&m.id);
     std::fs::create_dir_all(&root).map_err(|e| (500, e.to_string()))?;
     let tmp = root.join(format!(".installing-{}", m.id));
@@ -1128,7 +1192,6 @@ pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&tmp, &dest).map_err(|e| (500, e.to_string()))?;
     changed(&m.id);
-    let on = read_enabled(state);
     let found = discover_in(&root).into_iter().find(|f| f.name == m.id);
     found
         .map(|f| summary(&f, state, &on))
@@ -1143,11 +1206,11 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     if !dir.is_dir() {
         return Err((404, format!("no extension {id}")));
     }
-    stop(id);
     let mut on = read_enabled(state);
     if on.remove(id).is_some() {
         write_enabled(state, &on).map_err(|e| (500, e))?;
     }
+    stop(id);
     std::fs::remove_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
     let _ = std::fs::remove_dir_all(data_dir(state, id));
     let _ = std::fs::remove_file(log_file(state, id));
@@ -1172,9 +1235,11 @@ pub fn set_enabled(state: &Path, id: &str, enable: bool) -> Result<Value, (u16, 
         on.insert(id.to_string(), m.sorted_caps());
     } else {
         on.remove(id);
-        stop(id);
     }
     write_enabled(state, &on).map_err(|e| (500, e))?;
+    if !enable {
+        stop(id);
+    }
     if enable {
         if let Ok(m) = &f.manifest {
             ensure_worker(state, m);
@@ -1185,9 +1250,33 @@ pub fn set_enabled(state: &Path, id: &str, enable: bool) -> Result<Value, (u16, 
 }
 
 fn tail(path: &Path, n: usize) -> String {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = len.saturating_sub(64 * 1024);
+    let mut bytes = Vec::new();
+    if f.seek(SeekFrom::Start(from)).is_err() || f.take(64 * 1024).read_to_end(&mut bytes).is_err()
+    {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<String> = text
+        .lines()
+        .skip(usize::from(from > 0))
+        .map(|l| l.chars().take(2000).collect())
+        .collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
+    let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = g.as_mut() {
+        if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
+            m.remove(id);
+        }
+    }
 }
 
 fn stop_worker(id: &str) {
@@ -1224,6 +1313,7 @@ fn ensure_worker(state: &Path, m: &Manifest) {
     let spawned = std::thread::Builder::new()
         .name(format!("ext-events-{id}"))
         .spawn(move || {
+            let flag = stop.clone();
             while let Ok(frame) = rx.recv() {
                 if stop.load(Ordering::SeqCst) {
                     return;
@@ -1241,9 +1331,11 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                     Ok(Value::Null)
                 });
                 if let Err((409 | 404, _)) = r {
+                    release_worker(&id, &flag);
                     return;
                 }
             }
+            release_worker(&id, &flag);
         });
     if spawned.is_err() {
         stop_worker(&m.id);

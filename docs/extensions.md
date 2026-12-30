@@ -121,7 +121,7 @@ becomes a tool error for the agent.
 
 No extension installed: no thread, no process, no memory, no request, and a `read_dir` when the
 list is asked for. An enabled but unused extension: nothing running. A running one: its process,
-three small daemon threads (reader, writer, idle timer) and, when it listens to events, one thread
+four small daemon threads (reader, writer, log, idle timer) and, when it listens to events, one thread
 blocked until a matching event arrives. It stops after two idle minutes. These are asserted by
 `tests/perf_extensions.rs` and `app/src/lib/perf/extensions-idle.test.ts`.
 

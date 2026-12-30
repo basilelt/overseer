@@ -5,7 +5,6 @@ const enc = encodeURIComponent;
 
 export function extensionsApi(c: Pick<DaemonClient, 'request'>) {
   return {
-    list: () => c.request<ExtInfo[]>('GET', '/v1/extensions'),
     install: (path: string) => c.request<ExtInfo>('POST', '/v1/extensions/install', { path }),
     enable: (id: string) => c.request<ExtInfo>('POST', `/v1/extensions/${enc(id)}/enable`),
     disable: (id: string) => c.request<ExtInfo>('POST', `/v1/extensions/${enc(id)}/disable`),

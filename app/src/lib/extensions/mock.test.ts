@@ -54,6 +54,26 @@ describe('mock /v1/extensions answers like the daemon', () => {
     expect(await err(m.request('DELETE', '/v1/extensions/ghost'))).toMatchObject({ status: 404 });
   });
 
+  it('has no route for extra or missing path segments, as the daemon', async () => {
+    const m = make();
+    for (const [method, path] of [['POST', '/v1/extensions/hello/panels/main'], ['POST', '/v1/extensions/hello/panels/main/bogus'], ['POST', '/v1/extensions/hello/enable/x'], ['GET', '/v1/extensions/hello/log/x']]) {
+      expect(await m.request(method, path, {}).catch((e) => e), `${method} ${path}`).not.toEqual(expect.objectContaining({ ui: expect.anything() }));
+    }
+    expect(await err(m.request('POST', '/v1/extensions/%ZZ/enable'))).toMatchObject({ status: 400 });
+  });
+
+  it('lists and runs the tools of enabled extensions', async () => {
+    const m = make();
+    expect(await m.request('GET', '/v1/extensions/tools')).toEqual([]);
+    await m.request('POST', '/v1/extensions/hello/enable');
+    expect(await m.request('GET', '/v1/extensions/tools')).toMatchObject([{ name: 'ext_hello_echo' }]);
+    expect(await m.request('POST', '/v1/extensions/hello/tools/echo', { arguments: { text: 'abc' } })).toEqual({ text: 'ABC' });
+  });
+
+  it('asks for the action before anything else on a panel action', async () => {
+    expect(await err(make().request('POST', '/v1/extensions/hello/panels/main/action', {}))).toMatchObject({ status: 400 });
+  });
+
   it('stops being enabled after disable', async () => {
     const m = make();
     await m.request('POST', '/v1/extensions/hello/enable');

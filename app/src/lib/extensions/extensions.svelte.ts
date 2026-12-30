@@ -1,6 +1,7 @@
 import type { DaemonClient } from '../daemon/client';
-import { extensionsApi } from './api';
 import type { ExtInfo } from './types';
+
+type Client = Pick<DaemonClient, 'request'>;
 
 class ExtensionStore {
   list = $state.raw<ExtInfo[]>([]);
@@ -10,26 +11,30 @@ class ExtensionStore {
 export const extensions = new ExtensionStore();
 
 let loading: Promise<void> | null = null;
-let again = false;
+let latest: Client | null = null;
+let generation = 0;
 
-export function reloadExtensions(client: Pick<DaemonClient, 'request'> | null): Promise<void> {
+export function reloadExtensions(client: Client | null): Promise<void> {
+  generation++;
+  latest = client;
   if (!client) {
     extensions.list = [];
-    return Promise.resolve();
+    return loading ?? Promise.resolve();
   }
-  if (loading) {
-    again = true;
-    return loading;
-  }
+  if (loading) return loading;
   loading = (async () => {
-    do {
-      again = false;
+    let done = -1;
+    while (done !== generation && latest) {
+      done = generation;
+      const c = latest;
+      let list: ExtInfo[] = [];
       try {
-        extensions.list = await extensionsApi(client).list();
+        list = await c.request<ExtInfo[]>('GET', '/v1/extensions');
       } catch {
-        extensions.list = [];
+        list = [];
       }
-    } while (again);
+      if (done === generation && latest) extensions.list = list;
+    }
   })().finally(() => {
     loading = null;
   });

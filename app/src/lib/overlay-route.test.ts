@@ -39,6 +39,8 @@ describe('extension overlays', () => {
   it('opens no panel without a key', () => {
     expect(mainOverlay({ ...base, overlay: 'extension' })).toBeNull();
     expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: null })).toBeNull();
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: 'a/b/c' })).toBeNull();
+    expect(mainOverlay({ ...base, overlay: 'extension', overlayArg: 'a' })).toBeNull();
   });
 });
 

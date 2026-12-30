@@ -19,7 +19,8 @@
 
   const msg = (e: unknown) => String((e as Error)?.message ?? e);
   const api = () => extensionsApi(app.requireClient());
-  const capLabel = (c: string) => xt(`cap.${c.replace('.', '_')}` as Parameters<typeof xt>[0]);
+  const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', net: 'cap.net' };
+  const capLabel = (c: string) => (CAPS[c] ? xt(CAPS[c]) : c);
   const stateOf = (e: ExtInfo) => (e.error ? 'invalid' : e.enabled ? (e.running ? 'running' : 'idle') : e.needsApproval ? 'needsApproval' : 'off');
 
   async function guard(job: () => Promise<unknown>) {
@@ -61,9 +62,10 @@
     logOf = id;
     logText = '';
     try {
-      logText = (await api().log(id)).log;
+      const text = (await api().log(id)).log;
+      if (logOf === id) logText = text;
     } catch (e) {
-      logText = msg(e);
+      if (logOf === id) logText = msg(e);
     }
   }
 </script>
@@ -97,7 +99,7 @@
         {:else}
           {#if e.description}<p class="desc">{e.description}</p>{/if}
           <p class="faint">{xt('provides', { commands: e.commands?.length ?? 0, panels: e.panels?.length ?? 0, tools: e.tools?.length ?? 0 })}</p>
-          <p class="faint">{e.runtime ? xt(`runtime.${e.runtime}`) : ''}</p>
+          {#if e.runtime}<p class="faint">{xt(`runtime.${e.runtime}`)}</p>{/if}
         {/if}
         {#if granting === e.id}
           <div class="grant">
@@ -125,7 +127,7 @@
             {:else}
               <button class="btn" onclick={() => (removing = e.id)}>{xt('remove')}</button>
             {/if}
-            {#if e.log}<button class="btn" onclick={() => toggleLog(e.id)}>{logOf === e.id ? xt('hideLog') : xt('log')}</button>{/if}
+            {#if e.log}<button class="btn" aria-expanded={logOf === e.id} onclick={() => toggleLog(e.id)}>{logOf === e.id ? xt('hideLog') : xt('log')}</button>{/if}
           </div>
         {/if}
         {#if logOf === e.id}<pre class="mono log">{logText || xt('logEmpty')}</pre>{/if}
@@ -167,7 +169,7 @@
     color: var(--text-3);
   }
   .state.running {
-    color: var(--st-active, var(--accent));
+    color: var(--accent);
   }
   .state.invalid,
   .state.needsApproval {

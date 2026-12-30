@@ -221,11 +221,18 @@ fn enabled_extensions_survive_a_daemon_restart_but_not_new_capabilities() {
     assert_eq!(state_of(&app)["enabled"], true);
     let v = app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
     assert_eq!(v["result"]["greeted"], true);
-    let more = source(&app, "hello", |m| m["capabilities"] = json!(["notify"]));
-    app.ok("POST", "/v1/extensions/install", json!({"path": more}));
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/hello/overseer-extension.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    m["capabilities"] = json!(["notify"]);
+    std::fs::write(path, m.to_string()).unwrap();
     let e = state_of(&app);
     assert_eq!(e["enabled"], false);
     assert_eq!(e["needsApproval"], true);
+    let (code, _) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(code, 409);
 }
 
 #[test]
@@ -444,4 +451,78 @@ fn a_wasi_extension_runs_under_wasmtime_with_no_network_unless_granted() {
     );
     assert!(!sealed.contains("inherit-network"), "{sealed}");
     assert!(online.contains("-S inherit-network"), "{online}");
+}
+
+#[test]
+fn installing_again_switches_the_extension_off_until_it_is_enabled_again() {
+    let app = App::new("ext-reinstall", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    assert_eq!(state_of(&app)["enabled"], false);
+}
+
+#[test]
+fn reinstalling_keeps_events_flowing_after_it_is_enabled_again() {
+    let app = App::new("ext-reinstall-events", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let dir = app.fx.base.join("ws");
+    std::fs::create_dir_all(&dir).unwrap();
+    app.ok("POST", "/v1/workspaces", json!({"name": "w", "path": dir}));
+    wait(|| state_of(&app)["running"] == true);
+}
+
+#[test]
+fn the_ids_of_the_collection_routes_are_reserved() {
+    let app = App::new("ext-reserved", json!({"autoConcurrency": 0}));
+    for id in ["tools", "install"] {
+        let src = source(&app, id, |m| m["id"] = json!(id));
+        let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": src}));
+        assert_eq!(code, 400, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("reserved"));
+    }
+}
+
+#[test]
+fn a_manifest_that_is_not_a_regular_file_is_refused_without_hanging() {
+    let app = App::new("ext-fifo", json!({"autoConcurrency": 0}));
+    let dir = app.fx.base.join("src-fifo");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(dir.join("overseer-extension.json"))
+        .status()
+        .unwrap()
+        .success());
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": dir}));
+    assert_eq!(code, 400, "{v}");
+}
+
+#[test]
+fn disabling_while_calls_are_in_flight_never_leaves_a_process_behind() {
+    let app = App::new("ext-race", json!({"autoConcurrency": 0}));
+    installed(&app);
+    for _ in 0..5 {
+        app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                let sock = app.fx.sock.clone();
+                std::thread::spawn(move || {
+                    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+                    use std::io::{Read, Write};
+                    let body = r#"{"arguments":{"text":"x"}}"#;
+                    let _ = write!(s, "POST /v1/extensions/hello/tools/echo HTTP/1.1\r\nHost: u\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let mut out = String::new();
+                    let _ = s.read_to_string(&mut out);
+                })
+            })
+            .collect();
+        app.ok("POST", "/v1/extensions/hello/disable", Value::Null);
+        for c in calls {
+            c.join().unwrap();
+        }
+        assert_eq!(state_of(&app)["running"], false);
+    }
 }

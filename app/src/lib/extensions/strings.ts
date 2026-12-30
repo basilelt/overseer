@@ -1,3 +1,4 @@
+import '../i18n/parts/ext.use';
 import { type Sub, t } from '../i18n.svelte';
 
 type Key = Sub<'ext'>;

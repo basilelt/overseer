@@ -24,7 +24,7 @@ Alternatives looked at:
 - The daemon (`src/extensions.rs`) discovers extensions with one `read_dir` when asked, never on a
   timer. It starts an extension's program on first use (a command, a panel, an agent tool, or an
   event it subscribed to) and stops it after two idle minutes. Idle cost is zero threads and zero
-  processes; one running extension costs a process and three small threads.
+  processes; one running extension costs a process and four small threads.
 - Contributions are declared in the manifest: commands (palette), panels, agent tools (served by
   `overseer mcp` as `ext_<id>_<tool>`) and event subscriptions (filtered on the event name before
   any parsing). Panels are a closed set of declarative elements validated by the daemon and drawn

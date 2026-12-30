@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Modal from '../ui/Modal.svelte';
   import ExtNode from './ExtNode.svelte';
@@ -23,19 +24,20 @@
 
   const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
-  function show(next: UiNode | null | undefined) {
+  function show(next: UiNode | null | undefined, fresh: boolean) {
     const tree = clean(next);
-    inputs = { ...inputsOf(tree), ...inputs };
+    const own = inputsOf(tree);
+    inputs = fresh ? own : Object.fromEntries(Object.keys(own).map((k) => [k, inputs[k] ?? own[k]]));
     ui = tree;
   }
 
-  async function run(call: () => Promise<{ ui: UiNode | null }>) {
+  async function run(call: () => Promise<{ ui: UiNode | null }>, fresh: boolean) {
     if (!key || busy) return;
     busy = true;
     error = '';
     try {
       const r = await call();
-      if (r.ui) show(r.ui);
+      if (r.ui) show(r.ui, fresh);
     } catch (e) {
       error = msg(e);
     } finally {
@@ -44,11 +46,12 @@
     }
   }
 
-  const render = () => run(() => extensionsApi(app.requireClient()).render(key!.ext, key!.panel));
-  const act = (action: string, value: unknown) => run(() => extensionsApi(app.requireClient()).action(key!.ext, key!.panel, action, value, { ...inputs }));
+  const render = () => run(() => extensionsApi(app.requireClient()).render(key!.ext, key!.panel), false);
+  const act = (action: string, value: unknown) => run(() => extensionsApi(app.requireClient()).action(key!.ext, key!.panel, action, value, { ...inputs }), true);
 
-  $effect(() => {
-    void render();
+  onMount(() => {
+    if (key) void render();
+    else loaded = true;
   });
 </script>
 
@@ -58,9 +61,10 @@
   </div>
   {#if error}
     <p class="error" role="alert">{xt('panelFailed', { error })}</p>
-  {:else if ui}
+  {/if}
+  {#if ui}
     <ExtNode node={ui} {inputs} {act} {busy} />
-  {:else if loaded}
+  {:else if loaded && !error}
     <p class="empty">{xt('panelEmpty')}</p>
   {/if}
 </Modal>

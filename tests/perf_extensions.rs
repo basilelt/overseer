@@ -27,6 +27,23 @@ fn children(pid: u32) -> usize {
         .unwrap_or(0)
 }
 
+fn fds(pid: u32) -> usize {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .count()
+}
+
+fn install_with(app: &App, edit: impl Fn(&mut Value)) {
+    install(app);
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/hello/overseer-extension.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut m);
+    std::fs::write(path, m.to_string()).unwrap();
+}
+
 fn install(app: &App) {
     let src = app.fx.base.join("src-hello");
     std::fs::create_dir_all(&src).unwrap();
@@ -92,8 +109,8 @@ fn an_enabled_idle_extension_costs_no_process_and_a_used_one_is_bounded_and_goes
     }
     assert_eq!(children(pid), 1, "one process however many calls");
     assert!(
-        ext_threads(pid) <= events + 3,
-        "reader, writer and idle timer only"
+        ext_threads(pid) <= events + 4,
+        "reader, writer, log and idle timer only"
     );
     wait(|| children(pid) == 0);
     wait(|| ext_threads(pid) == events);
@@ -111,4 +128,85 @@ fn a_burst_of_unrelated_events_does_not_wake_an_extension() {
         app.ok("POST", "/v1/projects", json!({"path": dir, "n": i}));
     }
     assert_eq!(children(pid), 0);
+}
+
+#[test]
+fn crashing_extensions_leak_neither_threads_nor_descriptors() {
+    let app = App::new("perf-ext-crash", json!({"autoConcurrency": 0}));
+    let pid = app.daemon_pid();
+    install_with(&app, |m| {
+        m["commands"] = json!([{"id": "greet", "title": "G"}, {"id": "die", "title": "D"}]);
+        m["events"] = json!([]);
+    });
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    wait(|| children(pid) == 1);
+    let base_fds = fds(pid);
+    for _ in 0..12 {
+        let (code, _) = app.req("POST", "/v1/extensions/hello/commands/die", json!({}));
+        assert_eq!(code, 502);
+        app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    }
+    app.ok("POST", "/v1/extensions/hello/disable", Value::Null);
+    wait(|| ext_threads(pid) == 0);
+    wait(|| children(pid) == 0);
+    assert!(fds(pid) <= base_fds, "{} -> {}", base_fds, fds(pid));
+}
+
+#[test]
+fn an_extension_that_cannot_start_is_not_respawned_for_every_event() {
+    let app = App::new("perf-ext-nostart", json!({"autoConcurrency": 0}));
+    let pid = app.daemon_pid();
+    install_with(&app, |m| m["entry"] = json!("hello"));
+    std::fs::write(
+        app.fx.base.join("home/.overseer/extensions/hello/hello"),
+        "#!/bin/sh\nexit 1\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        app.fx.base.join("home/.overseer/extensions/hello/hello"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let dir = app.fx.base.join("w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let before = fds(pid);
+    for i in 0..12 {
+        app.ok(
+            "POST",
+            "/v1/workspaces",
+            json!({"name": format!("w{i}"), "path": dir}),
+        );
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait(|| ext_threads(pid) <= 1);
+    assert!(fds(pid) <= before + 6, "{} -> {}", before, fds(pid));
+}
+
+#[test]
+fn a_log_never_grows_past_its_cap() {
+    let app = App::new("perf-ext-log", json!({"autoConcurrency": 0}));
+    install_with(&app, |m| m["events"] = json!([]));
+    let bin = app.fx.base.join("home/.overseer/extensions/hello/hello");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nyes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -c 3000000 >&2\nsleep 5\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    let _ = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    let log = app.fx.state.join("extension-logs/hello.log");
+    wait(|| {
+        std::fs::metadata(&log)
+            .map(|m| m.len() > 1000)
+            .unwrap_or(false)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(std::fs::metadata(&log).unwrap().len() <= 256 * 1024);
+    let v = app.ok("GET", "/v1/extensions/hello/log", Value::Null);
+    assert!(v["log"].as_str().unwrap().len() <= 200 * 2001);
 }

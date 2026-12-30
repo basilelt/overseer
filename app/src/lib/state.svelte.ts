@@ -296,6 +296,7 @@ class AppState {
     this.agents = [];
     this.installing.clear();
     this.profiles = null;
+    void reloadExtensions(null);
     this.nextProfile = null;
     this.selectedKey = null;
     this.ws = EMPTY_WS;

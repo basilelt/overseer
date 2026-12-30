@@ -1,3 +1,4 @@
+import { parsePanelKey } from './extensions/ext-ui';
 export type MainOverlay =
   | 'palette'
   | 'mobileConnect'
@@ -64,7 +65,7 @@ export function mainOverlay(s: OverlayState): MainOverlay | null {
   if (o === 'connect') return s.phone ? 'mobileConnect' : 'connect';
   if (o === 'file') return s.hasFile ? 'file' : null;
   if (o === 'closeTab') return s.overlayArg ? 'closeTab' : null;
-  if (o === 'extension') return s.overlayArg ? 'extension' : null;
+  if (o === 'extension') return parsePanelKey(s.overlayArg ?? null) ? 'extension' : null;
   if (o === 'shortcuts') return s.phone ? null : 'shortcuts';
   return PLAIN.has(o) ? (o as MainOverlay) : null;
 }

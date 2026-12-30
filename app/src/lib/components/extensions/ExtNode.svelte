@@ -9,7 +9,7 @@
   const rows = $derived(Array.isArray(node.rows) ? (node.rows as unknown[][]) : []);
   const columns = $derived(Array.isArray(node.columns) ? (node.columns as unknown[]) : []);
   const items = $derived(Array.isArray(node.items) ? (node.items as unknown[]) : []);
-  const name = $derived(str(node.name));
+  const name = $derived(str(node.name) || 'input');
   const url = $derived(safeUrl(node.url));
 
   function submit(e: KeyboardEvent) {
@@ -81,7 +81,7 @@
   pre {
     margin: 0;
     padding: 8px;
-    background: var(--bg-2, var(--surface-2));
+    background: var(--surface-2);
     border-radius: var(--radius);
     overflow: auto;
     font-size: var(--fs-sm);
