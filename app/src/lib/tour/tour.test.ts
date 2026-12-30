@@ -100,10 +100,10 @@ describe('tour store', () => {
 
   it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     const saved = [...STEPS];
-    STEPS.splice(0, STEPS.length, ...saved.filter((s) => s.id !== 'extensions'));
+    STEPS.splice(0, STEPS.length, ...saved.filter((s) => !['extensions', 'visualProof'].includes(s.id)));
     try {
       saveSettings({ tourSeen: '0.39' });
-      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips'].includes(n));
+      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'visual-proof', 'kanban'].includes(n));
       expect(tour.phase).toBeNull();
       expect(settings.tourSeen).toBe(TOUR_VERSION);
     } finally {
