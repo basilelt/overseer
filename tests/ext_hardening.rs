@@ -441,7 +441,10 @@ fn extensions_work_again_after_an_upgrade_that_could_not_exec() {
 }
 
 fn poke_workspace(app: &App, name: &str) {
-    let dir = app.fx.base.join("w");
+    poke_workspace_in(app, name, &app.fx.base.join("w"));
+}
+
+fn poke_workspace_in(app: &App, name: &str, dir: &std::path::Path) {
     std::fs::create_dir_all(&dir).unwrap();
     let w = app.ok("POST", "/v1/workspaces", json!({"name": name, "path": dir}));
     let id = w["id"].as_str().unwrap().to_string();
@@ -484,9 +487,9 @@ fn an_extension_that_takes_no_events_is_stopped_once_its_queue_is_full() {
         &format!("{INIT}exec sleep 600\n"),
         json!(["workspace.*"]),
     );
-    let name = "n".repeat(3000);
-    for _ in 0..180 {
-        poke_workspace(&app, &name);
+    let deep = (0..7).fold(app.fx.base.clone(), |d, _| d.join("n".repeat(200)));
+    for i in 0..180 {
+        poke_workspace_in(&app, &format!("w{i}"), &deep);
     }
     let pid = app.daemon_pid();
     let kids = children(pid);
