@@ -675,7 +675,9 @@ describe('a reconnect under stress', () => {
   const timers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 
   const steps = async (p: Promise<unknown>) => {
-    for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(5);
+    let done = false;
+    void p.finally(() => (done = true)).catch(() => {});
+    for (let i = 0; i < 10 || !done; i++) await vi.advanceTimersByTimeAsync(5);
     await p;
   };
 
@@ -746,15 +748,54 @@ describe('a reconnect under stress', () => {
     expect(open).toBe(0);
   });
 
-  it('backs off when the event stream opens and ends at once every time', async () => {
+  it('leaves no short limit behind for a later dial when the wakes met one that worked', async () => {
+    timers();
+    let slow = 0;
+    let dials = 0;
+    const relay = (_u: string, signal?: AbortSignal) =>
+      new Promise<RawTransport>((res, rej) => {
+        dials++;
+        signal?.addEventListener('abort', () => rej(new Error('aborted')));
+        setTimeout(() => res(transport()), slow);
+      });
+    slow = 1000;
+    const r = rig(base, {}, { sleep: wakeable, relay });
+    const p = r.connect();
+    await steps(r.d.deviceKey());
+    void r.d.wake();
+    void r.d.wake();
+    await steps(p);
+    for (let round = 0; round < 2; round++) {
+      await vi.advanceTimersByTimeAsync(STEADY_MS);
+      slow = 8000;
+      dials = 0;
+      r.sessions.at(-1)!.close();
+      for (let i = 0; i < 100; i++) await vi.advanceTimersByTimeAsync(100);
+      expect(dials).toBe(1);
+      expect(r.states.at(-1)?.phase).toBe('connected');
+      if (round) break;
+      await vi.advanceTimersByTimeAsync(STEADY_MS);
+      slow = 1000;
+      r.sessions.at(-1)!.close();
+      await vi.advanceTimersByTimeAsync(100);
+      void r.d.wake();
+      void r.d.wake();
+      for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(100);
+    }
+    await r.d.disconnect();
+  });
+
+  it.each([0, 1500])('backs off when an event stream that took %d ms to open ends at once every time', async (delay) => {
     timers();
     let streams = 0;
     const r = rig((req) => (req.path === '/v1/events' ? (streams++, { keep: (p, end) => (p('retry: 1\n\n'), end()) }) : base(req)), {}, { sleep: wakeable });
     await steps(r.connect());
+    const send = r.proxies[0].send.bind(r.proxies[0]);
+    r.proxies[0].send = (...a) => void setTimeout(() => send(...a), delay);
     const stop = r.d.subscribe(() => {});
-    for (let i = 0; i < 100; i++) await vi.advanceTimersByTimeAsync(100);
+    for (let i = 0; i < 600; i++) await vi.advanceTimersByTimeAsync(100);
     expect(streams).toBeGreaterThan(1);
-    expect(streams).toBeLessThan(8);
+    expect(streams).toBeLessThan(9);
     stop();
     await r.d.disconnect();
   });

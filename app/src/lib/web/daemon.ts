@@ -429,7 +429,7 @@ export class WebDaemon implements DaemonClient {
     if (!this.target) return;
     this.woken = true;
     this.nudge();
-    this.hurried = !this.hurryDial;
+    this.hurried = !this.abortDial;
     this.hurryDial?.();
     const link = this.link;
     if (!link) return;
@@ -511,7 +511,7 @@ export class WebDaemon implements DaemonClient {
           await this.pause(null);
           continue;
         }
-        const since = Date.now();
+        let since = Infinity;
         const ended = new Promise<boolean>((resolve) => {
           const drop = () => resolve(false);
           this.downs.add(drop);
@@ -526,7 +526,10 @@ export class WebDaemon implements DaemonClient {
               this.downs.delete(drop);
               resolve(ok);
             },
-            () => !stopped && this.link === l && this.resumed(),
+            () => {
+              since = Date.now();
+              if (!stopped && this.link === l) this.resumed();
+            },
           ).then(
             (s) => {
               sse = s;
