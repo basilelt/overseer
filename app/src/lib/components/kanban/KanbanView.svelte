@@ -70,7 +70,7 @@
   const summary = $derived(autoSummary(app.data.tasks));
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') return;
-    untrack(() => pullAutoConcurrency(app.api).catch(() => {}));
+    untrack(() => pullAutoConcurrency(app.api, app.here()).catch(() => {}));
   });
   const next = $derived(nextUp(app.data.tasks, settings.autoConcurrency));
   const ids = $derived(byId(app.data.tasks));
@@ -215,8 +215,9 @@
     if (organizeBusy || orgRunning) return;
     organizeBusy = true;
     try {
+      const here = app.here();
       const r = await app.api.organize(project || undefined);
-      if (r.started.length) app.data = { ...app.data, tasks: [...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started] };
+      if (here() && r.started.length) app.data = { ...app.data, tasks: [...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started] };
       app.notify(t('kanban.organizeStarted'));
     } catch (e) {
       if ((e as { status?: number })?.status === 409) app.notify(t('kanban.organizeNothing'));
@@ -270,11 +271,12 @@
 
   async function remove(task: Task) {
     const before = app.data.tasks;
+    const here = app.here();
     app.data = { ...app.data, tasks: before.filter((x) => x.id !== task.id) };
     try {
       await app.api.deleteTask(task.id);
     } catch (e) {
-      app.data = { ...app.data, tasks: before };
+      if (here()) app.data = { ...app.data, tasks: before };
       app.notify(errorText(e), 'error');
     }
   }

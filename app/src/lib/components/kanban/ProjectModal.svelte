@@ -20,9 +20,10 @@
     busy = true;
     error = '';
     try {
+      const here = app.here();
       const p = await app.api.createProject(trimmed);
       saveSettings({ projectColors: { ...settings.projectColors, [p.path]: color } });
-      app.addProject(p);
+      if (here()) app.addProject(p);
       onclose();
     } catch (e) {
       error = errorText(e);

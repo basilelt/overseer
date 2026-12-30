@@ -75,11 +75,13 @@ export async function startReview(pr: ReviewRequest): Promise<StartedReview | nu
   const agent = findAgent(app.agents, agentId);
   const [owner, name] = pr.repo.split('/');
   const known = new Set(app.data.terms.map((t) => t.id));
+  const here = app.here();
   const res = await githubApi(client).startReview(owner, name, pr.number, {
     ...launchDefaults(agentId, app.agents),
     ...DEFAULT_PTY,
   });
   const started = gt('started', { agent: agent?.name ?? agentId, n: pr.number });
+  if (!here()) return null;
   if ('pending' in res) {
     app.notify(gt('preparing', { n: pr.number }));
     whenTerm(res.title, known, (t) => {
