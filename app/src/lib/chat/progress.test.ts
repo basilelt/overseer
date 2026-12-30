@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatEntry, SubagentSummary } from '../types';
+import { agentElapsed, deriveProgress, NO_PROGRESS, runElapsed, segments, visible } from './progress';
+
+let n = 0;
+const sub = (o: Partial<SubagentSummary> = {}): SubagentSummary => ({
+  agentId: 'a',
+  type: 'Explore',
+  description: 'Map it',
+  state: 'running',
+  background: false,
+  startedAt: '2026-10-30T10:00:00Z',
+  endedAt: null,
+  tokens: 10,
+  toolCount: 2,
+  lastActivity: 'Grep x',
+  ...o,
+});
+const agentEntry = (o: Partial<SubagentSummary> = {}): ChatEntry => ({
+  id: `e${n++}`, seq: n, rev: 0, at: null, kind: 'tool',
+  tool: { name: 'Task', kind: 'task', label: 'Task', state: 'running', agent: sub(o) },
+});
+const tool = (label: string, state: 'running' | 'done' = 'running'): ChatEntry => ({
+  id: `e${n++}`, seq: n, rev: 0, at: null, kind: 'tool', tool: { name: 'Edit', kind: 'edit', label, state },
+});
+const todos = (...s: ('pending' | 'in_progress' | 'completed')[]): ChatEntry => ({
+  id: `e${n++}`, seq: n, rev: 0, at: null, kind: 'todos', todos: s.map((state, i) => ({ text: `s${i}`, state })),
+});
+
+describe('deriveProgress', () => {
+  it('is empty without entries', () => {
+    expect(deriveProgress([])).toEqual(NO_PROGRESS);
+  });
+
+  it('takes the latest plan and counts done and current steps', () => {
+    const p = deriveProgress([todos('pending'), todos('completed', 'completed', 'in_progress', 'pending')]);
+    expect(p.steps).toHaveLength(4);
+    expect(p.done).toBe(2);
+    expect(p.current).toBe(2);
+  });
+
+  it('reports the running tool only while it runs', () => {
+    expect(deriveProgress([tool('Edit a.rs')]).activity).toBe('Edit a.rs');
+    expect(deriveProgress([tool('Edit a.rs', 'done')]).activity).toBeNull();
+    expect(deriveProgress([tool('Bash x'), tool('Read y', 'done'), agentEntry()]).activity).toBe('Bash x');
+  });
+
+  it('counts running and failed sub-agents and the earliest running start', () => {
+    const p = deriveProgress([
+      agentEntry({ startedAt: '2026-10-30T10:02:00Z' }),
+      agentEntry({ startedAt: '2026-10-30T10:01:00Z' }),
+      agentEntry({ state: 'done', endedAt: '2026-10-30T10:01:30Z' }),
+      agentEntry({ state: 'failed' }),
+    ]);
+    expect(p.agents).toHaveLength(4);
+    expect(p.running).toBe(2);
+    expect(p.failed).toBe(1);
+    expect(p.startedAt).toBe('2026-10-30T10:01:00Z');
+    expect(p.agents[2].activity).toBeNull();
+    expect(p.agents[0].activity).toBe('Grep x');
+  });
+
+  it('forgets the running tool and finished agents of earlier turns', () => {
+    const user: ChatEntry = { id: 'u', seq: 99, rev: 0, at: null, kind: 'user', text: 'next' };
+    const p = deriveProgress([tool('Bash old'), agentEntry({ state: 'failed' }), agentEntry({ state: 'done' }), agentEntry(), user, agentEntry({ state: 'done' })]);
+    expect(p.activity).toBeNull();
+    expect(p.failed).toBe(0);
+    expect(p.agents).toHaveLength(2);
+    expect(p.running).toBe(1);
+  });
+
+  it('does not take a sub-agent for the running tool', () => {
+    expect(deriveProgress([agentEntry()]).activity).toBeNull();
+  });
+});
+
+describe('visible', () => {
+  it('shows for running agents, or a busy session with an unfinished plan', () => {
+    expect(visible(deriveProgress([agentEntry()]), false)).toBe(true);
+    expect(visible(deriveProgress([todos('completed', 'pending')]), true)).toBe(true);
+    expect(visible(deriveProgress([todos('completed', 'pending')]), false)).toBe(false);
+    expect(visible(deriveProgress([todos('completed', 'completed')]), true)).toBe(false);
+    expect(visible(NO_PROGRESS, true)).toBe(false);
+  });
+});
+
+describe('segments', () => {
+  it('maps one segment per step up to the cap', () => {
+    expect(segments(deriveProgress([todos('completed', 'in_progress', 'pending')]).steps)).toEqual(['completed', 'in_progress', 'pending']);
+  });
+
+  it('buckets long plans into the cap, keeping the active and pending state', () => {
+    const states = Array.from({ length: 30 }, (_, i) => (i < 10 ? 'completed' : i === 10 ? 'in_progress' : 'pending')) as ('completed' | 'in_progress' | 'pending')[];
+    const seg = segments(deriveProgress([todos(...states)]).steps, 6);
+    expect(seg).toHaveLength(6);
+    expect(seg[0]).toBe('completed');
+    expect(seg[2]).toBe('in_progress');
+    expect(seg[5]).toBe('pending');
+  });
+});
+
+describe('elapsed', () => {
+  it('measures the run from its earliest running agent', () => {
+    const p = deriveProgress([agentEntry()]);
+    expect(runElapsed(p, Date.parse('2026-10-30T10:01:05Z'))).toBe(65_000);
+    expect(runElapsed(NO_PROGRESS, 5)).toBe(0);
+    expect(agentElapsed(p.agents[0], Date.parse('2026-10-30T10:00:10Z'))).toBe(10_000);
+  });
+});

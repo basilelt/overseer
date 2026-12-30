@@ -18,6 +18,9 @@ function point(t: number): SysPoint {
     tx: Math.round(wave(t, 33_000, 1e4, 4e5)),
     read: Math.round(wave(t, 50_000, 0, 8e6)),
     write: Math.round(wave(t, 21_000, 1e5, 3e7)),
+    gpu: Math.round(wave(t, 30_000, 3, 85) * 10) / 10,
+    vramUsed: Math.round(wave(t, 70_000, 2.5, 7.5) * GB),
+    vramTotal: 12 * GB,
   };
 }
 
@@ -42,6 +45,7 @@ export function mockSystem(qs: string, now = Date.now()): SysResponse {
       { mount: '/', device: '/dev/nvme0n1p2', fstype: 'ext4', total: 512 * GB, used: 431 * GB, avail: 81 * GB },
       { mount: '/boot/efi', device: '/dev/nvme0n1p1', fstype: 'vfat', total: 0.5 * GB, used: 0.05 * GB, avail: 0.45 * GB },
     ],
+    gpus: [{ id: 'gpu0', vendor: 'nvidia', name: 'NVIDIA GeForce RTX 4070', util: p.gpu ?? null, vramUsed: p.vramUsed ?? null, vramTotal: p.vramTotal ?? null }],
     top: {
       cpu: [
         { pid: 4242, name: 'claude', cpu: 23.5, rss: 450 * 1024 ** 2 },
@@ -51,6 +55,10 @@ export function mockSystem(qs: string, now = Date.now()): SysResponse {
       mem: [
         { pid: 4242, name: 'claude', cpu: 23.5, rss: 450 * 1024 ** 2 },
         { pid: 5120, name: 'node', cpu: 12.1, rss: 310 * 1024 ** 2 },
+      ],
+      gpu: [
+        { pid: 1907, name: 'Xorg', vram: 640 * 1024 ** 2 },
+        { pid: 4242, name: 'claude', vram: 210 * 1024 ** 2 },
       ],
     },
     agents: [{ termId: 't1', lineId: 'l1', agent: 'claude', title: 'claude', cwd: '/home/me/src/overseer', pid: 4242, procs: 3, cpu: 3.2, rss: 450 * 1024 ** 2 }],
