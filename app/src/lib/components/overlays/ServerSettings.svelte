@@ -107,7 +107,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   .row + .row {
     margin-top: 6px;

@@ -60,6 +60,6 @@
     color: var(--text-2);
   }
   .at {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
 </style>

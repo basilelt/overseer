@@ -1,7 +1,7 @@
 import type { KV } from './notify';
 import { KEY_NOTIFICATIONS_PREFIX } from '../storage';
 
-export type EntryKind = 'needsInput' | 'taskTesting' | 'finished' | 'failed' | 'allIdle' | 'portForwarded' | 'portClosed' | 'update' | 'upload' | 'error';
+export type EntryKind = 'needsInput' | 'taskTesting' | 'finished' | 'failed' | 'allIdle' | 'portForwarded' | 'portClosed' | 'update' | 'upload' | 'error' | 'extension';
 
 export type EntryAction = { kind: 'line'; key: string; host?: string } | { kind: 'url'; url: string } | { kind: 'update' };
 

@@ -1088,7 +1088,7 @@
   .colors input {
     flex: none;
     width: 28px;
-    height: 22px;
+    height: 24px;
     min-height: 0;
     padding: 0;
     border: 1px solid var(--border-strong);
@@ -1105,7 +1105,7 @@
   }
   .hint {
     margin: 0 0 4px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   h3.with-action {
     display: flex;
@@ -1115,8 +1115,8 @@
   h3 .icon-btn {
     font-size: var(--fs-sm);
     font-weight: 600;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
   h3 {
     margin: 0 0 8px;
@@ -1156,7 +1156,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   code {
     font-family: var(--mono);

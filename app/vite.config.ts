@@ -103,7 +103,7 @@ export default defineConfig({
       include: ['src/lib/**/*.ts'],
       exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
       reporter: ['text-summary', 'json-summary'],
-      thresholds: { lines: 96.28, functions: 92.24, branches: 91.54, statements: 95.24 },
+      thresholds: { lines: 96.28, functions: 92.31, branches: 91.54, statements: 95.24 },
     },
   },
 });

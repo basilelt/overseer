@@ -129,7 +129,7 @@ pub fn check(cmd: &str, rest: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const UNCHECKED: [&str; 10] = [
+    const UNCHECKED: [&str; 11] = [
         "login",
         "enroll",
         "sync",
@@ -140,6 +140,7 @@ mod tests {
         "statusline-tap",
         "ls",
         "hooks",
+        "ext",
     ];
 
     fn dispatched() -> Vec<String> {

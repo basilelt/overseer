@@ -5,7 +5,9 @@
   import FolderTree from '@lucide/svelte/icons/folder-tree';
   import Megaphone from '@lucide/svelte/icons/megaphone';
   import Box from '@lucide/svelte/icons/box';
+  import Blocks from '@lucide/svelte/icons/blocks';
   import X from '@lucide/svelte/icons/x';
+  import '../../i18n/parts/ext.use';
   import { t, type Key } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { bestSectionFirst, highlight, rank, type Match } from '../../fuzzy';
@@ -21,6 +23,9 @@
   import { registerMore } from '../../commands/commands-more';
   import { hint } from '../../commands/keyboard';
   import { hostName } from '../../host/hosts';
+  import { panelKey } from '../../extensions/panel-key';
+  import { extensions } from '../../extensions/extensions.svelte';
+  import { runExtCommand } from '../../extensions/run';
 
   registerMore();
 
@@ -78,7 +83,13 @@
     connected && app.wsPersistent && subjectParent
       ? [{ id: 'subject-new', label: t('palette.newSubject'), icon: FolderTree, section: 'actions', run: () => app.open('workspaceNew', subjectParent.id) }]
       : [];
-  const views: Cmd[] = listed('review', 'review-beside', 'browser', 'graph', 'worktrees', 'system', 'usage', 'prs');
+  const views: Cmd[] = listed('review', 'review-beside', 'browser', 'graph', 'worktrees', 'system', 'usage', 'prs', 'extensions');
+  const extViews: Cmd[] = connected
+    ? extensions.active.flatMap((e) => (e.panels ?? []).map((p): Cmd => ({ id: `ext:${e.id}/${p.id}`, label: t('ext.palettePanel', { name: e.name, title: p.title }), icon: Blocks, section: 'views', run: () => app.open('extension', panelKey(e.id, p.id)) })))
+    : [];
+  const extActions: Cmd[] = connected
+    ? extensions.active.flatMap((e) => (e.commands ?? []).map((c): Cmd => ({ id: `ext:${e.id}:${c.id}`, label: t('ext.paletteCommand', { name: e.name, title: c.title }), icon: Blocks, section: 'actions', run: () => runExtCommand(e.id, c.id, c.title) })))
+    : [];
   const actions: Cmd[] = [
     ...listed('review-close'),
     ...sessionActions,
@@ -124,8 +135,8 @@
     bestSectionFirst(
       [
         ...rank(query, sessions, (c) => c.label).slice(0, query ? 8 : 5),
-        ...rank(query, views, (c) => c.label),
-        ...rank(query, actions, (c) => c.label),
+        ...rank(query, [...views, ...extViews], (c) => c.label),
+        ...rank(query, [...actions, ...extActions], (c) => c.label),
       ],
       query,
     ),

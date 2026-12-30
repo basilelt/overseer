@@ -1,7 +1,7 @@
 import type { EntryKind } from './notifications';
 
 export type Delivery = 'os' | 'app' | 'off';
-export const NOTIFY_KINDS = ['needsInput', 'finished', 'failed', 'allIdle', 'ports', 'updates', 'uploads', 'errors'] as const;
+export const NOTIFY_KINDS = ['needsInput', 'finished', 'failed', 'allIdle', 'ports', 'updates', 'uploads', 'errors', 'extensions'] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 
 export interface QuietHours {
@@ -28,6 +28,7 @@ export const DEFAULT_KINDS: Record<NotifyKind, Delivery> = {
   updates: 'app',
   uploads: 'app',
   errors: 'app',
+  extensions: 'app',
 };
 
 export const DEFAULT_QUIET: QuietHours = { on: false, start: '22:00', end: '08:00', days: [0, 1, 2, 3, 4, 5, 6] };
@@ -44,6 +45,7 @@ const KIND_OF: Record<EntryKind, NotifyKind> = {
   update: 'updates',
   upload: 'uploads',
   error: 'errors',
+  extension: 'extensions',
 };
 
 export function kindOf(k: EntryKind): NotifyKind {
@@ -123,7 +125,7 @@ export type Channel = 'agents' | 'ports' | 'updates' | 'errors' | 'quiet';
 export function channelFor(kind: NotifyKind, sound: boolean): Channel {
   if (!sound) return 'quiet';
   if (kind === 'ports') return 'ports';
-  if (kind === 'updates' || kind === 'uploads') return 'updates';
+  if (kind === 'updates' || kind === 'uploads' || kind === 'extensions') return 'updates';
   if (kind === 'errors') return 'errors';
   return 'agents';
 }

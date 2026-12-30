@@ -1,3 +1,4 @@
+import { parsePanelKey } from './extensions/panel-key';
 export type MainOverlay =
   | 'palette'
   | 'mobileConnect'
@@ -13,6 +14,8 @@ export type MainOverlay =
   | 'workspaceNew'
   | 'profiles'
   | 'ports'
+  | 'extensions'
+  | 'extension'
   | 'system'
   | 'usage'
   | 'notifications'
@@ -22,7 +25,7 @@ export type MainOverlay =
   | 'closeTab'
   | 'shortcuts';
 
-const PLAIN = new Set<string>(['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall']);
+const PLAIN = new Set<string>(['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'extensions', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall']);
 
 type Opened = Exclude<MainOverlay, 'mobileConnect'>;
 
@@ -62,6 +65,7 @@ export function mainOverlay(s: OverlayState): MainOverlay | null {
   if (o === 'connect') return s.phone ? 'mobileConnect' : 'connect';
   if (o === 'file') return s.hasFile ? 'file' : null;
   if (o === 'closeTab') return s.overlayArg ? 'closeTab' : null;
+  if (o === 'extension') return parsePanelKey(s.overlayArg ?? null) ? 'extension' : null;
   if (o === 'shortcuts') return s.phone ? null : 'shortcuts';
   return PLAIN.has(o) ? (o as MainOverlay) : null;
 }
