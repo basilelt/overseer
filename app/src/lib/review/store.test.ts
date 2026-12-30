@@ -9,6 +9,7 @@ import { MOCK_ROOT, MOCK_WORKTREE } from './mock';
 import { ReviewStore } from './store.svelte';
 import { suggestionsOf } from './threads';
 import type { Delivery, ReviewTarget, Thread } from './types';
+import { deferred } from '../../test/deferred';
 
 let d: MockDaemon;
 let notify: ReturnType<typeof vi.spyOn>;
@@ -128,7 +129,7 @@ describe('ReviewStore loading', () => {
   it('ignores the answer and the error of a load that a newer one replaced', async () => {
     const s = await loaded();
     const threads = s.threads;
-    const old = Promise.withResolvers<Thread[]>();
+    const old = deferred<Thread[]>();
     const api = vi.spyOn(d, 'request');
     const real = MockDaemon.prototype.request.bind(d);
     const hold = (answer: Promise<unknown>) => {
@@ -146,7 +147,7 @@ describe('ReviewStore loading', () => {
     old.resolve([]);
     await late;
     expect(s.threads).toEqual(threads);
-    const failing = Promise.withResolvers<Thread[]>();
+    const failing = deferred<Thread[]>();
     hold(failing.promise);
     const broken = s.load();
     await s.load();

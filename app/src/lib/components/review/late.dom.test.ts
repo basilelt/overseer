@@ -4,6 +4,7 @@ import type { ReviewStore } from '../../review/store.svelte';
 import type { Thread as ThreadT } from '../../review/types';
 import SubmitBar from './SubmitBar.svelte';
 import Thread from './Thread.svelte';
+import { deferred } from '../../../test/deferred';
 
 let made: ReturnType<typeof mount> | null = null;
 
@@ -34,7 +35,7 @@ const settle = async () => {
 };
 
 function reply() {
-  const sent = Promise.withResolvers<boolean>();
+  const sent = deferred<boolean>();
   const send = vi.fn(() => sent.promise);
   made = mount(Thread, { target: document.body, props: { thread, store: { reply: send } as unknown as ReviewStore } });
   document.querySelector<HTMLButtonElement>('.replyfake')!.click();
@@ -63,7 +64,7 @@ it('closes the reply box once the reply is sent', async () => {
 });
 
 it('keeps a summary changed while the review was being submitted', async () => {
-  const sent = Promise.withResolvers<object>();
+  const sent = deferred<object>();
   const onsubmitted = vi.fn();
   const store = { threads: [], submitting: null, delivery: null, submit: () => sent.promise } as unknown as ReviewStore;
   made = mount(SubmitBar, { target: document.body, props: { store, onsubmitted } });

@@ -5,6 +5,7 @@ import type { DaemonEvent } from '../types';
 import { gitApi, scmBody, scmQuery, type GitApi } from './api';
 import { Scm, fileCount, targetKey, touches } from './scm.svelte';
 import type { ScmStatus } from './types';
+import { deferred } from '../../test/deferred';
 
 const WT = '/home/alice/worktrees/overseer/feat-term-resize';
 
@@ -99,7 +100,7 @@ describe('Scm store', () => {
   });
 
   it('stops loading when an action answers before a slow load', async () => {
-    const slow = Promise.withResolvers<ScmStatus>();
+    const slow = deferred<ScmStatus>();
     const status = { worktree: '/x' } as ScmStatus;
     const api = { status: () => slow.promise, fetch: async () => ({ status }) } as unknown as GitApi;
     const scm = new Scm(() => api);
