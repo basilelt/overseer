@@ -16,7 +16,7 @@
     place-items: center;
     width: 22px;
     height: 22px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: var(--text-2);
     flex: none;

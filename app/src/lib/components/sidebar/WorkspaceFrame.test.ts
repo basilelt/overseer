@@ -33,7 +33,7 @@ describe('WorkspaceFrame', () => {
   it('CSS guard: takes its look from theme tokens and rounds the frame', () => {
     expect(rule(componentSrc, '.frame', 'border')).toContain('var(--ws-frame-border)');
     expect(rule(componentSrc, '.frame', 'background')).toBe('var(--ws-frame-bg)');
-    expect(rule(componentSrc, '.frame', 'border-radius')).toBe('10px');
+    expect(rule(componentSrc, '.frame', 'border-radius')).toBe('var(--radius-lg)');
   });
 
   it('CSS guard: defines the frame and row tokens for both themes', () => {

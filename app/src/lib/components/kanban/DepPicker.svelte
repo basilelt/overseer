@@ -120,8 +120,8 @@
     max-width: 100%;
     padding: 1px 2px 1px 7px;
     border: 1px solid var(--border);
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     background: var(--surface-2);
     min-width: 0;
   }
@@ -135,7 +135,7 @@
     min-width: 0;
   }
   .mono {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     flex: none;
   }
@@ -146,7 +146,7 @@
     flex: none;
     width: 20px;
     height: 20px;
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     color: var(--text-3);
   }
   .x:hover {
@@ -168,7 +168,7 @@
     align-items: center;
     gap: 4px;
     flex: none;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     white-space: nowrap;
   }
@@ -188,7 +188,7 @@
     min-height: 30px;
     padding: 4px 8px;
     text-align: left;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     color: var(--text);
     min-width: 0;
   }
@@ -198,11 +198,11 @@
   .proj {
     margin-left: auto;
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .none {
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .dot {
     flex: none;
@@ -227,7 +227,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     color: var(--text-2);
   }
   :global(.phone) .opt {

@@ -202,8 +202,8 @@
   .badge {
     justify-self: start;
     padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
     font-weight: 600;
     border: 1px solid var(--border);
   }
@@ -218,7 +218,7 @@
     grid-template-columns: max-content 1fr;
     gap: 2px 16px;
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   dt {
     color: var(--text-3);
@@ -228,7 +228,7 @@
     overflow-wrap: anywhere;
   }
   .hint {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .bar {
     display: flex;
@@ -243,7 +243,7 @@
     height: 28px;
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     margin-left: auto;
   }
   .seg {
@@ -256,9 +256,9 @@
   }
   .seg button {
     padding: 3px 10px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .seg button.on {
     background: var(--surface);
@@ -274,7 +274,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 1.5;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -297,7 +297,7 @@
   }
   .path {
     margin: 6px 0 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
   .mono {

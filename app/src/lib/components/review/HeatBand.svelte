@@ -36,7 +36,7 @@
     min-height: 3px;
     padding: 0;
     border: 0;
-    border-radius: 1px;
+    border-radius: var(--radius-xs);
     cursor: pointer;
   }
   button:hover {
@@ -59,7 +59,7 @@
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

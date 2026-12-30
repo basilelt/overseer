@@ -37,7 +37,7 @@
     align-items: center;
     gap: 8px;
     min-height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .icon {
     display: inline-grid;
@@ -60,6 +60,6 @@
     color: var(--text-2);
   }
   .at {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 </style>

@@ -83,7 +83,7 @@
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .acts {
     display: flex;
@@ -92,7 +92,7 @@
   }
   .acts .btn {
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .list {
     list-style: none;
@@ -157,14 +157,14 @@
     font-weight: 600;
   }
   .sub {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .when {
     flex: none;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
   }
   .dot {

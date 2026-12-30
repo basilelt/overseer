@@ -78,7 +78,7 @@
   textarea {
     width: 100%;
     resize: vertical;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .row {
     display: flex;
@@ -95,7 +95,7 @@
     padding: 0 10px;
     border-radius: var(--radius);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .pending:hover {
@@ -107,7 +107,7 @@
   }
   .hint,
   .delivery {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -153,6 +153,6 @@
     display: none;
   }
   :global(.phone) textarea {
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
 </style>

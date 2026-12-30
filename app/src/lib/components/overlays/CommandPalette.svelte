@@ -250,15 +250,15 @@
     border: 0;
     background: transparent;
     padding: 13px 0;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     color: var(--text);
   }
   kbd {
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     color: var(--text-3);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     padding: 1px 5px;
   }
   ul {
@@ -282,7 +282,7 @@
     background: var(--accent-soft);
   }
   .section {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-3);
     padding: 8px 10px 4px;
@@ -310,7 +310,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .empty {
@@ -336,7 +336,7 @@
   :global(.phone) .search input {
     min-height: 52px;
     border: 0;
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   :global(.phone) kbd {
     display: none;
@@ -347,6 +347,6 @@
   }
   :global(.phone) li[role='option'] {
     height: 48px;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
 </style>

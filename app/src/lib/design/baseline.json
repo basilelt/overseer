@@ -1,0 +1,8 @@
+{
+  "lib/components/chat/Markdown.svelte": {
+    "font-size": 3
+  },
+  "lib/components/sidebar/SessionRow.svelte": {
+    "font-size": 1
+  }
+}

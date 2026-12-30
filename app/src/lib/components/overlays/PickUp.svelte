@@ -102,8 +102,8 @@
   .badge {
     flex: none;
     padding: 1px 8px;
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
     background: var(--surface-2);
     color: var(--text-2);
   }
@@ -115,7 +115,7 @@
   }
   .sum {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -125,7 +125,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .branch {
     display: inline-flex;

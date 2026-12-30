@@ -146,7 +146,7 @@
   }
   h3 {
     margin: 0 0 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -154,12 +154,12 @@
   }
   h4 {
     margin: 12px 0 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
   }
   .hint {
     margin: 0 0 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .bad {
     color: var(--st-failed);
@@ -178,7 +178,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .acts {
     flex-direction: row !important;
@@ -220,7 +220,7 @@
   .days button.on {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--accent-fg, #fff);
+    color: var(--accent-fg);
   }
   .quiet {
     margin-top: 8px;
