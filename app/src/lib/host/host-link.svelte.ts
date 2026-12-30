@@ -1,10 +1,8 @@
 import type { ConnectOptions, DaemonClient } from '../daemon/client';
-import type { Snapshot } from '../reduce';
+import { EMPTY_SNAPSHOT, type Snapshot } from '../reduce';
 import type { ConnState, DaemonEvent, HostTarget, Project } from '../types';
 import { hostKey } from '../window';
 import { EMPTY_WS, type WsData } from '../workspace/workspaces';
-
-export const EMPTY_SNAPSHOT: Snapshot = { lines: [], terms: [], tasks: [], activity: {} };
 
 export type LinkChange = (link: HostLink, prev: Snapshot, next: Snapshot, e: DaemonEvent) => void;
 

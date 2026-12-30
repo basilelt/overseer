@@ -15,12 +15,13 @@ import { activeKey, addTabs, allTabs, closeTabAt, dropKey, savedLayouts as saved
 import { itemMenu } from '../workspace/wsactions';
 import { buildTree, resolveTab } from '../workspace/workspaces';
 import { endTarget, endsSession, exitedTerm } from './tabs';
+import { errorText } from '../error-text';
+import { isGroupKey } from '../session/keys';
 
 type App = typeof appState;
 
 const enc = encodeURIComponent;
 
-/** Daemon calls for custom titles and workspace assignments (PUT /v1/lines|terms/{id}/title|workspace). */
 export function tabApi(c: DaemonClient) {
   return {
     forceClose: (id: string) => c.request('POST', `/v1/lines/${enc(id)}/close?dryRun=false&force=true`),
@@ -90,7 +91,7 @@ export async function renameItem(app: App, key: string, raw: string | null) {
       });
     }
   } catch (e) {
-    app.notify(String((e as Error)?.message ?? e), 'error');
+    app.notify(errorText(e), 'error');
   }
 }
 
@@ -101,7 +102,7 @@ export async function moveToWorkspace(app: App, key: string, workspaceId: string
   const prev = it.lineId ? (app.data.lines.find((l) => l.line.id === it.lineId)?.local?.workspaceId ?? null) : (app.data.terms.find((t) => t.id === it.termId)?.workspaceId ?? null);
   const from = app.workspaceId;
   app.data = assignWorkspace(app.data, it, workspaceId);
-  const undo = from.startsWith('group:') || app.sidebarMode === 'status' ? null : moveTabTo(it.key, workspaceId);
+  const undo = isGroupKey(from) || app.sidebarMode === 'status' ? null : moveTabTo(it.key, workspaceId);
   if (undo && app.selectedKey === it.key) app.selectedKey = activeKey(workspace.layout);
   try {
     if (it.lineId) await client(app).assignLineWorkspace(it.lineId, workspaceId);
@@ -112,7 +113,7 @@ export async function moveToWorkspace(app: App, key: string, workspaceId: string
   } catch (e) {
     app.data = assignWorkspace(app.data, it, prev);
     if (app.workspaceId === from) undo?.();
-    app.notify(String((e as Error)?.message ?? e), 'error');
+    app.notify(errorText(e), 'error');
     return false;
   }
 }
@@ -130,7 +131,7 @@ export function tabClosed(app: App, key: string, end: boolean) {
       .then(() => reapEnded(app))
       .catch((e) => {
         ending.delete(term);
-        app.notify(String((e as Error)?.message ?? e), 'error');
+        app.notify(errorText(e), 'error');
       });
   }
   return client(app)
@@ -138,7 +139,7 @@ export function tabClosed(app: App, key: string, end: boolean) {
     .then(() => app.refresh())
     .catch((e) => {
       if (lineGone(e)) return app.dropLine(target.line);
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
       return app.refresh();
     });
 }

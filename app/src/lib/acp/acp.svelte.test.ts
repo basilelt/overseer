@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonError } from '../daemon/client';
 import { setPresence } from '../presence';
-import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, message, MAX_FEEDS, needsSession, resetAcpFeeds } from './acp.svelte';
+import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, MAX_FEEDS, needsSession, resetAcpFeeds } from './acp.svelte';
+import { daemonErrorText as message } from '../error-text';
 import { acpTitles } from './titles.svelte';
 import { ensureAcpTitles, resetAcpTitles, resetTitlesLoader, TITLES_COOLDOWN_MS, titleOf } from './titles-load';
 import type { AcpEvent, AcpEventsPage, AcpSession, AcpState } from './types';

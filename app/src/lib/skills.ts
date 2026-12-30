@@ -1,4 +1,5 @@
 import type { AgentInfo, NewTerm, Term } from './types';
+import { DEFAULT_PTY } from './agents';
 
 export type SkillId = 'rtk' | 'caveman' | 'ponytail';
 
@@ -61,5 +62,5 @@ export function startInstall(createTerm: (t: NewTerm) => Promise<Term>, skill: S
   const script = installScript(skill, agent.id);
   if (!script) return Promise.reject(new Error(`no install route for ${skill} on ${agent.name}`));
   const name = SKILLS.find((s) => s.id === skill)!.name;
-  return createTerm({ cmd: installCmd(script, done), title: `${name} · ${agent.name}`, cols: 120, rows: 32 });
+  return createTerm({ cmd: installCmd(script, done), title: `${name} · ${agent.name}`, ...DEFAULT_PTY });
 }

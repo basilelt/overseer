@@ -2,6 +2,7 @@ import * as CMD from './daemon/tauri-commands';
 import { isTauri } from './platform';
 import { isDemo } from './daemon/demo';
 import { type Sub, t } from './i18n.svelte';
+import { errorText } from './error-text';
 
 export type InstallKind = 'bundle' | 'msix';
 
@@ -98,7 +99,7 @@ export class Updater {
         this.phase = 'current';
       }
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
       this.phase = !manual && this.info ? 'available' : 'error';
     }
   }
@@ -119,7 +120,7 @@ export class Updater {
       });
       this.updated(this.info.version);
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
       this.phase = 'error';
     }
   }
@@ -137,7 +138,7 @@ export class Updater {
     try {
       await this.backend.relaunch();
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
       this.phase = 'updated';
     }
   }
@@ -149,10 +150,6 @@ export class Updater {
     const id = setInterval(() => void this.check(), intervalMs);
     return () => clearInterval(id);
   }
-}
-
-function message(e: unknown): string {
-  return String((e as Error)?.message ?? e);
 }
 
 export function pillLabel(u: Pick<Updater, 'phase' | 'info' | 'progress'>): string | null {

@@ -3,6 +3,7 @@
   import { app } from '../../state.svelte';
   import ReleaseNotes from '../ui/ReleaseNotes.svelte';
   import { dialogAction, updater, ut } from '../../updater.svelte';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -11,7 +12,7 @@
   const date = $derived(info?.date ? new Date(info.date).toLocaleDateString() : '');
 
   function open(url: string) {
-    updater.backend?.openUrl(url).catch((e) => app.notify(String(e?.message ?? e), 'error'));
+    updater.backend?.openUrl(url).catch((e) => app.notify(errorText(e), 'error'));
   }
 </script>
 

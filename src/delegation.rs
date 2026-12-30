@@ -1,9 +1,12 @@
-use crate::registry::Registry;
+use crate::http::{bad, Res};
+use crate::registry::{db, Registry};
 use crate::status;
-use crate::tasks::{self, bad, Res, Task};
+use crate::tasks::{self, Task};
+use crate::util::same_dir;
 use crate::Ctx;
 use serde_json::{json, Value};
 
+pub const ORIGIN: &str = "agent";
 pub const MAX_DEPTH: usize = 3;
 pub const MAX_LIVE_CHILDREN: usize = 8;
 pub const MAX_LIVE_PER_PROJECT: usize = 16;
@@ -112,7 +115,7 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
         .iter()
         .filter(|t| {
             t.project == project
-                && t.origin.as_deref() == Some("agent")
+                && t.origin.as_deref() == Some(ORIGIN)
                 && active(t)
                 && !t
                     .parent_id
@@ -195,7 +198,7 @@ impl Cap {
 }
 
 fn applies(t: &Task) -> bool {
-    t.origin.as_deref() == Some("agent") || crate::quorum::is_reviewer(t)
+    t.origin.as_deref() == Some(ORIGIN) || crate::quorum::is_reviewer(t)
 }
 
 fn stored(t: &Task) -> Option<Cap> {
@@ -253,7 +256,7 @@ pub fn stamp(ctx: &Ctx, reg: &Registry, t: &mut Task) -> Result<(), String> {
 pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res<()> {
     let probe = Task {
         parent_id: Some(parent.id.clone()),
-        origin: Some("agent".into()),
+        origin: Some(ORIGIN.into()),
         agent: agent.into(),
         quorum: None,
         cap: None,
@@ -279,7 +282,7 @@ pub fn check_cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, (u16, Strin
 pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
     all.iter().any(|k| {
         k.parent_id.as_deref() == Some(t.id.as_str())
-            && k.origin.as_deref() == Some("agent")
+            && k.origin.as_deref() == Some(ORIGIN)
             && working(k)
     })
 }
@@ -310,10 +313,6 @@ pub fn descendants<'a>(all: &'a [Task], root: &str) -> Vec<(usize, &'a Task)> {
 
 pub fn is_ancestor(all: &[Task], ancestor: &str, t: &Task) -> bool {
     descendants(all, ancestor).iter().any(|(_, d)| d.id == t.id)
-}
-
-fn db(ctx: &Ctx) -> Res<Registry> {
-    crate::registry::db(ctx)
 }
 
 pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
@@ -410,11 +409,6 @@ fn cancel_tasks_of(ctx: &Ctx, owners: &[String]) {
 
 const ACP_BOOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn same_dir(a: &str, b: &str) -> bool {
-    a == b
-        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
     let mine = crate::acp::delegated()
         .into_iter()
@@ -434,7 +428,7 @@ fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
 fn child_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<Cap> {
     let probe = Task {
         parent_id: Some(parent.id.clone()),
-        origin: Some("agent".into()),
+        origin: Some(ORIGIN.into()),
         quorum: None,
         cap: None,
         ..parent.clone()

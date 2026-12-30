@@ -2,6 +2,7 @@ import { newestFirst, type SidebarItem } from '../session/grouping';
 import { STATE_URGENCY } from '../session/session-state';
 import { bucketByTime, type TimeBucket } from '../time-bucket';
 import { isShellItem, isAgentItem } from '../agents';
+import { termKey } from '../session/keys';
 
 export interface WorkspaceSessions {
   live: SidebarItem[];
@@ -29,7 +30,7 @@ export function workspaceSessions(items: SidebarItem[], now: number, tabs: reado
 function byTabs(list: SidebarItem[], tabs: readonly string[]): SidebarItem[] {
   if (!tabs.length) return list;
   const at = new Map(tabs.map((k, i) => [k, i]));
-  const pos = new Map(list.map((i) => [i, at.get(i.key) ?? (i.termId ? at.get(`term:${i.termId}`) : undefined) ?? Infinity]));
+  const pos = new Map(list.map((i) => [i, at.get(i.key) ?? (i.termId ? at.get(termKey(i.termId)) : undefined) ?? Infinity]));
   return list.sort((a, b) => {
     const pa = pos.get(a)!;
     const pb = pos.get(b)!;

@@ -1,4 +1,5 @@
 import type { MobileTab } from './layout';
+import { isLineKey, isTermKey } from '../session/keys';
 
 export interface NavState {
   view: 'agents' | 'kanban' | 'browser';
@@ -12,7 +13,7 @@ export function nextTab(current: MobileTab, before: NavState, after: NavState): 
   }
   if (after.key !== before.key && after.key) {
     if (after.key.startsWith('review:')) return 'review';
-    if ((after.key.startsWith('line:') || after.key.startsWith('term:')) && (current === 'review' || current === 'more')) return 'agents';
+    if ((isLineKey(after.key) || isTermKey(after.key)) && (current === 'review' || current === 'more')) return 'agents';
   }
   return current;
 }

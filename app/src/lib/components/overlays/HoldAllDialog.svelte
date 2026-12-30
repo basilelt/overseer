@@ -9,6 +9,8 @@
   import { blockers, stalled } from '../../session/close-force';
   import { lineGone } from '../../session/gone';
   import { targetItems, targetName } from '../../workspace/wsactions';
+  import { errorText } from '../../error-text';
+  import { lineKey } from '../../session/keys';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -34,7 +36,7 @@
     plans = Object.fromEntries(lines.map((l) => [l.lineId!, 'loading' as const]));
     await Promise.all(
       lines.map(async (l) => {
-        const p = await (mode === 'close' ? app.api.closePlan : app.api.holdPlan)(l.lineId!).catch((e) => (lineGone(e) ? null : ({ error: String((e as Error)?.message ?? e) } as HoldPlan)));
+        const p = await (mode === 'close' ? app.api.closePlan : app.api.holdPlan)(l.lineId!).catch((e) => (lineGone(e) ? null : ({ error: errorText(e) } as HoldPlan)));
         if (!p) return forget(l.lineId!);
         plans = { ...plans, [l.lineId!]: p };
         if (okOf(p)) chosen = new Set([...chosen, l.lineId!]);
@@ -62,11 +64,11 @@
       try {
         if (mode === 'hold') await app.api.hold(id);
         else if (mode === 'close') await app.api.close(id, false, !!stalled(plans[id]));
-        else await app.resumeLine({ key: `line:${id}`, lineId: id, kind: '', group: 'stopped', state: 'closed', title: '', at: '' });
+        else await app.resumeLine({ key: lineKey(id), lineId: id, kind: '', group: 'stopped', state: 'closed', title: '', at: '' });
         done = { ...done, [id]: 'ok' };
       } catch (e) {
         if (lineGone(e)) forget(id);
-        else done = { ...done, [id]: String((e as Error)?.message ?? e) };
+        else done = { ...done, [id]: errorText(e) };
       }
     }
     busy = false;

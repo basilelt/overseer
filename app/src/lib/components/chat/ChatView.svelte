@@ -28,6 +28,7 @@
   import Composer from './Composer.svelte';
   import PromptCard from './PromptCard.svelte';
   import { isPickerCommand } from '../../chat/prompt';
+  import { daemonErrorText, errorText } from '../../error-text';
 
   let { item, phone }: { item: SidebarItem; phone: boolean } = $props();
 
@@ -93,9 +94,9 @@
   }
 
   function message(e: unknown): string {
-    const body = (e as DaemonError)?.body as { predicates?: Record<string, { ok: boolean; detail?: string }>; error?: string } | undefined;
+    const body = (e as DaemonError)?.body as { predicates?: Record<string, { ok: boolean; detail?: string }> } | undefined;
     const failedPred = body?.predicates && Object.values(body.predicates).find((p) => !p.ok)?.detail;
-    return failedPred ?? body?.error ?? String((e as Error)?.message ?? e);
+    return failedPred ?? daemonErrorText(e);
   }
 
   function load() {
@@ -120,7 +121,7 @@
     } catch (e) {
       if (id !== lineId) return;
       if (e instanceof DaemonError && e.status === 409) unsupported = e.message;
-      else failed = String((e as Error)?.message ?? e);
+      else failed = errorText(e);
     }
   }
 
@@ -172,7 +173,7 @@
         shown += chat.entries.length - n;
       });
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

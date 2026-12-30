@@ -27,6 +27,8 @@
   import { clearComposerHeight, reportComposerHeight } from '../../chat/composer-height';
   import { platformName, isTauri } from '../../platform';
   import { KEY_DRAFTS_CHAT } from '../../storage';
+  import { errorText } from '../../error-text';
+  import { lineKey } from '../../session/keys';
 
   let { lineId, agent, local, phone, history = [], onsent }: { lineId: string; agent: string; local: LineLocal | undefined; phone: boolean; history?: string[]; onsent?: (text: string) => void } = $props();
   let back: Recall = { index: -1, draft: '' };
@@ -45,7 +47,6 @@
   const remote = $derived(app.conn.target.kind !== 'local');
   const query = $derived(dismissed ? null : slashQuery(text, caret));
   const matches = $derived<SlashCommand[]>(query === null ? [] : slashMatches(query, commandsFor(agent, custom ?? [])));
-  const message = (e: unknown) => String((e as Error)?.message ?? e);
   const os = platformName();
   const dictation = $derived(dictationMode(app.os, os, isTauri(), phone));
 
@@ -55,7 +56,7 @@
     try {
       await startDictation();
     } catch (e) {
-      app.notify(t('dictation.failed', { reason: message(e) }), 'error');
+      app.notify(t('dictation.failed', { reason: errorText(e) }), 'error');
     }
   }
 
@@ -234,7 +235,7 @@
     const plan = planPaste({ text: '', files: fileInfos(files) }, remote);
     if (plan.kind === 'reject') return refuse(plan);
     if (plan.kind !== 'save') return;
-    const saved = await savePasteAll(files, (name, bytes) => savePasted(app.requireClient(), name, bytes), (name, e) => app.notify(t('upload.pasteFailed', { name, error: message(e) }), 'error'));
+    const saved = await savePasteAll(files, (name, bytes) => savePasted(app.requireClient(), name, bytes), (name, e) => app.notify(t('upload.pasteFailed', { name, error: errorText(e) }), 'error'));
     if (!saved) return;
     const paths = await uploadAll(saved);
     if (paths.length) insert(insertText(paths));
@@ -258,7 +259,7 @@
 
   onMount(() => {
     const offQueue = app.onBroadcast((d) => {
-      if (d.target !== `line:${lineId}`) return;
+      if (d.target !== lineKey(lineId)) return;
       sender.queued = false;
       if (d.result !== 'sent') app.notify(t('mobile.compose.failed', { reason: d.reason ?? d.result }), 'error');
     });

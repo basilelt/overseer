@@ -37,13 +37,15 @@
   import { indexBy } from '../../index-by';
   import { tick } from 'svelte';
   import { currentSpan, fitWindow, MIN_TAB_PX, TAB_PX, visibleRange, type TabWindow } from '../../tabs/tab-window';
+  import { errorText } from '../../error-text';
+  import { isLineKey, isTermKey, isGroupKey } from '../../session/keys';
 
   let { pane, index, focused, canClose }: { pane: Pane; index: number; focused: boolean; canClose: boolean } = $props();
 
   const activeItem = $derived(pane.active ? app.items.find((i) => i.key === pane.active) : undefined);
   const activeWeb = $derived(activeItem ? pages.byKey[activeItem.key] : undefined);
   const tabs = $derived(pane.tabs.map((k) => tabInfo(k, app.items)).filter((x): x is TabInfo => !!x));
-  const inWorkspace = $derived(app.sidebarMode === 'workspaces' && !app.workspaceId.startsWith('group:') && !!app.currentWorkspace);
+  const inWorkspace = $derived(app.sidebarMode === 'workspaces' && !isGroupKey(app.workspaceId) && !!app.currentWorkspace);
   let plus: HTMLButtonElement | undefined = $state();
   let drag: { key: string; x: number; active: boolean } | null = null;
   let unlock: (() => void) | null = null;
@@ -241,14 +243,14 @@
     try {
       await app.api.killTerm(term.id);
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       killing = false;
     }
   }
 
   function activate(key: string) {
-    if (key.startsWith('line:') || key.startsWith('term:')) app.select(key);
+    if (isLineKey(key) || isTermKey(key)) app.select(key);
     else {
       update((l) => openInFocused({ ...l, focused: index }, key));
       app.selectedKey = key;

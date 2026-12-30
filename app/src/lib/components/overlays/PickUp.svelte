@@ -8,13 +8,15 @@
   import { t, type Key } from '../../i18n.svelte';
   import { organizer } from '../../workspace/organize.svelte';
   import type { PickUpItem } from '../../workspace/organize';
+  import { errorText } from '../../error-text';
+  import { lineKey } from '../../session/keys';
 
   let { items }: { items: PickUpItem[] } = $props();
 
   let busy = $state<string | null>(null);
   const shown = $derived(items.filter((i) => !organizer.hidden.includes(i.lineId)));
   const titleOf = (i: PickUpItem) => i.title || app.data.lines.find((l) => l.line.id === i.lineId)?.local?.title || i.branch || i.lineId;
-  const wsOf = (i: PickUpItem) => i.workspaceId ?? app.itemWs.get(`line:${i.lineId}`);
+  const wsOf = (i: PickUpItem) => i.workspaceId ?? app.itemWs.get(lineKey(i.lineId));
 
   async function resume(i: PickUpItem) {
     busy = i.lineId;
@@ -22,9 +24,9 @@
       const term = await app.api.resume(i.lineId);
       app.upsertTerm(term);
       organizer.close();
-      app.select(`line:${i.lineId}`);
+      app.select(lineKey(i.lineId));
     } catch (e) {
-      app.notify(t('org.failed', { error: String((e as Error)?.message ?? e) }), 'error');
+      app.notify(t('org.failed', { error: errorText(e) }), 'error');
     } finally {
       busy = null;
     }
@@ -34,7 +36,7 @@
     const ws = wsOf(i);
     organizer.close();
     if (ws) app.selectWorkspace(ws);
-    app.select(`line:${i.lineId}`);
+    app.select(lineKey(i.lineId));
   }
 </script>
 

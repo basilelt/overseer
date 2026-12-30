@@ -1,4 +1,5 @@
 import type { Activity, DaemonEvent, LocalLine, Task, Term } from './types';
+import { lineKey, termKey } from './session/keys';
 
 export interface Snapshot {
   lines: LocalLine[];
@@ -6,6 +7,8 @@ export interface Snapshot {
   tasks: Task[];
   activity: Record<string, Activity>;
 }
+
+export const EMPTY_SNAPSHOT: Snapshot = { lines: [], terms: [], tasks: [], activity: {} };
 
 function upsert<T>(list: T[], item: T, key: (t: T) => string): T[] {
   const id = key(item);
@@ -39,11 +42,11 @@ export type Touched = Map<string, number>;
 
 export function touchedKey(e: DaemonEvent): string | null {
   const d = e.data;
-  if (/^line\.(created|updated|state_changed|hung_up)$/.test(e.type)) return d?.line?.id ? `line:${d.line.id}` : null;
-  if (e.type === 'line.removed') return d?.lineId ? `line:${d.lineId}` : null;
+  if (/^line\.(created|updated|state_changed|hung_up)$/.test(e.type)) return d?.line?.id ? lineKey(d.line.id) : null;
+  if (e.type === 'line.removed') return d?.lineId ? lineKey(d.lineId) : null;
   if (/^term\.(created|updated|exited)$/.test(e.type)) {
     const id = unwrap<Term>(d, 'term')?.id;
-    return id ? `term:${id}` : null;
+    return id ? termKey(id) : null;
   }
   if (/^task\.(created|updated)$/.test(e.type)) {
     const id = unwrap<Task>(d, 'task')?.id;

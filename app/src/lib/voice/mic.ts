@@ -1,6 +1,7 @@
 import { CAPTURE_RATE, type Utterance } from './stt';
 import { concat } from './wav';
 import { WORKLET_NAME, WORKLET_URL } from './worklet';
+import { errorText } from '../error-text';
 
 export type MicFailure = 'mic-denied' | 'mic-unavailable';
 
@@ -39,7 +40,7 @@ export const openMic: MicOpener = async (h) => {
   try {
     stream = await md.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
   } catch (e) {
-    throw new MicError(micFailure(e), String((e as Error)?.message ?? e));
+    throw new MicError(micFailure(e), errorText(e));
   }
   let ctx: AudioContext | null = null;
   try {
@@ -50,7 +51,7 @@ export const openMic: MicOpener = async (h) => {
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
     void ctx?.close().catch(() => {});
-    throw new MicError('mic-unavailable', String((e as Error)?.message ?? e));
+    throw new MicError('mic-unavailable', errorText(e));
   }
   let node: AudioWorkletNode;
   try {
@@ -59,7 +60,7 @@ export const openMic: MicOpener = async (h) => {
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => {});
-    throw new MicError('mic-unavailable', String((e as Error)?.message ?? e));
+    throw new MicError('mic-unavailable', errorText(e));
   }
   ctx.onstatechange = () => {
     if (closed) return;

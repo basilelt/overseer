@@ -1,6 +1,6 @@
 use crate::actions::{find_line, log_action};
 use crate::git::git_out;
-use crate::http::{dry_run, err, q, respond_raw, Request};
+use crate::http::{dry_run, q, respond_raw, Request};
 use crate::scanner::{partial, take_partial, unreadable};
 use crate::sys::OpenOptionsExt;
 use crate::util::{format_rfc3339, parse_rfc3339};
@@ -542,8 +542,7 @@ fn sse(r: &Request, s: &mut dyn Write) {
         .find(|(k, _)| k == "last-event-id")
         .and_then(|(_, v)| v.parse().ok());
     let (rx, backlog) = subscribe(after);
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n";
-    if s.write_all(head.as_bytes()).is_err() {
+    if s.write_all(crate::http::SSE_HEAD.as_bytes()).is_err() {
         return;
     }
     for f in backlog {
@@ -567,7 +566,7 @@ fn sse(r: &Request, s: &mut dyn Write) {
 pub fn serve(ctx: &Ctx, r: &Request, s: &mut dyn Write) -> bool {
     let segs: Vec<&str> = r.path.trim_matches('/').split('/').collect();
     let json = |s: &mut dyn Write, res: Result<Value, (u16, String)>| {
-        let (code, v) = res.map(|v| (200, v)).unwrap_or_else(|(c, e)| err(c, e));
+        let (code, v) = crate::http::res(200, res);
         respond_raw(s, code, "application/json", v.to_string().as_bytes());
     };
     match (r.method.as_str(), segs.as_slice()) {

@@ -19,6 +19,7 @@
   import type { Page } from '../../session/session-pages';
   import { openInFocused, update } from '../../workspace/workspace.svelte';
   import { newTabKey } from '../../tabs/tabs';
+  import { errorText } from '../../error-text';
 
   let { sessionKey, phone = false }: { sessionKey: string; phone?: boolean } = $props();
 
@@ -32,7 +33,7 @@
   let shown: string | null = null;
   let dragging = $state(false);
 
-  const err = (e: unknown) => app.notify(String((e as Error)?.message ?? e), 'error');
+  const err = (e: unknown) => app.notify(errorText(e), 'error');
 
   $effect(() => {
     input = page?.url ?? '';

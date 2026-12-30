@@ -2,6 +2,7 @@ import { t } from './i18n.svelte';
 import { basename } from './paths';
 import type { UploadProgress, UploadResult } from './types';
 import { PROGRESS_FROM } from './uploads';
+import { errorText } from './error-text';
 
 export async function savePasteAll(files: File[], save: (name: string, bytes: Uint8Array) => Promise<string>, fail: (name: string, e: unknown) => void): Promise<string[] | null> {
   const saved: string[] = [];
@@ -45,11 +46,17 @@ export async function uploadList(upload: (path: string, onProgress: (p: UploadPr
   return done;
 }
 
+export function takeFiles(e: Event, data: DataTransfer | null): File[] {
+  const files = Array.from(data?.files ?? []);
+  if (files.length) e.preventDefault();
+  return files;
+}
+
 export function uploadFailures() {
   const failed: { name: string; error: string }[] = [];
   return {
     fail(name: string, e: unknown) {
-      failed.push({ name, error: String((e as Error)?.message ?? e) });
+      failed.push({ name, error: errorText(e) });
     },
     summary(): string | null {
       const last = failed[failed.length - 1];

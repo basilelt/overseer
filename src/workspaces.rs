@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::http::{err, Request};
+use crate::http::{bad, err, Request, Res};
 use crate::registry::{col_at, columns, db, sql, update_row, Registry};
 use crate::tasks::Task;
 use crate::util::now_ms;
@@ -8,8 +8,6 @@ use crate::{Ctx, Line};
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::path::Path;
-
-pub type Res<T> = Result<T, (u16, String)>;
 
 columns!(
     WS_COLUMNS,
@@ -202,10 +200,6 @@ impl Group {
             "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
         })
     }
-}
-
-pub fn bad(msg: impl Into<String>) -> (u16, String) {
-    (400, msg.into())
 }
 
 fn object(b: &Value) -> Res<&serde_json::Map<String, Value>> {

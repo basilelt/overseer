@@ -9,6 +9,7 @@
   import { targetItems, targetName } from '../../workspace/wsactions';
   import type { BroadcastResult } from '../../types';
   import { isSubmitChord } from '../../chord';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -65,7 +66,7 @@
       const r = await app.api.broadcast(broadcastBody(selected.map((s) => s.key), items, text, queue));
       results = r.results;
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       busy = false;
     }

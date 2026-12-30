@@ -5,6 +5,7 @@ import { lingerOff } from './lifecycle';
 import { saveSettings, settings } from '../settings/settings.svelte';
 import { app } from '../state.svelte';
 import type { Lifecycle, LifecyclePatch } from '../types';
+import { errorText } from '../error-text';
 
 export const lifecycle = $state<{ status: Lifecycle | null; host: string | null; busy: boolean }>({ status: null, host: null, busy: false });
 
@@ -32,7 +33,7 @@ export async function patchLifecycle(patch: LifecyclePatch) {
     else if (patch.autostart === false) app.notify(t('lifecycle.disabled'));
     else if (patch.linger) app.notify(t('lifecycle.lingerOn'));
   } catch (e) {
-    app.notify(t('lifecycle.failed', { error: String((e as Error)?.message ?? e) }), 'error');
+    app.notify(t('lifecycle.failed', { error: errorText(e) }), 'error');
   } finally {
     lifecycle.busy = false;
   }

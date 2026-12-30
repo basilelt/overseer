@@ -22,7 +22,8 @@
   import { dropZone } from '../../drop';
   import { uploadBlobs, uploadPaths, type Attachment, type Failure } from '../../kanban/task-attachments';
   import { isSubmitChord } from '../../chord';
-  import { uploadFailures } from '../../upload-pipeline';
+  import { uploadFailures, takeFiles } from '../../upload-pipeline';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -112,18 +113,14 @@
   const addPaths = (paths: string[]) => paths.length && attach((c, fail) => uploadPaths(c, paths, fail));
 
   function onPaste(e: ClipboardEvent) {
-    const files = Array.from(e.clipboardData?.files ?? []);
-    if (!files.length) return;
-    e.preventDefault();
-    void addFiles(files);
+    const files = takeFiles(e, e.clipboardData);
+    if (files.length) void addFiles(files);
   }
 
   function onDomDrop(e: DragEvent) {
     dropping = false;
-    const files = Array.from(e.dataTransfer?.files ?? []);
-    if (!files.length) return;
-    e.preventDefault();
-    void addFiles(files);
+    const files = takeFiles(e, e.dataTransfer);
+    if (files.length) void addFiles(files);
   }
 
   onMount(() => dropZone({ el: () => zone?.closest('.modal'), rank: 3, hover: (on) => (dropping = on), drop: (paths) => void addPaths(paths) }));
@@ -155,7 +152,7 @@
       taskDrafts.delete(draftKey);
       onclose();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = false;
     }

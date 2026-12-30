@@ -1,13 +1,13 @@
 import { tick } from 'svelte';
 import { activityDelay, plainSnippet } from './activity';
 import { busy } from './diag/busy';
-import { FALLBACK_AGENTS, isAgentId, isShellId, isShellItem, sessionsAvailable } from './agents';
+import { FALLBACK_AGENTS, isAgentId, isShellId, isShellItem, sessionsAvailable, DEFAULT_PTY } from './agents';
 import { parentOverlay } from './overlay-route';
 import { onPresence, presence } from './presence';
 import { api, type Api } from './daemon/api';
 import { DaemonError, getClient, isMockClient, type DaemonClient } from './daemon/client';
 import { groupItems, sidebarItems, stableItems, type SidebarItem } from './session/grouping';
-import { applyEvent, deepEqual, mergeFetched, touchedKey, type Snapshot, type Touched } from './reduce';
+import { applyEvent, EMPTY_SNAPSHOT, deepEqual, mergeFetched, touchedKey, type Snapshot, type Touched } from './reduce';
 import { rememberHost, rememberWorkspace, saveSettings, settings, workspaceFor } from './settings/settings.svelte';
 import { hostKey, isMainWindow } from './window';
 import { sharesWindow } from './host/host-choice';
@@ -24,7 +24,7 @@ import { startupTarget } from './conn';
 import { rememberShell } from './tabs/closed-tabs';
 import { activeKey, allTabs, EMPTY_LAYOUT, forgetLayouts, onTabClosed, openInFocused, update, workspace } from './workspace/workspace.svelte';
 import { newTabKey } from './tabs/tabs';
-import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData } from './workspace/workspaces';
+import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
 import type { Workspace } from './types';
 import type { MenuItem, OpenMenu } from './commands/menu';
 import { isWebLink, resolveLink, type LinkFrom, type LinkGesture, type LinkRoute } from './links';
@@ -34,6 +34,8 @@ import { isPhone, isPhoneOr, ui } from './mobile/ui.svelte';
 import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
 import { reloadExtensions } from './extensions/extensions.svelte';
+import { errorText } from './error-text';
+import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
 export type View = 'agents' | 'kanban' | 'browser';
 export type Overlay = null | 'taskDetail' | 'palette' | 'connect' | 'settings' | 'task' | 'project' | 'review' | 'ports' | 'extensions' | 'extension' | 'system' | 'usage' | 'broadcast' | 'holdAll' | 'name' | 'workspaceNew' | 'profiles' | 'shortcuts' | 'file' | 'notifications' | 'closeTab' | 'switchboardImport' | 'uninstall' | 'acp';
@@ -53,7 +55,6 @@ export interface ToastAction {
 }
 
 const LOCAL: HostTarget = { kind: 'local', label: 'Local' };
-const EMPTY: Snapshot = { lines: [], terms: [], tasks: [], activity: {} };
 // Bounded backoff after a failed workspaces load (e.g. SQLite locked during an upgrade), then stop.
 const WS_RETRY_MS = [1000, 2000, 5000, 10000];
 
@@ -255,7 +256,7 @@ class AppState {
       await this.refresh();
     } catch (err) {
       if (this.client !== c) return;
-      const error = this.conn.phase === 'error' && this.conn.error ? this.conn.error : String((err as Error)?.message ?? err);
+      const error = this.conn.phase === 'error' && this.conn.error ? this.conn.error : errorText(err);
       this.conn = { phase: 'error', target, error, errorCode: this.conn.phase === 'error' ? this.conn.errorCode : undefined, resolved: this.conn.resolved };
       if (target.kind === 'ssh' && isNoRoute(error)) this.localNet = await this.probeLocalNetwork(target.host);
     }
@@ -292,7 +293,7 @@ class AppState {
   /** @internal */
   resetHost() {
     this.epoch++;
-    this.data = EMPTY;
+    this.data = EMPTY_SNAPSHOT;
     this.agents = [];
     this.installing.clear();
     this.profiles = null;
@@ -411,22 +412,11 @@ class AppState {
     }
   }
 
-  /** Null when the daemon has no workspaces API (404); throws on any other error. */
-  private async fetchWs(a: Api): Promise<WsData | null> {
-    try {
-      const [workspaces, folders, groups] = await Promise.all([a.workspaces(), a.folders(), a.groups()]);
-      return { workspaces, folders, groups };
-    } catch (e) {
-      if (e instanceof DaemonError && e.status === 404) return null;
-      throw e;
-    }
-  }
-
   private async loadWs(a: Api): Promise<WsData | null> {
     this.cancelWsRetry();
     this.wsAttempt = 0;
     try {
-      return await this.fetchWs(a);
+      return await fetchWs(a);
     } catch {
       this.retryWs();
       return this.wsPersistent ? this.ws : null;
@@ -445,7 +435,7 @@ class AppState {
     if (!this.connected) return;
     const attempt = this.wsAttempt;
     try {
-      const ws = await this.fetchWs(this.api);
+      const ws = await fetchWs(this.api);
       // A disconnect or a full refresh since this attempt owns the state now.
       if (this.connected && attempt === this.wsAttempt) this.setWs(ws, this.projects);
     } catch {
@@ -461,7 +451,7 @@ class AppState {
 
   private workspaceStillExists(): boolean {
     const id = this.workspaceId;
-    if (id.startsWith('group:')) return this.ws.groups.some((g) => `group:${g.id}` === id);
+    if (isGroupKey(id)) return this.ws.groups.some((g) => groupKey(g.id) === id);
     if (!this.wsChosen) return false;
     if (id === NO_WORKSPACE) return true;
     return this.ws.workspaces.some((w) => w.id === id);
@@ -482,13 +472,13 @@ class AppState {
 
   scopeItems(): SidebarItem[] {
     if (this.sidebarMode === 'status') return this.items;
-    return this.workspaceId.startsWith('group:') ? this.groupItems(this.workspaceId.slice(6)) : this.membersOf(this.workspaceId);
+    return isGroupKey(this.workspaceId) ? this.groupItems(groupIdOf(this.workspaceId)) : this.membersOf(this.workspaceId);
   }
 
   groupItems(groupId: string) {
     const g = this.ws.groups.find((x) => x.id === groupId);
     if (!g) return [];
-    return this.items.filter((i) => g.members.includes(i.key) || (i.termId && g.members.includes(`term:${i.termId}`)));
+    return this.items.filter((i) => g.members.includes(i.key) || (i.termId && g.members.includes(termKey(i.termId))));
   }
 
   selectWorkspace(id: string) {
@@ -540,7 +530,7 @@ class AppState {
       this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
     } catch (e) {
       this.upsertWorkspace(prev);
-      this.notify(String((e as Error)?.message ?? e), 'error');
+      this.notify(errorText(e), 'error');
     }
   }
 
@@ -796,7 +786,7 @@ class AppState {
     try {
       this.agents = await this.api.rescanAgents();
     } catch (e) {
-      this.notify(String((e as Error)?.message ?? e), 'error');
+      this.notify(errorText(e), 'error');
       return;
     }
     for (const e of ended) {
@@ -812,7 +802,7 @@ class AppState {
     const subject = scoped && (!opts.cwd || (scoped.kind !== 'subject' && !!scoped.path && within(opts.cwd, scoped.path))) ? scoped.id : undefined;
     const cwd = opts.cwd ?? (scoped?.kind === 'subject' ? undefined : (scoped?.cwd ?? scoped?.path)) ?? undefined;
     const worktree = (opts.worktree ?? (isAgentId(agent) && this.worktreesIn(subject ? scoped : null))) && this.inProject(cwd ?? (subject ? (scoped?.cwd ?? undefined) : undefined));
-    const size = { cols: 120, rows: 32, ...(worktree ? { worktree: true } : {}) };
+    const size = { ...DEFAULT_PTY, ...(worktree ? { worktree: true } : {}) };
     const profile = isShellId(agent) ? undefined : (opts.profile ?? this.nextProfile ?? undefined);
     const from = `${this.sidebarMode}|${this.workspaceId}`;
     const term = await this.api.createTerm(isShellId(agent) ? { cwd, ...(opts.install ? { install: opts.install } : {}), ...(subject ? { workspaceId: subject } : {}), ...size } : { agent, cwd, ...(subject ? { workspaceId: subject } : {}), model: opts.model || undefined, effort: opts.effort, ...(profile ? { profile } : {}), ...size });
@@ -830,7 +820,7 @@ class AppState {
   followSession(term: Term, goToWorkspace = true) {
     this.upsertTerm(term);
     this.following = { id: term.id, goToWorkspace };
-    this.focusKey(`term:${term.id}`);
+    this.focusKey(termKey(term.id));
   }
 
   private focusKey(key: string) {
@@ -850,7 +840,7 @@ class AppState {
       return;
     }
     const cur = this.selectedKey;
-    if (cur !== item.key && (cur === null || cur === `term:${id}` || !this.items.some((i) => i.key === cur))) this.focusKey(item.key);
+    if (cur !== item.key && (cur === null || cur === termKey(id) || !this.items.some((i) => i.key === cur))) this.focusKey(item.key);
     if (item.lineId) this.following = null;
   }
 
@@ -913,7 +903,7 @@ class AppState {
     const route: LinkRoute = isWebLink(url) ? resolveLink(settings, g, { phone: this.phoneLinks(), inTerminal: g.inTerminal, browsers: browsers.list }) : { kind: 'overseer' };
     if (route.kind === 'ask') return this.linkMenu(g.at, url, from);
     if (route.kind === 'overseer') return this.openInside(url, from);
-    openOutside(url, route).catch((e) => this.notify(String((e as Error)?.message ?? e), 'error'));
+    openOutside(url, route).catch((e) => this.notify(errorText(e), 'error'));
   }
 
   openInside(url: string, from?: LinkFrom) {
@@ -924,7 +914,7 @@ class AppState {
 
   linkMenu(at: { clientX: number; clientY: number } | undefined, url: string, from?: LinkFrom) {
     const pos = at ?? { clientX: innerWidth / 2 - 100, clientY: innerHeight / 3 };
-    const fail = (e: unknown) => this.notify(String((e as Error)?.message ?? e), 'error');
+    const fail = (e: unknown) => this.notify(errorText(e), 'error');
     void Promise.all([browsers.load(!this.phoneLinks()), import('./terminal/linkmenu')]).then(([list, { linkItems }]) =>
       this.openMenu(
         pos,

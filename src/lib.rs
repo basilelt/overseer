@@ -237,7 +237,7 @@ pub fn env_dir(var: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| home().join(default))
 }
 
-fn expand(p: &str) -> PathBuf {
+pub(crate) fn expand(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
         Some(rest) => home().join(rest),
         None => PathBuf::from(p),
@@ -1773,6 +1773,14 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_tilde_slash_expands_to_the_home_directory() {
+        assert_eq!(expand("~/a/b"), home().join("a/b"));
+        for p in ["/a", "~", "~x/a", "rel"] {
+            assert_eq!(expand(p), PathBuf::from(p));
+        }
+    }
 
     #[test]
     fn codex_resume_config_override_selects_embedded_mode() {

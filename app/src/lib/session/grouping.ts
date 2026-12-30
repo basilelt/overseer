@@ -2,6 +2,7 @@ import { FEEDBACK_TITLE, isFeedbackTerm } from '../feedback/feedback-watch';
 import { isEnded, sessionState, type SessionState } from './session-state';
 import type { LocalLine, Task, Term } from '../types';
 import { isTesting } from '../kanban/task-status';
+import { lineKey, termKey } from './keys';
 
 export type GroupId = 'needs_input' | 'needs_testing' | 'running' | 'pushed' | 'ready' | 'paused' | 'stopped';
 export const GROUP_ORDER: GroupId[] = ['needs_input', 'needs_testing', 'running', 'pushed', 'ready', 'paused', 'stopped'];
@@ -75,7 +76,7 @@ export function sidebarItems(lines: LocalLine[], terms: Term[], tasks: Task[], b
     if (!group) continue;
     const task = taskByLine.get(l.line.id);
     items.push({
-      key: `line:${l.line.id}`,
+      key: lineKey(l.line.id),
       kind: l.line.agent,
       group,
       state: sessionState(l, termId).state,
@@ -94,7 +95,7 @@ export function sidebarItems(lines: LocalLine[], terms: Term[], tasks: Task[], b
   for (const t of terms) {
     if (t.lineId && listed.has(t.lineId)) continue;
     items.push({
-      key: `term:${t.id}`,
+      key: termKey(t.id),
       kind: t.agent ?? 'shell',
       group: t.exited ? 'stopped' : 'running',
       state: t.exited ? 'closed' : 'running',

@@ -290,7 +290,7 @@ fn term_spec(b: &Value, state_dir: &std::path::Path) -> Result<crate::term::Spec
             &effort,
         )
         .map_err(|(_, e)| e)?;
-        let session = a.session.and_then(|_| crate::runner::uuid().ok());
+        let session = a.session.and_then(|_| crate::sys::uuid().ok());
         spec.flags = a.flags(&applied.model, &applied.effort);
         if auto_approve {
             spec.flags
@@ -435,8 +435,7 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
                 .unwrap_or_default();
             res(
                 200,
-                crate::registry::Registry::open(&ctx.state_dir)
-                    .map_err(|e| (500, e))
+                crate::registry::db(ctx)
                     .and_then(|reg| tasks::all(&reg))
                     .map(|ts| {
                         ts.iter()
@@ -449,16 +448,14 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         }
         ("GET", ["v1", "tasks", "auto-organize"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .map(|reg| json!({"enabled": crate::task_agents::auto_organize_on(ctx, &reg)})),
         ),
         ("PUT", ["v1", "tasks", "auto-organize"]) => match body["enabled"].as_bool() {
             None => err(400, "enabled must be a boolean"),
             Some(on) => res(
                 200,
-                crate::registry::Registry::open(&ctx.state_dir)
-                    .map_err(|e| (500, e))
+                crate::registry::db(ctx)
                     .and_then(|reg| {
                         crate::task_agents::set_auto_organize(&reg, on).map_err(|e| (500, e))
                     })
@@ -467,16 +464,14 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         },
         ("GET", ["v1", "tasks", "agent-tasks"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .map(|reg| json!({"enabled": crate::task_agents::agent_tasks_enabled(&reg)})),
         ),
         ("PUT", ["v1", "tasks", "agent-tasks"]) => match body["enabled"].as_bool() {
             None => err(400, "enabled must be a boolean"),
             Some(on) => res(
                 200,
-                crate::registry::Registry::open(&ctx.state_dir)
-                    .map_err(|e| (500, e))
+                crate::registry::db(ctx)
                     .and_then(|reg| {
                         crate::task_agents::set_agent_tasks(&reg, on).map_err(|e| (500, e))
                     })
@@ -485,24 +480,21 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         },
         ("GET", ["v1", "tasks", "auto-concurrency"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .map(|reg| {
                     json!({"value": crate::task_agents::auto_concurrency(&reg, ctx.config.auto_concurrency)})
                 }),
         ),
         ("PUT", ["v1", "tasks", "auto-concurrency"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .and_then(|reg| crate::task_agents::set_auto_concurrency(&reg, &body["value"]))
                 .map(|n| json!({"value": n})),
         ),
         ("POST", ["v1", "tasks"]) => res(201, tasks::create(ctx, body).map(|t| t.to_json(st))),
         ("GET", ["v1", "tasks", id]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .and_then(|reg| tasks::get(&reg, id))
                 .map(|t| t.to_json(st)),
         ),
@@ -533,8 +525,7 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         }
         ("GET", ["v1", "tasks", id, "messages"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .and_then(|reg| {
                     tasks::get(&reg, id)?;
                     crate::task_agents::messages(&reg, id)
@@ -547,14 +538,12 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         ),
         ("GET", ["v1", "proofs", "pr-images"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .map(|reg| json!({"value": crate::proof::pr_images(&reg)})),
         ),
         ("PUT", ["v1", "proofs", "pr-images"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .and_then(|reg| crate::proof::set_pr_images(&reg, &body["value"]))
                 .map(|on| json!({"value": on})),
         ),
@@ -622,8 +611,7 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         ("POST", ["v1", "agents", "rescan"]) => (200, crate::agents::rescan()),
         ("GET", ["v1", "agents", "settings"]) => res(
             200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
+            crate::registry::db(ctx)
                 .and_then(|reg| crate::agents::auto_approve_settings(&reg).map_err(|e| (500, e))),
         ),
         ("PUT", ["v1", "agents", "settings"]) => {
@@ -634,8 +622,7 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
             };
             res(
                 200,
-                crate::registry::Registry::open(&ctx.state_dir)
-                    .map_err(|e| (500, e))
+                crate::registry::db(ctx)
                     .and_then(|reg| {
                         crate::agents::set_auto_approve(&reg, agent, enabled)
                             .map_err(|e| (400, e))?;
@@ -715,8 +702,7 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     match t {
         Ok(t) => {
             if let Ok(reg) = crate::registry::Registry::open(&ctx.state_dir) {
-                let _ = reg.set_mark(&l.id, "held_by_user", None);
-                let _ = reg.set_mark(&l.id, "closed_at", None);
+                let _ = reg.clear_stopped(&l.id);
             }
             actions::log_action(
                 ctx,
@@ -1178,7 +1164,7 @@ pub fn handle(ctx: &Ctx, r: &Request) -> (u16, Value) {
 }
 
 fn task_landed(ctx: &Ctx, id: &str) -> Result<Value, (u16, String)> {
-    let reg = crate::registry::Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    let reg = crate::registry::db(ctx)?;
     let t = crate::tasks::get(&reg, id)?;
     crate::worktrees::task_landed(ctx, &t.project, t.branch)
 }
@@ -1202,7 +1188,7 @@ fn upload(r: &mut BufReader<&mut impl Stream>, h: &Head) -> (u16, Value) {
             &mut std::io::sink(),
         );
     }
-    res.map(|v| (201, v)).unwrap_or_else(|(c, e)| err(c, e))
+    crate::http::res(201, res)
 }
 
 pub fn conn(mut s: impl Stream, token: Option<&str>) {

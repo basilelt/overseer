@@ -8,6 +8,7 @@
   import FolderBrowser from './FolderBrowser.svelte';
   import { relativeTo, subjectBody } from '../../workspace/subject-form';
   import { folderName } from '../../paths';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -44,7 +45,7 @@
       app.selectWorkspace(w.id);
       onclose();
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       busy = false;
     }

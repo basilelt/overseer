@@ -50,6 +50,8 @@
   import { bracketed, clipboardFiles, fileInfos, insertText, planDrop, planPaste, refusalMessage, uploadedPath, type Refusal } from '../../uploads';
   import { preload } from '../../idle';
   import { busy } from '../../diag/busy';
+  import { errorText } from '../../error-text';
+  import { lineKey, termKey } from '../../session/keys';
   const pipeline = preload(() => import('../../upload-pipeline'));
   const accessoryBar = () => import('../mobile/AccessoryBar.svelte');
 
@@ -108,7 +110,6 @@
   const info = $derived(app.data.terms.find((x) => x.id === termId));
   const exited = $derived(closed || !!info?.exited);
   const remote = $derived(app.conn.target.kind !== 'local');
-  const message = (e: unknown) => String((e as Error)?.message ?? e);
   let mine = $state<{ cols: number; rows: number } | null>(null);
   let mods = $state<Mods>({ ...NO_MODS });
   let composing = $state(false);
@@ -123,7 +124,7 @@
   const fixed = $derived(phone && !!info && !canResize('phone', isAgentTerm(info)));
   const hint = $derived(sizedElsewhere(info, mine, phone ? 'phone' : 'desktop'));
   const fontSize = $derived(phone ? (settings.phoneFontSize ?? 12) : settings.fontSize);
-  const composeKey = $derived(info?.lineId ? `line:${info.lineId}` : `term:${termId}`);
+  const composeKey = $derived(info?.lineId ? lineKey(info.lineId) : termKey(termId));
 
   function measured() {
     if (term) mine = { cols: term.cols, rows: term.rows };
@@ -208,7 +209,7 @@
     };
     const refuse = (r: Refusal) => app.notify(refusalMessage(r), 'error');
 
-    const loadPipeline = () => pipeline().catch((e) => void app.notify(message(e), 'error', undefined, 'upload'));
+    const loadPipeline = () => pipeline().catch((e) => void app.notify(errorText(e), 'error', undefined, 'upload'));
 
     const uploadAll = async (paths: string[]): Promise<string[]> => {
       const lib = await loadPipeline();
@@ -230,7 +231,7 @@
 
     const pasteFiles = async (files: File[]) => {
       const lib = await loadPipeline();
-      const saved = lib && (await lib.savePasteAll(files, (name, bytes) => app.requireClient().savePaste(name, bytes), (name, e) => app.notify(t('upload.pasteFailed', { name, error: message(e) }), 'error')));
+      const saved = lib && (await lib.savePasteAll(files, (name, bytes) => app.requireClient().savePaste(name, bytes), (name, e) => app.notify(t('upload.pasteFailed', { name, error: errorText(e) }), 'error')));
       if (saved) send(insertText(await uploadAll(saved)));
     };
 
@@ -384,7 +385,7 @@
             painting.end();
           },
           failed: (e) => {
-            error = message(e);
+            error = errorText(e);
             painting.end();
           },
           retryMs: (attempt, e) => attachRetryMs(attempt, !!info?.exited, e),
@@ -442,7 +443,7 @@
         ro.observe(el);
         if (focused && (!phone || ui.tab === 'agents')) focusSoon();
       } catch (e) {
-        error = String((e as Error)?.message ?? e);
+        error = errorText(e);
       } finally {
         loading = false;
       }
@@ -557,7 +558,7 @@
       await app.client?.copyText(text);
       app.notify(t('mobile.term.copied'));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -567,7 +568,7 @@
       if (!path || !pastePath) return false;
       await pastePath(path);
     } catch (e) {
-      app.notify(t('upload.pasteFailed', { name: t('mobile.term.clipboard'), error: String((e as Error)?.message ?? e) }), 'error');
+      app.notify(t('upload.pasteFailed', { name: t('mobile.term.clipboard'), error: errorText(e) }), 'error');
     }
     return true;
   }

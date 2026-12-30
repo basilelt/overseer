@@ -1,9 +1,8 @@
 import type { BroadcastRequest, BroadcastResponse, LineLocal } from '../types';
 import { sendRequest, sendResult, startMode, type SendMode } from './composer';
+import { errorText } from '../error-text';
 
 export type SendOutcome = { kind: 'none' } | { kind: 'ask' } | { kind: 'busy' } | { kind: 'sent' | 'queued'; text: string } | { kind: 'failed'; reason: string };
-
-const message = (e: unknown) => String((e as Error)?.message ?? e);
 
 export class ChatSender {
   sending = $state(false);
@@ -44,7 +43,7 @@ export class ChatSender {
       }
       return { kind: out.kind, text };
     } catch (e) {
-      return { kind: 'failed', reason: message(e) };
+      return { kind: 'failed', reason: errorText(e) };
     } finally {
       this.sending = false;
     }

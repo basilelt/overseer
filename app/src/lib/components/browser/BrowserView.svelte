@@ -12,6 +12,7 @@
   import { isTauri } from '../../platform';
   import { boundsOf, nativeBrowser, normalizeUrl, type NavEvent } from '../../browser';
   import { popup } from '../../popup.svelte';
+  import { errorText } from '../../error-text';
 
   let { initialUrl = null, onurl }: { initialUrl?: string | null; onurl?: (url: string) => void } = $props();
 
@@ -26,7 +27,7 @@
   let history: string[] = [];
   let pos = -1;
 
-  const err = (e: unknown) => app.notify(String((e as Error)?.message ?? e), 'error');
+  const err = (e: unknown) => app.notify(errorText(e), 'error');
 
   function onNav(e: NavEvent) {
     if (e.url) {

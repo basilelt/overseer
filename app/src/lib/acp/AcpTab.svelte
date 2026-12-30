@@ -2,6 +2,7 @@
   import { Drafts } from '../drafts';
   import { KEY_DRAFTS_ACP } from '../storage';
   import type { AcpFeed } from './acp.svelte';
+  import { daemonErrorText } from '../error-text';
 
   const drafts = new Drafts(KEY_DRAFTS_ACP);
   const told = new WeakMap<AcpFeed, Set<string>>();
@@ -31,7 +32,7 @@
   import { app } from '../state.svelte';
   import type { TabInfo } from '../tabs/tabs';
   import AcpAsk from './AcpAsk.svelte';
-  import { acpFeed, message, titleOf } from './acp.svelte';
+  import { acpFeed, titleOf } from './acp.svelte';
   import { acpApi } from './api';
   import { entryOf, settled } from './entries';
   import { acpProgress } from './progress';
@@ -182,7 +183,7 @@
     try {
       await f();
     } catch (e) {
-      app.notify(t('acp.action.failed', { reason: message(e) }), 'error');
+      app.notify(t('acp.action.failed', { reason: daemonErrorText(e) }), 'error');
     } finally {
       acting = false;
     }
@@ -198,7 +199,7 @@
       drafts.delete(id);
       following = true;
     } catch (e) {
-      app.notify(t('acp.action.failed', { reason: message(e) }), 'error');
+      app.notify(t('acp.action.failed', { reason: daemonErrorText(e) }), 'error');
     } finally {
       sending = false;
     }
@@ -209,7 +210,7 @@
     try {
       await feed.answer(reqId, optionId);
     } catch (e) {
-      app.notify(t('acp.perm.failed', { reason: message(e) }), 'error');
+      app.notify(t('acp.perm.failed', { reason: daemonErrorText(e) }), 'error');
     } finally {
       answering = false;
     }

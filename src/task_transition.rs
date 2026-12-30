@@ -1,6 +1,7 @@
+use crate::http::Res;
 use crate::registry::Registry;
 use crate::status::{self, COMPLETED, IN_TESTING, MERGED};
-use crate::tasks::{Res, Task};
+use crate::tasks::Task;
 use crate::Ctx;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

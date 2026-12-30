@@ -4,6 +4,7 @@ import { layoutKeyOf, moveSavedTab, moveTab } from '../tabs/tab-order';
 import type { Folder, Workspace } from '../types';
 import { savedLayouts, update } from './workspace.svelte';
 import { folderDropRefusal, planFolderDrop, planWorkspaceDrop, resolveTab, type DropPos, type DropTarget, type WsData } from './workspaces';
+import { errorText } from '../error-text';
 
 export type SessionTarget = { type: 'session'; id: string; pos: 'before' | 'after' };
 
@@ -27,7 +28,7 @@ async function patchFolder(id: string, patch: Partial<Folder>) {
     app.ws = { ...app.ws, folders: app.ws.folders.map((f) => (f.id === next.id ? next : f)) };
   } catch (err) {
     app.ws = prev;
-    app.notify(String((err as Error)?.message ?? err), 'error');
+    app.notify(errorText(err), 'error');
   }
 }
 

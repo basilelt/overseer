@@ -1,10 +1,9 @@
 import type { DaemonEvent } from '../types';
 import type { GitApi } from './api';
 import type { CommitOptions, ScmResult, ScmStatus, ScmTarget } from './types';
+import { errorText } from '../error-text';
 
 export type ScmAction = 'stage' | 'unstage' | 'discard' | 'commit' | 'fetch' | 'pull' | 'push' | 'switch' | 'merge' | 'stash' | 'pop' | 'revert';
-
-const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
 export function targetKey(t: ScmTarget | null | undefined): string {
   return t?.worktree ? `w:${t.worktree}` : t?.lineId ? `l:${t.lineId}` : '';
@@ -74,7 +73,7 @@ export class Scm {
       this.error = null;
     } catch (e) {
       if (n !== this.seq || key !== this.key) return;
-      this.error = msg(e);
+      this.error = errorText(e);
     } finally {
       if (n === this.seq) this.loading = false;
     }
@@ -95,7 +94,7 @@ export class Scm {
       }
       return r;
     } catch (e) {
-      this.notify(msg(e));
+      this.notify(errorText(e));
       return null;
     } finally {
       this.busy = null;

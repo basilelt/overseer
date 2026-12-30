@@ -65,7 +65,7 @@ import type {
   UninstallReport,
 } from '../types';
 
-const AUTO_APPROVE_ARGS: Record<string, string[]> = {
+export const AUTO_APPROVE_ARGS: Record<string, string[]> = {
   claude: ['--permission-mode', 'auto'],
   codex: ['--ask-for-approval', 'never'],
   gemini: ['--approval-mode=yolo'],

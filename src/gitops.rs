@@ -1,20 +1,12 @@
 use crate::board::publish;
 use crate::git::{git, git_out};
-use crate::http::{res, Request};
-use crate::worktrees::{self, valid_sha, Res};
+use crate::http::{bad, conflict, res, Request, Res};
+use crate::worktrees::{self, valid_sha};
 use crate::Ctx;
 use serde_json::{json, Value};
 use std::path::{Component, Path};
 
 const MAX_LOG: &str = "50";
-
-fn bad(m: impl Into<String>) -> (u16, String) {
-    (400, m.into())
-}
-
-fn conflict(m: impl Into<String>) -> (u16, String) {
-    (409, m.into())
-}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Sub {
@@ -250,10 +242,6 @@ fn project_of(wt: &str) -> String {
         .unwrap_or_else(|_| wt.to_string())
 }
 
-fn branch(wt: &str) -> Option<String> {
-    git(wt, &["symbolic-ref", "-q", "--short", "HEAD"]).filter(|b| !b.is_empty())
-}
-
 fn head(wt: &str) -> Option<String> {
     git(wt, &["rev-parse", "-q", "--verify", "HEAD"]).filter(|s| !s.is_empty())
 }
@@ -357,7 +345,7 @@ pub fn status(wt: &str) -> Res<Value> {
     Ok(json!({
         "worktree": wt,
         "project": project,
-        "branch": branch(wt),
+        "branch": crate::git::current_branch(wt),
         "head": head,
         "upstream": up,
         "base": base,
@@ -517,7 +505,7 @@ fn unpushed_submodules(e: (u16, String)) -> (u16, String) {
 }
 
 fn push_now(wt: &str) -> Result<(), (u16, String)> {
-    let b = branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
+    let b = crate::git::current_branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
     if upstream(wt).is_some() {
         run(wt, &["push", "-q", "--recurse-submodules=check"]).map_err(unpushed_submodules)?;
         return Ok(());
@@ -588,7 +576,7 @@ pub fn fetch(wt: &str) -> Res<Value> {
 }
 
 pub fn pull(wt: &str) -> Res<Value> {
-    let b = branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
+    let b = crate::git::current_branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
     if upstream(wt).is_none() {
         return Err(conflict(format!("{b} has no upstream branch")));
     }

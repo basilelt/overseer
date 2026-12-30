@@ -1,4 +1,5 @@
 import type { ConnPhase, ConnState, HostTarget } from './types';
+import { errorText } from './error-text';
 
 export type StepId = 'connecting' | 'checking' | 'downloading' | 'installing' | 'starting' | 'connected';
 export type StepStatus = 'pending' | 'active' | 'done' | 'failed' | 'skipped';
@@ -42,7 +43,7 @@ export const ATTACH_STABLE_MS = 10_000;
 
 export function attachRetryMs(attempt: number, exited: boolean, error?: unknown, rand: () => number = Math.random): number | null {
   if (exited || attempt >= ATTACH_TRIES) return null;
-  if (error !== undefined && /\b404\b/.test(String((error as Error)?.message ?? error))) return null;
+  if (error !== undefined && /\b404\b/.test(errorText(error))) return null;
   return backoffMs(attempt, rand);
 }
 

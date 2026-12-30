@@ -41,6 +41,7 @@ export function splitInstalled(agents: AgentInfo[]): { installed: AgentInfo[]; m
   return { installed: agents.filter((a) => a.installed), missing: agents.filter((a) => !a.installed) };
 }
 
+export const DEFAULT_PTY = { cols: 120, rows: 32 };
 export const SHELL_ID = 'shell';
 export const isShellId = (id: string | null | undefined): boolean => id === SHELL_ID;
 export const isAgentId = (id: string): boolean => id !== SHELL_ID;

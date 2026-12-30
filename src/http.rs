@@ -53,6 +53,22 @@ pub(crate) fn res(code: u16, r: Result<Value, (u16, String)>) -> (u16, Value) {
     r.map(|v| (code, v)).unwrap_or_else(|(c, e)| err(c, e))
 }
 
+pub type Res<T> = Result<T, (u16, String)>;
+
+pub(crate) fn bad(m: impl Into<String>) -> (u16, String) {
+    (400, m.into())
+}
+
+pub(crate) fn conflict(m: impl Into<String>) -> (u16, String) {
+    (409, m.into())
+}
+
+pub(crate) const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n";
+
+pub(crate) fn switching_protocols(accept: &str) -> String {
+    format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")
+}
+
 fn reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
@@ -78,6 +94,8 @@ fn reason(code: u16) -> &'static str {
     }
 }
 
+const ONE_WRITE: usize = 16 << 10;
+
 pub fn respond_raw(s: &mut (impl Write + ?Sized), code: u16, ctype: &str, body: &[u8]) {
     write_response(s, code, ctype, "", body)
 }
@@ -89,13 +107,18 @@ pub(crate) fn write_response(
     extra: &str,
     body: &[u8],
 ) {
-    let _ = write!(
-        s,
+    let mut out = format!(
         "HTTP/1.1 {code} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra}Connection: close\r\n\r\n",
         reason(code),
         body.len()
-    );
-    let _ = s.write_all(body);
+    )
+    .into_bytes();
+    if body.len() <= ONE_WRITE {
+        out.extend_from_slice(body);
+        let _ = s.write_all(&out);
+    } else if s.write_all(&out).is_ok() {
+        let _ = s.write_all(body);
+    }
 }
 
 pub(crate) fn respond_err(s: &mut (impl Write + ?Sized), code: u16, msg: &str) {
@@ -114,6 +137,42 @@ pub(crate) fn respond(s: &mut (impl Write + ?Sized), code: u16, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.push(b.to_vec());
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_small_reply_is_one_write_and_a_large_body_is_not_copied() {
+        for (len, writes) in [(0, 1), (ONE_WRITE, 1), (ONE_WRITE + 1, 2)] {
+            let body = vec![b'x'; len];
+            let mut w = Writes(vec![]);
+            respond_raw(&mut w, 503, "text/plain", &body);
+            assert_eq!(w.0.len(), writes, "{len}");
+            let sent = w.0.concat();
+            let head = format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+            assert_eq!(sent, [head.as_bytes(), &body].concat());
+        }
+    }
+
+    #[test]
+    fn error_shortcuts_and_stream_heads_keep_their_bytes() {
+        assert_eq!(bad("x"), (400, "x".to_string()));
+        assert_eq!(conflict("y"), (409, "y".to_string()));
+        assert_eq!(res(201, Ok(json!(1))), (201, json!(1)));
+        assert_eq!(res(201, Err(bad("x"))), (400, json!({"error": "x"})));
+        assert_eq!(SSE_HEAD, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n");
+        assert_eq!(switching_protocols("k="), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: k=\r\n\r\n");
+    }
 
     #[test]
     fn query_helpers_keep_one_convention_each() {

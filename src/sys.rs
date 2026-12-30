@@ -56,6 +56,22 @@ mod shim {
     }
 }
 
+pub fn uuid() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    random(&mut b).map_err(|e| format!("random: {e}"))?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    ))
+}
+
 pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -75,5 +91,20 @@ pub fn random(buf: &mut [u8]) -> std::io::Result<()> {
             c.copy_from_slice(&h.finish().to_le_bytes()[..c.len()]);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod uuid_tests {
+    use super::*;
+
+    #[test]
+    fn a_uuid_is_a_random_version_4() {
+        let a = uuid().unwrap();
+        let groups: Vec<usize> = a.split('-').map(str::len).collect();
+        assert_eq!(groups, [8, 4, 4, 4, 12]);
+        assert_eq!(&a[14..15], "4");
+        assert!("89ab".contains(&a[19..20]));
+        assert_ne!(a, uuid().unwrap());
     }
 }

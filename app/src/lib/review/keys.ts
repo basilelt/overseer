@@ -1,5 +1,6 @@
 import type { ReviewTarget } from './types';
 import { indexBy } from '../index-by';
+import { isLineKey, isTermKey, lineIdOf, termIdOf } from '../session/keys';
 
 export const REVIEW_PREFIX = 'review:';
 
@@ -68,10 +69,10 @@ export function titleOf(t: ReviewTarget, k: Known): string {
 export function itemWorktree(key: string, k: Known): string | null {
   const target = parseReviewKey(key);
   if (target) return worktreeOf(target, k);
-  if (key.startsWith('line:')) return worktreeOf({ lineId: key.slice(5) }, k);
+  if (isLineKey(key)) return worktreeOf({ lineId: lineIdOf(key) }, k);
   if (key.startsWith('task:')) return worktreeOf({ taskId: key.slice(5) }, k);
-  if (key.startsWith('term:')) {
-    const term = k.terms?.find((x) => x.id === key.slice(5));
+  if (isTermKey(key)) {
+    const term = k.terms?.find((x) => x.id === termIdOf(key));
     if (!term) return null;
     return (term.lineId && worktreeOf({ lineId: term.lineId }, k)) || term.cwd;
   }

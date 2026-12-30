@@ -3,6 +3,7 @@ import { hostId } from '../hooks';
 import { t } from '../i18n.svelte';
 import { app } from '../state.svelte';
 import type { LidPower } from '../types';
+import { errorText } from '../error-text';
 
 export const lid = $state<{ status: LidPower | null; host: string | null; busy: boolean }>({ status: null, host: null, busy: false });
 
@@ -33,7 +34,7 @@ export async function setLid(el: HTMLInputElement) {
     lid.status = await app.api.setLidPower(on);
   } catch (e) {
     el.checked = !on;
-    const error = String((e as Error)?.message ?? e);
+    const error = errorText(e);
     if (lid.status) lid.status = { ...lid.status, error };
     app.notify(t('settings.lidClosedFailed', { error }), 'error');
   } finally {

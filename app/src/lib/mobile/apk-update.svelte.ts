@@ -3,6 +3,7 @@ import * as CMD from '../daemon/tauri-commands';
 import { isTauri } from '../platform';
 import { isDemo } from '../daemon/demo';
 import { type Sub, t } from '../i18n.svelte';
+import { errorText as thrownText } from '../error-text';
 
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const RESUME_CHECK_MS = 15 * 60 * 1000;
@@ -205,7 +206,7 @@ export function apkError(e: unknown): ApkError {
   if (typeof o.kind === 'string' && (KINDS as string[]).includes(o.kind)) {
     return typeof o.message === 'string' ? { kind: o.kind as ApkErrorKind, message: o.message } : { kind: o.kind as ApkErrorKind };
   }
-  return { kind: 'failed', message: String((e as Error)?.message ?? e) };
+  return { kind: 'failed', message: thrownText(e) };
 }
 
 export function errorText(err: ApkError): string {
