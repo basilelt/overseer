@@ -54,6 +54,8 @@ export const settingsEn = {
   'settings.scrollbackHint': 'History kept per terminal. Applies to terminals opened afterwards.',
   'settings.gpuTerminal': 'GPU rendering',
   'settings.gpuTerminalHint': 'Draw terminals with WebGL. Faster on long output; needs hardware graphics acceleration and falls back to the normal renderer otherwise. Experimental.',
+  'settings.kittyGraphics': 'Terminal images',
+  'settings.kittyGraphicsHint': 'Show images that programs draw with the kitty graphics protocol (kitten icat, plots, previews). Direct transmission only, memory capped; files and shared memory are refused. Takes effect on the next output.',
   'settings.shiftEnterNewline': 'Shift+Enter inserts a newline',
   'settings.shiftEnterNewlineHint': 'Sends Esc+Return. For zsh, add',
   'settings.defaults': 'Task defaults',

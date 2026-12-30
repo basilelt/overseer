@@ -26,6 +26,7 @@ export interface Settings {
   lineHeight: number;
   scrollbackLines: number;
   gpuTerminal: boolean;
+  kittyGraphics: boolean;
   sidebarWidth: number;
   panelWidth: number;
   panelOrder: string[];
@@ -102,6 +103,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lineHeight: 1,
   scrollbackLines: DEFAULT_SCROLLBACK_LINES,
   gpuTerminal: false,
+  kittyGraphics: false,
   sidebarWidth: 288,
   panelWidth: 340,
   panelOrder: [],

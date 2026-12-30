@@ -49,3 +49,18 @@ describe('gpuTerminal setting', () => {
     expect(s.settings.gpuTerminal).toBe(false);
   });
 });
+
+describe('kittyGraphics setting', () => {
+  it('is off by default and for older saved settings', async () => {
+    const s = await load({ [KEY]: JSON.stringify({ fontSize: 14 }) });
+    expect(s.DEFAULT_SETTINGS.kittyGraphics).toBe(false);
+    expect(s.settings.kittyGraphics).toBe(false);
+  });
+
+  it('is saved and restored', async () => {
+    const s = await load();
+    s.saveSettings({ kittyGraphics: true });
+    expect(JSON.parse(s.store.data.get(KEY)!).kittyGraphics).toBe(true);
+    expect((await load({ [KEY]: JSON.stringify({ kittyGraphics: true }) })).settings.kittyGraphics).toBe(true);
+  });
+});
