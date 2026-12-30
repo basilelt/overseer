@@ -364,7 +364,7 @@ pub static CATALOG: &[Entry] = &[
         bin: "minion-code",
         args: &["acp"],
         npx: "",
-        uvx: "minion-code",
+        uvx: "--with agent-client-protocol<0.8 minion-code",
         home: "https://github.com/femto/minion-code",
         agent: "",
     },
@@ -532,7 +532,8 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
     }
     if !e.npx.is_empty() {
         if let Some(npx) = find("npx", path) {
-            let mut a = vec!["-y".to_string(), e.npx.to_string()];
+            let mut a = vec!["-y".to_string()];
+            a.extend(e.npx.split_whitespace().map(String::from));
             a.extend(args);
             return Some(Launch {
                 program: npx.to_string_lossy().into_owned(),
@@ -543,7 +544,7 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
     }
     if !e.uvx.is_empty() {
         if let Some(uvx) = find("uvx", path) {
-            let mut a = vec![e.uvx.to_string()];
+            let mut a: Vec<String> = e.uvx.split_whitespace().map(String::from).collect();
             a.extend(args);
             return Some(Launch {
                 program: uvx.to_string_lossy().into_owned(),
@@ -564,11 +565,19 @@ pub fn resolve(e: &Entry) -> Option<Launch> {
     )
 }
 
+fn pkg(spec: &str) -> &str {
+    let spec = spec.split_whitespace().next().unwrap_or(spec);
+    spec.strip_prefix("--package=").unwrap_or(spec)
+}
+
 pub fn install_hint(e: &Entry) -> String {
     if !e.npx.is_empty() {
-        format!("npm install -g {}", e.npx)
+        format!("npm install -g {}", pkg(e.npx))
     } else if !e.uvx.is_empty() {
-        format!("uv tool install {}", e.uvx)
+        format!(
+            "uv tool install {}",
+            e.uvx.split_whitespace().last().unwrap_or(e.uvx)
+        )
     } else if !e.home.is_empty() {
         format!("see {}", e.home)
     } else {
@@ -630,6 +639,41 @@ mod tests {
         for e in CATALOG.iter().filter(|e| !e.agent.is_empty()) {
             assert!(crate::agents::get(e.agent).is_some(), "{}", e.agent);
         }
+    }
+
+    #[test]
+    fn uvx_entry_keeps_its_extra_arguments() {
+        let d = tmp("uvx-with", &["uvx"]);
+        let e = get("minion-code").unwrap();
+        let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
+        assert_eq!(l.source, Source::Uvx);
+        assert_eq!(
+            l.args,
+            vec!["--with", "agent-client-protocol<0.8", "minion-code", "acp"]
+        );
+        assert_eq!(install_hint(e), "uv tool install minion-code");
+    }
+
+    #[test]
+    fn npx_entry_can_name_the_package_apart_from_the_binary() {
+        let d = tmp("npx-pkg", &["npx"]);
+        let e = &Entry {
+            id: "x",
+            name: "X",
+            bin: "x",
+            args: &["--acp"],
+            npx: "--package=autohand-cli autohand",
+            uvx: "",
+            home: "",
+            agent: "",
+        };
+        let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
+        assert_eq!(l.source, Source::Npx);
+        assert_eq!(
+            l.args,
+            vec!["-y", "--package=autohand-cli", "autohand", "--acp"]
+        );
+        assert_eq!(install_hint(e), "npm install -g autohand-cli");
     }
 
     #[test]
