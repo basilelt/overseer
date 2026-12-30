@@ -3,7 +3,10 @@ export const MIN_RUN = 3;
 export const FRAGMENT_WORDS = 3;
 export const LONG_WORD = 4;
 export const LONG_ECHO = 6;
+export const SHORT_TRANSCRIPT = 6;
 export const ONSET_MS = 1500;
+
+const INTERJECTION = new Set(['yes', 'no', 'stop', 'wait', 'please', 'cancel', 'hold', 'okay', 'ok', 'yeah', 'nope', 'sure', 'thanks', 'now', 'again']);
 
 const HALLUCINATION = [
   /i hope you enjoyed(?: this video)?/g,
@@ -44,33 +47,38 @@ function close(a: string, b: string): boolean {
   return prev[b.length] <= budget;
 }
 
-function align(t: string[], s: string[]): boolean[] {
+function align(t: string[], s: string[]): { hit: boolean[]; at: number[] } {
   const n = t.length;
   const m = s.length;
   const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
   for (let i = n - 1; i >= 0; i--)
     for (let j = m - 1; j >= 0; j--) dp[i][j] = close(t[i], s[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
   const hit = new Array<boolean>(n).fill(false);
+  const at = new Array<number>(n).fill(-1);
   for (let i = 0, j = 0; i < n && j < m; ) {
     if (close(t[i], s[j]) && dp[i][j] === dp[i + 1][j + 1] + 1) {
       hit[i] = true;
+      at[i] = j;
       i++;
       j++;
     } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
     else j++;
   }
-  return hit;
+  return { hit, at };
 }
 
 export function stripEcho(transcript: string, spoken: string): string {
   const words = split(transcript);
   const once = split(spoken).map(norm);
-  const ref = [...once, ...once];
+  const ref = [...once, ...once, ...once];
   if (!words.length || !once.length) return transcript.trim();
   const keys = words.map(norm);
   if (silly(transcript)) return '';
-  const hit = align(keys, ref);
-  const hits = hit.filter(Boolean).length;
+  const aligned = align(keys, ref);
+  const raw = aligned.hit;
+  const step = (i: number) => raw[i] && raw[i + 1] && aligned.at[i + 1] - aligned.at[i] >= 1 && aligned.at[i + 1] - aligned.at[i] <= 3;
+  const hit = raw.map((h, i) => h && (step(i) || (i > 0 && step(i - 1))));
+  const hits = raw.filter((h, i) => h && !INTERJECTION.has(keys[i])).length;
   if (words.length <= FRAGMENT_WORDS && hits * 2 >= words.length && hits > 0) return '';
   const islands: [number, number][] = [];
   for (let i = 0; i < hit.length; i++) {
@@ -80,7 +88,8 @@ export function stripEcho(transcript: string, spoken: string): string {
     islands.push([i, j]);
     i = j;
   }
-  const solid = (a: [number, number]) => a[1] - a[0] + 1 >= MIN_RUN;
+  const longs = (a: [number, number]) => keys.slice(a[0], a[1] + 1).filter((k) => k.length >= LONG_WORD).length;
+  const solid = (a: [number, number]) => a[1] - a[0] + 1 >= MIN_RUN && (words.length <= SHORT_TRANSCRIPT || a[1] - a[0] + 1 >= 5 || longs(a) >= 2);
   const weighty = (a: [number, number]) => a[1] > a[0] && keys.slice(a[0], a[1] + 1).some((k) => k.length >= LONG_WORD);
   const kept = islands.map(solid);
   for (let moved = true; moved; ) {

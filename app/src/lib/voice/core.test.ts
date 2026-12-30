@@ -523,6 +523,20 @@ describe('VoiceSession', () => {
       expect(r.v.state.error).toBe('mic-denied');
     });
 
+    it('reports a denial that arrives while the app is hidden instead of asking again on return', async () => {
+      const g = pending();
+      const open = vi.fn(() => g.p as never);
+      const r = rig({ open });
+      r.v.dispatch({ type: 'enable' });
+      r.v.dispatch({ type: 'suspend' });
+      g.deny(Object.assign(new Error('no'), { code: 'mic-denied' }));
+      await settle();
+      r.v.dispatch({ type: 'resume' });
+      await settle();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(r.v.state.error).toBe('mic-denied');
+    });
+
     it('closes a microphone granted while the app is hidden and opens it again on return', async () => {
       const g = pending();
       const open = vi.fn().mockReturnValueOnce(g.p);

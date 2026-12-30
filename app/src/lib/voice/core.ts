@@ -57,6 +57,7 @@ export class VoiceSession {
   private inflight = false;
   private wanted = false;
   private opened = false;
+  private late: 'mic-denied' | 'mic-unavailable' | null = null;
   private vad = new Vad();
   private echo: EchoGuard;
   private sess: SttSession | null = null;
@@ -159,6 +160,7 @@ export class VoiceSession {
         this.sess = null;
         return;
       case 'cancelStt':
+        this.late = null;
         this.dropEarly();
         this.epoch++;
         this.sess?.cancel();
@@ -202,6 +204,11 @@ export class VoiceSession {
 
   private async openMic() {
     this.wanted = true;
+    if (this.late) {
+      const error = this.late;
+      this.late = null;
+      return this.dispatch({ type: 'micFailed', error });
+    }
     this.micWait(false);
     if (this.opened) this.waitTimer = setTimeout(() => this.micWait(true), MIC_WAIT_MS);
     else this.micWait(true);
@@ -217,9 +224,10 @@ export class VoiceSession {
     } catch (e) {
       this.inflight = false;
       this.micWait(false);
-      if (!this.wanted) return;
       const code = (e as { code?: string }).code;
-      this.dispatch({ type: 'micFailed', error: code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable' });
+      const error = code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable';
+      if (!this.wanted) this.late = error;
+      else this.dispatch({ type: 'micFailed', error });
     }
   }
 

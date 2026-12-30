@@ -75,6 +75,26 @@ describe('stripEcho keeps what the user says over the reply', () => {
   });
 });
 
+describe('stripEcho does not rewrite what the user said', () => {
+  const R1 = 'I updated the login handler so that it checks the token before it reads the session. Do you want me to run the tests now, yes or no? I can also stop here and let you review the change in the other file first.';
+  const R2 = 'Done. The build passes and the tests are green.';
+
+  it.each([
+    'Hold on, the token is in the session, do not change it.',
+    'Wait, can you check the session file before you run it?',
+  ])('keeps %j whole', (said) => {
+    expect(stripEcho(said, R1)).toBe(said);
+  });
+
+  it.each(['Yes', 'No.', 'Stop.', 'Yes please.', 'No, stop.', 'Wait.'])('keeps the short answer %j', (said) => {
+    expect(stripEcho(said, R1)).toBe(said);
+  });
+
+  it('drops a reply repeated three times', () => {
+    expect(stripEcho('Do you want me to run the tests now, yes or no? '.repeat(3), R1)).toBe('');
+  });
+});
+
 describe('EchoGuard', () => {
   let t = 0;
   const now = () => t;
