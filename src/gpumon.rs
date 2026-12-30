@@ -311,14 +311,18 @@ impl Backend for Gated {
         let awake: Vec<usize> = (0..self.devs.len())
             .filter(|&i| !runtime_asleep(&self.devs[i]))
             .collect();
-        let resting: Vec<(usize, Gpu)> = awake
+        // One handle reads every card and lists the processes of all, so the cards rest together.
+        let resting: Vec<Gpu> = awake
             .iter()
-            .filter_map(|&i| Some((i, self.rests.at_rest(i)?.clone())))
-            .collect();
-        let awake: Vec<usize> = awake
-            .into_iter()
-            .filter(|i| !resting.iter().any(|(r, _)| r == i))
-            .collect();
+            .map(|&i| self.rests.at_rest(i).cloned())
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+        let (known, awake) = if resting.is_empty() {
+            (vec![], awake)
+        } else {
+            (awake, vec![])
+        };
+        let mut kept = resting.into_iter();
         if self.inner.is_some() && self.open_set != awake {
             self.inner = None;
             self.open_set.clear();
@@ -359,22 +363,20 @@ impl Backend for Gated {
         for i in 0..self.devs.len() {
             if awake.contains(&i) {
                 gpus.extend(live.next());
-            } else if let Some((_, g)) = resting.iter().find(|(r, _)| *r == i) {
-                gpus.push(g.clone());
+            } else if known.contains(&i) {
+                gpus.extend(kept.next());
             } else {
                 gpus.push(self.sleeping(i));
             }
         }
         gpus.extend(live);
-        let mut procs = inner.procs;
-        if resting.is_empty() {
-            self.procs = procs.clone();
-        } else {
-            let kept = |p: &&GpuProc| !procs.iter().any(|q| q.pid == p.pid);
-            let kept: Vec<GpuProc> = self.procs.iter().filter(kept).cloned().collect();
-            procs.extend(kept);
+        if known.is_empty() {
+            self.procs = inner.procs;
         }
-        Reading { gpus, procs }
+        Reading {
+            gpus,
+            procs: self.procs.clone(),
+        }
     }
 
     fn release(&mut self) {
@@ -1509,6 +1511,21 @@ mod tests {
         g.read();
         g.read();
         assert_eq!(opened.lock().unwrap().len(), 1, "a busy card is still read");
+
+        let c = pci(&r, "0000:03:00.0", "0x10de\n", "0x030200\n", "active\n");
+        fs::write(c.join("power/control"), "auto\n").unwrap();
+        let (mut g, opened, _) = tracked_gate(vec![a.clone(), c]);
+        g.open = idle_open(std::mem::replace(&mut g.open, Box::new(|_| None)));
+        g.read();
+        g.rests.last[1] = None;
+        let r2 = g.read();
+        assert_eq!((r2.gpus.len(), r2.procs.len()), (2, 1));
+        assert_eq!(
+            opened.lock().unwrap().len(),
+            2,
+            "both are read again together"
+        );
+        assert!(g.rests.last[1].is_some());
 
         let (mut g, opened, shut2) = tracked_gate(vec![a.clone()]);
         g.open = idle_open(std::mem::replace(&mut g.open, Box::new(|_| None)));
