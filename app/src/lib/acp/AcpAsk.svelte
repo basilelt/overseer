@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../i18n/parts/acp.use';
   import Hand from '@lucide/svelte/icons/hand';
   import { t } from '../i18n.svelte';
   import type { Block } from './reduce';

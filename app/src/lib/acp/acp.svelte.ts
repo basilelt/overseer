@@ -1,9 +1,11 @@
-import { SvelteMap } from 'svelte/reactivity';
 import { DaemonError } from '../daemon/client';
 import type { Api } from '../daemon/api';
 import { onPresence, presence } from '../presence';
 import { EMPTY_VIEW, reduce, type AcpView } from './reduce';
+import { acpTitles, titleOf } from './titles.svelte';
 import type { AcpEvent, AcpSession } from './types';
+
+export { acpTitles, titleOf };
 
 type AcpApi = Pick<Api, 'acpSession' | 'acpEvents' | 'acpPrompt' | 'acpCancel' | 'acpStop' | 'acpResume' | 'acpAuthenticate' | 'acpConfig' | 'acpPermission'>;
 
@@ -12,12 +14,6 @@ export const PAGE = 500;
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 export const MAX_FEEDS = 8;
 export const IDLE_RETRY_MS = 400;
-
-export const acpTitles = new SvelteMap<string, string>();
-
-export function titleOf(s: Pick<AcpSession, 'title' | 'name' | 'agent'>): string {
-  return s.title?.trim() || s.name || s.agent;
-}
 
 const IDLE = new Set(['stopped', 'failed', 'auth_required']);
 const META = new Set(['current_mode_update', 'available_commands_update', 'session_info_update']);
@@ -253,27 +249,4 @@ export function resetAcpFeeds() {
 
 export function acpFeedCount(): number {
   return feeds.size;
-}
-
-let titlesLoading = false;
-let titlesAt = -Infinity;
-export const TITLES_COOLDOWN_MS = 10_000;
-
-export function ensureAcpTitles(api: (() => Pick<Api, 'acpSessions'> | null) | null, now: () => number = Date.now) {
-  const a = api?.();
-  if (!a || titlesLoading || now() - titlesAt < TITLES_COOLDOWN_MS) return;
-  titlesLoading = true;
-  titlesAt = now();
-  a.acpSessions()
-    .then((list) => {
-      for (const s of list) acpTitles.set(s.id, titleOf(s));
-    })
-    .catch(() => {})
-    .finally(() => (titlesLoading = false));
-}
-
-export function resetAcpTitles() {
-  acpTitles.clear();
-  titlesAt = -Infinity;
-  titlesLoading = false;
 }

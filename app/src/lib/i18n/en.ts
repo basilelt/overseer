@@ -1,5 +1,6 @@
+import { acpEn } from './parts/acp.ts';
 import { core } from './parts/core.ts';
 import { settingsEn } from './parts/settings.ts';
 import { tourEn } from './parts/tour.ts';
 
-export const en = { ...core, ...settingsEn, ...tourEn };
+export const en = { ...core, ...settingsEn, ...tourEn, ...acpEn };

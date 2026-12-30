@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../i18n/parts/acp.use';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Modal from '../components/ui/Modal.svelte';
   import { t, type Key } from '../i18n.svelte';

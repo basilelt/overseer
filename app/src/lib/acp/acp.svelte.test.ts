@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonError } from '../daemon/client';
 import { setPresence } from '../presence';
-import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, acpTitles, ensureAcpTitles, forgetAcpFeed, message, MAX_FEEDS, needsSession, resetAcpFeeds, resetAcpTitles, TITLES_COOLDOWN_MS, titleOf } from './acp.svelte';
+import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, message, MAX_FEEDS, needsSession, resetAcpFeeds } from './acp.svelte';
+import { acpTitles, ensureAcpTitles, resetAcpTitles, TITLES_COOLDOWN_MS, titleOf } from './titles.svelte';
 import type { AcpEvent, AcpEventsPage, AcpSession, AcpState } from './types';
 
 const session = (state: AcpState = 'ready', extra: Partial<AcpSession> = {}): AcpSession => ({ id: 's1', agent: 'goose', name: 'Goose', cwd: '/w', state, ...extra });
@@ -39,7 +40,7 @@ describe('acp feed', () => {
     const api = fake();
     api.acpEvents.mockResolvedValueOnce(page([chunk(1, 'a'), chunk(2, 'b')]));
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(api.acpEvents.mock.calls[0]).toEqual(['s1', 0, 0]);
@@ -53,7 +54,7 @@ describe('acp feed', () => {
   it('does not poll while the page is hidden and catches up when it shows again', async () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise((r) => setTimeout(() => r(page([])), 100)));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     setPresence({ visible: false });
     f.attach();
     await vi.advanceTimersByTimeAsync(1000);
@@ -66,7 +67,7 @@ describe('acp feed', () => {
   it('stops after the in-flight request when hidden and schedules no timers', async () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise((r) => setTimeout(() => r(page([])), 50)));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     setPresence({ visible: false });
@@ -79,7 +80,7 @@ describe('acp feed', () => {
     const api = fake();
     api.acpSession.mockResolvedValue(session('stopped'));
     api.acpEvents.mockResolvedValue(page([], 'stopped'));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(5000);
     const n = api.acpEvents.mock.calls.length;
@@ -97,7 +98,7 @@ describe('acp feed', () => {
   it('backs off while the daemon is down and recovers on wake', async () => {
     const api = fake();
     api.acpEvents.mockRejectedValue(new DaemonError(503, 'down'));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.offline).toBe(true);
@@ -120,7 +121,7 @@ describe('acp feed', () => {
     api.acpEvents.mockRejectedValueOnce(new Error('x'));
     api.acpEvents.mockResolvedValueOnce(page([]));
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.offline).toBe(true);
@@ -132,7 +133,7 @@ describe('acp feed', () => {
   it('marks the session gone on 404', async () => {
     const api = fake();
     api.acpEvents.mockRejectedValue(new DaemonError(404, 'no ACP session s1'));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.gone).toBe(true);
@@ -146,7 +147,7 @@ describe('acp feed', () => {
     api.acpEvents.mockResolvedValueOnce(page([], 'ready', { gap: true }));
     api.acpEvents.mockResolvedValueOnce(page([chunk(3, 'x'), chunk(4, 'y')]));
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(api.acpEvents.mock.calls[2]).toEqual(['s1', 0, 0]);
@@ -158,7 +159,7 @@ describe('acp feed', () => {
     api.acpEvents.mockResolvedValueOnce(page([chunk(1, 'a')]));
     api.acpEvents.mockResolvedValueOnce(page([{ seq: 2, t: 'turn_end', stopReason: 'end_turn', text: '' }]));
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(api.acpSession).toHaveBeenCalledTimes(2);
@@ -168,7 +169,7 @@ describe('acp feed', () => {
   it('sends, cancels, stops, authenticates, sets the mode and answers through the api', async () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     await f.send('hi');
@@ -188,7 +189,7 @@ describe('acp feed', () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
     api.acpPrompt.mockRejectedValue(new DaemonError(409, 'busy', { error: 'the agent is already working on a prompt' }));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     const before = api.acpSession.mock.calls.length;
@@ -212,7 +213,7 @@ describe('acp feed', () => {
   it('detaching stops the loop and is idempotent', async () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise((r) => setTimeout(() => r(page([])), 10)));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     const off = f.attach();
     await vi.advanceTimersByTimeAsync(0);
     off();
@@ -227,7 +228,7 @@ describe('acp feed', () => {
     api.acpEvents.mockResolvedValueOnce(page([{ seq: 1, t: 'permission', reqId: 'p1', options: [] }], 'busy', { needsInput: true }));
     api.acpEvents.mockImplementation(() => new Promise(() => {}));
     api.acpSession.mockResolvedValue(session('busy', { needsInput: true }));
-    const f = new AcpFeed('s1', () => api);
+    const f = new AcpFeed('s1', () => api as never);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.session?.needsInput).toBe(true);

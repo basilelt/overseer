@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import '../i18n/parts/acp.use';
   import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Play from '@lucide/svelte/icons/play';
@@ -51,7 +52,7 @@
   const view = $derived(feed.view);
   const phaseOf = $derived(session?.state ?? 'starting');
   const name = $derived(session ? (session.name ?? session.agent) : '');
-  const title = $derived(session ? titleOf({ title: view.title ?? session.title, name: session.name, agent: session.agent }) : t('acp.tab'));
+  const title = $derived(session ? titleOf({ title: view.title ?? session.title, name: session.name, agent: session.agent }) : t('tabs.acp'));
   const asks = $derived(pendingAsks(view));
   const busy = $derived(phaseOf === 'busy' || view.busy);
   const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
@@ -101,7 +102,7 @@
     for (const a of list) {
       if (seen.has(a.reqId)) continue;
       seen.add(a.reqId);
-      untrack(() => app.notice({ kind: 'needsInput', title: t('acp.perm.notify', { agent: name || t('acp.tab') }), body: askTitle(a), source: title, action: { kind: 'line', key: tabKey }, target: tabKey }));
+      untrack(() => app.notice({ kind: 'needsInput', title: t('acp.perm.notify', { agent: name || t('tabs.acp') }), body: askTitle(a), source: title, action: { kind: 'line', key: tabKey }, target: tabKey }));
     }
   });
 
@@ -244,7 +245,7 @@
       {#if !feed.loaded && !feed.offline}
         <p class="note faint">{t('acp.loading')}</p>
       {:else if !view.blocks.length && phaseOf === 'starting'}
-        <p class="note faint">{t('acp.starting', { name: name || t('acp.tab') })}</p>
+        <p class="note faint">{t('acp.starting', { name: name || t('tabs.acp') })}</p>
       {:else if !view.blocks.length}
         <p class="note faint">{t('acp.empty')}</p>
       {/if}

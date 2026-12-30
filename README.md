@@ -73,6 +73,17 @@ your sessions, tasks, workspaces and settings in one click (also in Settings, He
 
 </details>
 
+### Any ACP agent, in a chat
+
+Besides the terminal agents, Overseer speaks the Agent Client Protocol (ACP): the daemon starts the
+agent for you and the app shows it as a chat tab, with the agent's messages, tool calls and diffs,
+its plan, a mode switch, and a card that asks you before it does something it needs permission
+for. Run **New ACP agent session** from the command palette, pick an agent (installed ones come
+first, the others show how to install them) and a folder; **Open ACP session** brings back any
+past session, history included, even after the daemon restarted. Goose, Qwen Code, Kimi, Kiro,
+Cline, Auggie, Junie, Droid, Gemini CLI, Codex, Claude, Copilot, OpenCode, Cursor, Amp, Mistral
+Vibe and every other agent in the official ACP registry are in the picker, which is the full list.
+
 ### A task board that starts agents for you
 
 Write a task, pick the agent, its model and reasoning effort, and start it: Overseer creates a

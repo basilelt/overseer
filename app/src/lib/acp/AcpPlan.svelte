@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../i18n/parts/acp.use';
   import Check from '@lucide/svelte/icons/check';
   import Circle from '@lucide/svelte/icons/circle';
   import CircleDot from '@lucide/svelte/icons/circle-dot';
