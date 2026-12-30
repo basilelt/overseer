@@ -574,10 +574,18 @@ pub fn install_hint(e: &Entry) -> String {
     if !e.npx.is_empty() {
         format!("npm install -g {}", pkg(e.npx))
     } else if !e.uvx.is_empty() {
-        format!(
-            "uv tool install {}",
-            e.uvx.split_whitespace().last().unwrap_or(e.uvx)
-        )
+        let args: Vec<String> = e
+            .uvx
+            .split_whitespace()
+            .map(|t| {
+                if t.contains(['<', '>', '=']) {
+                    format!("'{t}'")
+                } else {
+                    t.to_string()
+                }
+            })
+            .collect();
+        format!("uv tool install {}", args.join(" "))
     } else if !e.home.is_empty() {
         format!("see {}", e.home)
     } else {
@@ -651,7 +659,10 @@ mod tests {
             l.args,
             vec!["--with", "agent-client-protocol<0.8", "minion-code", "acp"]
         );
-        assert_eq!(install_hint(e), "uv tool install minion-code");
+        assert_eq!(
+            install_hint(e),
+            "uv tool install --with 'agent-client-protocol<0.8' minion-code"
+        );
     }
 
     #[test]

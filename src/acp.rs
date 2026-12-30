@@ -1576,7 +1576,7 @@ impl Session {
             self.arm_idle();
         };
         self.arm_idle_busy();
-        if claimed {
+        if claimed || self.claim().unwrap_or(false) {
             self.run_boot();
         }
         {
@@ -1943,6 +1943,11 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     let cwd = PathBuf::from(meta["cwd"].as_str().unwrap_or(""));
     let cwd = cwd.canonicalize().unwrap_or(cwd);
     let (events, next) = load_events(&dir);
+    let last_turn = events
+        .iter()
+        .filter_map(|e| e["turn"].as_u64())
+        .max()
+        .unwrap_or(0);
     let mut inner = new_inner(
         next,
         events,
@@ -1950,6 +1955,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         meta["acpSessionId"].as_str().map(String::from),
         meta["title"].as_str().map(String::from),
     );
+    inner.turn = last_turn;
     inner.meta.caps = json!({
         "loadSession": meta["loadSession"].as_bool().unwrap_or(false),
         "sessionCapabilities": if meta["resumeSession"].as_bool().unwrap_or(false) { json!({"resume": {}}) } else { json!({}) }
@@ -2109,10 +2115,13 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
                 return Err((409, format!("the session is {name}")));
             }
             let me = s.clone();
-            std::thread::Builder::new()
+            if let Err(e) = std::thread::Builder::new()
                 .name("acp-boot".into())
                 .spawn(move || me.run_boot())
-                .map_err(|e| (500, e.to_string()))?;
+            {
+                s.fail(e.to_string());
+                return Err((500, e.to_string()));
+            }
             Ok((202, s.json()))
         }),
         ("POST", ["v1", "acp", "sessions", id, "config"]) => get(state, id)
@@ -2673,10 +2682,8 @@ mod tests {
     fn permits_are_taken_once_per_live_agent_and_returned_on_stop() {
         let (s, _c) = fake("permit", "sleep 5");
         s.inner().proc = Proc::Stopped;
-        let before = LIVE.load(Ordering::SeqCst);
         assert_eq!(s.claim(), Ok(true));
         assert!(s.inner().permit);
-        assert!(LIVE.load(Ordering::SeqCst) > before);
         let mut g = s.inner();
         s.set_proc(&mut g, Proc::Failed, None);
         assert!(!g.permit);

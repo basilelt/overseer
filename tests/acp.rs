@@ -817,3 +817,14 @@ fn many_stopped_sessions_stay_listed_and_reload_from_disk_on_demand() {
     let end = say(&app, &ids[0], "still here");
     assert_eq!(end["text"], "echo: still here");
 }
+
+#[test]
+fn turn_numbers_continue_after_a_restart() {
+    let mut app = app("acp-turns", &[]);
+    let id = ready(&app);
+    say(&app, &id, "one");
+    say(&app, &id, "two");
+    app.crash_and_restart();
+    let r = app.ok("POST", &path(&id, "/prompt"), json!({"text": "three"}));
+    assert_eq!(r["turn"], 3);
+}

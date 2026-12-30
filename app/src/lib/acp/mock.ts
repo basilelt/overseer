@@ -259,13 +259,17 @@ export class MockAcp {
     }
   }
 
+  private requireSlot() {
+    if ([...this.live.values()].filter((x) => x.proc !== 'stopped' && x.proc !== 'failed').length >= MAX_LIVE) throw err(429, `at most ${MAX_LIVE} ACP agents can run at once; stop one first`);
+  }
+
   private start(body: any): AcpSession {
     const agent = MOCK_ACP_AGENTS.find((a) => a.id === (body?.agent ?? ''));
     if (!agent) throw err(400, `unknown ACP agent ${body?.agent ?? ''}`);
     const cwd = String(body?.cwd ?? '');
     if (!cwd.startsWith('/')) throw err(400, 'cwd must be an absolute path');
     if (!agent.available) throw err(424, `${agent.name} is not installed: ${agent.install}`);
-    if ([...this.live.values()].filter((x) => x.proc !== 'stopped').length >= MAX_LIVE) throw err(429, `at most ${MAX_LIVE} ACP agents can run at once; stop one first`);
+    this.requireSlot();
     const id = `01MOCK${String(++this.n).padStart(6, '0')}`;
     const s: Live = {
       id,
@@ -310,6 +314,7 @@ export class MockAcp {
     if (s.proc === 'starting') throw err(409, 'the agent is still starting');
     if (s.proc === 'auth_required') throw err(409, 'the agent needs authentication');
     if (strict && s.proc !== 'ready' && s.proc !== 'stopped' && s.proc !== 'failed') throw err(409, `the session is ${s.proc}`);
+    if (strict && (s.proc === 'stopped' || s.proc === 'failed')) this.requireSlot();
     s.busy = true;
     s.cancelled = false;
     s.turn++;
@@ -438,6 +443,7 @@ export class MockAcp {
         return { ok: true };
       case 'resume':
         if (s.proc === 'ready' || s.proc === 'starting' || s.proc === 'auth_required') throw err(409, `the session is ${s.proc}`);
+        this.requireSlot();
         this.boot(s);
         return this.json(s);
       case 'config': {
