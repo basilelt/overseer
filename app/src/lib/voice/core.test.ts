@@ -495,6 +495,52 @@ describe('VoiceSession', () => {
       expect(r.v.state.error).toBe('mic-denied');
     });
 
+    it('asks for the microphone once when the app is hidden and shown again while the prompt is open', async () => {
+      const g = pending();
+      const open = vi.fn(() => g.p as never);
+      const r = rig({ open });
+      r.v.dispatch({ type: 'enable' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      r.v.dispatch({ type: 'suspend' });
+      r.v.dispatch({ type: 'resume' });
+      expect(open).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      g.deny(Object.assign(new Error('no'), { code: 'mic-denied' }));
+      await settle();
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(r.v.state.error).toBe('mic-denied');
+    });
+
+    it('closes a microphone granted while the app is hidden and opens it again on return', async () => {
+      const g = pending();
+      const open = vi.fn().mockReturnValueOnce(g.p);
+      const r = rig({ open });
+      open.mockImplementation(async () => r.mic);
+      r.v.dispatch({ type: 'enable' });
+      await settle();
+      r.v.dispatch({ type: 'suspend' });
+      g.grant(r.mic);
+      await settle();
+      expect(r.mic.close).toHaveBeenCalledTimes(1);
+      r.v.dispatch({ type: 'resume' });
+      await settle();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(r.v.state.phase).toBe('listening');
+    });
+
+    it('shows the wait again after returning to the app while the prompt is still open', async () => {
+      const g = pending();
+      const onMicWait = vi.fn();
+      const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
+      r.v.dispatch({ type: 'enable' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      r.v.dispatch({ type: 'suspend' });
+      expect(onMicWait).toHaveBeenLastCalledWith(false);
+      r.v.dispatch({ type: 'resume' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      expect(onMicWait).toHaveBeenLastCalledWith(true);
+    });
+
     it('clears waiting when voice is stopped while the prompt is open', async () => {
       const g = pending();
       const onMicWait = vi.fn();

@@ -54,7 +54,8 @@ const timeout = <T>(p: Promise<T>, ms: number, fallback: T) =>
 export class VoiceSession {
   state: TurnState = INITIAL;
   private mic: Mic | null = null;
-  private opening = 0;
+  private inflight = false;
+  private wanted = false;
   private vad = new Vad();
   private echo: EchoGuard;
   private sess: SttSession | null = null;
@@ -130,7 +131,7 @@ export class VoiceSession {
       case 'openMic':
         return void this.openMic();
       case 'closeMic':
-        this.opening++;
+        this.wanted = false;
         this.micWait(false);
         this.mic?.close();
         this.mic = null;
@@ -199,17 +200,21 @@ export class VoiceSession {
   }
 
   private async openMic() {
-    const id = ++this.opening;
+    this.wanted = true;
     this.micWait(false);
     this.waitTimer = setTimeout(() => this.micWait(true), MIC_WAIT_MS);
+    if (this.inflight) return;
+    this.inflight = true;
     try {
       const mic = await this.d.open(this.handlers);
-      if (id !== this.opening) return mic.close();
+      this.inflight = false;
       this.micWait(false);
+      if (!this.wanted) return mic.close();
       this.mic = mic;
     } catch (e) {
-      if (id !== this.opening) return;
+      this.inflight = false;
       this.micWait(false);
+      if (!this.wanted) return;
       const code = (e as { code?: string }).code;
       this.dispatch({ type: 'micFailed', error: code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable' });
     }
