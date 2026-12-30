@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asked, review } from './github/ask.svelte';
+import { hostKey } from './window';
 import { FALLBACK_AGENTS } from './agents';
 import { DaemonError, setClient } from './daemon/client';
 import { t } from './i18n.svelte';
@@ -628,19 +629,21 @@ describe('refresh', () => {
     expect(app.selectedKey).toBe(app.groups.find((g) => g.items.length)?.items[0].key);
   });
 
-  it('uploads projects saved by older versions and keeps their colours', async () => {
+  it('uploads projects saved by older versions with their colours, dropping those refused and keeping those that failed for later', async () => {
     settings.extraProjects = [
       { path: '/srv/legacy', name: 'legacy', color: '#ff0000' } as Project,
       { path: '/srv/broken', name: 'broken' } as Project,
+      { path: '/srv/later', name: 'later' } as Project,
     ];
     m.override['POST /v1/projects'] = (body) => {
       const path = (body as { path: string }).path;
       if (path === '/srv/broken') throw new DaemonError(400, 'bad');
+      if (path === '/srv/later') throw new DaemonError(0, 'gone');
       return { path, name: 'legacy' };
     };
     await app.connect(local);
-    await vi.waitFor(() => expect(settings.extraProjects).toEqual([]));
-    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }]);
+    await vi.waitFor(() => expect(settings.extraProjects).toEqual([{ path: '/srv/later', name: 'later' }]));
+    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }, { path: '/srv/later' }]);
     expect(app.projects.filter((p) => p.path === '/srv/legacy')).toHaveLength(1);
     expect(settings.projectColors['/srv/legacy']).toBe('#ff0000');
     expect(app.allProjects.find((p) => p.path === '/srv/legacy')?.color).toBe('#ff0000');
@@ -799,9 +802,10 @@ describe('daemon events', () => {
     app.onEvent(event('review.failed', data));
     await vi.waitFor(() => expect(center.entries).toHaveLength(1));
     const pr = { repo: 'o/r', number: 5 } as never;
-    asked.set('o/r#5', { pr, autoApprove: true });
+    const host = hostKey(app.conn.target);
+    asked.set('o/r#5', { pr, autoApprove: true, host });
     app.onEvent(event('review.failed', data));
-    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], accept: 'abc' }));
+    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], accept: 'abc', host }));
     expect(center.entries).toHaveLength(1);
     review.ask = null;
   });

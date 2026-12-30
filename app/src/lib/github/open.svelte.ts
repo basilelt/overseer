@@ -78,7 +78,9 @@ export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boole
   const [owner, name] = pr.repo.split('/');
   const known = new Set(app.data.terms.map((t) => t.id));
   const id = idOf(pr.repo, pr.number);
-  const mine: Asked = { pr, autoApprove: !!opts.autoApprove };
+  const here = app.here();
+  const host = hostKey(app.conn.target);
+  const mine: Asked = { pr, autoApprove: !!opts.autoApprove, host };
   asked.set(id, mine);
   const res = await githubApi(client)
     .startReview(owner, name, pr.number, {
@@ -87,13 +89,17 @@ export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boole
       ...opts,
     })
     .catch((e) => {
-      const body = e instanceof DaemonError ? (e.body as object | undefined) : undefined;
-      if (askConfig({ ...body, repo: pr.repo, number: pr.number })) return null;
+      if (!(e instanceof DaemonError) || !e.status) throw e;
+      if (askConfig({ ...(e.body as object | undefined), repo: pr.repo, number: pr.number }, host)) return null;
       asked.delete(id);
       throw e;
     });
   if (!res) return null;
   const started = gt('started', { agent: agent?.name ?? agentId, n: pr.number });
+  if (!here()) {
+    if (!('pending' in res)) asked.delete(id);
+    return null;
+  }
   if ('pending' in res) {
     app.notify(gt('preparing', { n: pr.number }));
     mine.stop = whenTerm(res.title, known, (t) => {

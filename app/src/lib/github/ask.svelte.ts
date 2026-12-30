@@ -3,6 +3,7 @@ import type { ConfigAsk, ReviewRequest } from './types';
 export interface Asked {
   pr: ReviewRequest;
   autoApprove: boolean;
+  host: string;
   stop?: () => void;
 }
 
@@ -34,7 +35,7 @@ class AskedReviews extends Map<string, Asked> {
   }
   private keep() {
     try {
-      sessionStorage.setItem(KEY, JSON.stringify([...this].map(([id, { pr, autoApprove }]) => [id, { pr, autoApprove, at: Date.now() }])));
+      sessionStorage.setItem(KEY, JSON.stringify([...this].map(([id, { pr, autoApprove, host }]) => [id, { pr, autoApprove, host, at: Date.now() }])));
     } catch {
       return;
     }
@@ -45,13 +46,14 @@ export const asked = new AskedReviews();
 for (const [id, a] of kept()) asked.set(id, a);
 export const idOf = (repo: string, number: number) => `${repo}#${number}`;
 
-export function askConfig(d: any): boolean {
+export function askConfig(d: any, host: string): boolean {
   if (d?.code !== 'agent_config' || !Array.isArray(d.files) || typeof d.accept !== 'string') return false;
   const id = idOf(String(d.repo), Number(d.number));
   const from = asked.get(id);
+  if (from && from.host !== host) return false;
   if (!from) return !!review.ask && idOf(review.ask.pr.repo, review.ask.pr.number) === id;
   from.stop?.();
   asked.delete(id);
-  review.ask = { pr: from.pr, autoApprove: from.autoApprove, files: d.files.map(String), accept: d.accept };
+  review.ask = { pr: from.pr, autoApprove: from.autoApprove, files: d.files.map(String), accept: d.accept, host };
   return true;
 }

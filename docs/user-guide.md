@@ -2501,7 +2501,9 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
   and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, follow
   what happens in Overseer, with the events it receives, use the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
-  **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
+  **Remove** deletes it and its data. Installing over an extension that is already there asks first
+  and says what replaces what, and whether its data is kept: yes when it comes from the same folder as
+  before (or has the same name, when it was installed by a version that did not record the folder), no otherwise, and you can change that before confirming. **Log** shows what it wrote to its error output.
 - An enabled extension adds its commands to the palette as "Name: command", and its panels as
   "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
   (text, tables, lists, buttons, inputs), never as web content. Its agent tools appear next to the
@@ -2518,10 +2520,15 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was
-  granted.
+  granted. It may keep up to 1 GiB and 100,000 files there; past that it is stopped with a message that names the folder
+  (raise `extensionDataMib` in `config.json` for more).
+- A link in a panel shows the site it leads to. When the extension has no network access, Overseer
+  shows the full address and asks before opening it.
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
-  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
-- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
+  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog. In a script,
+  `install --replace` replaces without asking; `--keep-data` or `--clear-data` decides on the data.
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, keepData?}` (409 with
+  `replaces` when the id is taken and `replace` is not `true`, or when `id` is not the one in the folder),
   `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
   409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,

@@ -265,6 +265,12 @@ fn is_flag(s: &str) -> bool {
         .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
+pub fn answers_yes(question: &str) -> bool {
+    eprint!("{question} [y/N] ");
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s).is_ok() && s.trim().eq_ignore_ascii_case("y")
+}
+
 pub fn uses_powershell() -> bool {
     cfg!(windows)
         || std::env::var_os("SHELL").is_some_and(|s| {
