@@ -130,7 +130,7 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
     add('user', m[1]);
     add('address', m[2]);
   }
-  for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]([^\\/\s:"']+)/g)) add('user', m[1]);
+  for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]+([^.\\/\s:"'][^\\/\s:"']*)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\w)/g)) add('address', m[0]);
   for (const m of known.matchAll(/\[([0-9a-f]*:[0-9a-f:.]+(?:%\w+)?)\]/gi)) add('address', m[1]);
   if (!labels.size) return clean;

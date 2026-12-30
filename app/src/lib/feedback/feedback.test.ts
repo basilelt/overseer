@@ -92,6 +92,7 @@ describe('machine names', () => {
   });
 
   it('labels addresses but not loopback, versions or the local host', () => {
+    expect(hideMachines('/home/bob/data/home/.overseer/state and C:\\\\Users\\\\eve\\\\x')).toBe('/home/user-1/data/home/.overseer/state and C:\\\\Users\\\\user-2\\\\x');
     expect(hideMachines('peer 192.168.1.20:4000 and [fe80::1%eth0]:22')).toBe('peer address-1:4000 and [address-2]:22');
     const plain = 'listening on 127.0.0.1:4870, [::1]:80, localhost, Local, server 0.40.5, v1.2.3.4x';
     expect(hideMachines(plain, [{ kind: 'local', label: 'Local' }])).toBe(plain);
