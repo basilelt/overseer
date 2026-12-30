@@ -878,8 +878,7 @@ pub fn cli_vote(args: &[String]) -> std::process::ExitCode {
     let own = std::env::var("OVERSEER_TASK_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    let socket = crate::daemon::socket_path(&crate::default_state_dir());
-    let mut call = |m: &str, t: &str, b: Option<&Value>| crate::daemon::request(&socket, m, t, b);
+    let mut call = crate::daemon::call;
     match vote_args(args).and_then(|a| run_tool("cast_vote", &a, own.as_deref(), &mut call)) {
         Ok(t) => {
             println!(
@@ -916,8 +915,7 @@ pub fn cli_tool(args: &[String]) -> std::process::ExitCode {
     let own = std::env::var("OVERSEER_TASK_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    let socket = crate::daemon::socket_path(&crate::default_state_dir());
-    let mut call = |m: &str, t: &str, b: Option<&Value>| crate::daemon::request(&socket, m, t, b);
+    let mut call = crate::daemon::call;
     let out = tool_args(args).and_then(|(name, arguments)| {
         let params = json!({"name": name, "arguments": arguments});
         let r = call_tool(&Value::Null, &params, own.as_deref(), &mut call);
@@ -944,8 +942,7 @@ pub fn run() -> std::process::ExitCode {
     let own = std::env::var("OVERSEER_TASK_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    let socket = crate::daemon::socket_path(&crate::default_state_dir());
-    let mut call = |m: &str, t: &str, b: Option<&Value>| crate::daemon::request(&socket, m, t, b);
+    let mut call = crate::daemon::call;
     serve(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
