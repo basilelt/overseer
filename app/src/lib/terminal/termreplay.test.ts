@@ -115,6 +115,25 @@ describe('replayGuard', () => {
     expect(g.more()).toBeUndefined();
   });
 
+  it('waits for the size of a connection that takes longer to open than the pause that ends a replay', () => {
+    const g = replayGuard(100);
+    g.begin();
+    vi.advanceTimersByTime(3000);
+    expect(g.replaying()).toBe(false);
+    g.expect(10);
+    g.chunk(5);
+    expect([g.replaying(), g.more()]).toEqual([true, true]);
+    expect(g.strip(CPR)).toBe('');
+    g.chunk(5);
+    vi.advanceTimersByTime(100);
+    expect([g.replaying(), vi.getTimerCount()]).toEqual([false, 0]);
+    g.begin();
+    vi.advanceTimersByTime(3000);
+    g.expect(0);
+    vi.advanceTimersByTime(100);
+    expect([g.replaying(), vi.getTimerCount()]).toEqual([false, 0]);
+  });
+
   it('ends when the connection drops half way, and an empty replay ends like a quiet one', () => {
     const g = replayGuard(100);
     g.begin();

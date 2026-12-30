@@ -85,6 +85,11 @@
   const demo = isDemo();
   const canDemo = $derived(!demo && !!app.client && !isMockClient(app.client));
 
+  function leave() {
+    if (screen === 'key') void checkKeystore();
+    screen = screen === 'key' ? back : 'list';
+  }
+
   function go(next: Screen) {
     back = screen === 'form' ? 'list' : screen;
     screen = next;
@@ -180,7 +185,7 @@
 <div class="screen" role="dialog" aria-modal="true" aria-label={title}>
   <header>
     {#if screen !== 'list'}
-      <button class="icon" aria-label={t('common.back')} onclick={() => (screen = screen === 'key' ? back : 'list')}><ArrowLeft size={20} /></button>
+      <button class="icon" aria-label={t('common.back')} onclick={leave}><ArrowLeft size={20} /></button>
     {:else}
       <span class="icon spacer"></span>
     {/if}

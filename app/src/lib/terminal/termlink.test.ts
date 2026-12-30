@@ -283,3 +283,14 @@ it('passes on the size of the history of the current connection only', () => {
   h.conns[1].replay(7);
   expect(h.seen).toEqual(['replay 7']);
 });
+
+it('says the link is down when it closed before it was ready', async () => {
+  const h = harness(null);
+  void h.link.attach();
+  h.conns[0].data('half');
+  h.conns[0].close();
+  h.opens[0].resolve();
+  await vi.waitFor(() => expect(h.ended).toBe(1));
+  expect(h.downs).toBe(1);
+  expect(h.ups).toEqual([]);
+});

@@ -129,14 +129,38 @@ impl Secrets {
         }
     }
 
-    /// An entry that cannot be erased stays on a list, for `retry_erase`.
+    fn absent(&self, name: &str) -> bool {
+        let stored = self.keystore.as_ref().map_or(Ok(None), |k| k.get(name));
+        stored == Ok(None) && self.read_file(name) == Ok(None)
+    }
+
+    /// An entry that cannot be erased stays on a list, for `retry_erase`. It is there before the
+    /// first try, which may be cut short.
     pub fn delete(&self, name: &str) -> Result<(), String> {
         let _guard = erasing();
-        let done = self.erase(name).inspect_err(|e| {
+        if self.absent(name) {
+            self.note(name, false);
+            return Ok(());
+        }
+        self.note(name, true);
+        self.erase(name).inspect_err(|e| {
             crate::diag::warn("direct", format!("{name} not erased: {e}"));
-        });
-        self.note(name, done.is_err());
-        done
+        })?;
+        self.note(name, false);
+        Ok(())
+    }
+
+    /// Lists an entry that is about to be erased, in case the app stops before.
+    pub fn leaving(&self, name: &str) {
+        let _guard = erasing();
+        if !self.absent(name) {
+            self.note(name, true);
+        }
+    }
+
+    pub fn keep(&self, name: &str) {
+        let _guard = erasing();
+        self.note(name, false);
     }
 
     /// For an entry that should not exist: a refusal says nothing about one, so it is not listed.
@@ -181,11 +205,17 @@ impl Secrets {
         } else {
             self.write_file(NOT_ERASED, &serde_json::json!(all).to_string())
         };
+        // Without this a power cut could bring back a list that names an entry saved since.
+        #[cfg(unix)]
+        if let Ok(dir) = std::fs::File::open(self.dir.join("secrets")) {
+            let _ = dir.sync_all();
+        }
         done.map_err(|e| format!("list of entries to erase: {e}"))
     }
 
     /// Tries again every entry that could not be erased, and gives the names of those still there.
-    pub fn retry_erase(&self) -> Vec<String> {
+    /// One that is in use again leaves the list; one that may be is left alone.
+    pub fn retry_erase(&self, in_use: impl Fn(&str) -> Result<bool, String>) -> Vec<String> {
         let _guard = erasing();
         let all = self.not_erased().unwrap_or_else(|e| {
             crate::diag::warn("direct", e);
@@ -193,7 +223,11 @@ impl Secrets {
         });
         let left: Vec<String> = all
             .iter()
-            .filter(|n| self.erase(n).is_err())
+            .filter(|n| match in_use(n) {
+                Ok(true) => false,
+                Ok(false) => self.erase(n).is_err(),
+                Err(_) => true,
+            })
             .cloned()
             .collect();
         if left.len() != all.len() {
@@ -401,13 +435,16 @@ pub mod tests {
         s.delete("password:a").unwrap_err();
         s.delete("password:b").unwrap_err();
         let again = Secrets::with_keystore(&dir, store.clone());
-        assert_eq!(again.retry_erase(), ["password:a", "password:b"]);
+        assert_eq!(
+            again.retry_erase(|_| Ok(false)),
+            ["password:a", "password:b"]
+        );
         store.fail(false);
         store.refuse(Some("password:b"));
-        assert_eq!(again.retry_erase(), ["password:b"]);
+        assert_eq!(again.retry_erase(|_| Ok(false)), ["password:b"]);
         assert_eq!(again.get("password:a").unwrap(), None);
         store.refuse(None);
-        assert!(again.retry_erase().is_empty());
+        assert!(again.retry_erase(|_| Ok(false)).is_empty());
         assert_eq!(again.get("password:b").unwrap(), None);
         assert!(!dir.join("secrets/not-erased.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -424,7 +461,7 @@ pub mod tests {
         s.delete("password:a").unwrap_err();
         store.refuse(None);
         s.set("password:a", "new").unwrap();
-        assert!(s.retry_erase().is_empty());
+        assert!(s.retry_erase(|_| Ok(false)).is_empty());
         assert_eq!(s.get("password:a").unwrap().as_deref(), Some("new"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -450,15 +487,39 @@ pub mod tests {
         std::fs::remove_file(&list).unwrap();
         std::fs::create_dir(&list).unwrap();
         s.set("device-key-previous-0", "in use").unwrap_err();
-        assert!(s.retry_erase().is_empty());
+        assert!(s.retry_erase(|_| Ok(false)).is_empty());
         std::fs::remove_dir(&list).unwrap();
         std::fs::write(&list, full).unwrap();
 
         s.set("device-key-previous-0", "in use").unwrap();
-        assert!(s.retry_erase().is_empty());
+        assert!(s.retry_erase(|_| Ok(false)).is_empty());
         let kept = s.get("device-key-previous-0").unwrap();
         assert_eq!(kept.as_deref(), Some("in use"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_erase_cut_short_is_tried_again_unless_the_entry_is_in_use() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Secrets::with_keystore(&dir, Arc::new(Fake::default()));
+        let has = |name: &str| s.get(name).unwrap().is_some();
+        for name in ["a", "b", "c", "d"] {
+            s.set(name, "x").unwrap();
+            s.leaving(name);
+        }
+        s.leaving("never saved");
+        s.keep("d");
+        let left = s.retry_erase(|n| match n {
+            "a" => Ok(false),
+            "b" => Ok(true),
+            _ => Err("cannot tell".into()),
+        });
+        assert_eq!(left, ["c"]);
+        assert!(!has("a") && has("b") && has("c") && has("d"));
+        assert!(s.retry_erase(|_| Ok(false)).is_empty());
+        assert!(!has("c") && has("b"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -472,7 +533,7 @@ pub mod tests {
         store.refuse(Some("password:a"));
         s.delete("password:a").unwrap_err();
         s.set("password:a", "new").unwrap_err();
-        assert_eq!(s.retry_erase(), ["password:a"]);
+        assert_eq!(s.retry_erase(|_| Ok(false)), ["password:a"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -484,7 +545,7 @@ pub mod tests {
         let s = Secrets::with_keystore(&dir, store.clone());
         store.refuse(Some("password:a"));
         s.delete("password:a").unwrap();
-        assert!(s.retry_erase().is_empty());
+        assert!(s.retry_erase(|_| Ok(false)).is_empty());
         assert!(!dir.exists());
     }
 

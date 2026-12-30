@@ -70,6 +70,7 @@ describe('TerminalPane kitty graphics option', () => {
     await open();
     const [, data, closed, replay] = attachTerm.mock.calls[0] as unknown as [string, (b: Uint8Array) => void, () => void, (n: number) => void];
     const host = tap.mock.calls[0][1] as { more(): boolean | undefined; replaying(): boolean };
+    await vi.waitFor(() => expect(host.replaying()).toBe(false));
     replay(10);
     data(new Uint8Array(6));
     expect([host.more(), host.replaying()]).toEqual([true, true]);

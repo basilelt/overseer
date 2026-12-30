@@ -46,8 +46,10 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon
       arm(settleMs);
     },
     expect(bytes) {
-      if (!replaying) return;
+      replaying = true;
       left = bytes;
+      last = now();
+      if (timer === undefined) arm(settleMs);
     },
     chunk(bytes) {
       if (!replaying || left === 0) return;

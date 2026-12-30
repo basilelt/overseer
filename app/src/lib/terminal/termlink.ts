@@ -105,6 +105,7 @@ export function termLink(deps: LinkDeps): TermLink {
     since = now();
     if (closedEarly) {
       conn.close();
+      deps.down();
       return retry(attemptAfterDetach(attempt, 0));
     }
     io = conn;

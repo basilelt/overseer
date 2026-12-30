@@ -1082,8 +1082,8 @@ that window (a very large image, or several images followed by a lot of text) is
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Output that draws an unreasonable number of images at once gets the
-first ones, and the program is told the others did not fit. After a reconnect the newest images are the
-ones kept. Copying a selection turns image cells into blanks.
+first ones, and the program is told the others did not fit. After a reconnect the newest images are
+always kept, then the first ones; those left out are in between. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app

@@ -128,11 +128,15 @@ describe('what the keystore of the phone keeps', () => {
     expect(lines()[0]).toContain('ana@lab:22');
     expect(lines()[1]).toContain('old device key');
     expect(lines()[2]).toContain('previous device key cannot be read');
-    m.keystore = { passwords: [], oldKey: false };
     const press = (label: RegExp) => {
       [...document.querySelectorAll('button')].filter((b) => label.test(`${b.getAttribute('aria-label') ?? ''} ${b.textContent ?? ''}`))[0].click();
       flushSync();
     };
+    press(/Device key/);
+    m.keystore = { passwords: ['ana@lab:22'], oldKey: false };
+    press(/^Back/);
+    await vi.waitFor(() => expect(lines()).toHaveLength(1));
+    m.keystore = { passwords: [], oldKey: false };
     press(/Edit server/);
     press(/Delete server/);
     press(/Its saved password is removed too/);

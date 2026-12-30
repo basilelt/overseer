@@ -255,7 +255,7 @@ impl Store {
 
     /// Tries again to erase what the keystore kept, then says what the owner should know of it.
     pub fn keystore_state(&self) -> KeystoreState {
-        let left = self.secrets().retry_erase();
+        let left = self.retry_erase();
         let passwords: Vec<String> = left
             .iter()
             .filter_map(|n| n.strip_prefix(PASSWORD_PREFIX))
@@ -268,8 +268,29 @@ impl Store {
         }
     }
 
+    fn retry_erase(&self) -> Vec<String> {
+        let hosts = self.hosts();
+        self.secrets().retry_erase(|name| {
+            let Some(who) = name.strip_prefix(PASSWORD_PREFIX) else {
+                return Ok(false);
+            };
+            let used = |h: &SavedHost| h.remember_password && h.logins().iter().any(|l| l == who);
+            Ok(hosts.read()?.iter().any(used))
+        })
+    }
+
     pub fn save_host(&self, host: SavedHost) -> Result<Vec<SavedHost>, String> {
         let old = self.hosts().get(&host.id);
+        if host.remember_password {
+            for who in host.logins() {
+                self.secrets().keep(&password_name(&who));
+            }
+        }
+        if let Some(old) = old.as_ref().filter(|o| {
+            o.remember_password && !(host.remember_password && o.logins() == host.logins())
+        }) {
+            self.leaving(old);
+        }
         let all = self.hosts().save(host)?;
         if let Some(old) = old {
             self.drop_passwords(&old, &all)
@@ -278,13 +299,21 @@ impl Store {
         Ok(all)
     }
 
+    fn leaving(&self, host: &SavedHost) {
+        for who in host.logins() {
+            self.secrets().leaving(&password_name(&who));
+        }
+    }
+
     /// Erases the saved passwords of `old` that no host of `left` still uses.
     fn drop_passwords(&self, old: &SavedHost, left: &[SavedHost]) -> Result<(), String> {
         let secrets = self.secrets();
         let mut done = Ok(());
         for who in old.logins() {
             let kept = |h: &SavedHost| h.remember_password && h.logins().contains(&who);
-            if !left.iter().any(kept) {
+            if left.iter().any(kept) {
+                secrets.keep(&password_name(&who));
+            } else {
                 if !old.remember_password {
                     secrets.forget(&password_name(&who));
                     continue;
@@ -301,6 +330,9 @@ impl Store {
 
     pub fn delete_host(&self, id: &str) -> Result<Vec<SavedHost>, String> {
         let old = self.hosts().get(id);
+        if let Some(old) = old.as_ref().filter(|o| o.remember_password) {
+            self.leaving(old);
+        }
         let left = self.hosts().delete(id)?;
         let mut erased = Ok(());
         if let Some(old) = old {
@@ -353,7 +385,7 @@ pub fn start(app: &AppHandle) {
     let Ok(s) = store(app) else { return };
     std::thread::spawn(move || {
         s.secrets().leave_backups();
-        s.secrets().retry_erase();
+        s.retry_erase();
     });
 }
 
@@ -1070,6 +1102,36 @@ mod tests {
         fake.refuse(None);
         assert_eq!(s.keystore_state(), KeystoreState::default());
         assert!(!fake.values.lock().unwrap().contains_key(&name));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_password_that_a_host_remembers_again_is_not_erased_by_a_later_try() {
+        let (s, fake) = on_keystore("again");
+        let mut host = s.save_host(remembering("a", None)).unwrap().remove(0);
+        let name = password_name("u@a:22");
+        s.secrets().set(&name, "x").unwrap();
+        fake.refuse(Some(&name));
+        host.remember_password = false;
+        s.save_host(host.clone()).unwrap_err();
+        fake.refuse(None);
+        host.remember_password = true;
+        s.save_host(host.clone()).unwrap();
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(s.secrets().get(&name).unwrap().is_some());
+
+        s.secrets().leaving(&name);
+        let file = std::fs::read(&s.hosts().path).unwrap();
+        std::fs::write(&s.hosts().path, "{").unwrap();
+        assert_eq!(s.keystore_state().passwords, ["u@a:22"]);
+        std::fs::write(&s.hosts().path, file).unwrap();
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(s.secrets().get(&name).unwrap().is_some());
+
+        s.secrets().leaving(&name);
+        s.hosts().delete(&host.id).unwrap();
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(s.secrets().get(&name).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 
