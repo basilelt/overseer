@@ -41,7 +41,7 @@ function prose(s: string): string {
 function links(text: string): string {
   const out: string[] = [];
   let last = 0;
-  const re = /\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  const re = /\[([^\]\n]+)\]\(([^)\s\u0001]+)\)|(https?:\/\/[^\s<>()\u0001]+[^\s<>().,;:!?'"\u0001])/g;
   for (const m of text.matchAll(re)) {
     out.push(prose(text.slice(last, m.index)));
     const label = m[1] ?? m[3];
@@ -55,7 +55,8 @@ function links(text: string): string {
 }
 
 export function inline(text: string): string {
-  const out: string[] = [];
+  const codes: string[] = [];
+  let rest = '';
   let i = 0;
   while (i < text.length) {
     const tick = text.indexOf('`', i);
@@ -65,15 +66,16 @@ export function inline(text: string): string {
     const fence = '`'.repeat(run);
     const end = text.indexOf(fence, tick + run);
     if (end < 0) break;
-    out.push(links(text.slice(i, tick)));
+    rest += `${text.slice(i, tick).replaceAll('\u0001', '')}\u0001${codes.length}\u0001`;
     const code = text.slice(tick + run, end).replace(/^ (.*) $/, '$1');
     const path = filePath(code);
     const html = `<code>${escapeHtml(code)}</code>`;
-    out.push(path ? fileLink(path, html) : html);
+    codes.push(path ? fileLink(path, html) : html);
     i = end + run;
   }
-  out.push(links(text.slice(i)));
-  return out.join('');
+  rest += text.slice(i).replaceAll('\u0001', '');
+  if (!codes.length) return links(rest);
+  return links(rest).replace(/\u0001(\d+)\u0001/g, (_, n) => codes[+n] ?? '');
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;

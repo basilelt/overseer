@@ -2051,7 +2051,13 @@ impl Session {
             .map_err(|e| (502, e.text()))?;
         let mut g = self.inner();
         if let Some(m) = body["modeId"].as_str() {
-            shape(&mut g.meta.modes)["currentModeId"] = json!(m);
+            if g.meta.modes["currentModeId"].as_str() != Some(m) {
+                shape(&mut g.meta.modes)["currentModeId"] = json!(m);
+                self.push(
+                    &mut g,
+                    json!({"t": "update", "update": {"sessionUpdate": "current_mode_update", "currentModeId": m}}),
+                );
+            }
         }
         if let Some(m) = body["modelId"].as_str() {
             shape(&mut g.meta.models)["currentModelId"] = json!(m);
@@ -2233,6 +2239,12 @@ fn new_inner(
     acp_id: Option<String>,
     title: Option<String>,
 ) -> Inner {
+    let next_perm = events
+        .iter()
+        .filter(|e| e["t"] == "permission")
+        .filter_map(|e| e["reqId"].as_str()?.strip_prefix('p')?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
     Inner {
         proc: Proc::Stopped,
         permit: false,
@@ -2242,7 +2254,7 @@ fn new_inner(
         events,
         next_seq,
         perms: HashMap::new(),
-        next_perm: 0,
+        next_perm,
         terms: HashMap::new(),
         next_term: 0,
         stderr: VecDeque::new(),
@@ -2870,6 +2882,19 @@ mod tests {
             cancel_turn: AtomicU64::new(0),
         });
         (s, conn)
+    }
+
+    #[test]
+    fn permission_ids_continue_after_a_reload() {
+        let events: VecDeque<Value> = [
+            json!({"seq": 1, "t": "permission", "reqId": "p1"}),
+            json!({"seq": 2, "t": "permission_resolved", "reqId": "p1"}),
+            json!({"seq": 3, "t": "permission", "reqId": "p7"}),
+        ]
+        .into();
+        let mut i = new_inner(4, events, None, None, None);
+        i.next_perm += 1;
+        assert_eq!(format!("p{}", i.next_perm), "p8");
     }
 
     #[test]
