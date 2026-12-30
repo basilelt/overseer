@@ -11,7 +11,7 @@
     <string>--interval</string>
     <string>5</string>
     <string>--http</string>
-    <string>127.0.0.1:7878</string>
+    <string>127.0.0.1:0</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

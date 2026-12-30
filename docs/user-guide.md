@@ -153,7 +153,7 @@ service:
 
 | File | Runs |
 |---|---|
-| `deploy/systemd/overseer-daemon.service` | `%h/.local/bin/overseer daemon --interval 5 --http 127.0.0.1:7878`, `Restart=on-failure` |
+| `deploy/systemd/overseer-daemon.service` | `%h/.local/bin/overseer daemon --interval 5 --http 127.0.0.1:0`, `Restart=on-failure` |
 | `deploy/systemd/overseer-sync.service` | `%h/.local/bin/overseer sync`, after the network and the daemon, `Restart=always` |
 | `deploy/launchd/io.github.basilelt.overseer.daemon.plist` | same daemon command, `RunAtLoad`, `KeepAlive`, stderr to `<state>/daemon.log` |
 | `deploy/launchd/io.github.basilelt.overseer.sync.plist` | `overseer sync`, stderr to `<state>/sync.log` |
@@ -448,7 +448,9 @@ Foreground loop: ingests hook events and rescans every `--interval` seconds (def
 `<state>/status.json`, executes relayed commands found in the inbox, and serves the local API of
 `contract/daemon.openapi.yaml` on `<state>/daemon.sock` (`0600`, or `$OVERSEER_SOCKET`).
 `--once` runs a single pass. `--http 127.0.0.1:PORT` also serves the Board on a loopback port
-(`PORT` 0 picks a free one); a non-loopback address is refused. One daemon per state dir: a
+(`PORT` 0 picks a free one); a non-loopback address is refused. When the port is taken, the daemon
+starts without it, logs a warning, retries for a few minutes, and `overseer board` prints the
+reason. One daemon per state dir: a
 second one exits with an error while `<state>/daemon.lock` is held, whatever its socket path.
 
 ```
@@ -502,7 +504,7 @@ See 3.4 and 3.5.
 ## 5. Board
 
 ```
-overseer daemon --http 127.0.0.1:0     # or a fixed port (the services use 7878); loopback only
+overseer daemon --http 127.0.0.1:0     # port 0: any free port, new at each start; loopback only
 overseer board                         # prints the Board URL (with its token)
 ```
 
@@ -774,7 +776,7 @@ fake consumer against the API and checks every payload against the schemas.
 |---|---|
 | Hooks stopped reaching the installed daemon after running a dev build | A daemon on a non-default state dir (checkout `.state`) used to rewrite the global hooks and `~/.overseer/bin/overseer`. Now only the daemon on the default state dir repairs them, and a daemon on another state dir logs `not repairing hooks` and leaves hooks that call another state dir alone; the default daemon heals hijacked hooks on its next start. Run dev daemons with their own `HOME` (`scripts/dev.sh`, `scripts/qa/sandbox.sh`). |
 | CLI, services or hooks see different lines | They resolve different state dirs (e.g. `bin/overseer` uses `<checkout>/.state`). Set the same `OVERSEER_STATE_DIR` everywhere and rerun `hooks install --apply`. |
-| `board`: `daemon not reachable` | Start `overseer daemon --http 127.0.0.1:0` (or the service). `no loopback board`: restart it with `--http`. |
+| `board`: `daemon not reachable` | Start `overseer daemon --http 127.0.0.1:0` (or the service). `no loopback board`: restart it with `--http`, or, when it names a port that is in use, free that port or use `--http 127.0.0.1:0`. |
 | Board answers 403 | Missing or stale token (new at each daemon start): open the URL from `overseer board`; use `127.0.0.1`/`localhost` as host. |
 | States lag or `!input` missing | Hooks not installed: `overseer hooks install --apply`. |
 | Codex lines not tracked live | Codex needs you to trust new or edited hooks: start codex and review them at the "Hooks need review" prompt, or run `/hooks`. `overseer doctor` lists the events without a trust entry. |
