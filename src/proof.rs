@@ -17,8 +17,8 @@ const STALE: Duration = Duration::from_secs(30 * 24 * 3600);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 const THUMB_LIMIT: Duration = Duration::from_secs(10);
-const THUMB_W: u32 = 240;
-const THUMB_H: u32 = 152;
+const THUMB_W: u32 = 480;
+const THUMB_H: u32 = 304;
 pub const THUMB_INLINE_MAX: u64 = 96 * 1024;
 const BROWSERS: [&str; 7] = [
     "chromium",
@@ -230,7 +230,7 @@ fn file_url(p: &Path) -> String {
 
 fn thumb_page(img: &Path) -> String {
     format!(
-        "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"display:block;width:{THUMB_W}px;height:{THUMB_H}px;object-fit:cover\">",
+        "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"display:block;width:100vw;height:100vh;object-fit:cover\">",
         file_url(img)
     )
 }

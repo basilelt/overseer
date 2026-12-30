@@ -653,5 +653,5 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
         Value::Null,
     );
     assert!(t["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
-    assert!(t["data"].as_str().unwrap().len() < 20_000);
+    assert!(t["data"].as_str().unwrap().len() < 150_000);
 }
