@@ -23,6 +23,8 @@ import planLimits from '../components/panel/PlanLimits.svelte?raw';
 import sessionCost from '../components/panel/SessionCost.svelte?raw';
 import sidePanel from '../components/panel/SidePanel.svelte?raw';
 import workLog from '../components/panel/WorkLog.svelte?raw';
+import systemChip from '../components/system/SystemChip.svelte?raw';
+import titleBar from '../components/TitleBar.svelte?raw';
 
 const px = (v: string | undefined) => parseFloat(v ?? '0');
 
@@ -139,5 +141,18 @@ describe('keep-running banner', () => {
     expect(en['lifecycle.offer']).toContain('24/7');
     expect(declOf(banner, ':global(:root.phone) .msg.wrap', 'line-clamp')).toBe('none');
     expect(en['lifecycle.keep']).toBe('Keep running');
+  });
+});
+
+describe('title bar icon buttons keep their size when the bar is crowded', () => {
+  it('does not let the flex row shrink them under 24px', () => {
+    expect(declOf(titleBar, '.bar :global(.icon-btn)', 'flex')).toBe('none');
+    expect(px(declOf(appCss, '.icon-btn', 'width'))).toBeGreaterThanOrEqual(24);
+  });
+
+  it('lets the system chip give way with an ellipsis instead of spilling out of the bar', () => {
+    expect(declOf(systemChip, '.chip', 'min-width')).toBe('0');
+    expect(declOf(systemChip, '.chip', 'overflow')).toBe('hidden');
+    expect(declOf(systemChip, '.mono', 'text-overflow')).toBe('ellipsis');
   });
 });

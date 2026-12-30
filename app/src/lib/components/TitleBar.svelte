@@ -100,6 +100,9 @@
   .bar.mac {
     padding-left: 78px;
   }
+  .bar :global(.icon-btn) {
+    flex: none;
+  }
   .logo {
     border-radius: var(--radius-sm);
     box-shadow: 0 0 0 1px var(--border-strong);
