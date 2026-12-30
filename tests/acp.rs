@@ -261,7 +261,7 @@ fn cancelling_a_turn_cancels_pending_permissions_and_the_agent_stops_with_cancel
 
 #[test]
 fn a_second_prompt_while_busy_is_rejected_and_bad_bodies_are_400() {
-    let app = app("acp-busy", &[]);
+    let app = app("acp-busy-second", &[]);
     let id = ready(&app);
     app.ok("POST", &path(&id, "/prompt"), json!({"text": "slow"}));
     let (code, v) = app.req("POST", &path(&id, "/prompt"), json!({"text": "again"}));
@@ -1398,11 +1398,43 @@ fn kill_9_of_the_daemon_leaves_no_terminal_grandchild() {
 }
 
 #[test]
-fn releasing_a_terminal_kills_its_whole_process_tree() {
+fn stopping_a_session_kills_the_process_tree_of_a_running_terminal() {
     let app = app("acp-term-stop", &[]);
     let id = ready(&app);
     terminal_grandchild(&app, &id, |pid| {
         app.ok("POST", &path(&id, "/stop"), Value::Null);
         assert!(gone(&[pid]), "a terminal's child outlived the session");
     });
+}
+
+#[test]
+fn a_missing_terminal_command_fails_the_create_call() {
+    let app = app("acp-term-missing", &[]);
+    let id = ready(&app);
+    say(&app, &id, "term nosuchcmd-xyz");
+    let reply = state(&app, &id)["lastReply"].as_str().unwrap().to_string();
+    assert!(reply.starts_with("term:"), "{reply}");
+}
+
+#[test]
+fn a_signal_right_after_the_guard_starts_never_orphans_its_command() {
+    let tag = format!("30{}", std::process::id() % 1000);
+    for i in 0..60u64 {
+        let mut g = std::process::Command::new(bin())
+            .args(["acp-guard", "sleep", &tag])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_micros(i * 100));
+        unsafe { libc::kill(g.id() as i32, libc::SIGTERM) };
+        let _ = g.wait();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let left = std::process::Command::new("pgrep")
+        .args(["-fx", &format!("sleep {tag}")])
+        .output()
+        .unwrap();
+    let _ = std::process::Command::new("pkill")
+        .args(["-fx", &format!("sleep {tag}")])
+        .status();
+    assert!(left.stdout.is_empty(), "the guard orphaned a command");
 }

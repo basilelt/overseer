@@ -355,6 +355,43 @@ fn spawn_group(c: &mut Command) {
     let _ = c;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn spawn_term(
+    cmd: &str,
+    args: &[String],
+    cwd: &Path,
+    c: Command,
+) -> std::io::Result<std::process::Child> {
+    if !resolves(cmd, cwd, &c) {
+        return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    }
+    let mut g = guard_command(cmd, args, &c)?;
+    g.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_tied(g, libc::SIGTERM)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn spawn_term(_: &str, _: &[String], _: &Path, c: Command) -> std::io::Result<std::process::Child> {
+    spawn_tied(c, 9)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn resolves(cmd: &str, cwd: &Path, c: &Command) -> bool {
+    let is_file = |p: &Path| p.is_file();
+    if cmd.contains('/') {
+        return is_file(&cwd.join(cmd));
+    }
+    let path = c
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .and_then(|(_, v)| v.map(|v| v.to_os_string()))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|d| is_file(&d.join(cmd)))
+}
+
 fn spawn_tied(c: Command, sig: i32) -> std::io::Result<std::process::Child> {
     #[cfg(target_os = "linux")]
     {
@@ -372,11 +409,19 @@ fn spawn_tied(c: Command, sig: i32) -> std::io::Result<std::process::Child> {
 static GUARD_CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[cfg(unix)]
-extern "C" fn guard_kill(_: libc::c_int) {
+extern "C" fn guard_kill(sig: libc::c_int) {
     let c = GUARD_CHILD.load(Ordering::SeqCst);
     unsafe {
         if c > 0 {
             libc::killpg(c, libc::SIGKILL);
+        }
+        if sig > 0 {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, sig);
+            libc::signal(sig, libc::SIG_DFL);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+            libc::kill(libc::getpid(), sig);
         }
         libc::_exit(137);
     }
@@ -414,6 +459,27 @@ fn watch_parent(parent: libc::pid_t) {
         });
 }
 
+#[cfg(unix)]
+fn hold_signals() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        let mut old: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            libc::sigaddset(&mut set, sig);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        old
+    }
+}
+
+#[cfg(unix)]
+fn release_signals(old: &libc::sigset_t) {
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, old, std::ptr::null_mut());
+    }
+}
+
 pub fn guard(args: &[String]) -> i32 {
     let Some((program, rest)) = args.split_first() else {
         return 2;
@@ -426,8 +492,8 @@ pub fn guard(args: &[String]) -> i32 {
             libc::signal(sig, guard_kill as *const () as libc::sighandler_t);
         }
     }
-    #[cfg(target_os = "macos")]
-    watch_parent(parent);
+    #[cfg(unix)]
+    let held = hold_signals();
     let mut cmd = Command::new(program);
     cmd.args(rest);
     spawn_group(&mut cmd);
@@ -441,6 +507,9 @@ pub fn guard(args: &[String]) -> i32 {
     #[cfg(unix)]
     {
         GUARD_CHILD.store(child.id() as i32, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        watch_parent(parent);
+        release_signals(&held);
         if unsafe { libc::getppid() } != parent {
             guard_kill(0);
         }
@@ -477,7 +546,7 @@ pub fn on_daemon_start(state: &Path) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn guard_command(program: &str, args: &[String], c: &Command) -> std::io::Result<Command> {
-    let mut g = Command::new(std::env::current_exe()?);
+    let mut g = Command::new(crate::actions::self_exe());
     g.arg("acp-guard").arg(program).args(args);
     g.current_dir(c.get_current_dir().unwrap_or(Path::new("/")));
     for (k, v) in c.get_envs() {
@@ -1202,21 +1271,7 @@ impl Session {
                 return Err((INTERNAL, "too many terminals".into()));
             }
         }
-        let spawned = if GUARDED {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            {
-                guard_command(cmd, &targs, &c).and_then(|mut g| {
-                    g.stdin(Stdio::null())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped());
-                    spawn_tied(g, libc::SIGTERM)
-                })
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            spawn_tied(c, 9)
-        } else {
-            spawn_tied(c, 9)
-        };
+        let spawned = spawn_term(cmd, &targs, &cwd, c);
         let mut child = spawned.map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
         let pid = child.id();
         let out = Arc::new(Mutex::new((Vec::new(), false)));
