@@ -1,3 +1,4 @@
+import './i18n/parts/dialogs.use';
 import { agentName } from './agents';
 import { hostId, outcome } from './hooks';
 import { t } from './i18n.svelte';

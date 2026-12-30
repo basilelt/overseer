@@ -1,3 +1,4 @@
+import '../i18n/parts/review.use';
 import { t } from '../i18n.svelte';
 import { reviewKey } from './keys';
 import type { Related, RelatedWorktree } from './types';

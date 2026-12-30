@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import FileDiff from '@lucide/svelte/icons/file-diff';
   import { onMount } from 'svelte';
   import { t } from '../../i18n.svelte';
