@@ -48,6 +48,8 @@
     { id: 'ports', icon: Network, label: () => t('ports.title') },
     { id: 'system', icon: Activity, label: () => st('title') },
     { id: 'usage', icon: Gauge, label: () => ust('title') },
+    { id: 'acp-new', icon: Compass, label: () => t('palette.acpNew') },
+    { id: 'acp-open', icon: Compass, label: () => t('palette.acpOpen') },
     { id: 'graph', icon: GitBranch, label: () => t('tabs.gitGraph') },
     { id: 'prs', icon: GitPullRequestArrow, label: () => gt('title') },
     { id: 'settings', icon: Settings, label: () => t('title.settings') },

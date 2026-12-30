@@ -1,3 +1,6 @@
+pub mod acp;
+pub mod acp_catalog;
+pub mod acp_stub;
 pub mod actions;
 pub mod activity;
 pub mod agents;

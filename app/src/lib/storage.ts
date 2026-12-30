@@ -15,6 +15,7 @@ export const KEY_REVIEW_BASE = 'overseer.review.base';
 export const KEY_CHAT_MODES = 'sb.chatModes';
 export const KEY_FEEDBACK_REPORTED = 'sb.feedback.reported';
 export const KEY_DRAFTS_CHAT = 'overseer.drafts.chat';
+export const KEY_DRAFTS_ACP = 'overseer.drafts.acp';
 export const KEY_DRAFTS_REVIEW = 'overseer.drafts.review';
 export const KEY_DRAFTS_TASK = 'overseer.drafts.task';
 export const KEY_DRAFTS_FEEDBACK = 'overseer.drafts.feedback';

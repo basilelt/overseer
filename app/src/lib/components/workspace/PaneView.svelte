@@ -113,7 +113,7 @@
             </div>
           {/if}
         {/await}
-      {:else if tab && (tab.kind === 'graph' || tab.kind === 'worktrees' || tab.kind === 'system' || tab.kind === 'usage' || tab.kind === 'prs')}
+      {:else if tab && (tab.kind === 'graph' || tab.kind === 'worktrees' || tab.kind === 'system' || tab.kind === 'usage' || tab.kind === 'prs' || tab.kind === 'acp')}
         {#key tab.kind}
           {#await TAB_KINDS[tab.kind]?.load?.() then View}
             {#if View}<Boundary name={tab.kind}><View tabKey={tab.key} {tab} {focused} /></Boundary>{/if}

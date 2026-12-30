@@ -1,0 +1,2475 @@
+use crate::acp_catalog::{self, Entry};
+use crate::http::{err, q, Request};
+use crate::util::{now_ms, ulid};
+use crate::Ctx;
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+pub const PROTOCOL_VERSION: u64 = 1;
+const KEEP_EVENTS: usize = 4000;
+const PAGE: usize = 500;
+const MAX_LINE: usize = 16 << 20;
+const STDERR_LINES: usize = 200;
+const STDERR_LINE: usize = 2048;
+const MAX_LIVE: usize = 16;
+const REPLY_CAP: usize = 64 << 10;
+const READ_CAP: u64 = 10 << 20;
+const WRITE_CAP: usize = 32 << 20;
+const TERM_OUTPUT: usize = 1 << 20;
+const MAX_TERMS: usize = 16;
+const MAX_REQS: usize = 64;
+const MAX_PERMS: usize = 32;
+const MAX_WAIT_MS: u64 = 60_000;
+const LOG_CAP: u64 = 16 << 20;
+const AUTH_REQUIRED: i64 = -32000;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const INTERNAL: i64 = -32603;
+
+type Rpc = (i64, String);
+type ExitStatus = (Option<i32>, Option<String>);
+type Res<T> = Result<T, (u16, String)>;
+
+fn init_timeout() -> Duration {
+    Duration::from_millis(
+        std::env::var("OVERSEER_ACP_INIT_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(300_000),
+    )
+}
+
+fn idle_after() -> Duration {
+    Duration::from_millis(
+        std::env::var("OVERSEER_ACP_IDLE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(15 * 60_000),
+    )
+}
+
+#[derive(Debug)]
+pub enum CallError {
+    Rpc(i64, String, Value),
+    Closed,
+    Timeout,
+    Write(String),
+}
+
+impl CallError {
+    fn text(&self) -> String {
+        match self {
+            CallError::Rpc(_, m, _) => m.clone(),
+            CallError::Closed => "the agent process exited".into(),
+            CallError::Timeout => "the agent did not answer in time".into(),
+            CallError::Write(e) => format!("cannot write to the agent: {e}"),
+        }
+    }
+}
+
+pub struct Conn {
+    stdin: Mutex<Option<ChildStdin>>,
+    reaped: AtomicBool,
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, Sender<Result<Value, CallError>>>>,
+    dead: AtomicBool,
+    pid: u32,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Conn {
+    fn write(&self, v: &Value) -> Result<(), CallError> {
+        let mut line = serde_json::to_vec(v).map_err(|e| CallError::Write(e.to_string()))?;
+        line.push(b'\n');
+        let mut g = lock(&self.stdin);
+        let Some(w) = g.as_mut() else {
+            return Err(CallError::Closed);
+        };
+        w.write_all(&line)
+            .and_then(|_| w.flush())
+            .map_err(|e| CallError::Write(e.to_string()))
+    }
+
+    pub fn call(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, CallError> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(CallError::Closed);
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = channel();
+        lock(&self.pending).insert(id, tx);
+        if self.dead.load(Ordering::SeqCst) {
+            lock(&self.pending).remove(&id);
+            return Err(CallError::Closed);
+        }
+        if let Err(e) =
+            self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        {
+            lock(&self.pending).remove(&id);
+            return Err(e);
+        }
+        let got = match timeout {
+            Some(t) => rx.recv_timeout(t).map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => CallError::Timeout,
+                _ => CallError::Closed,
+            }),
+            None => rx.recv().map_err(|_| CallError::Closed),
+        };
+        if matches!(got, Err(CallError::Timeout)) {
+            lock(&self.pending).remove(&id);
+        }
+        got?
+    }
+
+    pub fn notify(&self, method: &str, params: Value) {
+        let _ = self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn respond(&self, id: Value, r: Result<Value, Rpc>) {
+        let v = match r {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err((code, message)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+        };
+        let _ = self.write(&v);
+    }
+
+    fn fail_pending(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        lock(&self.pending).clear();
+    }
+
+    fn kill(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        if !self.reaped.load(Ordering::SeqCst) {
+            kill_pid(self.pid);
+        }
+        lock(&self.stdin).take();
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn spawn_group(c: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
+    }
+    let _ = c;
+}
+
+enum Line {
+    Text(String),
+    TooLong,
+    Eof,
+}
+
+fn read_line(r: &mut impl BufRead, max: usize) -> Line {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut over = false;
+    loop {
+        let (used, done) = {
+            let chunk = match r.fill_buf() {
+                Ok([]) => {
+                    return if buf.is_empty() && !over {
+                        Line::Eof
+                    } else if over {
+                        Line::TooLong
+                    } else {
+                        Line::Text(String::from_utf8_lossy(&buf).into_owned())
+                    };
+                }
+                Ok(c) => c,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Line::Eof,
+            };
+            match chunk.iter().position(|b| *b == b'\n') {
+                Some(i) => {
+                    if !over {
+                        buf.extend_from_slice(&chunk[..i]);
+                    }
+                    (i + 1, true)
+                }
+                None => {
+                    if !over {
+                        buf.extend_from_slice(chunk);
+                    }
+                    (chunk.len(), false)
+                }
+            }
+        };
+        r.consume(used);
+        if buf.len() > max {
+            over = true;
+            buf.clear();
+        }
+        if done {
+            return if over {
+                Line::TooLong
+            } else {
+                Line::Text(String::from_utf8_lossy(&buf).into_owned())
+            };
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Proc {
+    Starting,
+    Ready,
+    Stopped,
+    Failed,
+    Auth,
+}
+
+impl Proc {
+    fn name(self) -> &'static str {
+        match self {
+            Proc::Starting => "starting",
+            Proc::Ready => "ready",
+            Proc::Stopped => "stopped",
+            Proc::Failed => "failed",
+            Proc::Auth => "auth_required",
+        }
+    }
+}
+
+struct Perm {
+    tx: Sender<Value>,
+    options: Vec<String>,
+}
+
+struct Term {
+    pid: u32,
+    out: Arc<Mutex<(Vec<u8>, bool)>>,
+    exit: Arc<(Mutex<Option<ExitStatus>>, Condvar)>,
+}
+
+impl Term {
+    fn kill(&self) {
+        if lock(&self.exit.0).is_none() {
+            kill_pid(self.pid);
+        }
+    }
+}
+
+fn cut(s: &mut String, n: usize) {
+    if s.len() > n {
+        let mut i = n;
+        while !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        s.truncate(i);
+    }
+}
+
+fn shape(v: &mut Value) -> &mut Value {
+    if !v.is_object() {
+        *v = json!({});
+    }
+    v
+}
+
+#[derive(Default)]
+struct Meta {
+    modes: Value,
+    models: Value,
+    config: Value,
+    commands: Value,
+    plan: Value,
+    title: Option<String>,
+    caps: Value,
+    agent_info: Value,
+    auth_methods: Value,
+}
+
+struct Inner {
+    proc: Proc,
+    busy: bool,
+    error: Option<String>,
+    acp_id: Option<String>,
+    events: VecDeque<Value>,
+    next_seq: u64,
+    perms: HashMap<String, Perm>,
+    next_perm: u64,
+    terms: HashMap<String, Term>,
+    next_term: u64,
+    stderr: VecDeque<String>,
+    reply: String,
+    turn: u64,
+    gen: u64,
+    stopping: bool,
+    replay: bool,
+    idle_gen: u64,
+    reqs: usize,
+    log_lines: usize,
+    meta: Meta,
+    updated_ms: i64,
+    log: Option<std::fs::File>,
+}
+
+pub struct Session {
+    pub id: String,
+    entry: &'static Entry,
+    cwd: PathBuf,
+    dir: PathBuf,
+    created_ms: i64,
+    mcp: bool,
+    inner: Mutex<Inner>,
+    cv: Condvar,
+    conn: Mutex<Option<Arc<Conn>>>,
+}
+
+fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
+    static S: OnceLock<Mutex<HashMap<String, Arc<Session>>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn acp_dir(state: &Path) -> PathBuf {
+    state.join("acp")
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn scoped(root: &Path, p: &str, write: bool) -> Result<PathBuf, String> {
+    let path = Path::new(p);
+    if !path.is_absolute() {
+        return Err("path must be absolute".into());
+    }
+    let mut norm = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                if !norm.pop() {
+                    return Err("path escapes the worktree".into());
+                }
+            }
+            Component::CurDir => {}
+            c => norm.push(c.as_os_str()),
+        }
+    }
+    let mut head = norm.clone();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let real = loop {
+        match head.canonicalize() {
+            Ok(r) => break r,
+            Err(_) => match head.file_name().map(|n| n.to_os_string()) {
+                Some(_) if std::fs::symlink_metadata(&head).is_ok() => {
+                    return Err("path is a dangling symbolic link".into());
+                }
+                Some(n) => {
+                    tail.push(n);
+                    head.pop();
+                }
+                None => return Err("path escapes the worktree".into()),
+            },
+        }
+    };
+    let mut full = real;
+    full.extend(tail.iter().rev());
+    if !full.starts_with(root) {
+        return Err("path is outside the session worktree".into());
+    }
+    if write {
+        let rel = full.strip_prefix(root).unwrap_or(&full);
+        if rel
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(".git"))
+        {
+            return Err("writing inside .git is not allowed".into());
+        }
+    }
+    Ok(full)
+}
+
+impl Session {
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
+
+    fn push(&self, g: &mut Inner, mut ev: Value) -> u64 {
+        let seq = g.next_seq;
+        g.next_seq += 1;
+        ev["seq"] = json!(seq);
+        ev["at"] = json!(now_ms());
+        if let Some(f) = g.log.as_mut() {
+            let mut line = ev.to_string();
+            line.push('\n');
+            if f.write_all(line.as_bytes()).is_err() {
+                g.log = None;
+            }
+            g.log_lines += 1;
+        }
+        g.events.push_back(ev);
+        while g.events.len() > KEEP_EVENTS {
+            g.events.pop_front();
+        }
+        if g.log.is_some() && g.log_lines > KEEP_EVENTS * 3 {
+            let body: String = g.events.iter().map(|e| format!("{e}\n")).collect();
+            let tmp = self.dir.join("events.jsonl.tmp");
+            if std::fs::write(&tmp, body).is_ok()
+                && std::fs::rename(&tmp, self.dir.join("events.jsonl")).is_ok()
+            {
+                g.log = open_log(&self.dir);
+                g.log_lines = g.events.len();
+            }
+        }
+        g.updated_ms = now_ms();
+        self.cv.notify_all();
+        seq
+    }
+
+    fn emit(&self, ev: Value) {
+        let mut g = self.inner();
+        self.push(&mut g, ev);
+    }
+
+    fn set_proc(&self, g: &mut Inner, p: Proc, error: Option<String>) {
+        g.proc = p;
+        g.error = error.clone();
+        let mut ev = json!({"t": "state", "state": p.name()});
+        if let Some(e) = error {
+            ev["error"] = json!(e);
+        }
+        self.push(g, ev);
+    }
+
+    fn conn(&self) -> Option<Arc<Conn>> {
+        lock(&self.conn).clone()
+    }
+
+    fn state_name(g: &Inner) -> &'static str {
+        if g.busy && g.proc == Proc::Ready {
+            "busy"
+        } else {
+            g.proc.name()
+        }
+    }
+
+    pub fn json(&self) -> Value {
+        let g = self.inner();
+        let next = g.next_seq;
+        json!({
+            "id": self.id,
+            "agent": self.entry.id,
+            "name": self.entry.name,
+            "cwd": self.cwd.to_string_lossy(),
+            "state": Session::state_name(&g),
+            "needsInput": !g.perms.is_empty(),
+            "error": g.error,
+            "acpSessionId": g.acp_id,
+            "title": g.meta.title,
+            "capabilities": g.meta.caps,
+            "agentInfo": g.meta.agent_info,
+            "authMethods": g.meta.auth_methods,
+            "modes": g.meta.modes,
+            "models": g.meta.models,
+            "configOptions": g.meta.config,
+            "commands": g.meta.commands,
+            "plan": g.meta.plan,
+            "turn": g.turn,
+            "lastReply": g.reply,
+            "next": next,
+            "stderr": g.stderr.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(),
+            "createdAt": self.created_ms,
+            "updatedAt": g.updated_ms,
+        })
+    }
+
+    fn meta_file(&self) -> PathBuf {
+        self.dir.join("meta.json")
+    }
+
+    fn save(&self) {
+        let g = self.inner();
+        let v = json!({
+            "id": self.id,
+            "agent": self.entry.id,
+            "cwd": self.cwd.to_string_lossy(),
+            "acpSessionId": g.acp_id,
+            "title": g.meta.title,
+            "loadSession": g.meta.caps["loadSession"].as_bool().unwrap_or(false),
+            "resumeSession": !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
+            "mcp": self.mcp,
+            "createdAt": self.created_ms,
+            "updatedAt": g.updated_ms,
+        });
+        drop(g);
+        let tmp = self.dir.join("meta.json.tmp");
+        if std::fs::write(&tmp, v.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, self.meta_file());
+        }
+    }
+
+    fn apply_update(&self, g: &mut Inner, u: &Value) {
+        match u["sessionUpdate"].as_str() {
+            Some("current_mode_update") => {
+                if let Some(m) = u["currentModeId"].as_str() {
+                    shape(&mut g.meta.modes)["currentModeId"] = json!(m);
+                }
+            }
+            Some("available_commands_update") => {
+                g.meta.commands = u["availableCommands"].clone();
+            }
+            Some("plan") => g.meta.plan = u["entries"].clone(),
+            Some("session_info_update") => {
+                if let Some(t) = u["title"].as_str() {
+                    g.meta.title = Some(t.chars().take(200).collect());
+                }
+            }
+            Some("config_option_update") => {
+                if !u["configOptions"].is_null() {
+                    g.meta.config = u["configOptions"].clone();
+                }
+            }
+            Some("agent_message_chunk") if g.busy && !g.replay && g.reply.len() < REPLY_CAP => {
+                if let Some(t) = u["content"]["text"].as_str() {
+                    g.reply.push_str(t);
+                    cut(&mut g.reply, REPLY_CAP);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_update(&self, params: &Value) {
+        let mut g = self.inner();
+        if let (Some(mine), Some(theirs)) = (g.acp_id.as_deref(), params["sessionId"].as_str()) {
+            if mine != theirs {
+                return;
+            }
+        }
+        let u = &params["update"];
+        if !u.is_object() {
+            return;
+        }
+        let u = u.clone();
+        self.apply_update(&mut g, &u);
+        if g.replay {
+            return;
+        }
+        self.push(&mut g, json!({"t": "update", "update": u}));
+    }
+
+    fn check_session(&self, p: &Value) -> Result<(), Rpc> {
+        let g = self.inner();
+        match (g.acp_id.as_deref(), p["sessionId"].as_str()) {
+            (Some(a), Some(b)) if a == b => Ok(()),
+            (None, _) => Ok(()),
+            _ => Err((INVALID_PARAMS, "unknown sessionId".into())),
+        }
+    }
+
+    fn permission(&self, p: &Value) -> Result<Value, Rpc> {
+        self.check_session(p)?;
+        let options: Vec<String> = p["options"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| o["optionId"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (tx, rx) = channel();
+        {
+            let mut g = self.inner();
+            if matches!(g.proc, Proc::Stopped | Proc::Failed) || g.perms.len() >= MAX_PERMS {
+                return Ok(json!({"outcome": {"outcome": "cancelled"}}));
+            }
+            g.next_perm += 1;
+            let req = format!("p{}", g.next_perm);
+            g.perms.insert(req.clone(), Perm { tx, options });
+            self.push(
+                &mut g,
+                json!({"t": "permission", "reqId": req, "toolCall": p["toolCall"], "options": p["options"]}),
+            );
+        }
+        let outcome = rx
+            .recv()
+            .unwrap_or_else(|_| json!({"outcome": "cancelled"}));
+        Ok(json!({"outcome": outcome}))
+    }
+
+    pub fn answer(&self, req: &str, option: Option<&str>) -> Res<Value> {
+        let mut g = self.inner();
+        let Some(perm) = g.perms.get(req) else {
+            return Err((404, format!("no pending permission {req}")));
+        };
+        let outcome = match option {
+            Some(o) if perm.options.iter().any(|x| x == o) => {
+                json!({"outcome": "selected", "optionId": o})
+            }
+            Some(o) => return Err((400, format!("option {o} is not offered"))),
+            None => json!({"outcome": "cancelled"}),
+        };
+        let perm = g.perms.remove(req).unwrap();
+        let _ = perm.tx.send(outcome.clone());
+        self.push(
+            &mut g,
+            json!({"t": "permission_resolved", "reqId": req, "outcome": outcome}),
+        );
+        Ok(json!({"ok": true}))
+    }
+
+    fn cancel_perms(&self, g: &mut Inner) {
+        let ids: Vec<String> = g.perms.keys().cloned().collect();
+        for id in ids {
+            if let Some(p) = g.perms.remove(&id) {
+                let outcome = json!({"outcome": "cancelled"});
+                let _ = p.tx.send(outcome.clone());
+                self.push(
+                    g,
+                    json!({"t": "permission_resolved", "reqId": id, "outcome": outcome}),
+                );
+            }
+        }
+    }
+
+    fn fs_read(&self, p: &Value) -> Result<Value, Rpc> {
+        self.check_session(p)?;
+        let path = p["path"]
+            .as_str()
+            .ok_or((INVALID_PARAMS, "path is required".into()))?;
+        let full = scoped(&self.cwd, path, false).map_err(|e| (INVALID_PARAMS, e))?;
+        let meta =
+            std::fs::metadata(&full).map_err(|e| (INVALID_PARAMS, format!("{path}: {e}")))?;
+        if !meta.is_file() {
+            return Err((INVALID_PARAMS, format!("{path} is not a file")));
+        }
+        if meta.len() > READ_CAP {
+            return Err((
+                INVALID_PARAMS,
+                format!("{path} is larger than {} MiB", READ_CAP >> 20),
+            ));
+        }
+        let text = std::fs::read(&full).map_err(|e| (INTERNAL, format!("{path}: {e}")))?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let line = p["line"].as_u64().unwrap_or(1).max(1) as usize;
+        let content = if line > 1 || p["limit"].is_u64() {
+            let limit = p["limit"]
+                .as_u64()
+                .map(|l| l as usize)
+                .unwrap_or(usize::MAX);
+            text.split_inclusive('\n')
+                .skip(line - 1)
+                .take(limit)
+                .collect::<String>()
+        } else {
+            text
+        };
+        Ok(json!({"content": content}))
+    }
+
+    fn fs_write(&self, p: &Value) -> Result<Value, Rpc> {
+        self.check_session(p)?;
+        let path = p["path"]
+            .as_str()
+            .ok_or((INVALID_PARAMS, "path is required".into()))?;
+        let content = p["content"]
+            .as_str()
+            .ok_or((INVALID_PARAMS, "content is required".into()))?;
+        if content.len() > WRITE_CAP {
+            return Err((INVALID_PARAMS, "content is too large".into()));
+        }
+        let full = scoped(&self.cwd, path, true).map_err(|e| (INVALID_PARAMS, e))?;
+        if let Some(dir) = full.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| (INTERNAL, format!("{path}: {e}")))?;
+        }
+        std::fs::write(&full, content).map_err(|e| (INTERNAL, format!("{path}: {e}")))?;
+        Ok(Value::Null)
+    }
+
+    fn term_create(&self, p: &Value) -> Result<Value, Rpc> {
+        self.check_session(p)?;
+        let cmd = p["command"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .ok_or((INVALID_PARAMS, "command is required".into()))?;
+        let cwd = match p["cwd"].as_str() {
+            Some(c) => scoped(&self.cwd, c, false).map_err(|e| (INVALID_PARAMS, e))?,
+            None => self.cwd.clone(),
+        };
+        let mut c = Command::new(cmd);
+        c.current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", crate::shellenv::path());
+        if let Some(a) = p["args"].as_array() {
+            c.args(a.iter().filter_map(|x| x.as_str()));
+        }
+        if let Some(e) = p["env"].as_array() {
+            for kv in e {
+                if let (Some(k), Some(v)) = (kv["name"].as_str(), kv["value"].as_str()) {
+                    c.env(k, v);
+                }
+            }
+        }
+        spawn_group(&mut c);
+        let limit = p["outputByteLimit"]
+            .as_u64()
+            .map(|l| l as usize)
+            .unwrap_or(TERM_OUTPUT)
+            .min(TERM_OUTPUT);
+        {
+            let g = self.inner();
+            if g.terms.len() >= MAX_TERMS {
+                return Err((INTERNAL, "too many terminals".into()));
+            }
+        }
+        let mut child = c
+            .spawn()
+            .map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
+        let pid = child.id();
+        let out = Arc::new(Mutex::new((Vec::new(), false)));
+        let exit = Arc::new((Mutex::new(None), Condvar::new()));
+        let mut readers = Vec::new();
+        if let Some(o) = child.stdout.take() {
+            readers.push(pump(o, out.clone(), limit));
+        }
+        if let Some(e) = child.stderr.take() {
+            readers.push(pump(e, out.clone(), limit));
+        }
+        let id = {
+            let mut g = self.inner();
+            if g.terms.len() >= MAX_TERMS || matches!(g.proc, Proc::Stopped | Proc::Failed) {
+                drop(g);
+                kill_pid(pid);
+                let _ = child.wait();
+                return Err((INTERNAL, "too many terminals".into()));
+            }
+            g.next_term += 1;
+            let id = format!("t{}", g.next_term);
+            g.terms.insert(
+                id.clone(),
+                Term {
+                    pid,
+                    out,
+                    exit: exit.clone(),
+                },
+            );
+            id
+        };
+        std::thread::spawn(move || {
+            let status = child.wait().ok();
+            let deadline = std::time::Instant::now() + Duration::from_millis(300);
+            for r in readers {
+                while !r.is_finished() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let v = match status {
+                Some(st) => {
+                    #[cfg(unix)]
+                    let sig = {
+                        use std::os::unix::process::ExitStatusExt;
+                        st.signal().map(|s| format!("SIG{s}"))
+                    };
+                    #[cfg(not(unix))]
+                    let sig: Option<String> = None;
+                    (st.code(), sig)
+                }
+                None => (None, None),
+            };
+            *lock(&exit.0) = Some(v);
+            exit.1.notify_all();
+        });
+        Ok(json!({"terminalId": id}))
+    }
+
+    fn term_get<R>(&self, p: &Value, f: impl FnOnce(&Term) -> R) -> Result<R, Rpc> {
+        self.check_session(p)?;
+        let id = p["terminalId"]
+            .as_str()
+            .ok_or((INVALID_PARAMS, "terminalId is required".into()))?;
+        let g = self.inner();
+        g.terms
+            .get(id)
+            .map(f)
+            .ok_or((INVALID_PARAMS, format!("unknown terminal {id}")))
+    }
+
+    fn term_output(&self, p: &Value) -> Result<Value, Rpc> {
+        self.term_get(p, |t| {
+            let (bytes, truncated) = {
+                let o = lock(&t.out);
+                (o.0.clone(), o.1)
+            };
+            let mut v = json!({"output": String::from_utf8_lossy(&bytes), "truncated": truncated});
+            if let Some((code, sig)) = lock(&t.exit.0).clone() {
+                v["exitStatus"] = json!({"exitCode": code, "signal": sig});
+            }
+            v
+        })
+    }
+
+    fn term_wait(&self, p: &Value) -> Result<Value, Rpc> {
+        let exit = self.term_get(p, |t| t.exit.clone())?;
+        let mut g = lock(&exit.0);
+        while g.is_none() {
+            g = exit.1.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        let (code, sig) = g.clone().unwrap();
+        Ok(json!({"exitCode": code, "signal": sig}))
+    }
+
+    fn term_kill(&self, p: &Value) -> Result<Value, Rpc> {
+        self.term_get(p, |t| t.kill())?;
+        Ok(Value::Null)
+    }
+
+    fn term_release(&self, p: &Value) -> Result<Value, Rpc> {
+        self.check_session(p)?;
+        let id = p["terminalId"]
+            .as_str()
+            .ok_or((INVALID_PARAMS, "terminalId is required".into()))?;
+        let t = self.inner().terms.remove(id);
+        if let Some(t) = t {
+            t.kill();
+        }
+        Ok(Value::Null)
+    }
+
+    fn handle(self: &Arc<Self>, conn: Arc<Conn>, id: Value, method: &str, params: Value) {
+        let me = self.clone();
+        let method = method.to_string();
+        {
+            let mut g = self.inner();
+            if g.reqs >= MAX_REQS {
+                drop(g);
+                conn.respond(id, Err((INTERNAL, "too many concurrent requests".into())));
+                return;
+            }
+            g.reqs += 1;
+        }
+        let spawned = std::thread::Builder::new().name("acp-req".into()).spawn({
+            let conn = conn.clone();
+            let id = id.clone();
+            move || {
+                let r = match method.as_str() {
+                    "session/request_permission" => me.permission(&params),
+                    "fs/read_text_file" => me.fs_read(&params),
+                    "fs/write_text_file" => me.fs_write(&params),
+                    "terminal/create" => me.term_create(&params),
+                    "terminal/output" => me.term_output(&params),
+                    "terminal/wait_for_exit" => me.term_wait(&params),
+                    "terminal/kill" => me.term_kill(&params),
+                    "terminal/release" => me.term_release(&params),
+                    m => Err((METHOD_NOT_FOUND, format!("method not found: {m}"))),
+                };
+                conn.respond(id, r);
+                me.inner().reqs -= 1;
+            }
+        });
+        if spawned.is_err() {
+            self.inner().reqs -= 1;
+            conn.respond(id, Err((INTERNAL, "cannot handle the request".into())));
+        }
+    }
+
+    fn on_exit(&self, gen: u64, status: String) {
+        let mut g = self.inner();
+        if g.gen != gen {
+            return;
+        }
+        let was = g.proc;
+        let stopping = g.stopping;
+        g.stopping = false;
+        self.cancel_perms(&mut g);
+        let terms: Vec<Term> = g.terms.drain().map(|(_, t)| t).collect();
+        for t in &terms {
+            t.kill();
+        }
+        let was_busy = g.busy;
+        g.busy = false;
+        if was == Proc::Failed {
+            return;
+        }
+        if stopping || was == Proc::Stopped {
+            if g.proc != Proc::Stopped {
+                self.set_proc(&mut g, Proc::Stopped, None);
+            }
+            return;
+        }
+        let tail: Vec<&String> = g.stderr.iter().rev().take(5).collect();
+        let tail = tail
+            .into_iter()
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut msg = format!("the agent exited ({status})");
+        if !tail.is_empty() {
+            msg.push_str(&format!(": {tail}"));
+        }
+        let next = if matches!(was, Proc::Starting | Proc::Auth) {
+            Proc::Failed
+        } else {
+            Proc::Stopped
+        };
+        if was_busy {
+            let turn = g.turn;
+            self.push(
+                &mut g,
+                json!({"t": "turn_end", "turn": turn, "stopReason": "error", "error": msg}),
+            );
+        }
+        self.set_proc(&mut g, next, Some(msg));
+    }
+
+    fn spawn_agent(self: &Arc<Self>) -> Result<Arc<Conn>, String> {
+        let launch = acp_catalog::resolve(self.entry).ok_or_else(|| {
+            format!(
+                "{} is not installed: {}",
+                self.entry.name,
+                acp_catalog::install_hint(self.entry)
+            )
+        })?;
+        let mut c = Command::new(&launch.program);
+        c.args(&launch.args)
+            .current_dir(&self.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", crate::shellenv::path());
+        spawn_group(&mut c);
+        let mut child = c
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", launch.program))?;
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+        let conn = Arc::new(Conn {
+            stdin: Mutex::new(stdin),
+            reaped: AtomicBool::new(false),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            dead: AtomicBool::new(false),
+            pid,
+        });
+        let gen = {
+            let mut g = self.inner();
+            if g.proc != Proc::Starting {
+                drop(g);
+                kill_pid(pid);
+                let _ = child.wait();
+                return Err(String::new());
+            }
+            g.gen += 1;
+            g.stopping = false;
+            *lock(&self.conn) = Some(conn.clone());
+            g.gen
+        };
+        let me = self.clone();
+        let cn = conn.clone();
+        let err_thread = std::thread::Builder::new()
+            .name("acp-err".into())
+            .spawn(move || {
+                let mut r = BufReader::new(stderr);
+                loop {
+                    match read_line(&mut r, STDERR_LINE * 4) {
+                        Line::Text(t) => {
+                            let t: String = t.chars().take(STDERR_LINE).collect();
+                            let mut g = me.inner();
+                            if g.stderr.len() >= STDERR_LINES {
+                                g.stderr.pop_front();
+                            }
+                            g.stderr.push_back(t);
+                        }
+                        Line::TooLong => {}
+                        Line::Eof => break,
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let me = self.clone();
+        let reader = std::thread::Builder::new()
+            .name("acp-read".into())
+            .spawn(move || {
+                let mut r = BufReader::new(stdout);
+                let mut bad = 0u32;
+                loop {
+                    match read_line(&mut r, MAX_LINE) {
+                        Line::Eof => break,
+                        Line::TooLong => {
+                            me.emit(json!({"t": "error", "message": "the agent sent a message larger than 16 MiB; it was dropped"}));
+                        }
+                        Line::Text(t) => {
+                            if t.trim().is_empty() {
+                                continue;
+                            }
+                            match serde_json::from_str::<Value>(&t) {
+                                Ok(v) => {
+                                    let run = std::panic::AssertUnwindSafe(|| me.dispatch(&cn, v));
+                                    if std::panic::catch_unwind(run).is_err() {
+                                        me.emit(json!({"t": "error", "message": "an agent message could not be processed"}));
+                                    }
+                                }
+                                Err(_) => {
+                                    bad += 1;
+                                    if bad <= 5 {
+                                        let sample: String = t.chars().take(120).collect();
+                                        me.emit(json!({"t": "error", "message": format!("the agent sent a message that is not JSON: {sample}")}));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| {
+                kill_pid(pid);
+                e.to_string()
+            })?;
+        let me = self.clone();
+        let cn = conn.clone();
+        let waiter = std::thread::Builder::new()
+            .name("acp-wait".into())
+            .spawn(move || {
+                let status = match child.wait() {
+                    Ok(s) => s
+                        .code()
+                        .map(|c| format!("code {c}"))
+                        .unwrap_or_else(|| "killed by a signal".into()),
+                    Err(e) => e.to_string(),
+                };
+                cn.reaped.store(true, Ordering::SeqCst);
+                cn.fail_pending();
+                lock(&cn.stdin).take();
+                let grace = std::time::Instant::now() + Duration::from_millis(300);
+                while !(reader.is_finished() && err_thread.is_finished())
+                    && std::time::Instant::now() < grace
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                me.on_exit(gen, status);
+            });
+        if waiter.is_err() {
+            kill_pid(pid);
+            return Err("cannot watch the agent process".into());
+        }
+        Ok(conn)
+    }
+
+    fn dispatch(self: &Arc<Self>, conn: &Arc<Conn>, v: Value) {
+        let method = v["method"].as_str();
+        match (method, v.get("id")) {
+            (Some(m), Some(id)) if !id.is_null() => {
+                self.handle(conn.clone(), id.clone(), m, v["params"].clone())
+            }
+            (Some("session/update"), _) => self.on_update(&v["params"]),
+            (Some(_), _) => {}
+            (None, Some(id)) => {
+                let Some(n) = id.as_u64() else { return };
+                let tx = lock(&conn.pending).remove(&n);
+                if let Some(tx) = tx {
+                    let r = if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+                        Err(CallError::Rpc(
+                            e["code"].as_i64().unwrap_or(INTERNAL),
+                            e["message"].as_str().unwrap_or("agent error").to_string(),
+                            e["data"].clone(),
+                        ))
+                    } else {
+                        Ok(v["result"].clone())
+                    };
+                    let _ = tx.send(r);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn init_params(&self) -> Value {
+        json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "clientCapabilities": {
+                "fs": {"readTextFile": true, "writeTextFile": true},
+                "terminal": true
+            },
+            "clientInfo": {"name": "overseer", "title": "Overseer", "version": env!("CARGO_PKG_VERSION")}
+        })
+    }
+
+    fn mcp_servers(&self) -> Value {
+        if !self.mcp {
+            return json!([]);
+        }
+        match std::env::current_exe() {
+            Ok(exe) => json!([{
+                "name": "overseer",
+                "command": exe.to_string_lossy(),
+                "args": ["mcp"],
+                "env": []
+            }]),
+            Err(_) => json!([]),
+        }
+    }
+
+    fn fail(&self, msg: String) {
+        let mut g = self.inner();
+        g.busy = false;
+        self.set_proc(&mut g, Proc::Failed, Some(msg));
+    }
+
+    fn arm_idle(self: &Arc<Self>) {
+        let mine = {
+            let mut g = self.inner();
+            g.idle_gen += 1;
+            g.idle_gen
+        };
+        let me = self.clone();
+        let after = idle_after();
+        let _ = std::thread::Builder::new().name("acp-idle".into()).spawn(move || {
+            let g = me.inner();
+            let (g, r) = me
+                .cv
+                .wait_timeout_while(g, after, |g| g.idle_gen == mine && g.proc == Proc::Ready)
+                .unwrap_or_else(|e| e.into_inner());
+            let quiet = r.timed_out() && g.idle_gen == mine && g.proc == Proc::Ready && !g.busy && g.perms.is_empty();
+            drop(g);
+            if quiet {
+                me.emit(json!({"t": "notice", "message": "the agent was stopped after being idle; it restarts on the next prompt"}));
+                me.stop();
+            }
+        });
+    }
+
+    fn arm_idle_busy(&self) {
+        self.inner().idle_gen += 1;
+    }
+
+    fn claim(&self) -> bool {
+        let mut g = self.inner();
+        if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
+            return false;
+        }
+        self.set_proc(&mut g, Proc::Starting, None);
+        true
+    }
+
+    pub fn boot(self: &Arc<Self>) {
+        if self.claim() {
+            self.run_boot();
+        }
+    }
+
+    fn run_boot(self: &Arc<Self>) {
+        let conn = match self.spawn_agent() {
+            Ok(c) => c,
+            Err(e) if e.is_empty() => return,
+            Err(e) => return self.fail(e),
+        };
+        let init = conn.call("initialize", self.init_params(), Some(init_timeout()));
+        let init = match init {
+            Ok(v) => v,
+            Err(CallError::Closed | CallError::Write(_)) => return,
+            Err(e) => {
+                conn.kill();
+                return self.fail(format!("initialize failed: {}", e.text()));
+            }
+        };
+        let version = init["protocolVersion"].as_u64().unwrap_or(0);
+        if version == 0 || version > PROTOCOL_VERSION {
+            conn.kill();
+            return self.fail(format!(
+                "the agent speaks ACP version {version}, Overseer speaks {PROTOCOL_VERSION}"
+            ));
+        }
+        {
+            let mut g = self.inner();
+            g.meta.caps = init["agentCapabilities"].clone();
+            g.meta.agent_info = init["agentInfo"].clone();
+            g.meta.auth_methods = init["authMethods"].clone();
+        }
+        self.open(&conn);
+    }
+
+    fn open(self: &Arc<Self>, conn: &Arc<Conn>) {
+        let existing = self.inner().acp_id.clone();
+        let (caps_load, caps_resume) = {
+            let g = self.inner();
+            (
+                g.meta.caps["loadSession"].as_bool().unwrap_or(false),
+                !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
+            )
+        };
+        let base = json!({"cwd": self.cwd.to_string_lossy(), "mcpServers": self.mcp_servers()});
+        let t = Some(init_timeout());
+        let mut notice = None;
+        let res = match existing {
+            Some(id) if caps_load || caps_resume => {
+                let mut p = base.clone();
+                p["sessionId"] = json!(id);
+                let method = if caps_load {
+                    "session/load"
+                } else {
+                    "session/resume"
+                };
+                self.inner().replay = true;
+                let r = conn.call(method, p, t);
+                self.inner().replay = false;
+                match r {
+                    Ok(v) => Ok((id, v)),
+                    Err(CallError::Rpc(c, m, d)) if c != AUTH_REQUIRED => {
+                        notice = Some(format!(
+                            "the agent could not reload the session ({m}); started a fresh context"
+                        ));
+                        let _ = d;
+                        self.inner().acp_id = None;
+                        self.inner().acp_id = None;
+                        conn.call("session/new", base, t)
+                            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            Some(_) => {
+                self.inner().acp_id = None;
+                notice = Some("the agent cannot reload sessions; started a fresh context".into());
+                conn.call("session/new", base, t)
+                    .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+            }
+            None => conn
+                .call("session/new", base, t)
+                .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v)),
+        };
+        match res {
+            Ok((id, v)) => {
+                if id.is_empty() {
+                    conn.kill();
+                    return self.fail("the agent returned no sessionId".into());
+                }
+                {
+                    let mut g = self.inner();
+                    g.acp_id = Some(id);
+                    if v["modes"].is_object() {
+                        g.meta.modes = v["modes"].clone();
+                    }
+                    if v["models"].is_object() {
+                        g.meta.models = v["models"].clone();
+                    }
+                    if !v["configOptions"].is_null() {
+                        g.meta.config = v["configOptions"].clone();
+                    }
+                    if let Some(n) = notice {
+                        self.push(&mut g, json!({"t": "notice", "message": n}));
+                    }
+                    if g.proc != Proc::Starting {
+                        drop(g);
+                        conn.kill();
+                        return;
+                    }
+                    self.set_proc(&mut g, Proc::Ready, None);
+                    drop(g);
+                    self.arm_idle();
+                }
+                self.save();
+            }
+            Err(CallError::Rpc(c, m, _)) if c == AUTH_REQUIRED => {
+                let mut g = self.inner();
+                self.set_proc(&mut g, Proc::Auth, Some(m));
+            }
+            Err(CallError::Closed | CallError::Write(_)) => {}
+            Err(e) => {
+                conn.kill();
+                self.fail(format!("cannot open the session: {}", e.text()));
+            }
+        }
+    }
+
+    pub fn authenticate(self: &Arc<Self>, method: &str) -> Res<Value> {
+        let conn = self
+            .conn()
+            .ok_or((409, "the agent is not running".to_string()))?;
+        {
+            let mut g = self.inner();
+            if g.proc != Proc::Auth {
+                return Err((409, "the session does not wait for authentication".into()));
+            }
+            let known = g
+                .meta
+                .auth_methods
+                .as_array()
+                .is_some_and(|a| a.iter().any(|m| m["id"] == method));
+            if !known {
+                return Err((400, format!("unknown auth method {method}")));
+            }
+            self.set_proc(&mut g, Proc::Starting, None);
+        }
+        let r = conn.call(
+            "authenticate",
+            json!({"methodId": method}),
+            Some(init_timeout()),
+        );
+        if let Err(e) = r {
+            let mut g = self.inner();
+            if g.proc == Proc::Starting {
+                self.set_proc(&mut g, Proc::Auth, Some(e.text()));
+            }
+            return Err((502, format!("authentication failed: {}", e.text())));
+        }
+        self.open(&conn);
+        Ok(self.json())
+    }
+
+    fn require_conn(&self) -> Res<Arc<Conn>> {
+        let g = self.inner();
+        if g.proc != Proc::Ready {
+            return Err((409, format!("the session is {}", g.proc.name())));
+        }
+        drop(g);
+        self.conn()
+            .ok_or((409, "the agent is not running".to_string()))
+    }
+
+    pub fn prompt(self: &Arc<Self>, blocks: Vec<Value>) -> Res<Value> {
+        let turn = {
+            let mut g = self.inner();
+            if g.busy {
+                return Err((409, "the agent is already working on a prompt".into()));
+            }
+            match g.proc {
+                Proc::Starting => return Err((409, "the agent is still starting".into())),
+                Proc::Auth => return Err((409, "the agent needs authentication".into())),
+                _ => {}
+            }
+            g.busy = true;
+            g.turn += 1;
+            g.reply.clear();
+            g.turn
+        };
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("acp-turn".into())
+            .spawn(move || me.run_turn(turn, blocks));
+        if let Err(e) = spawned {
+            self.inner().busy = false;
+            return Err((500, e.to_string()));
+        }
+        Ok(json!({"turn": turn}))
+    }
+
+    fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>) {
+        let finish = |stop: &str, error: Option<String>| {
+            let mut g = self.inner();
+            if !g.busy {
+                return;
+            }
+            g.busy = false;
+            let mut text = g.reply.clone();
+            cut(&mut text, REPLY_CAP);
+            let mut ev = json!({"t": "turn_end", "turn": turn, "stopReason": stop, "text": text});
+            if let Some(e) = error {
+                ev["error"] = json!(e);
+            }
+            self.push(&mut g, ev);
+            drop(g);
+            self.arm_idle();
+        };
+        self.arm_idle_busy();
+        self.boot();
+        {
+            let g = self.inner();
+            let _ = self
+                .cv
+                .wait_timeout_while(g, init_timeout() * 2, |g| g.proc == Proc::Starting);
+        }
+        let conn = match self.require_conn() {
+            Ok(c) => c,
+            Err((_, e)) => {
+                let e = self.inner().error.clone().unwrap_or(e);
+                return finish("error", Some(e));
+            }
+        };
+        let sid = self.inner().acp_id.clone().unwrap_or_default();
+        self.emit(json!({"t": "prompt", "turn": turn, "content": blocks}));
+        match conn.call(
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": blocks}),
+            None,
+        ) {
+            Ok(v) => {
+                let stop = v["stopReason"].as_str().unwrap_or("end_turn").to_string();
+                finish(&stop, None)
+            }
+            Err(e) => finish("error", Some(e.text())),
+        }
+        self.save();
+    }
+
+    pub fn cancel(&self) -> Res<Value> {
+        let busy = {
+            let mut g = self.inner();
+            self.cancel_perms(&mut g);
+            g.busy
+        };
+        if busy {
+            if let (Some(c), Some(id)) = (self.conn(), self.inner().acp_id.clone()) {
+                c.notify("session/cancel", json!({"sessionId": id}));
+            }
+        }
+        Ok(json!({"ok": true, "cancelling": busy}))
+    }
+
+    pub fn configure(&self, body: &Value) -> Res<Value> {
+        let conn = self.require_conn()?;
+        let sid = self.inner().acp_id.clone().unwrap_or_default();
+        let (method, params) = if let Some(m) = body["modeId"].as_str() {
+            ("session/set_mode", json!({"sessionId": sid, "modeId": m}))
+        } else if let Some(m) = body["modelId"].as_str() {
+            ("session/set_model", json!({"sessionId": sid, "modelId": m}))
+        } else if let (Some(c), Some(v)) = (body["configId"].as_str(), body.get("value")) {
+            (
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": c, "value": v}),
+            )
+        } else {
+            return Err((400, "send modeId, modelId or configId with value".into()));
+        };
+        let r = conn
+            .call(method, params, Some(Duration::from_secs(30)))
+            .map_err(|e| (502, e.text()))?;
+        let mut g = self.inner();
+        if let Some(m) = body["modeId"].as_str() {
+            shape(&mut g.meta.modes)["currentModeId"] = json!(m);
+        }
+        if let Some(m) = body["modelId"].as_str() {
+            shape(&mut g.meta.models)["currentModelId"] = json!(m);
+        }
+        if let Some(c) = r["configOptions"].as_array() {
+            g.meta.config = json!(c);
+        }
+        Ok(json!({"ok": true}))
+    }
+
+    pub fn stop(&self) {
+        let conn = self.conn();
+        {
+            let mut g = self.inner();
+            g.stopping = true;
+            g.gen += 1;
+            self.cancel_perms(&mut g);
+            for (_, t) in g.terms.drain() {
+                t.kill();
+            }
+            if g.proc != Proc::Stopped {
+                self.set_proc(&mut g, Proc::Stopped, None);
+            }
+        }
+        if let Some(c) = conn {
+            c.kill();
+        }
+        self.save();
+    }
+
+    pub fn events(&self, after: u64, wait: Duration) -> Value {
+        let after = after.min(u64::MAX / 2);
+        let mut g = self.inner();
+        if g.next_seq <= after + 1 && !wait.is_zero() {
+            let (ng, _) = self
+                .cv
+                .wait_timeout_while(g, wait, |g| g.next_seq <= after + 1)
+                .unwrap_or_else(|e| e.into_inner());
+            g = ng;
+        }
+        let first = g
+            .events
+            .front()
+            .and_then(|e| e["seq"].as_u64())
+            .unwrap_or(g.next_seq);
+        let gap = after + 1 < first && first > 1 && after != 0 || (after == 0 && first > 1);
+        let out: Vec<Value> = g
+            .events
+            .iter()
+            .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .take(PAGE)
+            .cloned()
+            .collect();
+        let next = out
+            .last()
+            .and_then(|e| e["seq"].as_u64())
+            .unwrap_or(after.max(g.next_seq.saturating_sub(1)));
+        json!({"events": out, "next": next, "gap": gap && after != 0 && after + 1 < first, "state": Session::state_name(&g), "needsInput": !g.perms.is_empty()})
+    }
+
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let g = self.inner();
+        let (g, r) = self
+            .cv
+            .wait_timeout_while(g, timeout, |g| g.busy || g.proc == Proc::Starting)
+            .unwrap_or_else(|e| e.into_inner());
+        drop(g);
+        !r.timed_out()
+    }
+}
+
+fn pump(
+    mut r: impl Read + Send + 'static,
+    out: Arc<Mutex<(Vec<u8>, bool)>>,
+    limit: usize,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let mut o = lock(&out);
+                    o.0.extend_from_slice(&buf[..n]);
+                    if o.0.len() > limit {
+                        let mut drop_n = o.0.len() - limit;
+                        while drop_n < o.0.len() && (o.0[drop_n] & 0xC0) == 0x80 {
+                            drop_n += 1;
+                        }
+                        o.0.drain(..drop_n);
+                        o.1 = true;
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn new_inner(
+    next_seq: u64,
+    events: VecDeque<Value>,
+    log: Option<std::fs::File>,
+    acp_id: Option<String>,
+    title: Option<String>,
+) -> Inner {
+    Inner {
+        proc: Proc::Stopped,
+        busy: false,
+        error: None,
+        acp_id,
+        events,
+        next_seq,
+        perms: HashMap::new(),
+        next_perm: 0,
+        terms: HashMap::new(),
+        next_term: 0,
+        stderr: VecDeque::new(),
+        reply: String::new(),
+        turn: 0,
+        gen: 0,
+        stopping: false,
+        replay: false,
+        idle_gen: 0,
+        reqs: 0,
+        log_lines: 0,
+        meta: Meta {
+            title,
+            ..Meta::default()
+        },
+        updated_ms: now_ms(),
+        log,
+    }
+}
+
+fn open_log(dir: &Path) -> Option<std::fs::File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("events.jsonl"))
+        .ok()
+}
+
+pub struct Start<'a> {
+    pub agent: &'a str,
+    pub cwd: &'a str,
+    pub mcp: bool,
+}
+
+pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
+    let entry = acp_catalog::get(s.agent).ok_or((400, format!("unknown ACP agent {}", s.agent)))?;
+    let cwd = Path::new(s.cwd);
+    if !cwd.is_absolute() {
+        return Err((400, "cwd must be an absolute path".into()));
+    }
+    let cwd = cwd.canonicalize().map_err(|e| (400, format!("cwd: {e}")))?;
+    if !cwd.is_dir() {
+        return Err((400, "cwd is not a directory".into()));
+    }
+    if acp_catalog::resolve(entry).is_none() {
+        return Err((
+            424,
+            format!(
+                "{} is not installed: {}",
+                entry.name,
+                acp_catalog::install_hint(entry)
+            ),
+        ));
+    }
+    let live = lock(sessions())
+        .values()
+        .filter(|x| x.inner().proc != Proc::Stopped)
+        .count();
+    if live >= MAX_LIVE {
+        return Err((
+            429,
+            format!("at most {MAX_LIVE} ACP agents can run at once; stop one first"),
+        ));
+    }
+    let id = ulid(now_ms());
+    let dir = acp_dir(state).join(&id);
+    std::fs::create_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    let session = Arc::new(Session {
+        id: id.clone(),
+        entry,
+        cwd,
+        dir: dir.clone(),
+        created_ms: now_ms(),
+        mcp: s.mcp,
+        inner: Mutex::new(new_inner(1, VecDeque::new(), open_log(&dir), None, None)),
+        cv: Condvar::new(),
+        conn: Mutex::new(None),
+    });
+    lock(sessions()).insert(id, session.clone());
+    session.save();
+    session.claim();
+    let me = session.clone();
+    std::thread::Builder::new()
+        .name("acp-boot".into())
+        .spawn(move || me.run_boot())
+        .map_err(|e| (500, e.to_string()))?;
+    Ok(session)
+}
+
+fn load_meta(dir: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()
+}
+
+fn load_events(dir: &Path) -> (VecDeque<Value>, u64) {
+    let path = dir.join("events.jsonl");
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > LOG_CAP)
+        .unwrap_or(false)
+    {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        let keep = &lines[lines.len().saturating_sub(KEEP_EVENTS)..];
+        let _ = std::fs::write(&path, keep.join("\n") + "\n");
+    }
+    let mut ev = VecDeque::new();
+    let mut next = 1;
+    if let Ok(f) = std::fs::File::open(&path) {
+        for l in BufReader::new(f).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                next = next.max(v["seq"].as_u64().unwrap_or(0) + 1);
+                ev.push_back(v);
+                if ev.len() > KEEP_EVENTS {
+                    ev.pop_front();
+                }
+            }
+        }
+    }
+    (ev, next)
+}
+
+pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
+    if !valid_id(id) {
+        return Err((400, "invalid session id".into()));
+    }
+    if let Some(s) = lock(sessions()).get(id) {
+        return Ok(s.clone());
+    }
+    let dir = acp_dir(state).join(id);
+    let meta = load_meta(&dir).ok_or((404, format!("no ACP session {id}")))?;
+    let entry = acp_catalog::get(meta["agent"].as_str().unwrap_or(""))
+        .ok_or((410, "the agent is no longer known".to_string()))?;
+    let cwd = PathBuf::from(meta["cwd"].as_str().unwrap_or(""));
+    let cwd = cwd.canonicalize().unwrap_or(cwd);
+    let (events, next) = load_events(&dir);
+    let mut inner = new_inner(
+        next,
+        events,
+        open_log(&dir),
+        meta["acpSessionId"].as_str().map(String::from),
+        meta["title"].as_str().map(String::from),
+    );
+    inner.meta.caps = json!({
+        "loadSession": meta["loadSession"].as_bool().unwrap_or(false),
+        "sessionCapabilities": if meta["resumeSession"].as_bool().unwrap_or(false) { json!({"resume": {}}) } else { json!({}) }
+    });
+    let s = Arc::new(Session {
+        id: id.to_string(),
+        entry,
+        cwd,
+        dir,
+        created_ms: meta["createdAt"].as_i64().unwrap_or_else(now_ms),
+        mcp: meta["mcp"].as_bool().unwrap_or(false),
+        inner: Mutex::new(inner),
+        cv: Condvar::new(),
+        conn: Mutex::new(None),
+    });
+    let mut m = lock(sessions());
+    Ok(m.entry(id.to_string()).or_insert(s).clone())
+}
+
+pub fn list(state: &Path) -> Value {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for s in lock(sessions()).values() {
+        seen.insert(s.id.clone());
+        out.push(s.json());
+    }
+    if let Ok(rd) = std::fs::read_dir(acp_dir(state)) {
+        for e in rd.flatten() {
+            let id = e.file_name().to_string_lossy().into_owned();
+            if seen.contains(&id) {
+                continue;
+            }
+            if let Some(m) = load_meta(&e.path()) {
+                out.push(json!({
+                    "id": id,
+                    "agent": m["agent"],
+                    "name": acp_catalog::get(m["agent"].as_str().unwrap_or("")).map(|a| a.name),
+                    "cwd": m["cwd"],
+                    "state": "stopped",
+                    "title": m["title"],
+                    "createdAt": m["createdAt"],
+                    "updatedAt": m["updatedAt"],
+                }));
+            }
+        }
+    }
+    out.sort_by_key(|v| std::cmp::Reverse(v["updatedAt"].as_i64().unwrap_or(0)));
+    Value::Array(out)
+}
+
+pub fn remove(state: &Path, id: &str) -> Res<Value> {
+    if let Ok(s) = get(state, id) {
+        s.stop();
+    } else if !valid_id(id) || load_meta(&acp_dir(state).join(id)).is_none() {
+        return Err((404, format!("no ACP session {id}")));
+    }
+    lock(sessions()).remove(id);
+    let _ = std::fs::remove_dir_all(acp_dir(state).join(id));
+    Ok(json!({"ok": true}))
+}
+
+fn blocks(body: &Value) -> Res<Vec<Value>> {
+    if let Some(a) = body["content"].as_array() {
+        if a.is_empty() || !a.iter().all(|b| b["type"].is_string()) {
+            return Err((
+                400,
+                "content must be a non-empty list of ACP content blocks".into(),
+            ));
+        }
+        return Ok(a.clone());
+    }
+    match body["text"].as_str().map(str::trim) {
+        Some(t) if !t.is_empty() => Ok(vec![json!({"type": "text", "text": t})]),
+        _ => Err((400, "text is required".into())),
+    }
+}
+
+fn id_param(r: &Request, k: &str) -> Option<u64> {
+    q(r, k).and_then(|v| v.parse().ok())
+}
+
+pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u16, Value)> {
+    let state = &ctx.state_dir;
+    let out: Res<(u16, Value)> = match (r.method.as_str(), segs) {
+        ("GET", ["v1", "acp", "agents"]) => Ok((200, acp_catalog::list_json())),
+        ("GET", ["v1", "acp", "sessions"]) => Ok((200, list(state))),
+        ("POST", ["v1", "acp", "sessions"]) => {
+            let agent = body["agent"].as_str().unwrap_or("");
+            let cwd = body["cwd"].as_str().unwrap_or("");
+            start(
+                state,
+                Start {
+                    agent,
+                    cwd,
+                    mcp: body["mcp"].as_bool().unwrap_or(false),
+                },
+            )
+            .map(|s| {
+                if let Some(t) = body["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    let s2 = s.clone();
+                    let t = t.to_string();
+                    std::thread::spawn(move || {
+                        s2.wait_idle(Duration::from_secs(300));
+                        if s2.inner().proc == Proc::Ready {
+                            let _ = s2.prompt(vec![json!({"type": "text", "text": t})]);
+                        }
+                    });
+                }
+                (201, s.json())
+            })
+        }
+        ("GET", ["v1", "acp", "sessions", id]) => get(state, id).map(|s| (200, s.json())),
+        ("DELETE", ["v1", "acp", "sessions", id]) => remove(state, id).map(|v| (200, v)),
+        ("GET", ["v1", "acp", "sessions", id, "events"]) => get(state, id).map(|s| {
+            let wait = id_param(r, "wait").unwrap_or(0).min(MAX_WAIT_MS);
+            (
+                200,
+                s.events(
+                    id_param(r, "after").unwrap_or(0),
+                    Duration::from_millis(wait),
+                ),
+            )
+        }),
+        ("POST", ["v1", "acp", "sessions", id, "prompt"]) => get(state, id).and_then(|s| {
+            let b = blocks(body)?;
+            let started = s.prompt(b)?;
+            if r.is_true("wait") {
+                let wait = id_param(r, "timeout").unwrap_or(600_000).min(3_600_000);
+                s.wait_idle(Duration::from_millis(wait));
+                let g = s.inner();
+                let end = g
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|e| e["t"] == "turn_end" && e["turn"] == started["turn"])
+                    .cloned();
+                return Ok((
+                    200,
+                    json!({"turn": started["turn"], "end": end, "state": Session::state_name(&g)}),
+                ));
+            }
+            Ok((202, started))
+        }),
+        ("POST", ["v1", "acp", "sessions", id, "cancel"]) => {
+            get(state, id).and_then(|s| s.cancel()).map(|v| (200, v))
+        }
+        ("POST", ["v1", "acp", "sessions", id, "stop"]) => get(state, id).map(|s| {
+            s.stop();
+            (200, json!({"ok": true}))
+        }),
+        ("POST", ["v1", "acp", "sessions", id, "resume"]) => get(state, id).and_then(|s| {
+            if !s.claim() {
+                let name = s.inner().proc.name();
+                return Err((409, format!("the session is {name}")));
+            }
+            let me = s.clone();
+            std::thread::Builder::new()
+                .name("acp-boot".into())
+                .spawn(move || me.run_boot())
+                .map_err(|e| (500, e.to_string()))?;
+            Ok((202, s.json()))
+        }),
+        ("POST", ["v1", "acp", "sessions", id, "config"]) => get(state, id)
+            .and_then(|s| s.configure(body))
+            .map(|v| (200, v)),
+        ("POST", ["v1", "acp", "sessions", id, "authenticate"]) => get(state, id)
+            .and_then(|s| {
+                let m = body["methodId"]
+                    .as_str()
+                    .ok_or((400, "methodId is required".to_string()))?;
+                s.authenticate(m)
+            })
+            .map(|v| (200, v)),
+        ("POST", ["v1", "acp", "sessions", id, "permissions", req]) => get(state, id)
+            .and_then(|s| {
+                let opt = if body["cancelled"].as_bool() == Some(true) {
+                    None
+                } else {
+                    Some(
+                        body["optionId"]
+                            .as_str()
+                            .ok_or((400, "optionId or cancelled is required".to_string()))?,
+                    )
+                };
+                s.answer(req, opt)
+            })
+            .map(|v| (200, v)),
+        _ => return None,
+    };
+    Some(out.unwrap_or_else(|(c, e)| err(c, e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sb-acp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn scoped_allows_inside_and_new_files() {
+        let d = tmp("scope");
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        assert_eq!(
+            scoped(&d, d.join("a.txt").to_str().unwrap(), false).unwrap(),
+            d.join("a.txt")
+        );
+        assert_eq!(
+            scoped(&d, d.join("new/deep/f.txt").to_str().unwrap(), true).unwrap(),
+            d.join("new/deep/f.txt")
+        );
+    }
+
+    #[test]
+    fn scoped_rejects_relative_escape_and_dotdot() {
+        let d = tmp("scope2");
+        assert!(scoped(&d, "a.txt", false).is_err());
+        let up = format!("{}/../outside", d.display());
+        assert!(scoped(&d, &up, false).is_err());
+        assert!(scoped(&d, "/etc/passwd", false).is_err());
+        assert!(scoped(&d, "/../../etc/passwd", false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_rejects_symlink_escape() {
+        let d = tmp("scope3");
+        let out = tmp("scope3-out");
+        std::os::unix::fs::symlink(&out, d.join("link")).unwrap();
+        assert!(scoped(&d, d.join("link/f.txt").to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, d.join("link").to_str().unwrap(), false).is_err());
+    }
+
+    #[test]
+    fn scoped_blocks_git_writes_but_not_reads() {
+        let d = tmp("scope4");
+        std::fs::create_dir_all(d.join(".git")).unwrap();
+        let hook = d.join(".git/hooks/pre-commit");
+        assert!(scoped(&d, hook.to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, hook.to_str().unwrap(), false).is_ok());
+        assert!(scoped(&d, d.join(".gitignore").to_str().unwrap(), true).is_ok());
+    }
+
+    #[test]
+    fn read_line_splits_and_flags_oversize() {
+        let mut r = std::io::Cursor::new(b"abc\n\nxyz".to_vec());
+        assert!(matches!(read_line(&mut r, 100), Line::Text(t) if t == "abc"));
+        assert!(matches!(read_line(&mut r, 100), Line::Text(t) if t.is_empty()));
+        assert!(matches!(read_line(&mut r, 100), Line::Text(t) if t == "xyz"));
+        assert!(matches!(read_line(&mut r, 100), Line::Eof));
+        let mut big = std::io::Cursor::new(format!("{}\nok\n", "a".repeat(5000)).into_bytes());
+        assert!(matches!(read_line(&mut big, 100), Line::TooLong));
+        assert!(matches!(read_line(&mut big, 100), Line::Text(t) if t == "ok"));
+    }
+
+    #[test]
+    fn blocks_accepts_text_and_content() {
+        assert_eq!(blocks(&json!({"text": " hi "})).unwrap()[0]["text"], "hi");
+        assert!(blocks(&json!({"text": "  "})).is_err());
+        assert!(blocks(&json!({"content": []})).is_err());
+        assert!(blocks(&json!({"content": [{"nope": 1}]})).is_err());
+        assert_eq!(
+            blocks(&json!({"content": [{"type": "text", "text": "a"}]}))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn ids_are_validated() {
+        assert!(valid_id("01ABC"));
+        assert!(!valid_id("../x"));
+        assert!(!valid_id(""));
+    }
+
+    #[test]
+    fn unknown_session_is_404_and_bad_id_400() {
+        let d = tmp("get");
+        assert_eq!(get(&d, "NOPE").err().unwrap().0, 404);
+        assert_eq!(get(&d, "a/b").err().unwrap().0, 400);
+    }
+
+    #[test]
+    fn start_validates_input() {
+        let d = tmp("start");
+        let e = |agent, cwd| {
+            start(
+                &d,
+                Start {
+                    agent,
+                    cwd,
+                    mcp: false,
+                },
+            )
+            .err()
+            .unwrap()
+            .0
+        };
+        assert_eq!(e("nope", "/tmp"), 400);
+        assert_eq!(e("goose", "rel"), 400);
+        assert_eq!(e("goose", "/definitely/not/here"), 400);
+    }
+
+    fn fake(tag: &str, script: &str) -> (Arc<Session>, Arc<Conn>) {
+        let d = tmp(tag);
+        let mut c = Command::new("sh");
+        c.args(["-c", script])
+            .current_dir(&d)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        spawn_group(&mut c);
+        let mut child = c.spawn().unwrap();
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        let conn = Arc::new(Conn {
+            stdin: Mutex::new(stdin),
+            reaped: AtomicBool::new(false),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            dead: AtomicBool::new(false),
+            pid,
+        });
+        let s = Arc::new(Session {
+            id: format!("T{tag}"),
+            entry: acp_catalog::get("goose").unwrap(),
+            cwd: d.clone(),
+            dir: d,
+            created_ms: 0,
+            mcp: false,
+            inner: Mutex::new(new_inner(1, VecDeque::new(), None, Some("s1".into()), None)),
+            cv: Condvar::new(),
+            conn: Mutex::new(Some(conn.clone())),
+        });
+        (s, conn)
+    }
+
+    #[test]
+    fn call_times_out_and_cleans_pending() {
+        let (_s, c) = fake("timeout", "sleep 5");
+        let r = c.call("x", json!({}), Some(Duration::from_millis(100)));
+        assert!(matches!(r, Err(CallError::Timeout)));
+        assert!(lock(&c.pending).is_empty());
+        c.kill();
+    }
+
+    #[test]
+    fn call_after_kill_is_closed() {
+        let (_s, c) = fake("closed", "sleep 5");
+        c.kill();
+        assert!(matches!(
+            c.call("x", json!({}), None),
+            Err(CallError::Closed)
+        ));
+    }
+
+    #[test]
+    fn permission_is_answered_once_with_an_offered_option() {
+        let (s, _c) = fake("perm", "sleep 5");
+        let s2 = s.clone();
+        s.inner().proc = Proc::Ready;
+        let h = std::thread::spawn(move || {
+            s2.permission(&json!({"sessionId": "s1", "toolCall": {"toolCallId": "t"}, "options": [{"optionId": "a", "name": "A", "kind": "allow_once"}]}))
+        });
+        for _ in 0..200 {
+            if !s.inner().perms.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(s.answer("p1", Some("zzz")).err().unwrap().0, 400);
+        assert_eq!(s.answer("p9", Some("a")).err().unwrap().0, 404);
+        s.answer("p1", Some("a")).unwrap();
+        assert_eq!(
+            h.join().unwrap().unwrap(),
+            json!({"outcome": {"outcome": "selected", "optionId": "a"}})
+        );
+        assert_eq!(s.answer("p1", Some("a")).err().unwrap().0, 404);
+    }
+
+    #[test]
+    fn cancel_resolves_pending_permissions_as_cancelled() {
+        let (s, _c) = fake("permc", "sleep 5");
+        s.inner().proc = Proc::Ready;
+        let s2 = s.clone();
+        let h =
+            std::thread::spawn(move || s2.permission(&json!({"sessionId": "s1", "options": []})));
+        for _ in 0..200 {
+            if !s.inner().perms.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        s.cancel().unwrap();
+        assert_eq!(
+            h.join().unwrap().unwrap()["outcome"]["outcome"],
+            "cancelled"
+        );
+    }
+
+    #[test]
+    fn requests_for_another_session_are_refused() {
+        let (s, _c) = fake("other", "sleep 5");
+        assert_eq!(
+            s.fs_read(&json!({"sessionId": "zzz", "path": "/x"}))
+                .err()
+                .unwrap()
+                .0,
+            INVALID_PARAMS
+        );
+    }
+
+    #[test]
+    fn fs_read_and_write_stay_in_the_worktree() {
+        let (s, _c) = fake("fs", "sleep 5");
+        let f = s.cwd.join("sub/f.txt");
+        s.fs_write(
+            &json!({"sessionId": "s1", "path": f.to_str().unwrap(), "content": "a\nb\nc\n"}),
+        )
+        .unwrap();
+        let r = |extra: Value| {
+            let mut p = json!({"sessionId": "s1", "path": f.to_str().unwrap()});
+            for (k, v) in extra.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+            s.fs_read(&p).unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(r(json!({})), "a\nb\nc\n");
+        assert_eq!(r(json!({"line": 2, "limit": 1})), "b\n");
+        assert_eq!(r(json!({"line": 3})), "c\n");
+        assert!(s
+            .fs_read(&json!({"sessionId": "s1", "path": "/etc/passwd"}))
+            .is_err());
+        assert!(s
+            .fs_write(&json!({"sessionId": "s1", "path": "/tmp/sb-acp-escape", "content": "x"}))
+            .is_err());
+        assert!(s.fs_read(&json!({"sessionId": "s1"})).is_err());
+        assert!(s
+            .fs_write(&json!({"sessionId": "s1", "path": f.to_str().unwrap()}))
+            .is_err());
+        assert!(s
+            .fs_read(&json!({"sessionId": "s1", "path": s.cwd.join("sub").to_str().unwrap()}))
+            .is_err());
+    }
+
+    #[test]
+    fn unknown_agent_request_is_method_not_found_shape() {
+        let (s, c) = fake("unk", "sleep 5");
+        s.handle(c.clone(), json!(7), "nope/nothing", json!({}));
+        c.kill();
+    }
+
+    #[test]
+    fn events_pages_and_reports_state() {
+        let (s, _c) = fake("ev", "sleep 5");
+        for i in 0..3 {
+            s.emit(json!({"t": "x", "i": i}));
+        }
+        let v = s.events(0, Duration::ZERO);
+        assert_eq!(v["events"].as_array().unwrap().len(), 3);
+        assert_eq!(v["next"], 3);
+        let v = s.events(3, Duration::ZERO);
+        assert!(v["events"].as_array().unwrap().is_empty());
+        assert_eq!(v["next"], 3);
+        let v = s.events(1, Duration::ZERO);
+        assert_eq!(v["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn events_long_poll_wakes_on_push() {
+        let (s, _c) = fake("poll", "sleep 5");
+        let s2 = s.clone();
+        let h = std::thread::spawn(move || s2.events(0, Duration::from_secs(10)));
+        std::thread::sleep(Duration::from_millis(50));
+        s.emit(json!({"t": "x"}));
+        assert_eq!(h.join().unwrap()["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn event_log_is_bounded() {
+        let (s, _c) = fake("cap", "sleep 5");
+        for i in 0..(KEEP_EVENTS + 50) {
+            s.emit(json!({"t": "x", "i": i}));
+        }
+        assert_eq!(s.inner().events.len(), KEEP_EVENTS);
+        let v = s.events(1, Duration::ZERO);
+        assert_eq!(v["gap"], true);
+    }
+
+    #[test]
+    fn updates_for_another_session_are_dropped_and_state_tracked() {
+        let (s, _c) = fake("upd", "sleep 5");
+        s.on_update(
+            &json!({"sessionId": "other", "update": {"sessionUpdate": "plan", "entries": [1]}}),
+        );
+        assert!(s.inner().events.is_empty());
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "plan", "entries": [{"content": "a"}]}}));
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "session_info_update", "title": "T"}}));
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}}));
+        s.on_update(&json!({"sessionId": "s1", "update": "bad"}));
+        let j = s.json();
+        assert_eq!(j["plan"][0]["content"], "a");
+        assert_eq!(j["title"], "T");
+        assert_eq!(j["modes"]["currentModeId"], "plan");
+        assert_eq!(s.inner().events.len(), 3);
+    }
+
+    #[test]
+    fn replay_updates_change_state_but_not_the_log() {
+        let (s, _c) = fake("replay", "sleep 5");
+        s.inner().replay = true;
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "session_info_update", "title": "R"}}));
+        assert!(s.inner().events.is_empty());
+        assert_eq!(s.json()["title"], "R");
+    }
+
+    #[test]
+    fn prompt_rejects_when_busy_starting_or_auth() {
+        let (s, _c) = fake("busy", "sleep 5");
+        s.inner().proc = Proc::Starting;
+        assert_eq!(
+            s.prompt(vec![json!({"type": "text", "text": "x"})])
+                .err()
+                .unwrap()
+                .0,
+            409
+        );
+        s.inner().proc = Proc::Auth;
+        assert_eq!(s.prompt(vec![]).err().unwrap().0, 409);
+        s.inner().proc = Proc::Ready;
+        s.inner().busy = true;
+        assert_eq!(s.prompt(vec![]).err().unwrap().0, 409);
+    }
+
+    #[test]
+    fn configure_needs_a_known_field() {
+        let (s, _c) = fake("cfg", "sleep 5");
+        s.inner().proc = Proc::Ready;
+        assert_eq!(s.configure(&json!({})).err().unwrap().0, 400);
+        s.inner().proc = Proc::Stopped;
+        assert_eq!(s.configure(&json!({"modeId": "x"})).err().unwrap().0, 409);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_rejects_dangling_symlinks_and_nested_git() {
+        let d = tmp("scope5");
+        let out = tmp("scope5-out");
+        std::os::unix::fs::symlink(out.join("secret.txt"), d.join("link")).unwrap();
+        assert!(scoped(&d, d.join("link").to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, d.join("sub/.GIT/hooks/x").to_str().unwrap(), true).is_err());
+        assert!(scoped(&d, d.join("sub/.gitignore").to_str().unwrap(), true).is_ok());
+    }
+
+    #[test]
+    fn cut_respects_char_boundaries() {
+        let mut s = format!("{}éé", "a".repeat(REPLY_CAP - 1));
+        cut(&mut s, REPLY_CAP);
+        assert_eq!(s.len(), REPLY_CAP - 1);
+        let mut short = "é".to_string();
+        cut(&mut short, 10);
+        assert_eq!(short, "é");
+    }
+
+    #[test]
+    fn odd_modes_do_not_panic_the_session() {
+        let (s, _c) = fake("modes", "sleep 5");
+        s.inner().meta.modes = json!("x");
+        s.on_update(&json!({"sessionId": "s1", "update": {"sessionUpdate": "current_mode_update", "currentModeId": "m"}}));
+        assert_eq!(s.json()["modes"]["currentModeId"], "m");
+    }
+
+    #[test]
+    fn terminal_output_keeps_the_tail_on_a_char_boundary() {
+        let out = Arc::new(Mutex::new((Vec::new(), false)));
+        let h = pump(
+            std::io::Cursor::new("HEADHEADéTAIL".as_bytes().to_vec()),
+            out.clone(),
+            5,
+        );
+        h.join().unwrap();
+        let o = lock(&out);
+        assert!(o.1);
+        assert_eq!(String::from_utf8(o.0.clone()).unwrap(), "TAIL");
+    }
+
+    #[test]
+    fn kill_does_not_wait_for_a_blocked_write() {
+        let (s, c) = fake("blocked", "sleep 30");
+        let c2 = c.clone();
+        let big = "x".repeat(1 << 20);
+        let w = std::thread::spawn(move || {
+            c2.call("x", json!({"p": big}), Some(Duration::from_secs(20)))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let t = std::time::Instant::now();
+        s.stop();
+        assert!(t.elapsed() < Duration::from_secs(3));
+        let _ = w.join();
+    }
+
+    #[test]
+    fn terminals_are_capped_per_session() {
+        let (s, _c) = fake("terms", "sleep 5");
+        for i in 0..MAX_TERMS {
+            s.inner().terms.insert(
+                format!("t{i}"),
+                Term {
+                    pid: 0,
+                    out: Arc::new(Mutex::new((Vec::new(), false))),
+                    exit: Arc::new((Mutex::new(Some((Some(0), None))), Condvar::new())),
+                },
+            );
+        }
+        let r = s.term_create(&json!({"sessionId": "s1", "command": "true"}));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn claim_lets_one_boot_through_at_a_time() {
+        let (s, _c) = fake("claim", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        assert!(s.claim());
+        assert!(!s.claim());
+        s.inner().proc = Proc::Failed;
+        assert!(s.claim());
+        s.inner().proc = Proc::Ready;
+        assert!(!s.claim());
+    }
+
+    #[test]
+    fn stop_marks_stopped_and_cancels() {
+        let (s, c) = fake("stop", "sleep 30");
+        s.inner().proc = Proc::Ready;
+        s.stop();
+        assert_eq!(s.json()["state"], "stopped");
+        assert!(c.dead.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn exit_while_busy_ends_the_turn_with_an_error() {
+        let (s, _c) = fake("exit", "sleep 5");
+        {
+            let mut g = s.inner();
+            g.proc = Proc::Ready;
+            g.busy = true;
+            g.gen = 3;
+            g.stderr.push_back("boom".into());
+        }
+        s.on_exit(3, "code 3".into());
+        let j = s.json();
+        assert_eq!(j["state"], "stopped");
+        assert!(j["error"].as_str().unwrap().contains("boom"));
+        let ev = s.events(0, Duration::ZERO);
+        assert!(ev["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["t"] == "turn_end" && e["stopReason"] == "error"));
+    }
+
+    #[test]
+    fn exit_of_an_old_process_is_ignored() {
+        let (s, _c) = fake("oldgen", "sleep 5");
+        s.inner().proc = Proc::Ready;
+        s.inner().gen = 5;
+        s.on_exit(4, "x".into());
+        assert_eq!(s.json()["state"], "ready");
+    }
+
+    #[test]
+    fn exit_during_startup_is_failed() {
+        let (s, _c) = fake("startexit", "sleep 5");
+        s.inner().proc = Proc::Starting;
+        s.on_exit(0, "code 1".into());
+        assert_eq!(s.json()["state"], "failed");
+    }
+
+    #[test]
+    fn dispatch_ignores_noise() {
+        let (s, c) = fake("noise", "sleep 5");
+        s.dispatch(&c, json!({"jsonrpc": "2.0"}));
+        s.dispatch(&c, json!({"id": "str", "result": 1}));
+        s.dispatch(&c, json!({"id": 99, "result": 1}));
+        s.dispatch(&c, json!({"method": "unknown/notification"}));
+        assert!(s.inner().events.is_empty());
+    }
+
+    #[test]
+    fn persisted_sessions_listed_and_reloaded() {
+        let state = tmp("persist");
+        let cwd = tmp("persist-cwd");
+        let dir = acp_dir(&state).join("01PERSIST");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"id": "01PERSIST", "agent": "goose", "cwd": cwd, "acpSessionId": "abc", "loadSession": true, "updatedAt": 5, "createdAt": 4}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("events.jsonl"),
+            "{\"seq\":1,\"t\":\"x\"}\nnot json\n{\"seq\":2,\"t\":\"y\"}\n",
+        )
+        .unwrap();
+        let l = list(&state);
+        let row = l
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "01PERSIST")
+            .unwrap();
+        assert_eq!(row["state"], "stopped");
+        let s = get(&state, "01PERSIST").unwrap();
+        let v = s.events(0, Duration::ZERO);
+        assert_eq!(v["events"].as_array().unwrap().len(), 2);
+        assert_eq!(s.json()["next"], 3);
+        assert_eq!(s.json()["acpSessionId"], "abc");
+        assert_eq!(remove(&state, "01PERSIST").unwrap()["ok"], true);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn unknown_agent_is_gone_and_missing_folder_still_loads() {
+        let state = tmp("gone");
+        let dir = acp_dir(&state).join("01GONE");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"agent": "goose", "cwd": "/no/such/dir"}).to_string(),
+        )
+        .unwrap();
+        assert!(get(&state, "01GONE").is_ok());
+        let dir2 = acp_dir(&state).join("01GONE2");
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(
+            dir2.join("meta.json"),
+            json!({"agent": "nope", "cwd": "/"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(get(&state, "01GONE2").err().unwrap().0, 410);
+    }
+}

@@ -857,7 +857,6 @@ export const dict: Partial<Dict> = {
   'mobile.connect.showKey': 'Geräteschlüssel anzeigen',
   'mobile.key.title': 'Geräteschlüssel',
   'mobile.key.intro': 'Dieses Telefon meldet sich mit einem eigenen SSH-Schlüssel an, der beim ersten Start erstellt und im System-Schlüsselspeicher abgelegt wird. Der private Schlüssel verlässt das Gerät nie.',
-  'mobile.key.public': 'Öffentlicher Schlüssel',
   'mobile.key.fingerprint': 'Fingerabdruck',
   'mobile.key.copyPublic': 'Öffentliche Schlüssel kopieren',
   'mobile.key.copyCommand': 'Installationsbefehl kopieren',
