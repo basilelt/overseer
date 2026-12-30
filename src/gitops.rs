@@ -308,9 +308,9 @@ pub fn status(wt: &str) -> Res<Value> {
     let base = worktrees::default_branch_cached(&project);
     let head = head(wt);
     let up = upstream(wt);
-    let (mut ahead, mut behind) = (0u64, 0u64);
+    let (mut ahead, mut behind) = (Some(0u64), Some(0u64));
     if let (Some(u), Some(_)) = (&up, &head) {
-        if let Some(s) = git(
+        let counts = git(
             wt,
             &[
                 "rev-list",
@@ -318,11 +318,11 @@ pub fn status(wt: &str) -> Res<Value> {
                 "--count",
                 &format!("HEAD...{u}"),
             ],
-        ) {
-            let mut n = s.split_whitespace().map(|x| x.parse().unwrap_or(0));
-            ahead = n.next().unwrap_or(0);
-            behind = n.next().unwrap_or(0);
-        }
+        )
+        .unwrap_or_default();
+        let mut n = counts.split_whitespace().map(|x| x.parse().ok());
+        ahead = n.next().flatten();
+        behind = n.next().flatten();
     }
     let (outgoing, incoming) = match (&head, &up) {
         (None, _) => (vec![], vec![]),
@@ -340,9 +340,7 @@ pub fn status(wt: &str) -> Res<Value> {
             (out, vec![])
         }
     };
-    let stashes = git(wt, &["stash", "list"])
-        .map(|s| s.lines().filter(|l| !l.is_empty()).count())
-        .unwrap_or(0);
+    let stashes = git(wt, &["stash", "list"]).map(|s| s.lines().filter(|l| !l.is_empty()).count());
     let branches: Vec<String> = git(
         wt,
         &[
@@ -586,22 +584,44 @@ pub fn fetch(wt: &str) -> Res<Value> {
     reply(wt, None)
 }
 
+fn fetch_upstream(wt: &str, b: &str, config: &dyn Fn(&[&str]) -> Option<String>) -> Res<()> {
+    let remote = config(&["--get", &format!("branch.{b}.remote")]).unwrap_or_default();
+    let refspecs = config(&["--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
+    // Git refuses a refspec that writes to a branch that is checked out.
+    if !refspecs.lines().any(|l| l.contains(":refs/heads/")) {
+        return run(wt, &["fetch", "-q"]).map(|_| ());
+    }
+    let wanted = config(&["--get-all", &format!("branch.{b}.merge")]).unwrap_or_default();
+    let mut args = vec!["fetch", "-q", "--refmap=", "--", remote.as_str()];
+    args.extend(wanted.lines());
+    run(wt, &args).map(|_| ())
+}
+
 pub fn pull(wt: &str) -> Res<Value> {
     let b = crate::git::current_branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
-    if upstream(wt).is_none() {
-        return Err(conflict(format!("{b} has no upstream branch")));
-    }
+    let up = upstream(wt).ok_or_else(|| conflict(format!("{b} has no upstream branch")))?;
     no_operation(wt)?;
-    run(wt, &["fetch", "-q"])?;
     let config = |args: &[&str]| git(wt, &[&["config"], args].concat());
+    fetch_upstream(wt, &b, &config)?;
+    let heads = crate::git::fetched_heads(wt).map_err(conflict)?;
+    if heads.is_empty() {
+        return Err(conflict(format!(
+            "the upstream branch {up} is no longer on the remote"
+        )));
+    }
     let mut args = vec!["merge", "--no-edit", "-q"];
-    match config(&["--get", "pull.ff"]).as_deref() {
-        Some("only") => args.push("--ff-only"),
-        Some("false") => args.push("--no-ff"),
-        _ => {}
+    if config(&["--get", "pull.ff"]).as_deref() == Some("only") {
+        args.push("--ff-only");
+    } else {
+        match config(&["--type=bool", "--get", "pull.ff"]).as_deref() {
+            Some("true") => args.push("--ff"),
+            Some("false") => args.push("--no-ff"),
+            _ => {}
+        }
     }
     args.push("FETCH_HEAD");
-    all_or_nothing(wt, &args, "pull").map_err(conflict)?;
+    let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+    all_or_nothing(wt, &args, &heads, "pull").map_err(conflict)?;
     if config(&["--type=bool", "--get", "submodule.recurse"]).as_deref() == Some("true") {
         run(
             wt,
@@ -642,7 +662,7 @@ pub fn merge(wt: &str, b: &Value) -> Res<Value> {
     }
     no_operation(wt)?;
     clean_tree(wt)?;
-    all_or_nothing(wt, &["merge", "--no-edit", rev], "merge").map_err(conflict)?;
+    all_or_nothing(wt, &["merge", "--no-edit", rev], &[rev], "merge").map_err(conflict)?;
     reply(wt, None)
 }
 
@@ -655,7 +675,12 @@ pub fn stash(wt: &str, b: &Value) -> Res<Value> {
         {
             return Err(conflict("no stash to pop"));
         }
-        run(wt, &["stash", "pop", "-q"])?;
+        run(wt, &["stash", "pop", "-q"]).map_err(|(code, e)| {
+            match crate::git::conflicted(wt).as_str() {
+                "" => (code, e),
+                files => (code, format!("conflicts in {files}; the stash is kept")),
+            }
+        })?;
     } else {
         if entries(wt)?.is_empty() {
             return Err(conflict("nothing to stash"));
@@ -682,7 +707,7 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    all_or_nothing(wt, &args, "revert").map_err(conflict)?;
+    all_or_nothing(wt, &args, &[&full], "revert").map_err(conflict)?;
     reply(wt, head(wt))
 }
 

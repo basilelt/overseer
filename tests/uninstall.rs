@@ -403,3 +403,66 @@ fn uninstall_keeps_a_review_clone_that_holds_the_users_work() {
     common::out(&fx.sb(&["uninstall", "--apply"]));
     assert!(!clone.exists(), "a clone without work goes away");
 }
+
+fn clone_in(fx: &Fx) -> std::path::PathBuf {
+    let clone = fx.base.join("home/.overseer/reviews/acme/api");
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &fx.base,
+        &[
+            "clone",
+            "-q",
+            fx.wt.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(&clone, &["config", "user.email", "dev@example.com"]);
+    git(&clone, &["config", "user.name", "Dev"]);
+    clone
+}
+
+#[test]
+fn uninstall_keeps_untracked_files_git_is_told_not_to_show() {
+    let fx = Fx::new("uninstall-hidden", 0);
+    let clone = clone_in(&fx);
+    std::fs::write(clone.join("notes.txt"), "my work\n").unwrap();
+    git(&clone, &["config", "status.showUntrackedFiles", "no"]);
+    assert!(common::out(&fx.sb(&["uninstall"])).contains("holds uncommitted changes"));
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(clone.join("notes.txt").exists());
+}
+
+#[test]
+fn uninstall_keeps_commits_only_a_tag_holds() {
+    let fx = Fx::new("uninstall-tag", 0);
+    let clone = clone_in(&fx);
+    git(&clone, &["checkout", "-q", "--detach"]);
+    git(&clone, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&clone, &["tag", "mine"]);
+    git(&clone, &["checkout", "-q", "-"]);
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(clone.join(".git").exists());
+}
+
+#[test]
+fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
+    let fx = Fx::new("uninstall-review", 0);
+    let clone = clone_in(&fx);
+    let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "review/5",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let dry = common::out(&fx.sb(&["uninstall"]));
+    assert!(dry.contains("would remove"), "{dry}");
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}

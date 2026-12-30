@@ -127,7 +127,7 @@
       </div>
     </div>
     <span class="sync mono">
-      {#if w.state !== 'missing' && (w.kind !== 'main' || w.ahead || w.behind)}
+      {#if w.state !== 'missing' && (w.kind !== 'main' || w.ahead || w.behind || w.ahead === null || w.behind === null)}
         <span class:faint={!w.ahead}>↑{w.ahead === null ? '?' : (w.ahead ?? 0)}</span>
         <span class:faint={!w.behind}>↓{w.behind === null ? '?' : (w.behind ?? 0)}</span>
       {/if}

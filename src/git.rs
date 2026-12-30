@@ -166,6 +166,16 @@ where
     run_within(gh_env(Command::new("gh").args(args)), limit)
 }
 
+fn failure(out: &Output) -> String {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    let err = text(&out.stderr);
+    if err.is_empty() {
+        text(&out.stdout)
+    } else {
+        err
+    }
+}
+
 pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
     match git_cut(dir, args, crate::exec::OUTPUT_CAP)? {
         (out, false) => Ok(out),
@@ -178,6 +188,7 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), String> {
+    let name = args.first().unwrap_or(&"");
     let (out, cut) = crate::exec::run_cut(
         git_env(
             command("git", dir, args)
@@ -188,21 +199,34 @@ pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), S
         cap,
         |_| (),
     )
-    .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
+    .map_err(|e| format!("git {name}: {e}"))?;
     if cut || out.status.success() {
         Ok((String::from_utf8_lossy(&out.stdout).into_owned(), cut))
     } else {
-        Err(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("git {name}: {}", failure(&out)))
     }
 }
 
+fn git_dir(dir: &str) -> Result<PathBuf, String> {
+    git_out(dir, &["rev-parse", "--absolute-git-dir"])
+        .map(|d| PathBuf::from(d.trim_end_matches(['\r', '\n'])))
+}
+
+pub fn fetched_heads(dir: &str) -> Result<Vec<String>, String> {
+    let file = git_dir(dir)?.join("FETCH_HEAD");
+    let text = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(String::from_utf8_lossy(&text)
+        .lines()
+        .filter_map(|l| {
+            let mut fields = l.split('\t');
+            let sha = fields.next()?;
+            (fields.next() == Some("")).then(|| sha.to_string())
+        })
+        .collect())
+}
+
 pub fn operation(dir: &str) -> Result<Option<&'static str>, String> {
-    let git_dir = git_out(dir, &["rev-parse", "--absolute-git-dir"])?;
-    let d = Path::new(git_dir.trim_end_matches(['\r', '\n']));
+    let d = git_dir(dir)?;
     let has = |n: &str| d.join(n).exists();
     Ok(if has("rebase-merge") || has("rebase-apply") {
         Some("rebase")
@@ -237,24 +261,118 @@ pub fn conflicted(dir: &str) -> String {
         .unwrap_or_default()
 }
 
-fn left_behind(dir: &str, operation: &str) -> Option<String> {
-    match crate::git::operation(dir) {
-        Ok(Some(op)) => Some(format!(
-            "a {op} is now unfinished in this worktree: finish or abort it"
-        )),
-        Ok(None) if operation == "merge" => None,
-        Ok(None) => {
-            let staged = git_out(dir, &["diff", "--cached", "--name-only"]);
-            let staged = staged.is_ok_and(|s| !s.trim().is_empty());
-            staged.then(|| format!("the changes of the {operation} are still staged"))
+const NAMED: usize = 5;
+
+fn changed(dir: &str) -> Option<Vec<String>> {
+    let out = git_out(
+        dir,
+        &["status", "--porcelain", "-z", "--untracked-files=normal"],
+    )
+    .ok()?;
+    Some(
+        out.split('\0')
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+fn changed_since(dir: &str, before: Option<&[String]>) -> Option<String> {
+    let (Some(before), Some(after)) = (before, changed(dir)) else {
+        return Some("could not check what is left in the worktree".into());
+    };
+    let new: Vec<&str> = after
+        .iter()
+        .filter(|l| !before.contains(l))
+        .map(|l| l.get(3..).unwrap_or(l))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    let more = match new.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let named = new[..new.len().min(NAMED)].join(", ");
+    Some(format!(
+        "it stopped partway and left changes in {named}{more}"
+    ))
+}
+
+fn autostash(dir: &str) -> Option<String> {
+    let sha = std::fs::read_to_string(git_dir(dir).ok()?.join("MERGE_AUTOSTASH")).ok()?;
+    Some(sha.trim().to_string())
+}
+
+fn left_behind(dir: &str, operation: &str, before: Option<&[String]>) -> Option<String> {
+    let left = match crate::git::operation(dir) {
+        Ok(Some(op)) => {
+            return Some(format!(
+                "a {op} is now unfinished in this worktree: finish or abort it"
+            ))
         }
-        Err(e) => Some(format!("could not check what is left in the worktree: {e}")),
+        Err(e) => return Some(format!("could not check what is left in the worktree: {e}")),
+        Ok(None) if operation != "merge" && staged(dir) == Some(true) => {
+            Some(format!("the changes of the {operation} are still staged"))
+        }
+        Ok(None) => changed_since(dir, before),
+    };
+    let kept = autostash(dir)
+        .map(|sha| format!("your uncommitted changes are kept: git stash apply {sha}"));
+    let all: Vec<String> = left.into_iter().chain(kept).collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+fn staged(dir: &str) -> Option<bool> {
+    git_out(dir, &["diff", "--cached", "--name-only"])
+        .ok()
+        .map(|s| !s.trim().is_empty())
+}
+
+fn undo_for(dir: &str, operation: &str, commits: &[String]) -> Option<[&'static str; 2]> {
+    let (op, head) = match operation {
+        "merge" => ("merge", "MERGE_HEAD"),
+        "cherry-pick" => ("cherry-pick", "CHERRY_PICK_HEAD"),
+        "revert" => ("revert", "REVERT_HEAD"),
+        _ => return None,
+    };
+    let d = git_dir(dir).ok()?;
+    let conflicts = !conflicted(dir).is_empty();
+    match crate::git::operation(dir).ok()? {
+        Some(now) if now == op => {
+            let heads = std::fs::read_to_string(d.join(head)).ok()?;
+            let ours = heads.lines().all(|h| commits.iter().any(|c| c == h));
+            (ours && (conflicts || staged(dir) == Some(false))).then_some([op, "--abort"])
+        }
+        None if op == "merge" && conflicts && d.join("SQUASH_MSG").exists() => {
+            Some(["reset", "--merge"])
+        }
+        _ => None,
     }
 }
 
-pub fn all_or_nothing(dir: &str, args: &[&str], name: &str) -> Result<(), String> {
+fn restore(dir: &str, stash: &str) -> Option<&'static str> {
+    if git(dir, &["rev-parse", "-q", "--verify", "refs/stash"]).as_deref() != Some(stash) {
+        return Some("your uncommitted changes are in the stash");
+    }
+    git_out(dir, &["stash", "pop", "-q"])
+        .err()
+        .map(|_| "your uncommitted changes are in the stash")
+}
+
+pub fn all_or_nothing(
+    dir: &str,
+    args: &[&str],
+    commits: &[&str],
+    name: &str,
+) -> Result<(), String> {
     no_operation(dir)?;
     let operation = args[0];
+    let revs: Vec<String> = commits.iter().map(|c| format!("{c}^{{commit}}")).collect();
+    let mut resolve = vec!["rev-parse"];
+    resolve.extend(revs.iter().map(String::as_str));
+    let commits: Vec<String> = git_out(dir, &resolve)?.lines().map(String::from).collect();
+    let before = changed(dir);
     let out = output_within(
         git_env(
             command("git", dir, args)
@@ -266,10 +384,7 @@ pub fn all_or_nothing(dir: &str, args: &[&str], name: &str) -> Result<(), String
     let (e, stopped) = match out {
         Ok(o) if o.status.success() => return Ok(()),
         Ok(o) => (
-            format!(
-                "git {operation}: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ),
+            format!("git {operation}: {}", failure(&o)),
             o.status.code() == Some(1),
         ),
         Err(e) => (format!("git {operation}: {e}"), false),
@@ -280,18 +395,21 @@ pub fn all_or_nothing(dir: &str, args: &[&str], name: &str) -> Result<(), String
         (false, "merge") => format!("merge conflicts in {files}"),
         (false, _) => format!("conflicts in {files}"),
     };
-    let undo: &[&str] = match crate::git::operation(dir) {
-        Ok(Some(op)) if stopped && op == operation => &[operation, "--abort"],
-        Ok(None) if stopped && operation == "merge" && !files.is_empty() => &["reset", "--merge"],
-        _ => {
-            return Err(match left_behind(dir, operation) {
-                Some(left) => format!("{why}; {left}"),
-                None => why,
-            })
-        }
+    let undo = stopped
+        .then(|| undo_for(dir, operation, &commits))
+        .flatten();
+    let Some(undo) = undo else {
+        return Err(match left_behind(dir, operation, before.as_deref()) {
+            Some(left) => format!("{why}; {left}"),
+            None => why,
+        });
     };
-    Err(match git_out(dir, undo) {
-        Ok(_) => format!("{why}; the {name} was aborted"),
+    let stash = autostash(dir).filter(|_| undo[0] == "reset");
+    Err(match git_out(dir, &undo) {
+        Ok(_) => match stash.and_then(|s| restore(dir, &s)) {
+            Some(left) => format!("{why}; the {name} was aborted; {left}"),
+            None => format!("{why}; the {name} was aborted"),
+        },
         Err(left) => format!(
             "{why}; the {name} could not be aborted, so the {operation} is still unfinished: {left}"
         ),

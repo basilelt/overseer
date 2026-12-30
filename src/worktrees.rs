@@ -1103,7 +1103,7 @@ pub fn merge_base(ctx: &Ctx, id: &str) -> Res<Value> {
     let (root, w) = usable(ctx, id)?;
     let path = w["path"].as_str().unwrap_or(id).to_string();
     let base = start_point(&root, &default_branch(&root));
-    all_or_nothing(&path, &["merge", "--no-edit", &base], "merge").map_err(conflict)?;
+    all_or_nothing(&path, &["merge", "--no-edit", &base], &[&base], "merge").map_err(conflict)?;
     publish("worktree.updated", json!({"project": root}));
     describe(ctx, &root, &path)
 }
@@ -1131,7 +1131,7 @@ pub fn cherry_pick(ctx: &Ctx, id: &str, sha: &str) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    all_or_nothing(&path, &args, "cherry-pick").map_err(conflict)?;
+    all_or_nothing(&path, &args, &[&full], "cherry-pick").map_err(conflict)?;
     let commit = git(&path, &["rev-parse", "HEAD"]).unwrap_or_default();
     publish("worktree.updated", json!({"project": root}));
     Ok(json!({"commit": commit, "worktree": describe(ctx, &root, &path)?}))

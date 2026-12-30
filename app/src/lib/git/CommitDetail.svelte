@@ -143,7 +143,7 @@
           <label class="faint" for="cherry-target">{gt('cherryInto')}</label>
           <select id="cherry-target" bind:value={target}>
             <option value="" disabled>{gt('pickTarget')}</option>
-            {#each targets as w (w.id)}<option value={w.id}>{w.branch}{w.dirty ? ` · ${gt('dirty', { n: w.changes ?? 0 })}` : ''}</option>{/each}
+            {#each targets as w (w.id)}<option value={w.id}>{w.branch}{w.dirty ? ` · ${gt('dirty', { n: w.changes ?? 0 })}` : w.dirty === null ? ' · ?' : ''}</option>{/each}
           </select>
           {#if target}
             <button class="btn primary" disabled={busy} onclick={cherry}>{gt('confirmCherry', { sha: short, branch: targets.find((w) => w.id === target)?.branch ?? '' })}</button>
