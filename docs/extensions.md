@@ -34,15 +34,15 @@ panel, a tool and an event listener is in [`ext/examples/hello`](../ext/examples
 | `runtime` | `native` (default) or `wasi` |
 | `entry` | relative path to the program (`native`) or the `.wasm` module (`wasi`); must stay inside the folder |
 | `include` | other relative files or folders to copy at install (assets) |
-| `capabilities` | what it may ask the host: `notify`, `lines.read`, `net` (`wasi` only) |
+| `capabilities` | what it may ask the host: `notify`, `lines.read`, `events.read`, `net` (`wasi` only) |
 | `commands` | `[{id, title}]` shown in the palette as "Name: title" |
 | `panels` | `[{id, title}]` shown under Views as "Name: title" |
 | `tools` | `[{name, description, inputSchema}]` served to agents as `ext_<id>_<name>` |
 | `events` | event names to receive, exact or with a trailing `*` (`workspace.*`) |
 
 `overseer ext install <folder>` copies the manifest, `entry` and `include` only, so `target/` is
-never copied. Installing again replaces the extension and, if its capabilities changed, switches it
-off until it is enabled again.
+never copied. Installing again replaces the extension and switches it off until it is enabled
+again.
 
 ## The protocol
 
@@ -96,6 +96,17 @@ List the names you want in `events`. Overseer starts your program when the first
 happens and sends `event` notifications; events you did not ask for are never parsed or sent. Event
 names and their payloads are the ones of `GET /v1/events` (`line.updated`, `task.created`,
 `workspace.created`, ...). Extension events (`extension*`) are never delivered, to avoid loops.
+
+An event carries the data it is about, so events are part of the access the user approves: `line.*`
+events need `lines.read`, all others need `events.read`, and a pattern that covers both (`*`) needs
+both. List them in `capabilities`. When a manifest does not (it was written before `events.read`
+existed), Overseer adds them itself: the approval box and `overseer ext check`, `install` and
+`enable` show them together with the event names, and nothing in the extension has to change. An
+extension that was enabled without the access its events need is off until the user enables it
+again; one without `events` is not affected.
+
+Overseer 0.40 and older refuse a manifest that lists `events.read`. Leave it out if the same folder
+has to install there too.
 
 ## Agent tools
 
