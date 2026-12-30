@@ -5,6 +5,7 @@
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Bug from '@lucide/svelte/icons/bug';
   import { feedback } from '../../feedback/feedback.svelte';
+  import { redact, withoutProxyCommand } from '../../feedback/redact';
   import { ft } from '../../feedback/strings';
   import Modal from '../ui/Modal.svelte';
   import { app } from '../../state.svelte';
@@ -87,7 +88,7 @@
       previous,
       appLog: appLines,
       server,
-      host: app.conn.resolved ?? (app.conn.target.label || app.conn.target.kind),
+      host: app.conn.resolved ? redact(withoutProxyCommand(app.conn.resolved)) : (app.conn.target.label || app.conn.target.kind),
     });
   }
 

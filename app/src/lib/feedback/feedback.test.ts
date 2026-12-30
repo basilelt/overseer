@@ -46,11 +46,12 @@ describe('title and labels', () => {
 
 describe('redaction', () => {
   it('masks every form of the table shared with the app and server logs', () => {
-    const table = JSON.parse(readFileSync(new URL('../../../../tests/fixtures/redact.json', import.meta.url), 'utf8')) as { masked: { in: string; gone: string[]; kept: string[] }[]; plain: string[] };
+    const table = JSON.parse(readFileSync(new URL('../../../../tests/fixtures/redact.json', import.meta.url), 'utf8')) as { masked: { in: string; out?: string; gone?: string[]; kept?: string[] }[]; plain: string[] };
     for (const c of table.masked) {
       const got = redact(c.in);
-      for (const s of c.gone) expect(got).not.toContain(s);
-      for (const s of c.kept) expect(got).toContain(s);
+      if (c.out !== undefined) expect(got).toBe(c.out);
+      for (const s of c.gone ?? []) expect(got).not.toContain(s);
+      for (const s of c.kept ?? []) expect(got).toContain(s);
       expect(redact(got)).toBe(got);
     }
     for (const s of table.plain) expect(redact(s)).toBe(s);
@@ -92,7 +93,10 @@ describe('machine names', () => {
   });
 
   it('labels addresses but not loopback, versions or the local host', () => {
-    expect(hideMachines('/home/bob/data/home/.overseer/state and C:\\\\Users\\\\eve\\\\x')).toBe('/home/user-1/data/home/.overseer/state and C:\\\\Users\\\\user-2\\\\x');
+    expect(hideMachines('/home/bob/data/home/.overseer/state and C:\\\\Users\\\\eve\\\\x')).toBe('/home/user-2/data/home/.overseer/state and C:\\\\Users\\\\user-1\\\\x');
+    expect(hideMachines('INFO conn: ws resolved: ws → 2001:db8::1:22 as carol\nssh: connect to host 2001:db8::1 port 22: refused\nfrom fe80::2%eth0 at 16:28:57')).toBe('INFO conn: host-1 resolved: host-1 → address-1:22 as user-1\nssh: connect to host address-1 port 22: refused\nfrom address-2 at 16:28:57');
+    expect(hideMachines('--- App log\nthe server is up', [ssh('app'), ssh('server')])).toBe('--- App log\nthe server is up');
+    expect(hideMachines('C:\\Users\\Alice Smith\\x')).toBe('C:\\Users\\user-1\\x');
     expect(hideMachines('peer 192.168.1.20:4000 and [fe80::1%eth0]:22')).toBe('peer address-1:4000 and [address-2]:22');
     const plain = 'listening on 127.0.0.1:4870, [::1]:80, localhost, Local, server 0.40.5, v1.2.3.4x';
     expect(hideMachines(plain, [{ kind: 'local', label: 'Local' }])).toBe(plain);

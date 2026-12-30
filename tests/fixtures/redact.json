@@ -31,7 +31,24 @@
     {"in": "OPENAI_API_KEY=s3cr3tA", "gone": ["s3cr3tA"], "kept": ["OPENAI_API_KEY"]},
     {"in": "using ghp_ABCDEFGHijklmnop1234 now", "gone": ["ABCDEFGHijklmnop1234"], "kept": ["using", "now"]},
     {"in": "key sk-abcdefghijklmnop-123 end", "gone": ["abcdefghijklmnop"], "kept": ["end"]},
-    {"in": "aws AKIAIOSFODNN7EXAMPLE end", "gone": ["IOSFODNN7EXAMPLE"], "kept": ["end"]}
+    {"in": "aws AKIAIOSFODNN7EXAMPLE end", "gone": ["IOSFODNN7EXAMPLE"], "kept": ["end"]},
+    {"in": "{\\\"token\\\":\\\"s3cr3tA\\\",\\\"n\\\":1}", "out": "{\\\"token\\\":\\\"***\\\",\\\"n\\\":1}"},
+    {"in": "log \"{\\\"password\\\":\\\"a\\\\\\\"s3cr3tA\\\",\\\"n\\\":1}\"", "out": "log \"{\\\"password\\\":\\\"***\\\",\\\"n\\\":1}\""},
+    {"in": "{\\\"cookie\\\":\\\"sid=s3cr3tA; b=2\\\"}", "out": "{\\\"cookie\\\":\\\"***\\\"}"},
+    {"in": "Authorization: Negotiate s3cr3tA now", "out": "Authorization: Negotiate *** now"},
+    {"in": "Authorization: ApiKey s3cr3tA", "out": "Authorization: ApiKey ***"},
+    {"in": "Authorization: AWS4-HMAC-SHA256 Credential=AK/2026, SignedHeaders=host, Signature=s3cr3tA\nnext", "out": "Authorization: ***\nnext"},
+    {"in": "-H 'Authorization: Digest username=\"bob\", response=\"s3cr3tA\"' https://h", "out": "-H 'Authorization: ***' https://h"},
+    {"in": "Authorization: Custom s3cr3tA done", "out": "Authorization: *** done"},
+    {"in": "wss://s3cr3tA@h/x", "out": "wss://***@h/x"},
+    {"in": "accessToken: s3cr3tA", "out": "accessToken: ***"},
+    {"in": "clientSecret=s3cr3tA GITHUBTOKEN=s3cr3tB", "out": "clientSecret=*** GITHUBTOKEN=***"},
+    {"in": "token:\ts3cr3tA and bearer\ts3cr3tB", "out": "token:\t*** and bearer\t***"},
+    {"in": "token=abc)s3cr3tA end", "out": "token=*** end"},
+    {"in": "{'cookie': 'a=s3cr3tA'}", "out": "{'cookie': '***'}"},
+    {"in": "login --password s3cr3tA --token s3cr3tB --token-file /x", "out": "login --password *** --token *** --token-file /x"},
+    {"in": "I ate a cookie: it was good", "out": "I ate a cookie: *** was good"},
+    {"in": "glpat-abcdefghij0123456789 xoxb-1234567890-abc", "out": "glpat-*** xoxb-***"}
   ],
   "plain": [
     "ssh://git@github.com/a/b.git and git@github.com:a/b.git",
@@ -44,6 +61,9 @@
     "cookies disabled",
     "basic setup",
     "GET /v1/terms took 2.3 s (attempt 2, host w)",
-    "é ünïcode → ok"
+    "é ünïcode → ok",
+    "use --token-file or --password-stdin to sign in",
+    "ws://host/x and redis://h",
+    "\\\\server\\share"
   ]
 }

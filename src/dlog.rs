@@ -4,29 +4,12 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub use crate::redact::redact;
+
 pub const FILE: &str = "daemon.log";
 pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
 pub const KEEP: usize = 5;
 const WINDOW: u64 = 1 << 20;
-const MASK: &str = "***";
-const KEYS: [&str; 14] = [
-    "authorization",
-    "password",
-    "passwd",
-    "secret",
-    "passphrase",
-    "api_key",
-    "api-key",
-    "apikey",
-    "access_key",
-    "access-key",
-    "private_key",
-    "private-key",
-    "token",
-    "cookie",
-];
-const PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
-
 pub fn stamp(ms: i64) -> String {
     let s = crate::util::format_rfc3339(ms);
     format!("{}.{:03}Z", &s[..s.len() - 1], ms.rem_euclid(1000))
@@ -162,209 +145,6 @@ pub fn api(dir: &Path, query: Option<&str>) -> Value {
     json!({"path": path.to_string_lossy(), "lines": tail(dir, n)})
 }
 
-pub fn redact(line: &str) -> String {
-    let s = userinfo(line);
-    let s = bearer(&s);
-    let s = keyed(&s);
-    prefixed(&s)
-}
-
-fn is_word(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn value_end(b: &[u8], mut j: usize) -> usize {
-    while j < b.len() && !b[j].is_ascii_whitespace() && !b"\"',;&})]".contains(&b[j]) {
-        j += 1;
-    }
-    j
-}
-
-fn skip_spaces(b: &[u8], mut j: usize) -> usize {
-    while j < b.len() && b[j] == b' ' {
-        j += 1;
-    }
-    j
-}
-
-fn userinfo(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find("://") {
-        let (head, after) = rest.split_at(i + 3);
-        out.push_str(head);
-        let end = after
-            .find(|c: char| c.is_whitespace() || "/?#\"'<>".contains(c))
-            .unwrap_or(after.len());
-        let auth = &after[..end];
-        let at = auth.rfind('@').unwrap_or(0);
-        let scheme = head[..i].to_ascii_lowercase();
-        let web = scheme.ends_with("http") || scheme.ends_with("https");
-        match auth[..at].find(':') {
-            Some(c) if !web => {
-                out.push_str(&auth[..=c]);
-                out.push_str(MASK);
-                out.push_str(&auth[at..]);
-            }
-            _ if web && at > 0 => {
-                out.push_str(MASK);
-                out.push_str(&auth[at..]);
-            }
-            _ => out.push_str(auth),
-        }
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn bearer(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let (mut last, mut i) = (0, 0);
-    while i + 6 < b.len() {
-        let hit = b[i..i + 6].eq_ignore_ascii_case(b"bearer")
-            && b[i + 6] == b' '
-            && (i == 0 || !is_word(b[i - 1]));
-        if !hit {
-            i += 1;
-            continue;
-        }
-        let j = skip_spaces(b, i + 6);
-        let end = value_end(b, j);
-        if end > j {
-            out.push_str(&s[last..j]);
-            out.push_str(MASK);
-            last = end;
-        }
-        i = end.max(i + 6);
-    }
-    out.push_str(&s[last..]);
-    out
-}
-
-fn scheme_word(b: &[u8], j: usize) -> usize {
-    for w in ["bearer ", "basic ", "digest ", "token "] {
-        let e = j + w.len();
-        if e <= b.len() && b[j..e].eq_ignore_ascii_case(w.as_bytes()) {
-            return skip_spaces(b, e);
-        }
-    }
-    j
-}
-
-fn cookie_end(b: &[u8], key: usize, value: usize) -> usize {
-    let name = b[..key]
-        .iter()
-        .rposition(|c| !c.is_ascii_alphabetic() && *c != b'-');
-    let quote = name.map(|i| b[i]).filter(|c| matches!(c, b'"' | b'\''));
-    b[value..]
-        .iter()
-        .position(|c| *c == b'\n' || Some(*c) == quote)
-        .map_or(b.len(), |n| value + n)
-}
-
-fn key_at(b: &[u8], i: usize) -> Option<usize> {
-    let rest = &b[i..];
-    KEYS.iter()
-        .map(|k| k.as_bytes())
-        .find(|k| {
-            rest.get(..k.len())
-                .is_some_and(|w| w.eq_ignore_ascii_case(k))
-        })
-        .map(|k| k.len())
-}
-
-fn keyed(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let (mut last, mut i) = (0, 0);
-    while i < b.len() {
-        let Some(k) = key_at(b, i) else {
-            i += 1;
-            continue;
-        };
-        let mut j = i + k;
-        if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
-            j += 1;
-        }
-        j = skip_spaces(b, j);
-        if j >= b.len() || (b[j] != b'=' && b[j] != b':') {
-            i += k;
-            continue;
-        }
-        j = skip_spaces(b, j + 1);
-        let (start, end) = match b.get(j) {
-            Some(&q @ (b'"' | b'\'')) => {
-                let mut e = j + 1;
-                while e < b.len() && b[e] != q && b[e] != b'\n' {
-                    e += if b[e] == b'\\' { 2 } else { 1 };
-                }
-                (j + 1, e.min(b.len()))
-            }
-            _ if b[i..i + k].eq_ignore_ascii_case(b"cookie") => (j, cookie_end(b, i, j)),
-            _ => {
-                let v = scheme_word(b, j);
-                (v, value_end(b, v))
-            }
-        };
-        if end > start {
-            out.push_str(&s[last..start]);
-            out.push_str(MASK);
-            last = end;
-        }
-        i = end.max(i + k);
-    }
-    out.push_str(&s[last..]);
-    out
-}
-
-fn run(b: &[u8], from: usize, ok: fn(u8) -> bool) -> usize {
-    from + b[from..].iter().take_while(|c| ok(**c)).count()
-}
-
-fn secret_end(b: &[u8], i: usize) -> Option<usize> {
-    for p in PREFIXES {
-        if b[i..].starts_with(p.as_bytes()) {
-            let e = run(b, i + p.len(), is_word);
-            return (e > i + p.len()).then_some(e);
-        }
-    }
-    if b[i..].starts_with(b"sk-") {
-        let e = run(b, i + 3, |c| is_word(c) || c == b'-');
-        return (e - (i + 3) >= 16).then_some(e);
-    }
-    if b[i..].starts_with(b"AKIA") || b[i..].starts_with(b"ASIA") {
-        let e = i + 20;
-        let key = b.get(i + 4..e)?;
-        let upper = key
-            .iter()
-            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
-        return (upper && !b.get(e).is_some_and(|c| is_word(*c))).then_some(e);
-    }
-    None
-}
-
-fn prefixed(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let (mut last, mut i) = (0, 0);
-    while i < b.len() {
-        if i == 0 || !is_word(b[i - 1]) {
-            if let Some(e) = secret_end(b, i) {
-                out.push_str(&s[last..i]);
-                out.push_str(MASK);
-                last = e;
-                i = e;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out.push_str(&s[last..]);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,13 +239,13 @@ Secret = s3cr3t => Secret = ***
 api_key=k1, apikey: k2 => api_key=***, apikey: ***
 GITHUB_TOKEN=ghp_abc => GITHUB_TOKEN=***
 authorization=Basic dXNlcjpw => authorization=Basic ***
-push with ghp_A1b2C3_d4 ok => push with *** ok
-gho_x ghu_y ghs_z ghr_w => *** *** *** ***
+push with ghp_A1b2C3_d4 ok => push with ghp_*** ok
+gho_x ghu_y ghs_z ghr_w => gho_*** ghu_*** ghs_*** ghr_***
 key AKIAIOSFODNN7EXAMPLE end => key *** end
 tmp ASIAIOSFODNN7EXAMPLE end => tmp *** end
 AKIA short and xAKIAIOSFODNN7EXAMPLE stay => AKIA short and xAKIAIOSFODNN7EXAMPLE stay
-pat github_pat_11AB_cd => pat ***
-key sk-abcdefghijklmnop-123 end => key *** end
+pat github_pat_11AB_cd => pat github_pat_***
+key sk-abcdefghijklmnop-123 end => key sk-*** end
 sk-short stays => sk-short stays
 clone https://user:pa55@github.com/a/b.git => clone https://***@github.com/a/b.git
 http://host:8080/x and ssh://git@h/r => http://host:8080/x and ssh://git@h/r"#;
@@ -474,11 +254,15 @@ http://host:8080/x and ssh://git@h/r => http://host:8080/x and ssh://git@h/r"#;
     fn redaction_covers_the_table_shared_with_the_apps() {
         let table: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/redact.json")).unwrap();
-        let list =
-            |v: &serde_json::Value| -> Vec<String> { serde_json::from_value(v.clone()).unwrap() };
+        let list = |v: &serde_json::Value| -> Vec<String> {
+            serde_json::from_value(v.clone()).unwrap_or_default()
+        };
         for c in table["masked"].as_array().unwrap() {
             let input = c["in"].as_str().unwrap();
             let got = redact(input);
+            if let Some(want) = c["out"].as_str() {
+                assert_eq!(got, want, "{input}");
+            }
             for s in list(&c["gone"]) {
                 assert!(!got.contains(&s), "{input} => {got}");
             }

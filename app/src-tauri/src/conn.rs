@@ -569,7 +569,7 @@ fn describe_change(last: &ConnState, s: &ConnState) -> Option<String> {
         out.push_str(&format!(": {d}"));
     }
     if let Some(e) = &s.error {
-        out.push_str(&format!(": {}", e));
+        out.push_str(&format!(": {e}"));
     }
     if let Some(u) = &s.server {
         out.push_str(&format!(

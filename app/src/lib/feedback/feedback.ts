@@ -1,7 +1,9 @@
 import { pickAgent } from '../agents';
 import type { AgentInfo, HostTarget, Project } from '../types';
+import { redact, withoutProxyCommand } from './redact';
 
 export * from './feedback-watch';
+export { redact };
 
 export const DEFAULT_REPO = 'basilelt/overseer';
 export const PRIVACY_URL = `https://github.com/${DEFAULT_REPO}/blob/main/PRIVACY.md`;
@@ -68,32 +70,17 @@ export function labelsFor(kind: Kind): string[] {
   return kind === 'other' ? ['feedback'] : [KIND_LABEL[kind], 'feedback'];
 }
 
-const SECRET_KEYS = 'token|password|passwd|passphrase|secret|(?:api|access|private)[-_]?key|authorization';
-const SEP = `["']?[ \\t]*[=:][ \\t]*`;
-const QUOTED = new RegExp(`(^|[^A-Za-z0-9])(${SECRET_KEYS}|cookie)(${SEP})(["'])((?:\\\\.|(?!\\4)[^\\\\\\r\\n])*)`, 'gi');
-const COOKIE = new RegExp(`(["']?)((?:set-)?cookie)(${SEP})(?!["'])([^\\r\\n]+)`, 'gi');
-const KEYED = new RegExp(`(^|[^A-Za-z0-9])(${SECRET_KEYS})(${SEP}(?:(?:bearer|basic|digest|token)[ \\t]+)?)[^\\s"',;&})\\]]+`, 'gi');
-
-function cookie(_m: string, open: string, key: string, sep: string, value: string): string {
-  const end = open ? value.indexOf(open) : -1;
-  return `${open}${key}${sep}***${end < 0 ? '' : value.slice(end)}`;
-}
-
-export function redact(s: string): string {
-  return s
-    .replace(/(\bhttps?:\/\/)[^\s/?#"'<>]+(?=@)/gi, '$1***')
-    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/?#"'<>@]*:)[^\s/?#"'<>]+(?=@)/gi, '$1***')
-    .replace(QUOTED, '$1$2$3$4***')
-    .replace(COOKIE, cookie)
-    .replace(/\b(bearer)\s+[^\s"']+/gi, '$1 ***')
-    .replace(KEYED, '$1$2$3***')
-    .replace(/(^|[^A-Za-z0-9])(github_pat_|gh[pousr]_)\w{8,}/g, '$1$2***')
-    .replace(/(^|[^A-Za-z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/g, '$1***')
-    .replace(/(^|[^\w])sk-[\w-]{16,}/g, '$1sk-***');
-}
-
-const COMMON_NAMES = new Set(['local', 'localhost', 'root', 'git', 'as', 'ssh', 'none']);
+const COMMON_NAMES = new Set(['local', 'localhost', 'root', 'git', 'as', 'ssh', 'none', 'app', 'server', 'host', 'user', 'address', 'home', 'log', 'conn', 'info', 'warn', 'error']);
 const LOOPBACK = /^(?:127\.|0\.0\.0\.0$|::1?$)/;
+
+const ENDPOINT = /(\[[^\]\s]{1,64}\]|[^\s()[\]]+):\d+(?: as ([^\s,)]+))?/y;
+const BARE_IPV6 = /(?<![\w:.])(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{2,39}(?:%\w{1,16})?(?![\w:])/gi;
+
+function wordBefore(s: string, end: number, word: RegExp): string {
+  let i = end;
+  while (i > 0 && end - i < 255 && word.test(s[i - 1])) i--;
+  return s.slice(i, end);
+}
 
 /** Replaces the hosts, users and addresses of the user's machines with labels. */
 export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'host' | 'label'>[] = [], resolved: string[] = []): string {
@@ -114,25 +101,38 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
     if (h.kind === 'ssh' && h.host) destination(h.host);
     if (h.label) destination(h.label);
   }
-  const clean = text.replace(/( via ProxyCommand) `.*`/g, '$1');
-  const known = `${clean}\n${resolved.join('\n')}`;
-  for (const m of known.matchAll(/([^\s()]+) (?:→ |\()(\[[^\]\s]+\]|[^\s:()[\]]+):\d+(?: as ([^\s,)]+))?/g)) {
-    destination(m[1]);
-    add('address', m[2]);
-    add('user', m[3]);
+  const clean = withoutProxyCommand(text);
+  const known = withoutProxyCommand(`${clean}\n${resolved.join('\n')}`);
+  const endpoint = (alias: string, at: number) => {
+    ENDPOINT.lastIndex = at;
+    const m = ENDPOINT.exec(known);
+    if (!m) return;
+    destination(alias);
+    add('address', m[1]);
+    add('user', m[2]);
+  };
+  for (const m of known.matchAll(/ → /g)) endpoint(wordBefore(known, m.index, /[^\s()]/), m.index + 3);
+  for (const m of known.matchAll(/ via ProxyJump ([^,\n]+)/g)) {
+    let at = m.index + ' via ProxyJump '.length;
+    for (const hop of m[1].split(' → ')) {
+      const alias = hop.trim().split(' ')[0];
+      if (hop[alias.length + 1] === '(') endpoint(alias, at + alias.length + 2);
+      else destination(alias);
+      at += hop.length + 3;
+    }
   }
-  for (const m of known.matchAll(/ via ProxyJump ([^,\n]+)/g)) for (const hop of m[1].split(' → ')) destination(hop.trim().split(' ')[0]);
-  for (const m of known.matchAll(/([\w.-]+)@([\w.-]+): Permission denied/g)) {
-    add('user', m[1]);
-    add('host', m[2]);
+  for (const m of known.matchAll(/@(\[[^\]\s]{1,64}\]|[\w.-]+)(:\d+\b|: Permission denied)/g)) {
+    const user = wordBefore(known, m.index, /[\w.-]/);
+    if (!user) continue;
+    add('user', user);
+    add(m[2].startsWith(': ') ? 'host' : 'address', m[1]);
   }
-  for (const m of known.matchAll(/([\w.-]+)@(\[[^\]\s]+\]|[\w.-]+):\d+\b/g)) {
-    add('user', m[1]);
-    add('address', m[2]);
-  }
+  for (const m of known.matchAll(/connect to (?:host|address) (\S{1,255}) port \d/g)) add('address', m[1]);
+  for (const m of known.matchAll(/\\Users\\+([^.\\/:"'\r\n][^\\/:"'\r\n]{0,63})(?=\\)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]+([^.\\/\s:"'][^\\/\s:"']*)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\w)/g)) add('address', m[0]);
   for (const m of known.matchAll(/\[([0-9a-f]*:[0-9a-f:.]+(?:%\w+)?)\]/gi)) add('address', m[1]);
+  for (const m of known.matchAll(BARE_IPV6)) if (!labels.has(m[0].replace(/:\d+$/, '').toLowerCase())) add('address', m[0]);
   if (!labels.size) return clean;
   const names = [...labels.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return clean.replace(new RegExp(`(?<![A-Za-z0-9_-])(?:${names.join('|')})(?![A-Za-z0-9_-])`, 'gi'), (m) => labels.get(m.toLowerCase()) ?? m);
