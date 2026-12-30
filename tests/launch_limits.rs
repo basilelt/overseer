@@ -107,7 +107,7 @@ fn a_title_that_starts_with_a_dash_stays_the_prompt() {
         );
         let s = app.ok("POST", &format!("/v1/tasks/{}/start", id(&t)), json!({}));
         if agent == "gemini" {
-            wait(|| log().contains("--prompt-interactive  --yolo now"));
+            wait(|| log().contains("-i  --yolo now"));
         } else {
             let mut ws = app.ws(s["termId"].as_str().unwrap());
             read_until(&mut ws, "got: --yolo now");
