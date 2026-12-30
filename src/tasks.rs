@@ -461,6 +461,7 @@ fn write(
     ))
 }
 
+#[cfg(test)]
 pub(crate) fn store(reg: &Registry, t: &mut Task, station: &str) -> Res<()> {
     t.updated_ms = crate::util::now_ms();
     write(reg, t, stored(t), None)?;
@@ -475,6 +476,16 @@ pub(crate) fn save_changes(
     reg: &Registry,
     before: &Task,
     t: &mut Task,
+    guard: bool,
+) -> Res<()> {
+    save_changed(reg, before, t, &ctx.config.station_id, guard)
+}
+
+pub(crate) fn save_changed(
+    reg: &Registry,
+    before: &Task,
+    t: &mut Task,
+    station: &str,
     guard: bool,
 ) -> Res<()> {
     t.updated_ms = crate::util::now_ms();
@@ -497,7 +508,7 @@ pub(crate) fn save_changes(
         ));
     }
     *t = get(reg, &t.id)?;
-    published(t, &ctx.config.station_id);
+    published(t, station);
     Ok(())
 }
 
@@ -702,6 +713,19 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     Some((root, repo))
 }
 
+pub fn limited_lines(reg: &Registry) -> Res<std::collections::HashSet<String>> {
+    let mut q = sql(reg
+        .conn
+        .prepare("SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)"))?;
+    let caps = [
+        crate::delegation::Cap::Ask,
+        crate::delegation::Cap::ReadOnly,
+    ]
+    .map(|c| c.name());
+    let rows = sql(q.query_map(caps, |r| r.get(0)))?;
+    sql(rows.collect())
+}
+
 pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
     sql(reg
         .conn
@@ -805,6 +829,7 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
                 )));
             }
             if status == status::AUTO && p.quorum.is_some() {
+                crate::delegation::check_child(ctx, &reg, p, agent)?;
                 crate::delegation::check_workers(&all(&reg)?, p)?;
             }
             if status == status::AUTO && p.quorum.is_none() {
@@ -1311,6 +1336,7 @@ fn launch(
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
     crate::delegation::stamp(ctx, &reg, &mut t).map_err(|e| (500, e))?;
     let cap = crate::delegation::check_cap(ctx, &reg, &t)?;
+    crate::delegation::check_quorum(ctx, &reg, &t)?;
     let capped = cap != crate::delegation::Cap::None;
     let auto_approve = auto_approve && !capped;
     let wt = if here {
@@ -1351,6 +1377,11 @@ fn launch(
         p.env = crate::agents::capped_env(agent.id, p.env);
     }
     let mut injected = overseer_mcp(ctx, agent.id, &t.id, capped);
+    let open = crate::agents::approval_level(agent.id, &p.extra, auto_approve)
+        == crate::agents::Level::Permissive;
+    if agent.mcp == crate::agents::Mcp::Codex && !capped && open {
+        injected.extend(["-c".into(), crate::codex::APPROVE_ALL.into()]);
+    }
     if agent.mcp == crate::agents::Mcp::Vibe
         && crate::vibe::trusts(&crate::vibe::home(), Path::new(&t.project))
     {
@@ -1779,6 +1810,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                 "task not saved after a failed start",
                 save_changes(ctx, &reg, &before, &mut n, true),
             );
+            crate::quorum::start_failed(ctx, &reg, &n);
         }
     }
 }

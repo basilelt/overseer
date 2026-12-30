@@ -375,6 +375,7 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 // Its tools are pre-approved: with `--ask-for-approval never` (auto-approve) Codex otherwise
 // refuses every MCP call, since it cannot ask.
 pub const OVERSEER_MCP: &str = "mcp_servers.overseer.";
+pub const APPROVE_ALL: &str = "mcp_servers.overseer.default_tools_approval_mode=\"approve\"";
 
 pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str, approved: &[&str]) -> Vec<String> {
     let tools: Vec<String> = approved

@@ -286,29 +286,53 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
 
 type Relaunches = std::collections::HashMap<String, crate::delegation::Relaunch>;
 
+// A session resumed by hand has no task of its own, but its line still belongs to one.
+fn task_of(reg: &Registry, s: &Saved) -> Result<Option<crate::tasks::Task>, String> {
+    let read = || match (&s.task_id, &s.line_id) {
+        (Some(id), _) => match crate::tasks::get(reg, id) {
+            Err((404, _)) => Ok(None),
+            r => r.map(Some),
+        },
+        (None, Some(line)) => {
+            crate::tasks::of_line(reg, line).map(|t| t.filter(|t| !t.from_session()))
+        }
+        (None, None) => Ok(None),
+    };
+    for _ in 0..4 {
+        if let Ok(t) = read() {
+            return Ok(t);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    read().map_err(|(_, e)| e)
+}
+
 fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> (Vec<Saved>, Relaunches) {
     let mut how = Relaunches::new();
     let keep = saved.into_iter().filter_map(|mut s| {
-        let Some(id) = s.task_id.clone() else {
-            return Some(s);
-        };
+        let by_hand = s.task_id.is_none();
         let refused = |why: &str| {
             crate::dlog::line(
                 "warn",
                 &format!("overseer daemon: term {} not restored: {why}", s.id),
             );
         };
-        let t = match crate::tasks::get(reg, &id) {
-            Ok(t) if t.cancelled() => {
-                refused("its task was cancelled");
+        let t = match task_of(reg, &s) {
+            Ok(Some(t)) => t,
+            Ok(None) if by_hand => return Some(s),
+            Ok(None) => {
+                refused("its task was deleted");
                 return None;
             }
-            Ok(t) => t,
-            Err((_, e)) => {
+            Err(e) => {
                 refused(&e);
                 return None;
             }
         };
+        if t.cancelled() && !by_hand {
+            refused("its task was cancelled");
+            return None;
+        }
         if let Some(agent) = s.agent.clone() {
             match crate::delegation::relaunch(ctx, reg, &agent, Some(&t), &s.flags, &s.cwd) {
                 Ok(r) => {

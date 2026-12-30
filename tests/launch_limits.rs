@@ -56,7 +56,7 @@ fn cmd(app: &App, term: &str) -> Vec<String> {
 
 fn work(app: &App, term: &str, prompt: &str) {
     let mut ws = app.ws(term);
-    read_until(&mut ws, prompt);
+    read_until(&mut ws, "got: ");
     send(&mut ws, "busy\r");
     read_until(&mut ws, prompt);
 }
@@ -354,4 +354,109 @@ fn a_progress_update_never_undoes_a_cancel_or_a_start() {
         }
         assert!(now["progress"].is_object(), "{now}");
     }
+}
+
+fn resume_here(app: &App, t: &Value) -> String {
+    let line = wait_for(|| app.task(&id(t))["lineId"].as_str().map(String::from));
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{}/kill", t["termId"].as_str().unwrap()),
+        json!({"confirm": true}),
+    );
+    let v = wait_for(|| {
+        let (code, v) = app.req(
+            "POST",
+            &format!("/v1/lines/{line}/resume"),
+            json!({"target": "term", "cols": 100, "rows": 30}),
+        );
+        (code == 201).then_some(v)
+    });
+    id(&v)
+}
+
+#[test]
+fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
+    let mut app = App::new("ll-hand", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let codex = started(&app, &id(&root), "codex");
+    work(&app, codex["termId"].as_str().unwrap(), "Ask Codex");
+    let line = wait_for(|| app.task(&id(&codex))["lineId"].as_str().map(String::from));
+    let shown = wait_for(|| {
+        app.ok("GET", "/v1/lines", Value::Null)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["line"]["id"] == line.as_str())
+            .and_then(|l| l["line"]["resumeCommand"].as_str().map(String::from))
+    });
+    assert_eq!(shown, format!("overseer resume {line}"));
+    let term = resume_here(&app, &codex);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "Ask Codex");
+    send(&mut ws, "busy\r");
+    read_until(&mut ws, "Ask Codex");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    app.crash_and_restart();
+    let c = resumed(&app, &term);
+    assert!(has(&c, ["--ask-for-approval", "on-request"]), "{c:?}");
+}
+
+#[test]
+fn an_agent_that_continues_its_last_session_stays_read_only() {
+    let mut app = App::new(
+        "ll-agy",
+        json!({"autoConcurrency": 6, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let root = asking_root(&app, "claude");
+    let agy = started(&app, &id(&root), "agy");
+    let term = agy["termId"].as_str().unwrap().to_string();
+    assert!(cmd(&app, &term).contains(&"--mode=plan".to_string()));
+    wait(|| app.task(&id(&agy))["lineId"].is_string());
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    app.crash_and_restart();
+    let c = wait_for(|| {
+        let c = cmd(&app, &term);
+        c.iter().any(|a| a == "--continue").then_some(c)
+    });
+    assert!(c.contains(&"--mode=plan".to_string()), "{c:?}");
+}
+
+#[test]
+fn a_quorum_with_an_agent_that_cannot_ask_is_refused_when_it_starts() {
+    let app = App::new("ll-quorum", json!({"autoConcurrency": 6}));
+    let settings = |on: bool| {
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": on}),
+        )
+    };
+    settings(false);
+    let root = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt(&app), "agent": "claude",
+               "quorum": {"workers": ["codex", "copilot"], "reviewers": ["copilot"]}}),
+    ));
+    let start = format!("/v1/tasks/{root}/start");
+    let (code, e) = app.req("POST", &start, json!({}));
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("copilot"), "{e}");
+    settings(true);
+    app.ok("POST", &start, json!({}));
+    settings(false);
+
+    let (code, e) = delegate(&app, &root, "copilot");
+    assert_eq!(code, 409, "{e}");
+    let worker = started(&app, &root, "codex");
+    let path = format!("/v1/tasks/{}", id(&worker));
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    let votes = wait_for(|| {
+        let v = app.task(&id(&worker))["votes"].clone();
+        (v["votes"].as_array().is_some_and(|l| !l.is_empty())).then_some(v)
+    });
+    let why = votes["votes"][0]["reason"].as_str().unwrap();
+    assert!(why.starts_with("could not start: "), "{why}");
+    assert_eq!(votes["outcome"], "rejected");
 }

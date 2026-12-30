@@ -181,7 +181,7 @@ fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level,
 }
 
 impl Cap {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Cap::None => "none",
             Cap::Ask => "ask",
@@ -285,25 +285,47 @@ pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res
 
 pub fn check_cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, (u16, String)> {
     let c = cap(ctx, reg, t).map_err(|e| (500, e))?;
-    if c == Cap::ReadOnly && crate::agents::read_only_args(&t.agent).is_none() {
-        return Err((
-            409,
-            format!(
-                "{} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy",
-                t.agent
-            ),
-        ));
-    }
-    if c == Cap::Ask && !crate::approval_cfg::can_ask(&t.agent) {
-        return Err((
-            409,
-            format!(
-                "Overseer cannot make {} ask before it acts, and the delegating agent has to ask: pick claude, codex, gemini, opencode or vibe",
-                t.agent
-            ),
-        ));
-    }
+    check_agent(c, &t.agent)?;
     Ok(c)
+}
+
+fn check_agent(c: Cap, agent: &str) -> Res<()> {
+    if c == Cap::ReadOnly && crate::agents::read_only_args(agent).is_none() {
+        return Err((
+            409,
+            format!(
+                "{agent} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy"
+            ),
+        ));
+    }
+    if c == Cap::Ask && !crate::approval_cfg::can_ask(agent) {
+        return Err((
+            409,
+            format!(
+                "Overseer cannot make {agent} ask before it acts, and the delegating agent has to ask: pick claude, codex, gemini, opencode or vibe"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_quorum(ctx: &Ctx, reg: &Registry, t: &Task) -> Res<()> {
+    let Some(q) = &t.quorum else {
+        return Ok(());
+    };
+    let c = of_level(level_of(ctx, reg, t).map_err(|e| (500, e))?);
+    let check = |a: &String| check_agent(c, a);
+    let workers = crate::quorum::list(q, "workers");
+    let refused: Vec<_> = workers.iter().filter_map(|a| check(a).err()).collect();
+    let none = refused.first().filter(|_| refused.len() == workers.len());
+    let reviewers = crate::quorum::list(q, "reviewers");
+    match none
+        .cloned()
+        .or(reviewers.iter().find_map(|a| check(a).err()))
+    {
+        Some((code, e)) => Err((code, format!("this quorum cannot run: {e}"))),
+        None => Ok(()),
+    }
 }
 
 pub struct Relaunch {
@@ -549,7 +571,10 @@ fn asking_mode(j: &Value) -> Option<Value> {
         !["auto", "yolo", "bypass", "full", "never", "don't"]
             .iter()
             .any(|w| t.contains(w))
-            && (matches!(id.as_str(), "default" | "ask" | "manual") || name.contains("ask"))
+            && (matches!(id.as_str(), "default" | "ask" | "manual" | "approve")
+                || name
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "ask"))
     };
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     if let Some(m) = list(&j["modes"]["availableModes"])
@@ -573,7 +598,9 @@ fn make_ask(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
     let Some(mode) = asking_mode(&s.json()) else {
         return Err((
             409,
-            format!("{name} has no mode that asks first, and the delegating agent has to ask"),
+            format!(
+                "{name} has no mode that asks first over ACP, and the delegating agent has to ask"
+            ),
         ));
     };
     s.configure(&mode)
@@ -584,6 +611,7 @@ fn make_ask(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
 fn restrict(s: &std::sync::Arc<crate::acp::Session>, name: &str, c: Cap) -> Res<()> {
     match c {
         Cap::ReadOnly => make_read_only(s, name),
+        Cap::Ask if s.in_read_only_mode() => Ok(()),
         Cap::Ask => make_ask(s, name),
         Cap::None => Ok(()),
     }
@@ -634,8 +662,8 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
     let read_only = c == Cap::ReadOnly;
     if !entry.agent.is_empty()
         && c != Cap::None
-        && !crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
-            .is_some_and(|l| l <= crate::agents::Level::Ask)
+        && crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
+            .is_some_and(|l| l > crate::agents::Level::Ask)
     {
         return Err((
             409,
@@ -757,7 +785,8 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
         false => child_cap(ctx, &reg, &parent)?,
     };
     s.set_read_only(c == Cap::ReadOnly);
-    if s.is_stopped() {
+    let revived = s.is_stopped();
+    if revived {
         {
             let _spawn = spawn_lock();
             let all = tasks::all(&reg)?;
@@ -770,7 +799,9 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
         }
     }
     if let Err(e) = restrict(&s, "the agent", c) {
-        s.stop();
+        if revived || c == Cap::ReadOnly {
+            s.stop();
+        }
         return Err(e);
     }
     s.prompt(vec![json!({"type": "text", "text": body})])?;
@@ -878,6 +909,10 @@ mod tests {
             None
         );
         assert_eq!(modes(Value::Null), None);
+        let goose =
+            ["auto", "smart_approve", "approve", "chat"].map(|m| json!({"id": m, "name": m}));
+        assert_eq!(modes(json!(goose)), Some(json!({"modeId": "approve"})));
+        assert_eq!(modes(json!([{"id": "work", "name": "Task"}])), None);
         let options = json!({"configOptions": [
             {"id": "model", "category": "model", "options": [{"value": "default", "name": "Default"}]},
             {"id": "perm", "category": "mode", "options": [

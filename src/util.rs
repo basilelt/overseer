@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(line(&env, false), "cd /w && env 'A=x y' c -r");
         assert_eq!(
             line(&env, true),
-            "$env:A = 'x y'; try { Set-Location -LiteralPath /w; if ($?) { c -r } } finally { Remove-Item Env:A }"
+            "$env:A = 'x y'; try { Set-Location -LiteralPath /w; if ($?) { c '-r' } } finally { Remove-Item Env:A }"
         );
         assert!(shell_line_with(&[("A".into(), "a\nb".into())], "/w", &argv, true).is_err());
     }

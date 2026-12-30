@@ -229,7 +229,7 @@ pub static AGENTS: &[Agent] = &[
         effort: Some((&["--effort", "{}"], &[])),
         session: Some(&["--session-id", "{}"]),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -269,7 +269,7 @@ pub static AGENTS: &[Agent] = &[
         model_flag: Some("-m"),
         effort: Some((&["-c", "model_reasoning_effort={}"], &[("max", "xhigh")])),
         resume: Some(&["resume", "{flags}", "{id}"]),
-        cont: Some(&["resume", "--last"]),
+        cont: Some(&["resume", "{flags}", "--last"]),
         embedded_daemon: true,
         ..NONE
     },
@@ -297,7 +297,7 @@ pub static AGENTS: &[Agent] = &[
         session: Some(&["--session-id", "{}"]),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--resume", "latest"]),
+        cont: Some(&["{flags}", "--resume", "latest"]),
         ..NONE
     },
     Agent {
@@ -316,7 +316,7 @@ pub static AGENTS: &[Agent] = &[
         effort: Some((&["--effort", "{}"], &[])),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--conversation", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -332,7 +332,7 @@ pub static AGENTS: &[Agent] = &[
         model_flag: Some("-m"),
         prompt: Some("--prompt"),
         resume: Some(&["{flags}", "--session", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -377,7 +377,7 @@ pub static AGENTS: &[Agent] = &[
         session: Some(&["--session-id={}"]),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--resume={id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -430,7 +430,7 @@ pub static AGENTS: &[Agent] = &[
         models: Some(&[]),
         prompt: Some("--"),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -1109,6 +1109,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_agent_with_a_read_only_mode_resumes_in_it() {
+        for a in AGENTS.iter() {
+            let Some(args) = read_only_args(a.id) else {
+                continue;
+            };
+            let flags: Vec<String> = args.iter().map(|f| f.to_string()).collect();
+            let argv = crate::resume_argv(a.id, "11111111-1111-4111-8111-111111111111", &flags);
+            assert!(argv.windows(flags.len()).any(|w| w == flags), "{argv:?}");
+        }
+    }
+
+    #[test]
     fn only_runnable_install_commands_are_installable() {
         let j = |id: &str| {
             list()
@@ -1362,7 +1374,10 @@ mod tests {
             r("copilot").unwrap(),
             s(&["copilot", "--model", "opus", "--resume=S"])
         );
-        assert_eq!(r("opencode").unwrap(), s(&["opencode", "--continue"]));
+        assert_eq!(
+            r("opencode").unwrap(),
+            s(&["opencode", "--model", "opus", "--continue"])
+        );
         assert_eq!(
             r("amp").unwrap(),
             s(&["amp", "threads", "continue", "--last"])

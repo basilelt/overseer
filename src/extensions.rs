@@ -1981,7 +1981,8 @@ mod tests {
         std::fs::write(&sleeper, "#!/bin/sh\nsleep 300\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut c = Command::new(&sleeper);
+        let mut c = Command::new("/bin/sh");
+        c.arg(&sleeper);
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c.current_dir(&d);
         let mut child = c.spawn().unwrap();
