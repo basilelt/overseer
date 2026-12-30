@@ -14,11 +14,11 @@ export function rig(over: Partial<VoiceDeps> & { text?: string; pcmMs?: number }
   const mic: Mic = {
     startCapture: vi.fn(),
     stopCapture: vi.fn(async (): Promise<Utterance> => ({ pcm: new Float32Array(((over.pcmMs ?? 1000) / 1000) * 16000), rate: 16000 })),
-    discardCapture: vi.fn(),
     close: vi.fn(),
   };
   const sess = { finish: vi.fn(async () => over.text ?? 'fix the bug'), cancel: vi.fn() };
   const stt: Stt = { kind: 'endpoint', start: vi.fn(() => sess) };
+  let replies = 0;
   let ended: () => void = () => {};
   let started: () => void = () => {};
   const speaker = { supported: true, speak: vi.fn((_t: string, _l: string, _r: number, end: () => void, onStart?: () => void) => ((ended = end), (started = onStart ?? (() => {})))), stop: vi.fn() };
@@ -30,8 +30,10 @@ export function rig(over: Partial<VoiceDeps> & { text?: string; pcmMs?: number }
     }),
     speaker,
     stt: () => stt,
-    send: vi.fn(async () => ({ lineId: 'l1', cursor: 1 })),
-    reply: vi.fn(async () => 'All done.'),
+    target: vi.fn(() => 'l1'),
+    send: vi.fn(async (_text: string, to: string) => ({ lineId: to, cursor: 1 })),
+    reply: vi.fn(async () => ({ id: `r${++replies}`, text: 'All done.' })),
+    draft: vi.fn(() => true),
     config: () => cfg,
     words: () => ({ code: 'code', more: 'more' }),
     onState: (s) => states.push(s),

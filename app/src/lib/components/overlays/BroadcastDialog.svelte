@@ -50,12 +50,18 @@
     picked = null;
   }
 
-  async function toggleNotify() {
+  async function toggleNotify(e: Event) {
+    const box = e.currentTarget as HTMLInputElement;
     if (ws) await app.patchWorkspace(ws.id, { notifyIdle: !ws.notifyIdle });
     else if (group) {
-      const next = await app.api.patchGroup(group.id, { notifyIdle: !group.notifyIdle }).catch(() => null);
-      if (next) app.ws = { ...app.ws, groups: app.ws.groups.map((g) => (g.id === next.id ? next : g)) };
+      try {
+        const next = await app.api.patchGroup(group.id, { notifyIdle: !group.notifyIdle });
+        app.ws = { ...app.ws, groups: app.ws.groups.map((g) => (g.id === next.id ? next : g)) };
+      } catch (err) {
+        app.notify(errorText(err), 'error');
+      }
     }
+    box.checked = notifyIdle;
   }
 
   async function send() {

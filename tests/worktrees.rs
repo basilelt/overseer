@@ -1121,3 +1121,19 @@ fn an_empty_unborn_worktree_can_be_cleaned_up() {
     let r = fx.cleanup(p, true).unwrap();
     assert!(r["refused"].is_null(), "{r}");
 }
+
+#[test]
+fn a_worktree_that_lost_its_git_file_keeps_its_entry_while_its_files_are_there() {
+    let fx = Fx::new("lost-git-file");
+    let (path, _) = fx.create(&New {
+        slug: Some("lost"),
+        ..Default::default()
+    });
+    std::fs::remove_file(Path::new(&path).join(".git")).unwrap();
+    let e = fx.cleanup(&path, false).unwrap_err();
+    assert!(
+        e.0 == 409 && e.1.contains("its files are still there"),
+        "{e:?}"
+    );
+    assert!(run(&fx.root, &["worktree", "list"]).contains(&path));
+}

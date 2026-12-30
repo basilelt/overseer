@@ -1,5 +1,12 @@
+import { version as own } from '../../../package.json';
+
 const CURSOR = /\x1b\[\d+;\d+R/g;
 const DAEMON_ANSWERED = /\x1b\[(?:0n|[?>][\d;]*c)/g;
+const DAEMON_ANSWERED_BEFORE_1_0 = /\x1b\[\?[\d;]*c/g;
+
+export function answersEveryReport(daemon: string | undefined): boolean {
+  return daemon === own || !/^v?0\./.test(daemon ?? '');
+}
 
 export interface ReplayGuard {
   begin(): void;
@@ -9,7 +16,7 @@ export interface ReplayGuard {
   dispose(): void;
 }
 
-export function replayGuard(settleMs = 150, now: () => number = Date.now): ReplayGuard {
+export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon: () => string | undefined = () => undefined): ReplayGuard {
   let replaying = false;
   let last = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -36,8 +43,8 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now): Repla
     },
     strip: (input) => {
       if (!input.includes('\x1b[')) return input;
-      const rest = input.replace(DAEMON_ANSWERED, '');
-      return replaying ? rest.replace(CURSOR, '') : rest;
+      if (replaying) return input.replace(DAEMON_ANSWERED, '').replace(CURSOR, '');
+      return input.replace(answersEveryReport(daemon()) ? DAEMON_ANSWERED : DAEMON_ANSWERED_BEFORE_1_0, '');
     },
     replaying: () => replaying,
     dispose() {

@@ -15,6 +15,7 @@ import { app, NO_WORKSPACE, projectName, statusLine } from './state.svelte';
 import { allTabs, closeTabAt, EMPTY_LAYOUT, openInFocused, workspace } from './workspace/workspace.svelte';
 import type { Activity, ConnState, DaemonEvent, HostTarget, PlatformInfo, Project, SavedHost, Term, Workspace } from './types';
 import { flush } from '../test/flush';
+import { patchOptimistic } from './kanban/task-store';
 
 type Handler = (body: unknown) => unknown;
 
@@ -491,6 +492,45 @@ describe('refresh', () => {
     await pending;
     expect(app.data.lines.find((l) => l.line.id === target.id)?.line.state).toBe('held');
     expect(app.data.lines.length).toBe(before.length);
+  });
+
+  it.each(['tasks', 'workspaces'] as const)('does not bring back a refused change when the %s part of a refresh fails', async (part) => {
+    await connect();
+    const task = app.data.tasks[0];
+    const ws = app.ws.workspaces[0];
+    let release!: () => void;
+    let refuse!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const refused = new Promise<never>((_, r) => (refuse = () => r(new DaemonError(500, 'disk full'))));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    m.override[`GET /v1/${part}`] = fail(500);
+    m.override[part === 'tasks' ? `PATCH /v1/tasks/${task.id}` : `PATCH /v1/workspaces/${ws.id}`] = () => refused;
+    const edit = part === 'tasks' ? patchOptimistic(task, { title: 'refused' }) : app.patchWorkspace(ws.id, { name: 'refused' });
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(new RegExp(`GET /v1/${part}$`)).length).toBe(1));
+    refuse();
+    await edit;
+    release();
+    await pending;
+    expect(app.data.tasks[0].title).toBe(task.title);
+    expect(app.ws.workspaces[0].name).toBe(ws.name);
+  });
+
+  it('keeps workspace events that arrive while the rest of a refresh is under way', async () => {
+    await connect();
+    const [a, b] = app.ws.workspaces;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/groups$/).length).toBe(1));
+    await new Promise((r) => setTimeout(r));
+    m.emit('workspace.updated', { workspace: { ...a, name: 'renamed' } });
+    m.emit('workspace.deleted', { id: b.id });
+    release();
+    await pending;
+    expect(app.ws.workspaces.find((w) => w.id === a.id)?.name).toBe('renamed');
+    expect(app.ws.workspaces.some((w) => w.id === b.id)).toBe(false);
   });
 
   it('drops a refresh that resolves after the app disconnected', async () => {

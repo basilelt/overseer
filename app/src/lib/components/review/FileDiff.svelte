@@ -263,7 +263,7 @@
 {/if}
 
 {#if phone && draft && !draft.selecting}
-  <Modal title={t('mobile.review.commentOn', { path: visible(file.path).split('/').pop() ?? file.path, line: draft.start })} onclose={() => (store.draft = null)} width={560}>
+  <Modal closeOnEscape title={t('mobile.review.commentOn', { path: visible(file.path).split('/').pop() ?? file.path, line: draft.start })} onclose={() => (store.draft = null)} width={560}>
     <div class="sheet">
       {#if selLines.length}<pre class="ctx mono">{visible(selLines.join('\n'))}</pre>{/if}
       <CommentBox bind:value={() => store.draft?.body ?? '', (v) => store.draft && (store.draft = D.setBody(store.draft, v))} label={t('review.addComment')} lines={selLines} rows={4} onsubmit={() => store.addDraft()} oncancel={() => (store.draft = null)} />
@@ -616,7 +616,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   .sheet .ctx {
     margin: 0;

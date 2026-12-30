@@ -18,13 +18,13 @@ import type { EntryKind } from './notify/notifications';
 import type { Proposal } from './workspace/organize';
 import { dispatch, type NoticeInput } from './notify/os-notify';
 import { center } from './notify/notifications.svelte';
-import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Term, TaskMessage } from './types';
+import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, Folder, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Task, TaskMessage, Term } from './types';
 import { isNoRoute } from './localnet';
 import { startupTarget } from './conn';
 import { rememberShell } from './tabs/closed-tabs';
 import { activeKey, allTabs, EMPTY_LAYOUT, forgetLayouts, onTabClosed, openInFocused, update, workspace } from './workspace/workspace.svelte';
 import { newTabKey } from './tabs/tabs';
-import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
+import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, mergeFetchedWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
 import type { Workspace } from './types';
 import type { MenuItem, OpenMenu } from './commands/menu';
 import { isWebLink, resolveLink, type LinkFrom, type LinkGesture, type LinkRoute } from './links';
@@ -35,6 +35,7 @@ import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
 import { extensions, reloadExtensions } from './extensions/extensions.svelte';
 import { errorText } from './error-text';
+import { Optimistic } from './optimistic';
 import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
 export type View = 'agents' | 'kanban' | 'browser';
@@ -373,11 +374,11 @@ class AppState {
     let failed = false;
     const keep = <T>(e: unknown, v: T) => ((failed ||= !(e instanceof DaemonError && e.status === 404)), v);
     const stale = <T>(e: unknown, v: T) => ((complete = false), keep(e, v));
-    const [lines, terms, tasks, projects, agents, ws] = await Promise.all([
-      a.lines().catch((e) => stale(e, this.data.lines)),
-      a.terms().catch((e) => stale(e, this.data.terms)),
-      a.tasks().catch((e) => keep(e, this.data.tasks)),
-      a.projects().catch((e) => keep(e, this.projects)),
+    const [lines, terms, tasks, projects, agents, fetchedWs] = await Promise.all([
+      a.lines().catch((e) => stale(e, null)),
+      a.terms().catch((e) => stale(e, null)),
+      a.tasks().catch((e) => keep(e, null)),
+      a.projects().catch((e) => keep(e, null)),
       a.agents().catch((e) => keep(e, e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
       this.loadWs(a),
     ]);
@@ -386,15 +387,13 @@ class AppState {
       const cur = this.data;
       this.data = {
         ...cur,
-        lines: mergeFetched(lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
-        terms: withAdded(mergeFetched(terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
-        tasks: mergeFetched(tasks, cur.tasks, 'task', (t) => t.id, this.touched, since),
+        lines: mergeFetched(lines ?? cur.lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
+        terms: withAdded(mergeFetched(terms ?? cur.terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
+        tasks: this.edits.tasks.over(mergeFetched(tasks ?? cur.tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),
       };
     }
-    if (--this.refreshing === 0) {
-      this.touched.clear();
-      this.added.clear();
-    }
+    const ws = fetchedWs && mergeFetchedWs(fetchedWs, this.ws, this.touched, since);
+    this.fetched();
     if (!fresh) return;
     if (failed) this.retryRefresh();
     else this.refreshAttempt = 0;
@@ -404,10 +403,10 @@ class AppState {
       pages.useHost(hostKey(this.conn.target));
       pages.prune(new Set(this.items.map((i) => i.key)));
     }
-    this.projects = projects;
+    if (projects) this.projects = projects;
     this.agents = agents;
-    if (this.client && complete) feedback.resume(this.client, terms, (text, kind, action) => this.notify(text, kind, action));
-    this.setWs(ws, projects);
+    if (this.client && complete) feedback.resume(this.client, terms ?? this.data.terms, (text, kind, action) => this.notify(text, kind, action));
+    this.setWs(ws === undefined ? (this.wsPersistent ? this.ws : null) : ws, this.projects);
     if (!this.selectedKey && this.items.length && !this.currentWorkspace?.tabs.length) this.selectedKey = groupItems(this.scopeItems()).find((g) => g.items.length)?.items[0].key ?? null;
     if (this.pendingTab) {
       const kind = this.pendingTab;
@@ -415,7 +414,7 @@ class AppState {
       setTimeout(() => this.openProjectTab(kind), 0);
     }
     this.uploadLegacyProjects();
-    const live = lines.filter((l) => l.line.state === 'active' && !this.data.activity[l.line.id] && sessionsAvailable(agents, l.line.agent)).slice(0, 24);
+    const live = this.data.lines.filter((l) => l.line.state === 'active' && !this.data.activity[l.line.id] && sessionsAvailable(agents, l.line.agent)).slice(0, 24);
     await Promise.all(live.map((l) => this.loadActivity(l.line.id)));
   }
 
@@ -469,8 +468,14 @@ class AppState {
     for (const p of added) this.addProject(p);
   }
 
+  private fetched() {
+    if (--this.refreshing) return;
+    this.touched.clear();
+    this.added.clear();
+  }
+
   private setWs(ws: WsData | null, projects: Project[]) {
-    this.ws = keepWs(this.ws, ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) });
+    this.ws = keepWs(this.ws, this.withEdits(ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) }));
     this.wsPersistent = !!ws;
     if (!this.workspaceStillExists()) {
       this.workspaceId = this.initialWorkspace();
@@ -478,7 +483,7 @@ class AppState {
     }
   }
 
-  private async loadWs(a: Api): Promise<WsData | null> {
+  private async loadWs(a: Api): Promise<WsData | null | undefined> {
     const here = this.here();
     this.cancelWsRetry();
     this.wsAttempt = 0;
@@ -486,7 +491,7 @@ class AppState {
       return await fetchWs(a);
     } catch {
       if (here()) this.retryWs();
-      return this.wsPersistent ? this.ws : null;
+      return undefined;
     }
   }
 
@@ -502,12 +507,16 @@ class AppState {
     if (!this.connected) return;
     const attempt = this.wsAttempt;
     const here = this.here();
+    const since = this.eventSeq;
+    this.refreshing++;
     try {
       const ws = await fetchWs(this.api);
       // A disconnect or a full refresh since this attempt owns the state now.
-      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws, this.projects);
+      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws && mergeFetchedWs(ws, this.ws, this.touched, since), this.projects);
     } catch {
       if (this.connected && here() && attempt === this.wsAttempt) this.retryWs();
+    } finally {
+      this.fetched();
     }
   }
 
@@ -587,20 +596,46 @@ class AppState {
   }
 
   upsertWorkspace(w: Workspace) {
-    this.ws = { ...this.ws, workspaces: upsert(this.ws.workspaces, w) };
+    this.ws = { ...this.ws, workspaces: this.edits.workspaces.over(upsert(this.ws.workspaces, w)) };
+  }
+
+  async copyText(text: string, done?: string) {
+    try {
+      await this.client?.copyText(text);
+      if (done) this.notify(done);
+    } catch (e) {
+      this.notify(errorText(e), 'error');
+    }
+  }
+
+  readonly edits = {
+    tasks: new Optimistic<Task>(
+      () => this.data.tasks,
+      (tasks) => (this.data = { ...this.data, tasks }),
+    ),
+    workspaces: new Optimistic<Workspace>(
+      () => this.ws.workspaces,
+      (workspaces) => (this.ws = { ...this.ws, workspaces }),
+    ),
+    folders: new Optimistic<Folder>(
+      () => this.ws.folders,
+      (folders) => (this.ws = { ...this.ws, folders }),
+    ),
+  };
+
+  private withEdits(ws: WsData): WsData {
+    const workspaces = this.edits.workspaces.over(ws.workspaces);
+    const folders = this.edits.folders.over(ws.folders);
+    return workspaces === ws.workspaces && folders === ws.folders ? ws : { ...ws, workspaces, folders };
   }
 
   async patchWorkspace(id: string, patch: Parameters<Api['patchWorkspace']>[1]) {
     const prev = this.ws.workspaces.find((w) => w.id === id);
     if (!prev) return;
-    this.upsertWorkspace({ ...prev, ...patch });
-    if (!this.wsPersistent) return;
-    const here = this.here();
+    if (!this.wsPersistent) return this.upsertWorkspace({ ...prev, ...patch });
     try {
-      const next = await this.api.patchWorkspace(id, patch);
-      if (here()) this.upsertWorkspace(next);
+      await this.edits.workspaces.save(id, patch as Partial<Workspace>, () => this.api.patchWorkspace(id, patch));
     } catch (e) {
-      if (here()) this.upsertWorkspace(prev);
       this.notify(errorText(e), 'error');
     }
   }
@@ -685,7 +720,10 @@ class AppState {
         console.error(err);
       }
     }
-    if (data !== this.data) this.data = data;
+    if (data !== this.data) {
+      const tasks = this.edits.tasks.over(data.tasks);
+      this.data = tasks === data.tasks ? data : { ...data, tasks };
+    }
     if (changed) this.settleFollow();
     for (const run of after) {
       try {
@@ -695,6 +733,11 @@ class AppState {
       }
     }
     done();
+  }
+
+  private touch(e: DaemonEvent) {
+    const k = this.refreshing ? touchedKey(e) : null;
+    if (k) this.touched.set(k, ++this.eventSeq);
   }
 
   private reduceEvent(prev: Snapshot, e: DaemonEvent, after: (() => void)[]): Snapshot | null {
@@ -713,7 +756,10 @@ class AppState {
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {
       if (e.data?.project) this.addProject(e.data.project);
-      else this.ws = applyWsEvent(this.ws, e);
+      else {
+        this.touch(e);
+        this.ws = this.withEdits(applyWsEvent(this.ws, e));
+      }
       return null;
     }
     if (e.type === 'broadcast.delivered') {
@@ -762,10 +808,7 @@ class AppState {
     if (e.type === 'task.created') this.probeProject(e.data?.task?.project ?? e.data?.project);
     else if (e.type === 'line.created') this.probeProject(String(e.data?.line?.repo ?? '').replace(/^local:/, ''));
     const next = applyEvent(prev, e);
-    if (this.refreshing) {
-      const k = touchedKey(e);
-      if (k) this.touched.set(k, ++this.eventSeq);
-    }
+    this.touch(e);
     if (next === prev && e.type !== 'line.activity' && !/^(review|worktree)\./.test(e.type) && e.type !== 'git.changed' && e.type !== 'usage.updated') return null;
     return next;
   }

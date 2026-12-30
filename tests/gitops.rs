@@ -722,16 +722,8 @@ fn a_pull_of_two_heads_whose_first_is_already_in_is_aborted_on_conflict() {
     );
 }
 
-#[test]
-fn a_merge_the_user_starts_while_the_pull_fetches_is_left_alone() {
+fn gate(g: &G) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
-    let g = setup("gitops-race");
-    for (d, text) in [(&g.other, "theirs\n"), (&g.work, "mine\n")] {
-        write(d, "b.txt", text);
-        commit(d, "a.txt", text, "both");
-    }
-    git(&g.other, &["push", "-q", "origin", "main"]);
-    git(&g.work, &["fetch", "-q"]);
     let started = g.fx.base.join("fetching");
     let resolved = g.fx.base.join("resolved");
     let up = g.fx.base.join("slow-upload-pack");
@@ -749,6 +741,19 @@ fn a_merge_the_user_starts_while_the_pull_fetches_is_left_alone() {
         &g.work,
         &["config", "remote.origin.uploadpack", up.to_str().unwrap()],
     );
+    (started, resolved)
+}
+
+#[test]
+fn a_merge_the_user_starts_while_the_pull_fetches_is_left_alone() {
+    let g = setup("gitops-race");
+    for (d, text) in [(&g.other, "theirs\n"), (&g.work, "mine\n")] {
+        write(d, "b.txt", text);
+        commit(d, "a.txt", text, "both");
+    }
+    git(&g.other, &["push", "-q", "origin", "main"]);
+    git(&g.work, &["fetch", "-q"]);
+    let (started, resolved) = gate(&g);
     let (c, v) = std::thread::scope(|s| {
         let h = s.spawn(|| g.post("pull", json!({})));
         common::wait(|| started.exists());
@@ -809,10 +814,6 @@ fn a_pull_follows_the_fast_forward_and_squash_settings_of_the_user() {
     commit(&g.other, "a.txt", "theirs\n", "theirs");
     git(&g.other, &["push", "-q", "origin", "main"]);
     let mine = commit(&g.work, "a.txt", "mine\n", "mine");
-    git(&g.work, &["config", "pull.ff", "only"]);
-    let (c, v) = g.post("pull", json!({}));
-    assert_eq!(c, 409, "{v}");
-    git(&g.work, &["config", "--unset", "pull.ff"]);
     git(&g.work, &["config", "branch.main.mergeOptions", "--squash"]);
     write(&g.work, "b.txt", "kept edit\n");
     let (c, v) = g.post("pull", json!({}));
@@ -1039,4 +1040,133 @@ fn counts_git_cannot_give_are_unknown() {
     std::fs::remove_file(&object).unwrap();
     let s = g.status();
     assert!(s["ahead"].is_null() && s["behind"].is_null(), "{s}");
+}
+
+#[test]
+fn a_pull_merges_a_diverged_branch_whatever_pull_ff_says() {
+    let g = setup("gitops-ff-only");
+    commit(&g.other, "a.txt", "theirs\n", "theirs");
+    git(&g.other, &["push", "-q", "origin", "main"]);
+    commit(&g.work, "n.txt", "mine\n", "mine");
+    git(&g.work, &["config", "pull.ff", "only"]);
+    g.ok("pull", json!({}));
+    assert_eq!(read(&g.work, "a.txt"), "theirs\n");
+}
+
+#[test]
+fn a_pull_works_in_a_worktree_of_a_mirror() {
+    let g = setup("gitops-mirror-clone");
+    let bare = g.fx.base.join("mirror.git");
+    let origin = g.fx.base.join("origin.git");
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    git(
+        &g.fx.base,
+        &["clone", "-q", "--mirror", &s(&origin), &s(&bare)],
+    );
+    ident(&bare);
+    let wt = g.fx.base.join("linked");
+    git(&bare, &["worktree", "add", "-q", &s(&wt), "main"]);
+    git(&bare, &["config", "branch.main.remote", "origin"]);
+    git(&bare, &["config", "branch.main.merge", "refs/heads/main"]);
+    commit(&g.other, "a.txt", "theirs\n", "theirs");
+    git(&g.other, &["push", "-q", "origin", "main"]);
+    let (c, v) = g.post_to(&s(&wt), "pull", json!({}));
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(read(&wt, "a.txt"), "theirs\n");
+}
+
+#[test]
+fn a_conflict_with_an_annotated_tag_or_a_remembered_resolution_is_undone() {
+    let g = setup("gitops-tag");
+    git(&g.work, &["checkout", "-q", "-b", "side"]);
+    commit(&g.work, "a.txt", "side\n", "side");
+    git(&g.work, &["tag", "-a", "-m", "v1", "v1"]);
+    git(&g.work, &["checkout", "-q", "main"]);
+    commit(&g.work, "a.txt", "mine\n", "mine");
+    let undone = || {
+        let (c, v) = g.post("merge", json!({"rev": "v1"}));
+        let e = v["error"].as_str().unwrap();
+        assert!(
+            c == 409 && e.ends_with("in a.txt; the merge was aborted"),
+            "{e}"
+        );
+        assert_eq!(git(&g.work, &["status", "--porcelain"]), "");
+    };
+    undone();
+    git(&g.work, &["config", "rerere.enabled", "true"]);
+    git(&g.work, &["config", "rerere.autoupdate", "true"]);
+    raw(&g.work, &["merge", "v1"]);
+    write(&g.work, "a.txt", "both\n");
+    git(&g.work, &["add", "a.txt"]);
+    git(&g.work, &["commit", "-q", "-m", "both"]);
+    git(&g.work, &["reset", "-q", "--hard", "HEAD~1"]);
+    undone();
+}
+
+#[test]
+fn a_pull_stops_when_the_branch_changes_while_it_fetches() {
+    let g = setup("gitops-switched");
+    commit(&g.other, "a.txt", "theirs\n", "theirs");
+    git(&g.other, &["push", "-q", "origin", "main"]);
+    let (started, go) = gate(&g);
+    let (c, v) = std::thread::scope(|s| {
+        let h = s.spawn(|| g.post("pull", json!({})));
+        common::wait(|| started.exists());
+        git(&g.work, &["checkout", "-q", "-b", "elsewhere"]);
+        std::fs::write(&go, "").unwrap();
+        h.join().unwrap()
+    });
+    assert_eq!(c, 409, "{v}");
+    assert_eq!(read(&g.work, "a.txt"), "one\n");
+}
+
+#[test]
+fn a_merge_blocked_by_a_lock_says_how_to_get_rid_of_it() {
+    let g = setup("gitops-lock");
+    git(&g.work, &["checkout", "-q", "-b", "side"]);
+    commit(&g.work, "n.txt", "side\n", "side");
+    git(&g.work, &["checkout", "-q", "main"]);
+    commit(&g.work, "a.txt", "mine\n", "mine");
+    write(&g.work, ".git/index.lock", "");
+    let (c, v) = g.post("merge", json!({"rev": "side"}));
+    let e = v["error"].as_str().unwrap();
+    assert!(
+        c == 409 && e.contains("index.lock exists: delete it when"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_checkout_git_cannot_read_never_stands_for_the_repository_around_it() {
+    let g = setup("gitops-enclosing");
+    let inner = g.work.join("inner");
+    git(
+        &g.work,
+        &["init", "-q", "-b", "main", inner.to_str().unwrap()],
+    );
+    ident(&inner);
+    commit(&inner, "i.txt", "inner\n", "inner");
+    write(&g.work, "a.txt", "outer edit\n");
+    write(&g.work, "loose.txt", "outer\n");
+    let head = inner.join(".git/HEAD");
+    let refuse = || {
+        for (route, body) in [
+            ("discard", json!({"files": "all"})),
+            ("stash", json!({})),
+            ("stage", json!({"files": "all"})),
+            ("commit", json!({"message": "m", "all": true})),
+        ] {
+            let (c, v) = g.post_to(inner.to_str().unwrap(), route, body);
+            assert_eq!(c, 409, "{route}: {v}");
+        }
+        assert_eq!(read(&g.work, "a.txt"), "outer edit\n");
+        assert_eq!(read(&g.work, "loose.txt"), "outer\n");
+        assert_eq!(read(&inner, "i.txt"), "inner\n");
+        assert_eq!(git(&g.work, &["diff", "--cached", "--name-only"]), "");
+    };
+    std::fs::write(&head, "").unwrap();
+    refuse();
+    assert_eq!(g.status_of(inner.to_str().unwrap()).0, 409);
+    std::fs::rename(inner.join(".git"), g.fx.base.join("moved")).unwrap();
+    refuse();
 }
