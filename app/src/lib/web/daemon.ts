@@ -1,3 +1,4 @@
+import '../i18n/parts/webssh.use';
 import { eventBatcher } from '../daemon/event-batch';
 import { DaemonError, type ConnectOptions, type DaemonClient, type TermIO } from '../daemon/client';
 import { backoffMs } from '../conn';
