@@ -186,13 +186,14 @@
     direct_host_save: (a) => { const all = savedHosts(), host = a.host.id ? a.host : { ...a.host, id: 'h' + (1 + Math.max(0, ...all.map((h) => Number(String(h.id).slice(1)) || 0))) }; const l = all.filter((h) => h.id !== host.id); l.push(host); return saveHosts(l); },
     direct_host_delete: (a) => saveHosts(savedHosts().filter((h) => h.id !== a.id)),
     direct_host_forget_key: () => null,
+    direct_keystore_state: () => ({ passwords: [], oldKey: false, previousError: deviceKey().previousError ?? null, ...JSON.parse(localStorage.getItem('qaKeystore') ?? '{}') }),
     direct_device_key: () => deviceKey(),
     direct_device_key_new: (a) => {
       if (!['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
       const cur = deviceKey();
       return saveKey(makeKey(a.kind, cur.gen + 1, cur.keys));
     },
-    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: [] }),
+    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: [], previousError: undefined }),
     direct_device_key_send: (a) => {
       const { host, index, who, name } = keyHost(a?.id), cur = deviceKey();
       if (name.includes('offline')) throw host.host + ' is not paired yet: connect to it once from this phone first';

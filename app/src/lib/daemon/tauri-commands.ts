@@ -44,6 +44,7 @@ export const updateRelaunch = 'update_relaunch';
 export const localNetworkStatus = 'local_network_status';
 export const openLocalNetworkSettings = 'open_local_network_settings';
 export const appPlatform = 'app_platform';
+export const directKeystoreState = 'direct_keystore_state';
 export const directDeviceKey = 'direct_device_key';
 export const directDeviceKeyNew = 'direct_device_key_new';
 export const directDeviceKeyForgetPrevious = 'direct_device_key_forget_previous';

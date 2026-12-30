@@ -577,7 +577,7 @@ export class WebDaemon implements DaemonClient {
     };
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
     const { mux } = await this.up();
     let pending: Uint8Array[] = [];
     let size = 0;
@@ -601,6 +601,10 @@ export class WebDaemon implements DaemonClient {
     let ended = false;
     let dropped: (() => void) | undefined;
     const ws = await openWs(mux, `/v1/terms/${encodeURIComponent(termId)}/io`, {
+      onHead: (h) => {
+        const n = h.headers.get('x-overseer-replay');
+        if (n) onReplay?.(Number(n));
+      },
       onMessage: (b) => {
         if (!background) return onData(b);
         pending.push(b);

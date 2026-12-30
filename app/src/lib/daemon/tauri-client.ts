@@ -2,7 +2,7 @@ import { eventBatcher } from './event-batch';
 import * as CMD from './tauri-commands';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { DaemonError, daemonError, type ConnectOptions, type DaemonClient, type TermIO } from './client';
-import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
+import type { ConnState, DaemonEvent, DeviceKey, KeystoreState, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
 
 const native = Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array };
 
@@ -78,10 +78,11 @@ export class TauriDaemon implements DaemonClient {
     };
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
-    const channel = new Channel<string | number[]>();
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
+    const channel = new Channel<string | number | number[]>();
     channel.onmessage = (m) => {
       if (typeof m === 'string') onData(fromBase64(m));
+      else if (typeof m === 'number') onReplay?.(m);
       else if (m.length === 0) onClose?.();
     };
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));
@@ -202,6 +203,10 @@ export class TauriDaemon implements DaemonClient {
 
   removeOldDeviceKey(id: string): Promise<DeviceKey> {
     return invoke<DeviceKey>(CMD.directDeviceKeyRemoveOld, { id });
+  }
+
+  keystoreState(): Promise<KeystoreState> {
+    return invoke<KeystoreState>(CMD.directKeystoreState);
   }
 
   savedHosts(): Promise<SavedHost[]> {

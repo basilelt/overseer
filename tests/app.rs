@@ -586,8 +586,15 @@ fn a_replay_past_the_ring_keeps_the_screen_and_mouse_modes() {
     let mut first = app.ws(&id);
     read_until(&mut first, "flood-done");
     drop(first);
-    let mut ws = app.ws(&id);
+    let s = UnixStream::connect(&app.fx.sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let (mut ws, res) = tungstenite::client(format!("ws://localhost/v1/terms/{id}/io"), s).unwrap();
     let replay = read_until(&mut ws, "flood-done");
+    assert_eq!(
+        res.headers()["x-overseer-replay"],
+        replay.len().to_string().as_str()
+    );
     let head = &replay[..replay.find('x').unwrap()];
     for mode in [
         "\x1b[?1049h",

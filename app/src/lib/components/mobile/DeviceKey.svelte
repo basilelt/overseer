@@ -23,6 +23,15 @@
   }
 </script>
 
+{#snippet forget()}
+  {#if m.forgetArmed}
+    <p class="note">{m.pending().length ? t('mobile.key.forgetPending', { hosts: m.pending().map((h) => h.label || h.host).join(', ') }) : t('mobile.key.forgetConfirm')}</p>
+  {/if}
+  <div class="actions">
+    <button class="btn" disabled={m.busy} onclick={() => m.forgetPrevious()}>{m.forgetArmed ? t('mobile.key.forgetConfirm') : t('mobile.key.forgetPrevious')}</button>
+  </div>
+{/snippet}
+
 <div class="key">
   <p class="intro">{t('mobile.key.intro')}</p>
   {#if m.error && !m.key}
@@ -66,6 +75,18 @@
       <li>{t('mobile.key.how2')}</li>
       <li>{t('mobile.key.how3')}</li>
     </ol>
+
+    {#if m.key.previousError}
+      <div class="warn" role="alert">
+        <span class="icon"><TriangleAlert size={16} /></span>
+        <div>
+          <strong>{t('mobile.key.previousUnreadable')}</strong>
+          <p>{t('mobile.key.previousUnreadableBody')}</p>
+          <p>{m.key.previousError}</p>
+        </div>
+      </div>
+      {#if !m.key.previous.length}{@render forget()}{/if}
+    {/if}
 
     {#if m.key.previous.length}
       <h3>{t('mobile.key.previousTitle')}</h3>
@@ -111,12 +132,7 @@
           <button class="btn" disabled={Object.keys(m.working).length > 0} onclick={() => m.sendAll()}>{t('mobile.key.sendAll')}</button>
         </div>
       {/if}
-      {#if m.forgetArmed}
-        <p class="note">{m.pending().length ? t('mobile.key.forgetPending', { hosts: m.pending().map((h) => h.label || h.host).join(', ') }) : t('mobile.key.forgetConfirm')}</p>
-      {/if}
-      <div class="actions">
-        <button class="btn" disabled={m.busy} onclick={() => m.forgetPrevious()}>{m.forgetArmed ? t('mobile.key.forgetConfirm') : t('mobile.key.forgetPrevious')}</button>
-      </div>
+      {@render forget()}
     {/if}
 
     <h3>{t('mobile.key.newTitle')}</h3>

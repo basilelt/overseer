@@ -374,6 +374,113 @@ describe('transmission', () => {
     expect(r.g.images.get(1)?.bitmap).not.toBeNull();
   });
 
+  describe('a replay with more images than fit', () => {
+    const limits = { ...DESKTOP_LIMITS, cells: 100 };
+    const put = (n: number) => `${n};` + apc(`a=p,i=1,c=10,r=10,q=2`);
+    const puts = (n: number) => Array.from({ length: n }, (_, i) => put(i)).join('');
+    const keptAfter = (r: { log: string[] }) => [...r.log.join('').matchAll(/(\d+);(?=<image>)/g)].map((m) => Number(m[1]));
+    const rigged = () => {
+      const log: string[] = [];
+      const r = rig(limits, { write: () => log.push('<image>') });
+      const g = r.g;
+      return { ...r, log, feed: (s: string) => g.feed(enc.encode(s), (c) => log.push(dec.decode(c))) };
+    };
+    const image = apc('a=t,f=32,s=1,v=1,i=1,q=2', rgba(1, 1));
+
+    beforeEach(() => {
+      replaying = true;
+      vi.useFakeTimers();
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('keeps the newest and drops the oldest of those that wait', () => {
+      const r = rigged();
+      r.feed(image + puts(20));
+      vi.advanceTimersByTime(60);
+      expect(keptAfter(r)).toEqual([0, 1, 2, 3, 4, 17, 18, 19]);
+      expect(r.log.join('').replaceAll('<image>', '')).toBe(Array.from({ length: 20 }, (_, i) => `${i};`).join(''));
+    });
+
+    it('keeps the newest across frames, and writes what waits when the replay pauses', () => {
+      const r = rigged();
+      const filler = 'x'.repeat(64 * 1024);
+      r.feed(image + puts(12) + filler);
+      r.feed(puts(12).replace(/(\d+);/g, (_, n) => `${Number(n) + 12};`) + filler);
+      expect(keptAfter(r)).toEqual([0, 1, 2, 3, 4]);
+      vi.advanceTimersByTime(60);
+      expect(keptAfter(r)).toEqual([0, 1, 2, 3, 4, 21, 22, 23]);
+      expect(r.log.join('').endsWith('x')).toBe(true);
+    });
+
+    it.each([
+      [6000, 0],
+      [6000, 100],
+      [64 * 1024, 100],
+      [700, 400],
+    ])('keeps the newest when the daemon gives the size, in frames of %i bytes %i ms apart', (size, wait) => {
+      const all = enc.encode(image + puts(24).replaceAll(';', `;${'x'.repeat(1000)}`));
+      const log: string[] = [];
+      let left = all.length;
+      const r = rig(limits, { write: () => log.push('<image>'), more: () => left > 0 });
+      for (let i = 0; i < all.length; i += size) {
+        left -= all.subarray(i, i + size).length;
+        r.g.feed(all.subarray(i, i + size), (c) => log.push(dec.decode(c)));
+        vi.advanceTimersByTime(wait);
+      }
+      const text = log.join('');
+      expect([...text.matchAll(/(\d+);x+(?=<image>)/g)].map((m) => Number(m[1])).slice(-3)).toEqual([21, 22, 23]);
+      expect(log.filter((l) => l === '<image>')).toHaveLength(8);
+      expect(text.replaceAll('<image>', '')).toBe(dec.decode(all).replace(/\x1b_G[^\x1b]*\x1b\\/g, ''));
+      r.g.feed(enc.encode('live'), (c) => log.push(dec.decode(c)));
+      expect(log.at(-1)).toBe('live');
+    });
+
+    it('writes the text after an image that cannot be drawn', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const log: string[] = [];
+      let bad = false;
+      const r = rig(limits, { cols: () => { if (bad) throw new Error('gone'); return 80; } });
+      r.g.feed(enc.encode(image + puts(8) + 'end'), (c) => log.push(dec.decode(c)));
+      bad = true;
+      r.g.release();
+      expect(log.join('')).toContain('7;end');
+      vi.mocked(console.warn).mockRestore();
+    });
+
+    it('writes what waits before live output and answers nothing about it', async () => {
+      const r = rigged();
+      r.feed(image + puts(5) + apc('a=T,f=32,s=1,v=1,i=9,c=10,r=10', rgba(1, 1)) + 'x'.repeat(64 * 1024));
+      replaying = false;
+      r.feed('live');
+      expect(r.log.join('')).toMatch(/x<?.*live$/);
+      expect(r.log.filter((l) => l === '<image>')).toHaveLength(6);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(r.g.images.get(9)?.bitmap).not.toBeNull());
+      expect(r.replies).toEqual([]);
+    });
+
+    it('keeps the data of a dropped image for a later placement', () => {
+      const r = rigged();
+      r.feed(image + puts(5) + apc('a=T,f=32,s=1,v=1,i=9,c=10,r=10,q=2', rgba(1, 1)) + puts(3) + apc('a=p,i=9,c=10,r=5,q=2'));
+      vi.advanceTimersByTime(60);
+      expect(r.g.images.has(9)).toBe(true);
+      expect([...r.g.placements.values()].filter((p) => p.image === 9)).toMatchObject([{ rows: 5 }]);
+    });
+
+    it('loses no text when images are switched off, and drops the wait on a new attach', () => {
+      const r = rigged();
+      r.feed(image + puts(6) + 'end' + 'x'.repeat(64 * 1024));
+      r.g.clear();
+      expect(r.log.join('')).toContain('end');
+      const again = rigged();
+      again.feed(image + puts(6) + 'end' + 'x'.repeat(64 * 1024));
+      const before = again.log.length;
+      again.g.reset();
+      vi.advanceTimersByTime(1000);
+      expect(again.log.length).toBe(before);
+    });
+  });
+
   it('decodes one image at a time and skips images that were replaced while waiting', async () => {
     let live = 0;
     let peak = 0;

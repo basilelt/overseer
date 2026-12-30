@@ -762,7 +762,14 @@ export interface DeviceKey {
   installCommand: string;
   keys: KeyInfo[];
   previous: KeyInfo[];
+  previousError?: string;
   hosts: DeviceKeyHost[];
+}
+
+export interface KeystoreState {
+  passwords: string[];
+  oldKey: boolean;
+  previousError?: string | null;
 }
 
 export interface PlatformInfo {

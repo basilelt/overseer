@@ -582,15 +582,19 @@ async fn attach(
         .ok_or("not connected to a daemon")?;
     let io = conn.open().await.map_err(|e| e.to_string())?;
     let path = format!("/v1/terms/{}/io", term_id.replace(['/', '?', '#'], ""));
-    let socket = tokio::time::timeout(Duration::from_secs(15), ws::connect(io, &conn.path(&path)))
-        .await
-        .map_err(|_| "terminal attach timed out")??;
+    let (socket, replay) =
+        tokio::time::timeout(Duration::from_secs(15), ws::connect(io, &conn.path(&path)))
+            .await
+            .map_err(|_| "terminal attach timed out")??;
     let (tx, rx) = mpsc::channel(256);
     if !w.add_term(id, tx) {
         return Err("window closed".into());
     }
     spawn(async move {
         let out = on_data.clone();
+        if let Some(n) = replay {
+            let _ = out.send(InvokeResponseBody::Json(n.to_string()));
+        }
         ws::pump(socket, rx, move |bytes| {
             for frame in ws::output_frames(&bytes) {
                 let _ = out.send(InvokeResponseBody::Json(frame));

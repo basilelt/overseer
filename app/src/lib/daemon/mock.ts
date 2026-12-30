@@ -22,7 +22,7 @@ import { isShellId } from '../agents';
 import type { DirListing } from '../dirs';
 import type { Action, Proposal, Result } from '../workspace/organize';
 import type {
-  DeviceKey,
+  DeviceKey, KeystoreState,
   DeviceKeyHost,
   KeyInfo,
   PlatformInfo,
@@ -2400,11 +2400,13 @@ export class MockDaemon implements DaemonClient {
     }
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
     await lag(`ATTACH ${termId}`);
     const term = this.terms.find((t) => t.id === termId);
     if (!term) throw new DaemonError(404, `unknown term ${termId}`);
-    const out = (s: string) => onData(enc.encode(s));
+    const history: string[] = [];
+    let live = false;
+    const out = (s: string) => void (live ? onData(enc.encode(s)) : history.push(s));
     this.sinks.set(termId, out);
     const agent = term.agent && !isShellId(term.agent) ? term.agent : null;
     const prompt = agent ? '\r\n\x1b[1m>\x1b[0m ' : `\r\n\x1b[32m${term.cwd}\x1b[0m \x1b[2m$\x1b[0m `;
@@ -2419,6 +2421,10 @@ export class MockDaemon implements DaemonClient {
       out(`\x1b[2mLast login: ${new Date(term.createdAt).toUTCString()} on ttys001\x1b[0m\r\n`);
     }
     out(prompt);
+    live = true;
+    const replay = enc.encode(history.join(''));
+    onReplay?.(replay.length);
+    onData(replay);
     let buf = '';
     let closed = false;
     return {
@@ -2572,6 +2578,12 @@ export class MockDaemon implements DaemonClient {
     this.onConn?.({ phase: 'connected', target, version: '0.2.0' });
   }
 
+  keystore: KeystoreState = { passwords: [], oldKey: false };
+
+  async keystoreState(): Promise<KeystoreState> {
+    return structuredClone(this.keystore);
+  }
+
   private key: DeviceKey = mockDeviceKey('ed25519', 0);
   private keyGen = 0;
 
@@ -2586,7 +2598,7 @@ export class MockDaemon implements DaemonClient {
   }
 
   async forgetPreviousDeviceKey(): Promise<DeviceKey> {
-    this.key = { ...this.key, previous: [] };
+    this.key = { ...this.key, previous: [], previousError: undefined };
     return structuredClone(this.key);
   }
 

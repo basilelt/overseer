@@ -12,6 +12,8 @@ const MAX_DIM = 16384;
 const MAX_ROWS = 255;
 const REPLAY_CELLS = 8;
 const REPLAY_WINDOW = 1000;
+const HOLD_QUIET = 60;
+const HOLD_BYTES = 4 << 20;
 const TOO_MANY = 'too many images at once';
 
 export interface KittyLimits {
@@ -35,6 +37,8 @@ export interface KittyHost {
   reply(data: string): void;
   slot?(): (data?: string) => void;
   replaying(): boolean;
+  /** Whether the replay goes on after these bytes; undefined when the daemon did not say. */
+  more?(): boolean | undefined;
   changed(): void;
 }
 
@@ -57,6 +61,8 @@ export interface KittyPlacement {
 }
 
 type Keys = Record<string, string>;
+
+type Held = { text: Uint8Array } | { keys: Keys; data: string };
 
 interface Pending {
   keys: Keys;
@@ -167,6 +173,11 @@ export class KittyGraphics {
   private pen = new Pen();
   private drawn = 0;
   private since = 0;
+  private held: Held[] | null = null;
+  private heldBytes = 0;
+  private heldTimer: ReturnType<typeof setTimeout> | undefined;
+  private releasing = false;
+  private out: (chunk: Uint8Array) => void = () => {};
 
   constructor(
     private host: KittyHost,
@@ -187,6 +198,7 @@ export class KittyGraphics {
   }
 
   clear(): void {
+    this.release();
     this.epoch++;
     this.state = S.Normal;
     this.abort();
@@ -197,6 +209,8 @@ export class KittyGraphics {
   }
 
   reset(): void {
+    clearTimeout(this.heldTimer);
+    this.held = null;
     this.epoch++;
     this.abort();
     this.state = S.Normal;
@@ -209,22 +223,90 @@ export class KittyGraphics {
     this.pen.reset();
   }
 
+  private replaying(): boolean {
+    return this.releasing || this.host.replaying();
+  }
+
   feed(bytes: Uint8Array, out: (chunk: Uint8Array) => void): void {
-    if (!this.host.replaying() || Date.now() - this.since > REPLAY_WINDOW) {
+    this.out = out;
+    const live = !this.host.replaying();
+    const more = this.host.more?.();
+    if (live || (more === undefined && Date.now() - this.since > REPLAY_WINDOW)) {
+      this.release();
       this.drawn = 0;
       this.since = Date.now();
     }
-    if (this.state === S.Normal && !hasApc(bytes)) {
-      this.pen.feed(bytes);
-      return out(bytes);
+    this.scan(bytes);
+    if (!this.held) return;
+    if (more === false || this.heldBytes > HOLD_BYTES) return this.release();
+    clearTimeout(this.heldTimer);
+    if (more === undefined) this.heldTimer = setTimeout(() => this.release(), HOLD_QUIET);
+  }
+
+  private emit(bytes: Uint8Array): void {
+    if (this.held) {
+      this.heldBytes += bytes.length;
+      this.held.push({ text: bytes.slice() });
+      return;
     }
+    this.pen.feed(bytes);
+    this.out(bytes);
+  }
+
+  /** The end of a long replay waits here, so that the images which do not fit are the oldest ones and not those on the screen. */
+  release(): void {
+    const held = this.held;
+    if (!held) return;
+    clearTimeout(this.heldTimer);
+    this.held = null;
+    const sizes = new Map<number, { width: number; height: number }>();
+    const costs = held.map((h) => {
+      try {
+        return 'keys' in h ? this.cost(h.keys, h.data, sizes) : 0;
+      } catch {
+        return 0;
+      }
+    });
+    let room = this.limits.cells * REPLAY_CELLS - this.drawn;
+    let first = held.length;
+    while (first > 0 && costs[first - 1] <= room) room -= costs[--first];
+    this.releasing = true;
+    try {
+      held.forEach((h, i) => {
+        if ('text' in h) return this.emit(h.text);
+        try {
+          if (i >= first || !costs[i]) this.run(h.keys, h.data);
+          else if (h.keys.a === 'T') this.run({ ...h.keys, a: 't' }, h.data);
+        } catch (e) {
+          console.warn('kitty graphics: command failed', e);
+        }
+      });
+    } finally {
+      this.releasing = false;
+    }
+  }
+
+  private cost(keys: Keys, data: string, sizes: Map<number, { width: number; height: number }>): number {
+    const id = num(keys.i);
+    if (keys.a === 'p') {
+      const image = sizes.get(id) ?? this.images.get(id);
+      return image ? this.area(keys, image, 0) : 0;
+    }
+    if ((keys.a ?? 't') !== 't' && keys.a !== 'T') return 0;
+    const image = this.check(keys, data);
+    if (typeof image === 'string') return 0;
+    if (id) sizes.set(id, image);
+    return keys.a === 'T' ? this.area(keys, image, 0) : 0;
+  }
+
+  private scan(bytes: Uint8Array): void {
+    if (this.state === S.Normal && !hasApc(bytes)) return this.emit(bytes);
     let run = 0;
     let i = 0;
     const n = bytes.length;
     const flush = (end: number) => {
       if (end <= run) return;
-      this.pen.feed(bytes.subarray(run, end));
-      out(bytes.subarray(run, end));
+      this.emit(bytes.subarray(run, end));
     };
     while (i < n) {
       switch (this.state) {
@@ -248,8 +330,7 @@ export class KittyGraphics {
             this.state = S.Intro;
             i = run = i + 1;
           } else {
-            this.pen.feed(Uint8Array.of(ESC));
-            out(Uint8Array.of(ESC));
+            this.emit(Uint8Array.of(ESC));
             this.state = S.Normal;
             run = i;
           }
@@ -261,7 +342,7 @@ export class KittyGraphics {
             this.size = 0;
             i = run = i + 1;
           } else {
-            out(Uint8Array.of(ESC, UNDERSCORE));
+            this.emit(Uint8Array.of(ESC, UNDERSCORE));
             this.state = S.Normal;
             run = i;
           }
@@ -364,6 +445,15 @@ export class KittyGraphics {
   }
 
   private run(keys: Keys, data: string): void {
+    if (!this.releasing && !this.held && this.host.replaying() && this.drawn > (this.limits.cells * REPLAY_CELLS) / 2) {
+      this.held = [];
+      this.heldBytes = 0;
+    }
+    if (this.held) {
+      this.heldBytes += data.length;
+      this.held.push({ keys, data });
+      return;
+    }
     const action = keys.a ?? 't';
     if (action === 'q') return this.query(keys, data);
     if (action === 't' || action === 'T') return this.transmit(keys, data, action === 'T');
@@ -380,7 +470,7 @@ export class KittyGraphics {
     return `\x1b_G${ids};${message}\x1b\\`;
   }
 
-  private answer(keys: Keys, id: number, message: string, ok: boolean, muted = this.host.replaying(), send = (d: string) => this.host.reply(d)): void {
+  private answer(keys: Keys, id: number, message: string, ok: boolean, muted = this.replaying(), send = (d: string) => this.host.reply(d)): void {
     const data = this.reply(keys, id, message, ok, muted);
     if (data) send(data);
   }
@@ -440,7 +530,7 @@ export class KittyGraphics {
     this.total += image.bytes;
     this.evict(image);
     const epoch = this.epoch;
-    const muted = this.host.replaying();
+    const muted = this.replaying();
     let fits = true;
     const live = () => epoch === this.epoch && this.images.get(id) === image;
     if (this.queued + data.length > this.limits.waiting) {
@@ -530,13 +620,11 @@ export class KittyGraphics {
     this.host.changed();
   }
 
-  /** False when the images of this feed, or of this second of a replay, already cover too many cells. */
-  private place(keys: Keys, image: KittyImage): boolean {
+  private fit(keys: Keys, image: { width: number; height: number }, x0: number): { cols: number; rows: number; fw: number; fh: number } | null {
     const cell = this.host.cell();
     const termCols = this.host.cols();
-    if (!cell || !(cell.width > 0) || !(cell.height > 0) || termCols < 1) return true;
-    if (keys.U === '1') return true;
-    const x0 = Math.min(Math.max(0, this.host.cursorX()), termCols - 1);
+    if (!cell || !(cell.width > 0) || !(cell.height > 0) || termCols < 1) return null;
+    if (keys.U === '1') return null;
     const avail = Math.max(1, termCols - x0);
     let dw = image.width;
     let dh = image.height;
@@ -557,13 +645,27 @@ export class KittyGraphics {
     dh *= fit;
     const cols = Math.max(1, Math.min(avail, Math.ceil(dw / cell.width - 1e-6)));
     const rows = Math.max(1, Math.min(MAX_ROWS, Math.ceil(dh / cell.height - 1e-6)));
-    if (this.drawn + cols * rows > this.limits.cells * (this.host.replaying() ? REPLAY_CELLS : 1)) return false;
+    return { cols, rows, fw: Math.min(1, dw / (cols * cell.width)), fh: Math.min(1, dh / (rows * cell.height)) };
+  }
+
+  private area(keys: Keys, image: { width: number; height: number }, x0: number): number {
+    const f = this.fit(keys, image, x0);
+    return f ? f.cols * f.rows : 0;
+  }
+
+  /** False when the images of this feed, or of this second of a replay, already cover too many cells. */
+  private place(keys: Keys, image: KittyImage): boolean {
+    const x0 = Math.min(Math.max(0, this.host.cursorX()), Math.max(0, this.host.cols() - 1));
+    const fit = this.fit(keys, image, x0);
+    if (!fit) return true;
+    const { cols, rows, fw, fh } = fit;
+    if (this.drawn + cols * rows > this.limits.cells * (this.replaying() ? REPLAY_CELLS : 1)) return false;
     this.drawn += cols * rows;
     const key = (this.nextKey % 0xffffff) + 1;
     this.nextKey = key;
     this.placed++;
     this.placements.delete(key);
-    this.placements.set(key, { image: image.id, cols, rows, fw: Math.min(1, dw / (cols * cell.width)), fh: Math.min(1, dh / (rows * cell.height)), hidden: false });
+    this.placements.set(key, { image: image.id, cols, rows, fw, fh, hidden: false });
     while (this.placements.size > this.limits.placements) this.placements.delete(this.placements.keys().next().value as number);
     this.host.write(encoder.encode(reserve(key, cols, rows, keys.C === '1', x0, this.pen.restore())));
     this.host.changed();

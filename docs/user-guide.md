@@ -1082,7 +1082,8 @@ that window (a very large image, or several images followed by a lot of text) is
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Output that draws an unreasonable number of images at once gets the
-first ones, and the program is told the others did not fit. Copying a selection turns image cells into blanks.
+first ones, and the program is told the others did not fit. After a reconnect the newest images are
+always kept, then the first ones; those left out are in between. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -1121,6 +1122,10 @@ servers still not done. Only one set of previous keys is kept: generating again 
 When the phone cannot read its key, the screen says why and offers **Retry**. The app never replaces
 the key by itself: **Create a new key**, tapped twice, does, and servers that only know the
 unreadable key must then accept the new one.
+
+When it is the previous key that cannot be read, the app says so at its first connection, on the
+connect screen and here, without waiting for a server to refuse the phone. Add the current key to
+the servers that only know the previous one, then tap **Forget old key on this phone**.
 
 ### 14.0a Demo mode
 
@@ -1661,7 +1666,8 @@ request, the event stream, every terminal and every forwarded port over that one
 - **Saved passwords and keys on the phone** live in the phone's keystore. When it refuses to keep a
   password, the app says so and asks again after a restart. A saved password is erased when you
   delete its host, change its address or jump host, or untick the box, unless another saved host
-  uses the same login.
+  uses the same login. When the keystore refuses to erase one, the connect screen names it until it
+  is gone: the app tries again at every start and whenever you open or change your servers.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.
