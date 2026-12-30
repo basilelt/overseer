@@ -181,16 +181,23 @@ fn until_done(app: &App, parent: &str, sid: &str) {
 }
 
 #[test]
-fn idle_delegations_count_against_the_limits_and_a_message_cannot_exceed_them() {
+fn idle_delegations_count_until_their_result_is_read() {
     let app = app("acpd-idle", "", json!({"autoConcurrency": 0}));
     let parent = root(&app, "claude", "boss");
+    let mut ids = vec![];
     for i in 0..8 {
         let (code, v) = delegate(&app, &parent, &format!("hi {i}"));
         assert_eq!(code, 201, "{v}");
-        until_done(&app, &parent, v["id"].as_str().unwrap());
+        let sid = v["id"].as_str().unwrap().to_string();
+        wait(|| session(&app, &sid)["lastReply"] == format!("echo: hi {i}"));
+        ids.push(sid);
     }
     let (code, v) = delegate(&app, &parent, "hi 9");
     assert_eq!(code, 429, "{v}");
+    assert_eq!(status(&app, &parent, &ids[0])["done"], true);
+    wait(|| session(&app, &ids[0])["state"] == "stopped");
+    let (code, v) = delegate(&app, &parent, "hi 9");
+    assert_eq!(code, 201, "{v}");
 }
 
 #[test]
@@ -289,4 +296,57 @@ fn a_delegation_without_a_read_only_parent_can_run_terminals() {
     let (_, v) = delegate(&app, &parent, &format!("term touch {}", marker.display()));
     until_done(&app, &parent, v["id"].as_str().unwrap());
     wait(|| marker.exists());
+}
+
+#[test]
+fn a_message_from_an_ancestor_does_not_lift_the_read_only_cap() {
+    let app = app(
+        "acpd-ro-anc",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let a = root(&app, "codex", "a");
+    let b = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "b", "project": wt, "parentId": a, "origin": "agent", "agent": "claude"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, v) = delegate(&app, &b, "hi");
+    assert_eq!(v["readOnly"], true, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    let marker = app.fx.wt.join("g2.txt");
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{a}/acp-delegations/{sid}/message"),
+        json!({"body": format!("term touch {}", marker.display())}),
+    );
+    wait(|| session(&app, &sid)["state"] == "ready");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn a_read_only_delegation_can_be_messaged_after_a_daemon_restart() {
+    let mut app = app(
+        "acpd-restart",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    app.crash_and_restart();
+    let m = app.ok(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": "again"}),
+    );
+    assert_eq!(m["delivered"], true);
+    wait(|| session(&app, &sid)["lastReply"] == "echo: again");
+    assert_eq!(session(&app, &sid)["modes"]["currentModeId"], "plan");
 }

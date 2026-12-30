@@ -429,6 +429,9 @@ pub fn acp_status(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let j = s.json();
     let state = j["state"].as_str().unwrap_or_default();
     let done = !matches!(state, "starting" | "busy");
+    if state == "ready" && j["needsInput"] != true {
+        s.stop();
+    }
     Ok(json!({
         "id": sid, "kind": "acp", "agent": j["agent"], "status": state, "done": done,
         "needsInput": j["needsInput"], "error": j["error"], "lastMessage": j["lastReply"],
@@ -446,7 +449,7 @@ pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
 pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
     let reg = db(ctx)?;
-    let parent = live_parent(&reg, parent_id)?;
+    let parent = live_parent(&reg, s.parent().unwrap_or(parent_id))?;
     let body = b["body"]
         .as_str()
         .map(str::trim)
@@ -470,7 +473,10 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
         }
     }
     if read_only {
-        make_read_only(&s, "the agent")?;
+        if let Err(e) = make_read_only(&s, "the agent") {
+            s.stop();
+            return Err(e);
+        }
     }
     s.prompt(vec![json!({"type": "text", "text": body})])?;
     Ok(json!({"id": sid, "delivered": true}))

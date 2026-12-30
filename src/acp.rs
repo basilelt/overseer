@@ -527,6 +527,7 @@ impl Session {
             "resumeSession": !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
             "mcp": self.mcp,
             "parent": self.parent,
+            "modes": g.meta.modes,
             "createdAt": self.created_ms,
             "updatedAt": g.updated_ms,
         });
@@ -1793,6 +1794,9 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         meta["acpSessionId"].as_str().map(String::from),
         meta["title"].as_str().map(String::from),
     );
+    if meta["modes"].is_object() {
+        inner.meta.modes = meta["modes"].clone();
+    }
     inner.meta.caps = json!({
         "loadSession": meta["loadSession"].as_bool().unwrap_or(false),
         "sessionCapabilities": if meta["resumeSession"].as_bool().unwrap_or(false) { json!({"resume": {}}) } else { json!({}) }
