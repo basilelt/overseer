@@ -68,4 +68,11 @@ describe('RunProgress', () => {
     expect(same).not.toContain('class="prio');
     expect(same).not.toContain('class="who');
   });
+
+  it('labels the plan and the agents only when both are listed', () => {
+    const h = html(true);
+    expect(h).toContain('class="lbl');
+    expect(h.match(/class="lbl/g)?.length).toBe(2);
+    expect(html(true, entries.slice(0, 1))).not.toContain('class="lbl');
+  });
 });

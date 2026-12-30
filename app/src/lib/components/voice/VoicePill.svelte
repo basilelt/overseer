@@ -31,9 +31,8 @@
 <style>
   .pill {
     position: fixed;
-    left: 50%;
+    left: 16px;
     bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%);
     z-index: var(--z-record);
     display: flex;
     align-items: center;
@@ -47,6 +46,8 @@
     font-size: var(--fs-sm);
   }
   .pill.phone {
+    left: 50%;
+    transform: translateX(-50%);
     bottom: auto;
     top: calc(56px + env(safe-area-inset-top, 0px));
     width: max-content;

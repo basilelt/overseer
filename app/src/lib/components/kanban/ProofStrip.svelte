@@ -11,6 +11,7 @@
   import { t } from '../../i18n.svelte';
   import '../../i18n/parts/proof.use';
   import { dataUrl, loadProofFile, seen } from '../../proof/proof';
+  import { armedConfirm } from '../../armed-confirm.svelte';
   import Image from '@lucide/svelte/icons/image';
   import type { Proof, ProofFile } from '../../types';
 
@@ -86,8 +87,10 @@
     }
   }
 
+  const armed = armedConfirm();
+
   async function remove(p: Proof) {
-    if (busy) return;
+    if (busy || !armed.press()) return;
     busy = true;
     try {
       await call('DELETE', `${base(taskId)}/${encodeURIComponent(p.id)}`);
@@ -101,6 +104,7 @@
   }
 
   function show(p: Proof) {
+    armed.reset();
     open = p;
     void fetchFile(p, false, true);
   }
@@ -156,9 +160,9 @@
       <header>
         <div class="who">
           <strong>{p.name}</strong>
-          <span class="faint">{new Date(p.createdAt).toLocaleString()}{p.commit ? ` · ${p.commit}` : ''}</span>
+          <span class="faint">{new Date(p.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}{p.commit ? ` · ${p.commit}` : ''}</span>
         </div>
-        <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proofs.delete')}</button>
+        <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t(armed.armed ? 'proofs.deleteConfirm' : 'proofs.delete')}</button>
         <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
       </header>
       <div class="media">
@@ -266,7 +270,7 @@
     align-items: center;
     justify-content: center;
     padding: 24px;
-    background: var(--overlay);
+    background: color-mix(in srgb, var(--black) 72%, transparent);
   }
   :global(.phone) .veil {
     padding: 8px;

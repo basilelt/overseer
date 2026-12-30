@@ -33,7 +33,7 @@
   import AcpAsk from './AcpAsk.svelte';
   import { acpFeed, message, titleOf } from './acp.svelte';
   import { acpApi } from './api';
-  import { entryOf } from './entries';
+  import { entryOf, settled } from './entries';
   import { acpProgress } from './progress';
   import { pendingAsks, type Block } from './reduce';
 
@@ -286,7 +286,7 @@
         {:else if b.kind === 'error'}
           <div class="item note err">{b.text}</div>
         {:else}
-          {@const entry = entryOf(b)}
+          {@const entry = ((e) => (e ? settled(e, phaseOf === 'busy') : e))(entryOf(b))}
           {#if entry}<div class="item {entry.kind}" data-id={b.id}><Entry {entry} showModel={false} /></div>{/if}
         {/if}
       {/each}

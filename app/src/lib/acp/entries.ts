@@ -67,3 +67,9 @@ export function entryOf(b: Block): ChatEntry | null {
   if (e) cache.set(b, e);
   return e;
 }
+
+export function settled(entry: ChatEntry, live: boolean): ChatEntry {
+  const a = entry.tool?.agent;
+  if (live || !entry.tool || !a || a.state !== 'running') return entry;
+  return { ...entry, tool: { ...entry.tool, agent: { ...a, state: 'stopped' } } };
+}

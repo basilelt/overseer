@@ -49,6 +49,7 @@
     <div class="tree">
       {#if who}<div class="who faint">{who}</div>{/if}
       {#if progress.steps.length}
+        {#if progress.agents.length}<div class="lbl">{t('chat.progress.plan')}</div>{/if}
         <ul class="plan" aria-label={t('chat.progress.plan')}>
           {#each progress.steps as s, i (i)}
             <li class={s.state}>
@@ -60,6 +61,7 @@
         </ul>
       {/if}
       {#if progress.agents.length}
+        {#if progress.steps.length}<div class="lbl">{t('chat.progress.agents')}</div>{/if}
         <ul class="subs">
           {#each progress.agents as a (a.id)}
             <li>
@@ -164,7 +166,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-size: var(--fs-sm);
+  }
+  .lbl {
     font-size: var(--fs-xs);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-3);
   }
   .tree {
     display: flex;

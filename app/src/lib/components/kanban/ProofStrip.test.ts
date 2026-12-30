@@ -44,4 +44,10 @@ describe('ProofStrip', () => {
     expect(source).toContain('void fetchFile(p, false, true);');
     expect(source.match(/fetchFile\(p, false/g)?.length).toBe(1);
   });
+
+  it('asks twice before deleting a proof and dims the page behind the image', () => {
+    expect(source).toContain('if (busy || !armed.press()) return;');
+    expect(source).toContain("t(armed.armed ? 'proofs.deleteConfirm' : 'proofs.delete')");
+    expect(declOf(source, '.veil', 'background')).toContain('var(--black)');
+  });
 });
