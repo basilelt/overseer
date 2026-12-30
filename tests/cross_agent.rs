@@ -686,7 +686,12 @@ fn a_session_of_another_project_cannot_be_messaged() {
             &format!("/v1/lines/{line}/agent-message"),
             json!({"from": id(&root), "body": "hi"}),
         );
-        (code != 409).then_some((code, v))
+        (code != 409
+            || !v["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("not a coding agent"))
+        .then_some((code, v))
     });
     assert_eq!(code, 403, "{v}");
     assert!(

@@ -75,8 +75,7 @@ fn install(app: &App) {
     app.ok("POST", "/v1/extensions/install", json!({"path": src}));
 }
 
-const STARTUP_THREADS: [&str; 8] = [
-    "listener",
+const STARTUP_THREADS: [&str; 7] = [
     "transcripts",
     "gitgraph",
     "review-watch",

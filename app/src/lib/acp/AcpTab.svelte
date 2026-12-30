@@ -67,6 +67,7 @@
   const busy = $derived(phaseOf === 'busy' || (live && view.busy));
   const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
   const delegated = $derived(delegations(app.data.tasks, session ? { id: session.id } : undefined, acpKids.list));
+  const kidsSig = $derived(app.data.tasks.reduce((n, x) => (x.parentId === session?.id ? n + x.id + x.status : n), ''));
   const progress = $derived(acpProgress(view, session, delegated));
   const showProgress = $derived(progressVisible(progress, busy, phaseOf === 'busy' || phaseOf === 'ready'));
   const modes = $derived(session?.modes?.availableModes ?? []);
@@ -81,7 +82,7 @@
   $effect(() => {
     const sid = session?.id;
     const active = liveDelegations(delegated) > 0;
-    void app.data.tasks;
+    void kidsSig;
     if (!sid || !app.client) return;
     untrack(() => void refreshAcpKids(acpApi));
     if (!active) return;
