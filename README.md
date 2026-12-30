@@ -115,6 +115,7 @@ you review it, so you see the change working before you read the code. Open one 
 it, or copy it as markdown for the pull request description.
 
 ![Live review](app/docs/screenshots/review-light.png)
+![Visual proof above the diff](app/docs/screenshots/visual-proof-light.png)
 ![Review map](app/docs/screenshots/review-map-dark.png)
 
 <details>
