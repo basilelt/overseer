@@ -30,7 +30,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .row {
@@ -50,7 +50,7 @@
   }
   .split {
     margin: 0 0 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow-wrap: anywhere;
   }
   .switch {
@@ -59,6 +59,6 @@
   }
   .small {
     margin: 4px 0 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 </style>

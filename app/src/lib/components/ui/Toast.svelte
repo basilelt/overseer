@@ -43,7 +43,7 @@
   .pct {
     flex: none;
     color: var(--text-3);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
   }
   .bar {
@@ -57,7 +57,7 @@
   .btn {
     flex: none;
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   :global(:root.phone) .toast {

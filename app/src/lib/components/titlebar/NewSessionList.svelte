@@ -104,7 +104,7 @@
     gap: 10px;
     width: 100%;
     padding: 5px 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     text-align: left;
     color: var(--text);
   }
@@ -122,7 +122,7 @@
     place-items: center;
     width: 22px;
     height: 22px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: var(--text-2);
     flex: none;
@@ -148,14 +148,14 @@
     flex-direction: column;
   }
   .sub {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .ver {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     max-width: 12em;
     overflow: hidden;
@@ -163,7 +163,7 @@
     white-space: nowrap;
   }
   .act {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--accent);
   }
   .profile {
@@ -171,12 +171,12 @@
     align-items: center;
     gap: 8px;
     padding: 4px 8px 2px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .profile :global(select) {
     flex: 1;
     min-width: 0;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   hr {
     border: 0;

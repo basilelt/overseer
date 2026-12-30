@@ -264,10 +264,10 @@
     height: 26px;
     padding: 0 10px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
   }
   .inds button:hover {
@@ -309,7 +309,7 @@
     align-items: center;
     gap: 6px 14px;
     padding: 8px 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .key {
@@ -340,13 +340,13 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .ramp b {
     width: 84px;
     height: 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: linear-gradient(90deg, var(--heat-0), var(--heat-1), var(--heat-2), var(--heat-3), var(--heat-4), var(--heat-5));
   }
   .canvas {
@@ -373,13 +373,13 @@
     display: flex;
     gap: 6px;
     align-items: baseline;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
   }
   .rlab .mono {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 400;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -389,13 +389,13 @@
     left: 8px;
     top: 24px;
     right: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
   .dir {
     position: absolute;
     border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     pointer-events: none;
   }
   .dir i {
@@ -413,7 +413,7 @@
     position: absolute;
     padding: 0;
     border: 1px solid var(--bg-subtle);
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface);
     transition: opacity var(--ease);
     overflow: hidden;
@@ -492,7 +492,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -500,7 +500,7 @@
     z-index: 6;
   }
   .hint {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .keys {
     margin: 0;
@@ -519,7 +519,7 @@
     min-width: 46px;
     padding: 1px 6px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--text-2);
     font: 11px var(--mono);
@@ -542,7 +542,7 @@
     gap: 6px;
   }
   .eyebrow {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -585,21 +585,21 @@
     min-width: 0;
   }
   .p b {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .p span {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .bar {
     height: 8px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-active);
     overflow: hidden;
   }
@@ -608,16 +608,16 @@
     height: 100%;
   }
   .v {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     text-align: right;
   }
   .ftitle {
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     word-break: break-all;
   }
   .fsub {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     word-break: break-all;
   }
   .sigs {
@@ -631,7 +631,7 @@
     grid-template-columns: 112px minmax(0, 1fr) 30px;
     gap: 8px;
     align-items: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .sig.on {
@@ -645,7 +645,7 @@
     margin: 0;
     padding-left: 16px;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.55;
   }
   .lns {
@@ -663,7 +663,7 @@
     background: var(--bg);
     color: var(--text);
     text-align: left;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .lns .mono {
@@ -684,7 +684,7 @@
   .note {
     padding: 0 12px 10px;
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .map.phone .side {
     order: -1;

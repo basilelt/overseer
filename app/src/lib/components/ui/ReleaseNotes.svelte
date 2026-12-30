@@ -43,7 +43,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.55;
     overflow-wrap: anywhere;
   }
@@ -56,7 +56,7 @@
     margin-top: 0;
   }
   .notes .h.top {
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .notes ul {
     margin: 0 0 4px;
@@ -77,9 +77,9 @@
   }
   .notes code {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     padding: 0 3px;
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
   }
   .notes strong {
@@ -90,10 +90,10 @@
     margin-left: 6px;
     padding: 0 4px;
     border: 1px solid var(--border);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     vertical-align: 1px;
   }
   .notes .sha:hover {

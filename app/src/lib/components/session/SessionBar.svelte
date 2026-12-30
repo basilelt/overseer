@@ -66,7 +66,7 @@
     color: var(--text);
   }
   .cc {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   button:disabled {
     opacity: 0.4;

@@ -157,11 +157,11 @@
   }
   .label {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   .kind {
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   .warn {
@@ -194,7 +194,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     word-break: break-all;
     user-select: text;
     -webkit-user-select: text;
@@ -215,7 +215,7 @@
   }
   h3 {
     margin: 18px 0 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
   ol {
@@ -260,7 +260,7 @@
   }
   .sub {
     margin: -2px 0 4px 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     line-height: 1.4;
   }
@@ -299,11 +299,11 @@
     font-weight: 600;
   }
   .status {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   .status.ok {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .row-actions {
     display: flex;
@@ -316,10 +316,10 @@
     justify-content: center;
   }
   .tag {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .tag.good {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .tag.bad {
     color: var(--st-failed);

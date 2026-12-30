@@ -250,15 +250,11 @@
 
 <style>
   .sys {
-    --sys-warn: #b45309;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     min-width: 0;
-  }
-  :global(:root[data-theme='dark']) .sys {
-    --sys-warn: #f59e0b;
   }
   .head {
     display: flex;
@@ -271,7 +267,7 @@
   }
   .paused {
     margin-left: auto;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .empty {
     color: var(--text-2);
@@ -298,15 +294,15 @@
     align-items: baseline;
     gap: 8px;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .val {
     color: var(--text);
-    font-size: 13px;
+    font-size: var(--fs-md);
     white-space: nowrap;
   }
   .sub {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     display: flex;
     flex-wrap: wrap;
     gap: 2px 10px;
@@ -322,11 +318,11 @@
     min-width: 2px;
     height: 100%;
     background: linear-gradient(to top, var(--c, var(--text-3)) var(--v), var(--surface-2) var(--v));
-    border-radius: 1px;
+    border-radius: var(--radius-xs);
   }
   .warn {
-    --c: var(--sys-warn);
-    color: var(--sys-warn);
+    --c: var(--warn);
+    color: var(--warn);
   }
   .crit {
     --c: var(--st-failed);
@@ -398,7 +394,7 @@
   }
   .block h3 {
     margin: 0 0 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-2);
   }
@@ -419,7 +415,7 @@
   }
   .seg button {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .seg button.on {
@@ -436,7 +432,7 @@
   .bar {
     height: 6px;
     background: var(--surface-2);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     overflow: hidden;
   }
   .fill {
@@ -445,7 +441,7 @@
     background: var(--text-3);
   }
   .fill.warn {
-    background: var(--sys-warn);
+    background: var(--warn);
   }
   .fill.crit {
     background: var(--st-failed);
@@ -479,7 +475,7 @@
     background: var(--surface-hover);
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0;
   }
   .compact .wide {

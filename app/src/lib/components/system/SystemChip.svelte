@@ -28,29 +28,25 @@
 
 <style>
   .chip {
-    --sys-warn: #b45309;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     height: 26px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 13px;
+    border-radius: var(--radius-xl);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     transition: background var(--ease);
-  }
-  :global(:root[data-theme='dark']) .chip {
-    --sys-warn: #f59e0b;
   }
   .chip:hover {
     background: var(--surface-hover);
     color: var(--text);
   }
   .chip.warn {
-    color: var(--sys-warn, #d97706);
-    border-color: color-mix(in srgb, var(--sys-warn, #d97706) 45%, var(--border));
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
   }
   .chip.crit {
     color: var(--st-failed);
