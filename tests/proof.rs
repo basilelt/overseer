@@ -831,7 +831,10 @@ fn a_private_repository_is_never_published_to_and_the_ui_is_told() {
     let (plain, pr, bare) = publish_with("proof-private", Some("true"), true);
     assert_eq!(plain["privateRepo"], true, "{plain}");
     assert_eq!(pr["privateRepo"], true, "{pr}");
-    assert!(pr["imageError"].as_str().unwrap().contains("private"), "{pr}");
+    assert!(
+        pr["imageError"].as_str().unwrap().contains("private"),
+        "{pr}"
+    );
     assert!(!pr["markdown"].as_str().unwrap().contains("!["));
     assert!(pr["markdown"].as_str().unwrap().contains("- **home**"));
     assert!(pr["proofs"][0].get("rawUrl").is_none());
@@ -850,7 +853,10 @@ fn a_public_repository_or_an_unreadable_answer_still_publishes() {
         assert!(pr.get("privateRepo").is_none(), "{tag} {pr}");
         assert!(pr.get("imageError").is_none(), "{tag} {pr}");
         assert!(pr["markdown"].as_str().unwrap().contains("!["), "{tag}");
-        assert!(!git(&bare, &["branch", "--list"]).trim().is_empty(), "{tag}");
+        assert!(
+            !git(&bare, &["branch", "--list"]).trim().is_empty(),
+            "{tag}"
+        );
     }
 }
 
@@ -860,4 +866,42 @@ fn the_privacy_warning_waits_for_the_opt_in() {
     assert!(plain.get("privateRepo").is_none(), "{plain}");
     assert!(pr.get("privateRepo").is_none(), "{pr}");
     assert!(pr.get("imageError").is_none(), "{pr}");
+}
+
+#[test]
+fn an_organizer_that_cannot_start_leaves_no_task_and_no_files_behind() {
+    let d = tempfile_dir("proof-organize");
+    let (app, id, base) = app("proof-organize", &shooter(&d));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "keep"}));
+    let gone = std::env::temp_dir().join(format!("proof-org-gone-{}", std::process::id()));
+    std::fs::create_dir_all(&gone).unwrap();
+    git(&gone, &["init", "-q"]);
+    let other = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Other", "project": gone}),
+    );
+    let project = other["project"].as_str().unwrap().to_string();
+    std::fs::remove_dir_all(&gone).unwrap();
+    let before = app.ok("GET", "/v1/tasks", Value::Null);
+    let (code, v) = app.req("POST", "/v1/tasks/organize", json!({"project": project}));
+    assert!(code >= 400, "{code} {v}");
+    let after = app.ok("GET", "/v1/tasks", Value::Null);
+    assert_eq!(
+        before.as_array().unwrap().len(),
+        after.as_array().unwrap().len(),
+        "{after}"
+    );
+    let dirs: Vec<String> = std::fs::read_dir(app.fx.state.join("proofs"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(dirs, vec![id.clone()], "{dirs:?}");
+    assert_eq!(
+        app.ok("GET", &base, Value::Null)["proofs"][0]["name"],
+        "keep"
+    );
 }

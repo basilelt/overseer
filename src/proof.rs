@@ -269,14 +269,19 @@ fn thumb_args(cmd: &mut Command, work: &Path) {
         "--disable-dev-shm-usage",
     ])
     .arg(format!("--window-size={THUMB_W},{THUMB_H}"))
-    .arg(format!("--user-data-dir={}", work.join("profile").display()))
+    .arg(format!(
+        "--user-data-dir={}",
+        work.join("profile").display()
+    ))
     .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
 }
 
 pub fn thumb_from_dom(dom: &[u8]) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(dom);
     let start = text.find(THUMB_MARK)? + THUMB_MARK.len();
-    let end = text[start..].find(['<', '"', ' ']).map_or(text.len(), |n| start + n);
+    let end = text[start..]
+        .find(['<', '"', ' '])
+        .map_or(text.len(), |n| start + n);
     let bytes = crate::chat::base64(&text[start..end])?;
     (bytes.starts_with(&[0xFF, 0xD8]) && bytes.len() as u64 <= THUMB_INLINE_MAX).then_some(bytes)
 }
@@ -325,9 +330,7 @@ fn make_thumb(src: &Path, dir: &Path, id: &str) -> bool {
 }
 
 fn root_of(dir: &Path) -> PathBuf {
-    dir.parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default()
+    dir.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 fn changed(ctx: &Ctx, t: &crate::tasks::Task) {
@@ -758,7 +761,11 @@ pub fn repo_private(repo: &str) -> Option<bool> {
     {
         let g = PRIVACY.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((v, at)) = g.as_ref().and_then(|m| m.get(repo)) {
-            let ttl = if v.is_some() { PRIVATE_TTL } else { UNKNOWN_TTL };
+            let ttl = if v.is_some() {
+                PRIVATE_TTL
+            } else {
+                UNKNOWN_TTL
+            };
             if now.duration_since(*at) < ttl {
                 return *v;
             }
@@ -1001,7 +1008,10 @@ mod tests {
     #[test]
     fn a_thumbnail_is_read_from_the_dumped_page() {
         let dom = b"<pre id=\"o\">OVERSEER-THUMB:data:image/jpeg;base64,/9j/4AAQ</pre>";
-        assert_eq!(thumb_from_dom(dom), Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]));
+        assert_eq!(
+            thumb_from_dom(dom),
+            Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        );
         assert_eq!(thumb_from_dom(b"<pre id=\"o\">ERR</pre>"), None);
         assert_eq!(thumb_from_dom(b""), None);
         assert_eq!(
