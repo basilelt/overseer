@@ -80,7 +80,9 @@ pub mod win {
     fn rows(buf: &[u32]) -> Vec<Listener> {
         const FIELDS: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
         buf[1..]
-            .chunks_exact(FIELDS)
+            .as_chunks::<FIELDS>()
+            .0
+            .iter()
             .take(buf[0] as usize)
             .map(|r| {
                 let row: MIB_TCPROW_OWNER_PID = unsafe { std::ptr::read(r.as_ptr().cast()) };

@@ -17,6 +17,7 @@ pub mod wire {
 pub const PROTOCOL: u64 = wire::PROTOCOL as u64;
 
 pub enum DaemonConn {
+    #[cfg_attr(windows, allow(dead_code))]
     Local(PathBuf),
     Loopback {
         addr: String,
