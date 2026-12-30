@@ -1,4 +1,5 @@
 use crate::claude::mtime_ms;
+use crate::scanner::unreadable;
 use crate::util::parse_rfc3339;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
@@ -68,6 +69,7 @@ static KINDS: Mutex<Option<HashMap<PathBuf, bool>>> = Mutex::new(None);
 fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
     let mut buf = vec![];
     std::fs::File::open(path)
+        .map_err(|e| unreadable(crate::agents::VIBE, &e))
         .ok()?
         .take(cap)
         .read_to_end(&mut buf)
@@ -218,7 +220,9 @@ fn newest_journal(dir: &Path) -> Option<PathBuf> {
 
 pub fn sessions(home: &Path) -> Vec<Session> {
     let root = root(home);
-    let Ok(rd) = std::fs::read_dir(root.join("unified")) else {
+    let Ok(rd) =
+        std::fs::read_dir(root.join("unified")).map_err(|e| unreadable(crate::agents::VIBE, &e))
+    else {
         return vec![];
     };
     let leases = leases(&root);

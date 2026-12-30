@@ -1,4 +1,5 @@
 use crate::claude::mtime_ms;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -17,6 +18,7 @@ pub struct Thread {
     pub started_ms: Option<i64>,
     pub activity_ms: i64,
     pub archived: bool,
+    pub headless: bool,
 }
 
 fn state_db(codex_dir: &Path) -> Option<PathBuf> {
@@ -177,6 +179,8 @@ fn meta_stamp(p: &Path) -> Option<(u64, i64)> {
     Some((m.len(), t))
 }
 
+const EXEC_SOURCE: &str = "exec";
+
 static ROWS: Mutex<Option<(DbStamp, Vec<Row>)>> = Mutex::new(None);
 static COPIES: AtomicU64 = AtomicU64::new(0);
 
@@ -203,6 +207,9 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
             ));
             crate::mkdir_private(&tmp).ok()?;
             let res = copy_and_query(db, &tmp);
+            if res.is_none() {
+                partial(crate::agents::CODEX);
+            }
             let _ = std::fs::remove_dir_all(&tmp);
             let rows = res?;
             *ROWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, rows.clone()));
@@ -268,6 +275,7 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
                         .unwrap_or(0)
                         != 0,
                     branch: text("git_branch"),
+                    headless: text("source").as_deref() == Some(EXEC_SOURCE),
                 },
             })
         })
@@ -311,9 +319,10 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
         .into_iter()
         .filter_map(|path| {
             let mut first = String::new();
-            BufReader::new(std::fs::File::open(&path).ok()?)
-                .read_line(&mut first)
+            let file = std::fs::File::open(&path)
+                .map_err(|e| unreadable(crate::agents::CODEX, &e))
                 .ok()?;
+            BufReader::new(file).read_line(&mut first).ok()?;
             let v: Value = serde_json::from_str(&first).ok()?;
             if v["type"] != "session_meta" {
                 return None;
@@ -328,6 +337,7 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
                 started_ms: p["timestamp"].as_str().and_then(parse_rfc3339),
                 activity_ms: mtime_ms(&path),
                 archived: false,
+                headless: p["source"].as_str() == Some(EXEC_SOURCE),
             })
         })
         .collect();
@@ -336,7 +346,7 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
 }
 
 fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = std::fs::read_dir(dir).map_err(|e| unreadable(crate::agents::CODEX, &e)) else {
         return;
     };
     for e in rd.flatten() {
@@ -501,6 +511,12 @@ fn subcommand(rest: &[String]) -> Option<&str> {
 
 pub fn is_session(argv: &[String]) -> bool {
     args(argv).is_some_and(|rest| subcommand(rest).is_none_or(|s| !NOT_SESSIONS.contains(&s)))
+}
+
+pub fn is_exec(argv: &[String]) -> bool {
+    args(argv)
+        .and_then(subcommand)
+        .is_some_and(|s| matches!(s, "exec" | "e" | "review"))
 }
 
 // `codex resume` and `codex fork` reopen a thread created before the process; anything else

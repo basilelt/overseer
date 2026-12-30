@@ -1594,6 +1594,7 @@ pub fn query(
         .flatten()
         .collect()
     };
+    let mut git = crate::git::Git::default();
     let mut total = Sum::default();
     let mut days: BTreeMap<i64, Sum> = (first..=today).map(|d| (d, Sum::default())).collect();
     let mut groups: HashMap<String, (Sum, Value)> = HashMap::new();
@@ -1625,6 +1626,7 @@ pub fn query(
         let project = line
             .map(|l| repo_label(&l.repo))
             .filter(|r| !r.is_empty())
+            .or_else(|| git.info(cwd).map(|i| repo_label(&i.repo)))
             .unwrap_or_else(|| project_name(cwd));
         let (key, meta) = match q.by {
             "model" => (model.clone(), json!({"model": model})),

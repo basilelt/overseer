@@ -1,4 +1,5 @@
 use crate::claude::mtime_ms;
+use crate::scanner::unreadable;
 use crate::util::parse_rfc3339;
 use std::collections::HashMap;
 use std::io::Read;
@@ -34,7 +35,10 @@ fn field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 
 fn head(path: &Path) -> Option<Head> {
     let mut buf = vec![0u8; 4096];
-    let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut buf))
+        .map_err(|e| unreadable(crate::agents::GEMINI, &e))
+        .ok()?;
     let s = String::from_utf8_lossy(&buf[..n]);
     let id = field(&s, "sessionId")?.to_string();
     if !crate::util::safe_session_id(&id) {
@@ -80,14 +84,18 @@ fn is_session_file(name: &str) -> bool {
 }
 
 pub fn sessions(gemini_dir: &Path) -> Vec<Session> {
-    let Ok(projects) = std::fs::read_dir(gemini_dir.join("tmp")) else {
+    let Ok(projects) = std::fs::read_dir(gemini_dir.join("tmp"))
+        .map_err(|e| unreadable(crate::agents::GEMINI, &e))
+    else {
         return vec![];
     };
     let roots = project_roots(gemini_dir);
     let mut out: HashMap<String, Session> = HashMap::new();
     for p in projects.flatten() {
         let dir = p.path();
-        let Ok(files) = std::fs::read_dir(dir.join("chats")) else {
+        let Ok(files) =
+            std::fs::read_dir(dir.join("chats")).map_err(|e| unreadable(crate::agents::GEMINI, &e))
+        else {
             continue;
         };
         let slug = p.file_name().to_string_lossy().into_owned();

@@ -913,6 +913,7 @@ Event `organize.proposal` `{"proposal": Proposal}` on create, apply and dismiss.
 | `term.created` | `{"term": Term}` |
 | `term.updated` | `{"term": Term}` (resize, line linked) — addition to the original spec |
 | `term.exited` | `{"term": Term}` |
+| `line.removed` | `{"lineId": "…"}` — the line left `GET /v1/lines` (its transcript is gone, it aged out, or it is a headless run). Sent once it has been missing from two scans; never for a scan that could not read the agent's folders. Older apps ignore it. |
 | `task.created` | `{"task": Task}` |
 | `task.updated` | `{"task": Task}` |
 | `task.deleted` | `{"id": "<task id>"}` |

@@ -1,4 +1,5 @@
 use crate::procs::{flags_after, launch_session, same_process, strip_resume, Probe};
+use crate::scanner::unreadable;
 use crate::util::parse_rfc3339;
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +20,7 @@ pub struct Transcript {
     pub started_ms: Option<i64>,
     pub title: Option<String>,
     pub mtime_ms: i64,
+    pub headless: bool,
 }
 
 const VALUE_FLAGS: &[&str] = &[
@@ -115,6 +117,7 @@ pub struct Live {
     pub alive: Option<Vec<String>>,
     pub launch_id: Option<String>,
     pub acp: bool,
+    pub headless: bool,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +132,11 @@ struct Entry {
     timestamp: Option<String>,
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
+    entrypoint: Option<String>,
+}
+
+fn headless(entrypoint: &str) -> bool {
+    entrypoint.starts_with("sdk-")
 }
 
 pub fn mtime_ms(p: &Path) -> i64 {
@@ -158,7 +166,9 @@ fn entries(buf: &[u8], skip_first: bool, sid: &str) -> Vec<Entry> {
 
 pub fn read_transcript(path: &Path) -> Option<Transcript> {
     let sid = path.file_stem()?.to_str()?.to_string();
-    let mut f = File::open(path).ok()?;
+    let mut f = File::open(path)
+        .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        .ok()?;
     let size = f.metadata().ok()?.len();
     let mut t = Transcript {
         session_id: sid.clone(),
@@ -201,6 +211,9 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
     if t.cwd.is_none() {
         t.cwd = last(|e| e.cwd.as_ref().filter(|c| !c.is_empty()));
     }
+    let opened = head.iter().find(|e| e.cwd.is_some());
+    t.headless = last(|e| e.entrypoint.as_ref()).is_some_and(|e| headless(&e))
+        && opened.is_none_or(|o| o.entrypoint.as_deref().is_some_and(headless));
     Some(t)
 }
 
@@ -240,12 +253,15 @@ pub fn subagent_file(subagents_dir: &Path, agent_id: &str) -> PathBuf {
 
 pub fn transcripts(claude_dir: &Path) -> Vec<Transcript> {
     let root = projects_dir(claude_dir);
-    let Ok(projects) = std::fs::read_dir(&root) else {
+    let Ok(projects) = std::fs::read_dir(&root).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+    else {
         return vec![];
     };
     let mut files: Vec<(PathBuf, Stamp)> = vec![];
     for p in projects.flatten().filter(|p| p.path().is_dir()) {
-        let Ok(dir) = std::fs::read_dir(p.path()) else {
+        let Ok(dir) =
+            std::fs::read_dir(p.path()).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        else {
             continue;
         };
         for f in dir.flatten() {
@@ -253,7 +269,11 @@ pub fn transcripts(claude_dir: &Path) -> Vec<Transcript> {
             if path.extension().is_none_or(|e| e != "jsonl") {
                 continue;
             }
-            if let Some(m) = std::fs::metadata(&path).ok().filter(|m| m.is_file()) {
+            if let Some(m) = std::fs::metadata(&path)
+                .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+                .ok()
+                .filter(|m| m.is_file())
+            {
                 files.push((path, file_stamp(&m)));
             }
         }
@@ -315,7 +335,9 @@ pub fn titles(claude_dir: &Path, session_id: &str, n: usize) -> Vec<String> {
 static LAST_GOOD: OnceLock<Mutex<HashMap<PathBuf, Value>>> = OnceLock::new();
 
 fn read_session(path: &Path, seen: &mut HashSet<PathBuf>) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        .ok()?;
     let mut cache = LAST_GOOD
         .get_or_init(Default::default)
         .lock()
@@ -332,7 +354,8 @@ fn read_session(path: &Path, seen: &mut HashSet<PathBuf>) -> Option<Value> {
 
 pub fn live(claude_dir: &Path, probe: &dyn Probe) -> Vec<Live> {
     let sessions = claude_dir.join("sessions");
-    let Ok(dir) = std::fs::read_dir(&sessions) else {
+    let Ok(dir) = std::fs::read_dir(&sessions).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+    else {
         return vec![];
     };
     let mut seen = HashSet::new();
@@ -399,6 +422,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             alive,
             launch_id,
             acp,
+            headless: v["entrypoint"].as_str().is_some_and(headless),
         });
     }
     out

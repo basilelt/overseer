@@ -1,4 +1,5 @@
 import type { Key } from '../i18n.svelte';
+import { lineGone } from './gone';
 import type { SessionAction } from './session-state';
 
 export interface ActionApi {
@@ -13,9 +14,19 @@ export interface ActionResult {
   notice?: Key;
   term?: unknown;
   dropChat?: true;
+  gone?: true;
 }
 
 export async function runSessionAction(api: ActionApi, id: string, kind: SessionAction): Promise<ActionResult> {
+  try {
+    return await run(api, id, kind);
+  } catch (e) {
+    if (lineGone(e)) return { gone: true, dropChat: true };
+    throw e;
+  }
+}
+
+async function run(api: ActionApi, id: string, kind: SessionAction): Promise<ActionResult> {
   switch (kind) {
     case 'interrupt':
       await api.keys(id, ['esc']);

@@ -126,6 +126,12 @@ needs-input event; Cursor Agent fires only some hooks in the CLI; Mistral Vibe f
 when you interrupt a turn, so its line stays busy until the next turn ends.
 A Codex whose hooks are not trusted yet falls back the same way in a daemon terminal, and its task then moves to Review when the turn ends; a Codex started outside Overseer terminals needs its hooks.
 
+A headless run that a program started (`claude -p` or an Agent SDK run, `codex exec` and
+`codex review`) is not a session you opened: it gets no row, no notification and no count, though its
+tokens still show in Usage. It is listed once you resume it in a terminal, and always when it runs
+in an Overseer terminal. Gemini CLI and Mistral Vibe do not record how a session was started, so
+their headless runs are listed.
+
 Hooks call `~/.overseer/bin/overseer`, a symlink the daemon points at its own binary on
 every start and hot upgrade, so a server upgrade never breaks them. When the daemon starts and
 finds Overseer hook entries that name another binary (older installs wrote
@@ -732,6 +738,7 @@ reply to each heartbeat the API also sends a `stations` frame: the other station
 - SSE: `GET /v1/events` (`?types=line.state_changed,station.offline`); send `Last-Event-ID` to
   replay up to 7 days after that id. Types: `line.created`, `line.updated`, `line.state_changed`,
   `line.hung_up`, `station.online`, `station.offline`, `command.requested`, `command.completed`.
+  The local daemon also sends `line.removed` (`{"lineId"}`) when a line leaves its list.
 - Webhooks (admin): `POST /v1/webhooks {"url":"http://...","types":["line.state_changed"]}` returns
   a `secret` once; `DELETE /v1/webhooks/{id}` removes one. URLs are `http://` only. Each delivery
   carries `X-Overseer-Signature: t=<unix>,v1=<hex>` where
