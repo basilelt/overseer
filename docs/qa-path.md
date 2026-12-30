@@ -327,7 +327,7 @@ Run in `web` with a fake microphone (`QA_FAKE_AUDIO=<wav>` makes `drive.py` star
 - **P5** While **Speaking**, play speech again → speech is cancelled at once and the pill goes **Hearing you**.
 - **P6** Deny the microphone (new context without the permission) → the pill shows "Microphone access was denied…" with a dismiss button, voice is off, and nothing else breaks. Stop the endpoint → "The transcription server did not answer", and voice keeps listening.
 - **P7** Hide the page (`document.visibilityState` hidden, or lock the phone) → the pill reads **Paused while the app is hidden** and the track stops; show it → **Listening**. With **Keep listening while the app is hidden** on, it keeps listening.
-- **P8** No session selected → saying something shows "Open a session first". Settings → Agents → **Voice** shows the switches, pause length, recognition mode and server fields; the choices survive a reload. Check the pill in light and dark and on a phone viewport (it clears the tab bar and the record pill).
+- **P8** No session selected → saying something shows "Open a session first". Settings → Agents → **Voice** shows the switches, pause length, recognition mode and server fields; the choices survive a reload. Check the pill in light and dark and on a phone viewport (on desktop it floats centered above the composer without covering it; on the phone it clears the tab bar and the record pill).
 - **P9** `sandbox.sh crash`, then `start` while voice is on → the app reconnects, voice keeps listening and the next sentence reaches the session.
 
 ## Keeping the path current

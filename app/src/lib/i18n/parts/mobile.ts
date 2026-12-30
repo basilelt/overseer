@@ -52,7 +52,7 @@ export const mobileEn = {
   'connect.remember': 'Remember for {host}',
   'connect.noHosts': 'No hosts found in ~/.ssh/config',
   'demo.try': 'Try the demo',
-  'demo.tryHint': 'No server yet? Explore Overseer with sample sessions, tasks and reviews. Nothing is installed or sent anywhere.',
+  'demo.tryHint': 'Explore Overseer with sample sessions, tasks and reviews. Nothing is installed or sent anywhere.',
   'demo.badge': 'Demo mode',
   'demo.short': 'Demo',
   'demo.exit': 'Exit demo',

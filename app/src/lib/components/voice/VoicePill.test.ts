@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import source from './VoicePill.svelte?raw';
+import { declOf } from '../../../test/css';
 
 beforeAll(async () => {
   await import('./VoicePill.svelte');
@@ -64,5 +66,11 @@ describe('VoicePill', () => {
     expect(html).toContain('did not answer');
     expect(html).toContain('aria-label="Mute"');
     expect(html).toContain('aria-label="Dismiss"');
+  });
+
+  it('floats centered above the composer on desktop so it never covers it', () => {
+    expect(declOf(source, '.pill', 'left')).toBe('50%');
+    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + env(safe-area-inset-bottom, 0px))');
+    expect(declOf(source, '.pill.phone', 'bottom')).toBe('auto');
   });
 });

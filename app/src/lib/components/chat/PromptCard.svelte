@@ -211,10 +211,9 @@
     gap: 8px;
     margin: 0 12px 8px;
     padding: 10px 12px;
-    border: 1px solid color-mix(in srgb, var(--st-input) 45%, var(--border));
+    border: 1px solid color-mix(in srgb, var(--state-attention) 45%, var(--border));
     border-radius: var(--radius-lg);
     background: var(--surface);
-    box-shadow: var(--shadow);
     max-height: 60vh;
     overflow-y: auto;
   }
@@ -230,7 +229,7 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: var(--st-input);
+    background: var(--state-attention);
   }
   .title {
     flex: 1;
@@ -319,8 +318,8 @@
     color: var(--text);
   }
   .tab.current {
-    border-color: var(--st-input);
-    background: color-mix(in srgb, var(--st-input) 15%, transparent);
+    border-color: var(--state-attention);
+    background: color-mix(in srgb, var(--state-attention) 15%, transparent);
     color: var(--text);
     font-weight: 600;
   }

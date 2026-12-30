@@ -33,6 +33,16 @@ describe('ExtensionsDialog in a DOM', () => {
     document.body.innerHTML = '';
   });
 
+  it('shows the empty hint with commands in code and no raw backticks', async () => {
+    button('Remove')!.click();
+    flushSync();
+    button('Remove for good?')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.empty')).not.toBeNull());
+    const hint = document.querySelector('.empty')!;
+    expect(hint.textContent).not.toContain('`');
+    expect([...hint.querySelectorAll('code')].map((c) => c.textContent)).toEqual(['overseer ext new <name>', 'overseer ext install']);
+  });
+
   it('lists the installed extension with its state', () => {
     expect(document.body.textContent).toContain('Hello');
     expect(button('Enable')).toBeDefined();

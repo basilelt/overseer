@@ -25,7 +25,7 @@
           <AgentGlyph agent={d.task.agent} size={12} />
           <span class="name" title={agentName(app.agents, d.task.agent)}>#{d.task.number} {d.task.title}</span>
           <span class="state faint {d.task.status}">{t(`kanban.col.${d.task.status}`)}</span>
-          {#if d.task.cost?.cost != null}<span class="usd faint mono">{formatCost(d.task.cost.cost, d.task.cost.partial)}</span>{/if}
+          <span class="usd faint mono">{d.task.cost?.cost != null ? formatCost(d.task.cost.cost, d.task.cost.partial) : ''}</span>
         </button>
       {:else}
         {@const st = acpDelegationState(d.acp)}
@@ -33,6 +33,7 @@
           <AgentGlyph agent={d.acp.agent} size={12} />
           <span class="name" title={d.acp.name ?? d.acp.agent}>{titleOf(d.acp)}</span>
           <span class="state faint {st}">{t(`delegation.acp.${st}`)}</span>
+          <span class="usd"></span>
         </button>
       {/if}
     </li>
@@ -65,7 +66,7 @@
     font-size: var(--fs-md);
   }
   .row:hover {
-    background: var(--hover);
+    background: var(--surface-hover);
   }
   .name {
     flex: 1;
@@ -78,6 +79,13 @@
   .usd {
     flex: none;
     font-size: var(--fs-sm);
+    text-align: right;
+  }
+  .state {
+    min-width: 72px;
+  }
+  .usd {
+    min-width: 48px;
   }
   .in_progress,
   .running {

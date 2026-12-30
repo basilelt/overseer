@@ -572,7 +572,7 @@
               {/if}
             </div>
             {#each autoApproveAgents as agent (agent.id)}
-              <label class="row" class:hit={hit('defaults', 'autoApprove')}>
+              <label class="row nested" class:hit={hit('defaults', 'autoApprove')}>
                 <span>{agent.name}</span>
                 <input type="checkbox" class="switch" checked={autoApprove[agent.id]} disabled={!autoApproveLoaded || autoApproveBusy !== null} onchange={(e) => setAgentAutoApprove(agent.id, e.currentTarget)} />
               </label>
@@ -1043,7 +1043,7 @@
   }
   .row.hit {
     margin: 0 -8px;
-    padding: 0 8px;
+    padding: 4px 8px;
     border-radius: var(--radius);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
@@ -1152,6 +1152,11 @@
     justify-content: space-between;
     gap: 16px;
     min-height: 36px;
+    padding: 4px 0;
+  }
+  .row.nested {
+    padding-left: 16px;
+    min-height: 32px;
   }
   .row.stacked {
     flex-direction: column;
