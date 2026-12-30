@@ -1481,7 +1481,10 @@ pub fn run(
     let http = match http.map(crate::board::http_addr).transpose() {
         Err(e) if takeover.is_none() => return Err(e),
         Err(e) => {
-            crate::dlog::line("warn", &format!("overseer daemon: no board over HTTP ({e})"));
+            crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: no board over HTTP ({e})"),
+            );
             None
         }
         Ok(a) => a,

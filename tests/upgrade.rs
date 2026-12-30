@@ -337,14 +337,19 @@ fn a_board_port_taken_during_a_hot_upgrade_keeps_the_terminals() {
     });
     let out = String::from_utf8(app.fx.sb(&["board"]).stdout).unwrap();
     assert!(
-        out.contains(&addr) && out.contains("daemon.sock") && !out.contains("token="),
+        out.contains(&addr)
+            && out.contains(&*app.fx.sock.to_string_lossy())
+            && !out.contains("token="),
         "{out}"
     );
 
     drop(taken);
     wait(|| board_file(&app)["url"].is_string());
     let out = String::from_utf8(app.fx.sb(&["board"]).stdout).unwrap();
-    assert!(out.contains(&format!("http://{addr}/board?token=")), "{out}");
+    assert!(
+        out.contains(&format!("http://{addr}/board?token=")),
+        "{out}"
+    );
     still_works(&app, &id, pid);
 }
 
