@@ -26,7 +26,7 @@ export function delegatedBy(tasks: readonly Task[], task: Task | undefined): Tas
   return parent?.quorum ? undefined : parent;
 }
 
-export function delegations(tasks: readonly Task[], root: Task | undefined, acp: readonly AcpSession[] = []): Delegation[] {
+export function delegations(tasks: readonly Task[], root: { id: string } | undefined, acp: readonly AcpSession[] = []): Delegation[] {
   if (!root) return [];
   const kids = new Map<string, Delegation[]>();
   const quorums = new Set(tasks.filter((t) => t.quorum).map((t) => t.id));

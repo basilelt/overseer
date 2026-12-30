@@ -7,7 +7,7 @@ import { EMPTY_VIEW, reduce } from './reduce';
 import { setPresence } from '../presence';
 import type { AcpEvent, AcpSession } from './types';
 
-vi.mock('../state.svelte', () => ({ app: { api: null, conn: { phase: 'open' }, notify: () => {}, notice: () => {} } }));
+vi.mock('../state.svelte', () => ({ app: { api: null, client: null, data: { tasks: [] }, conn: { phase: 'open' }, notify: () => {}, notice: () => {} } }));
 
 const tab = { key: 'acp:s1', kind: 'acp', arg: 's1' } as never;
 const session: AcpSession = { id: 's1', agent: 'goose', name: 'Goose', cwd: '/w', state: 'busy' };

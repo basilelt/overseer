@@ -66,6 +66,16 @@ describe('chat markdown rendering cost', () => {
     expectLinearCpu(() => void findPaths(word(12)), () => void findPaths(word(24)));
   });
 
+  it('a long dotless token is skipped before the path regex scans it', () => {
+    const token = (n: number) => `see ${'ab/'.repeat(n / 3)} end`;
+    const plain = (n: number) => `see ${'a'.repeat(n)} end`;
+    for (const make of [token, plain]) {
+      expect(findPaths(make(990))).toEqual([]);
+      expectLinear(() => () => void findPaths(make(99)), () => () => void findPaths(make(990)));
+      expectLinearCpu(() => void findPaths(make(99)), () => void findPaths(make(990)));
+    }
+  });
+
   it('spaced path tails scale linearly with the number of paths', () => {
     const line = (n: number) => Array.from({ length: n }, (_, i) => `docs/d${i % 9} file${i % 7}.pdf`).join(' ');
     const small = line(200);
