@@ -285,6 +285,12 @@ pub fn run(args: &[String]) -> i32 {
         let p = &m["params"];
         match m["method"].as_str() {
             Some("initialize") => {
+                if flag("--chatty-init") {
+                    loop {
+                        s.out.raw("");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
                 if flag("--noise-first") {
                     s.out.raw("stub banner on stdout");
                 }

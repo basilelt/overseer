@@ -37,6 +37,7 @@ export class AcpFeed {
   failure = $state<string | null>(null);
   gone = $state(false);
   activityAt = $state(0);
+  synced = $state(false);
 
   private users = 0;
   private running = false;
@@ -87,6 +88,7 @@ export class AcpFeed {
   }
 
   pause() {
+    this.synced = false;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.wake_?.();
@@ -147,7 +149,8 @@ export class AcpFeed {
         continue;
       }
       this.view = reduce(this.view, page.events);
-      if (page.events.length || !this.activityAt) this.activityAt = Date.now();
+      if (page.events.length || !this.synced) this.activityAt = Date.now();
+      this.synced = true;
       this.loaded = true;
       if (needsSession(page, this.session)) void this.refresh();
       if (!page.events.length && IDLE.has(page.state)) {

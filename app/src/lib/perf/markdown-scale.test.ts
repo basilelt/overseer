@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseMarkdown } from '../chat/markdown';
 import { miniDiff } from '../chat/tools';
 import { findPaths } from '../files';
-import { expectLinear } from './work';
+import { expectLinear, expectLinearCpu } from './work';
 
 function section(i: number): string {
   return [
@@ -41,6 +41,7 @@ describe('chat markdown rendering cost', () => {
     const big = transcript(200);
     expect(parseMarkdown(big).length).toBe(parseMarkdown(small).length * 10);
     expectLinear(() => () => void parseMarkdown(small), () => () => void parseMarkdown(big));
+    expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
   it('a long single paragraph stays linear', () => {
@@ -48,6 +49,7 @@ describe('chat markdown rendering cost', () => {
     const small = para(200);
     const big = para(2000);
     expectLinear(() => () => void parseMarkdown(small), () => () => void parseMarkdown(big));
+    expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
   it('unclosed emphasis markers do not rescan the rest of the line', () => {
@@ -55,11 +57,13 @@ describe('chat markdown rendering cost', () => {
     const small = line(100);
     const big = line(1000);
     expectLinear(() => () => void parseMarkdown(small), () => () => void parseMarkdown(big));
+    expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
   it('long identifiers do not blow up path detection', () => {
     const word = (n: number) => `fixed in ${'4b825dc642cb6eb9a060e54bf8d69288fbee4904'.slice(0, n)} today`;
     expectLinear(() => () => void findPaths(word(12)), () => () => void findPaths(word(24)), 2);
+    expectLinearCpu(() => void findPaths(word(12)), () => void findPaths(word(24)));
   });
 
   it('spaced path tails scale linearly with the number of paths', () => {
@@ -68,6 +72,7 @@ describe('chat markdown rendering cost', () => {
     const big = line(2000);
     expect(findPaths(small)).toEqual([]);
     expectLinear(() => () => void findPaths(small), () => () => void findPaths(big));
+    expectLinearCpu(() => void findPaths(small), () => void findPaths(big));
   });
 
   it('caps the tool diff LCS so huge edits stay linear', () => {
@@ -77,5 +82,6 @@ describe('chat markdown rendering cost', () => {
     const big = edit(10000);
     expect(miniDiff(big)!.lines.length).toBe(40);
     expectLinear(() => () => void miniDiff(small), () => () => void miniDiff(big));
+    expectLinearCpu(() => void miniDiff(small), () => void miniDiff(big));
   });
 });

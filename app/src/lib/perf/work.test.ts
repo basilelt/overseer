@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countWork, counted, growth } from './work';
+import { countWork, counted, cpuRatio, growth } from './work';
 
 const nums = (n: number) => Array.from({ length: n }, (_, i) => i);
 
@@ -70,5 +70,21 @@ describe('work counter', () => {
     const o = counted(raw);
     expect(countWork(() => void o.a.b)).toBe(2);
     expect(counted(raw)).toBe(o);
+  });
+});
+
+
+describe('cpu ratio', () => {
+  it('passes linear work and catches quadratic loops and regex backtracking', () => {
+    const lin = (n: number) => () => void 'ab'.repeat(n).split('').length;
+    expect(cpuRatio(lin(2000), lin(20000), 30)).toBeLessThan(30);
+    const quad = (n: number) => () => {
+      let x = 0;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) x += i ^ j;
+      return x;
+    };
+    expect(cpuRatio(quad(200), quad(2000), 30)).toBeGreaterThanOrEqual(30);
+    const back = (n: number) => () => void /^(a+)+$/.test(`${'a'.repeat(n)}b`);
+    expect(cpuRatio(back(12), back(22), 30)).toBeGreaterThanOrEqual(30);
   });
 });

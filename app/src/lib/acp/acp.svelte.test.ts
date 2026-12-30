@@ -66,6 +66,24 @@ describe('acp feed', () => {
     expect(api.acpEvents).toHaveBeenCalledTimes(1);
   });
 
+  it('is not synced until a page arrived, and again not once paused, restarting the activity clock', async () => {
+    const api = fake();
+    api.acpEvents.mockResolvedValueOnce(page([chunk(1, 'a')]));
+    api.acpEvents.mockImplementation(() => new Promise(() => {}));
+    const f = new AcpFeed('s1', () => api as never);
+    expect(f.synced).toBe(false);
+    f.attach();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.synced).toBe(true);
+    const first = f.activityAt;
+    expect(first).toBeGreaterThan(0);
+    f.pause();
+    expect(f.synced).toBe(false);
+    vi.setSystemTime(Date.now() + 600_000);
+    f.wake();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it('stops after the in-flight request when hidden and schedules no timers', async () => {
     const api = fake();
     api.acpEvents.mockImplementation(() => new Promise((r) => setTimeout(() => r(page([])), 50)));

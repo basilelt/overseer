@@ -78,7 +78,7 @@
   $effect(() => {
     const at = feed.activityAt;
     untrack(() => (silentSecs = 0));
-    if (!busy || asks.length || !shownWindow || !focused || !at) return;
+    if (!busy || asks.length || !shownWindow || !focused || !at || !feed.synced || feed.offline) return;
     return armSilence(at, Date.now, (s) => (silentSecs = s));
   });
 
@@ -125,6 +125,7 @@
 
   $effect(() => {
     view.cursor;
+    silentSecs;
     if (untrack(() => following)) void stick();
   });
 
@@ -289,7 +290,7 @@
           {#if entry}<div class="item {entry.kind}" data-id={b.id}><Entry {entry} showModel={false} /></div>{/if}
         {/if}
       {/each}
-      {#if busy && silentSecs && !asks.length}<div class="item note faint" role="status">{t('acp.silent', { secs: silentSecs })}</div>{/if}
+      {#if busy && silentSecs && !asks.length && !feed.offline}<div class="item note faint" role="status">{t('acp.silent', { secs: silentSecs })}</div>{/if}
     </div>
     {#if !following}
       <button class="jump" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>

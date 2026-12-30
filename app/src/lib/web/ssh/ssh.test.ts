@@ -14,8 +14,12 @@ afterEach(() => {
 
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
-async function until(done: () => boolean) {
-  while (!done()) await settle();
+async function until(done: () => boolean, what = 'condition') {
+  for (let i = 0; i < 20_000; i++) {
+    if (done()) return;
+    await settle();
+  }
+  throw new Error(`never reached: ${what}`);
 }
 
 async function answered(c: { server: MockServer }, n: number) {

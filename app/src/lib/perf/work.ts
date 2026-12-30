@@ -177,3 +177,46 @@ export function expectLinear(small: () => () => void, big: () => () => void, fac
   expect(g.ratio, `work ${g.small} -> ${g.big} for ${factor}x the input`).toBeLessThan(factor * 2);
   return g;
 }
+
+const cpuMs = () => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
+};
+
+function cpuReps(fn: () => void): number {
+  let n = 1;
+  for (;;) {
+    const t = cpuMs();
+    for (let i = 0; i < n; i++) fn();
+    if (cpuMs() - t >= 10 || n >= 4096) return n;
+    n *= 2;
+  }
+}
+
+function cpuPer(fn: () => void, n: number): number {
+  const t = cpuMs();
+  for (let i = 0; i < n; i++) fn();
+  return (cpuMs() - t) / n;
+}
+
+// Regex backtracking is invisible to countWork, so regex-bound code also gets a CPU-time ratio.
+// process.cpuUsage() counts only this test process, so other processes on the machine do not move it.
+export function cpuRatio(small: () => void, big: () => void, limit = 30, runs = 5): number {
+  let best = Infinity;
+  for (let attempt = 0; attempt < 3 && best >= limit; attempt++) {
+    const ns = cpuReps(small);
+    const nb = cpuReps(big);
+    let a = Infinity;
+    let b = Infinity;
+    for (let i = 0; i < runs; i++) {
+      a = Math.min(a, cpuPer(small, ns));
+      b = Math.min(b, cpuPer(big, nb));
+    }
+    best = Math.min(best, b / Math.max(a, 1e-6));
+  }
+  return best;
+}
+
+export function expectLinearCpu(small: () => void, big: () => void, limit = 30): void {
+  expect(cpuRatio(small, big, limit)).toBeLessThan(limit);
+}
