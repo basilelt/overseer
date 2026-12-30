@@ -21,7 +21,9 @@
   async function resume(i: PickUpItem) {
     busy = i.lineId;
     try {
+      const here = app.here();
       const term = await app.api.resume(i.lineId);
+      if (!here()) return;
       app.upsertTerm(term);
       organizer.close();
       app.select(lineKey(i.lineId));

@@ -5,6 +5,7 @@ import { FALLBACK_AGENTS } from '../agents';
 import type { Folder, Group, Task, Workspace } from '../types';
 import SpacesView from './sidebar/SpacesView.svelte';
 import { patchFolder } from '../workspace/ws-drag.svelte';
+import { folderMenu } from '../workspace/wsactions';
 import BroadcastDialog from './overlays/BroadcastDialog.svelte';
 import FeedbackSheet from './overlays/FeedbackSheet.svelte';
 import FileViewer from './overlays/FileViewer.svelte';
@@ -99,6 +100,40 @@ describe('a change the daemon did not save', () => {
     fail(new Error('disk full'));
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
     expect(app.data.tasks.map((x) => [x.id, x.title])).toEqual([['t', 'card'], ['u', 'renamed'], ['n', 'card']]);
+  });
+
+  it.each([
+    ['another device deleted it meanwhile', new Error('offline'), true],
+    ['the daemon no longer has it', Object.assign(new Error('no task'), { status: 404 }), false],
+  ])('leaves a deleted card away when %s', async (_, error, told) => {
+    let fail!: (e: Error) => void;
+    const deleteTask = vi.fn(() => new Promise((_, r) => (fail = r)));
+    api({ deleteTask });
+    app.connected = true;
+    app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
+    app.data = { ...app.data, tasks: [card] };
+    show(KanbanView);
+    const del = q('[data-task="t"] .act.del');
+    del.click();
+    flushSync();
+    del.click();
+    if (told) event('task.deleted', { id: 't' });
+    fail(error);
+    await vi.waitFor(() => expect(deleteTask.mock.results[0].value).rejects.toBe(error));
+    await Promise.resolve();
+    expect(app.data.tasks).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('keeps an open change of a folder while its new name is being saved', async () => {
+    const f = { id: 'f', name: 'old', parentId: null, rank: 1, collapsed: false } as unknown as Folder;
+    api({ patchFolder: (_: string, p: Partial<Folder>) => (p.name ? Promise.resolve({ ...f, ...p }) : new Promise(() => {})) });
+    app.ws = { workspaces: [], folders: [f], groups: [] };
+    void patchFolder('f', { collapsed: true });
+    folderMenu(f)[0].run!();
+    await app.nameDialog!.submit('new');
+    app.overlay = null;
+    expect(app.ws.folders[0]).toMatchObject({ name: 'new', collapsed: true });
   });
 
   it('does not bring back a workspace deleted while its change was being saved', async () => {

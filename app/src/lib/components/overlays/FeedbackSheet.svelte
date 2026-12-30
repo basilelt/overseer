@@ -210,6 +210,7 @@
     const chosen = findAgent(app.agents, id);
     if (!client || !chosen) return;
     busy = true;
+    const here = app.here();
     try {
       const cwd = findClone(app.projects, repo);
       const res = await feedbackApi(client).startFeedback({
@@ -221,7 +222,7 @@
         body: sentBody,
       });
       const term = res.term;
-      app.followSession(term);
+      if (here()) app.followSession(term);
       void feedback.watch(client, term.id, found);
       feedbackDrafts.delete(DRAFT_ID);
       feedback.close();

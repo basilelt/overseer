@@ -83,6 +83,15 @@ describe('Optimistic', () => {
     expect(r.row()!.name).toBe('two');
   });
 
+  it('keeps what a slow edit did when a later one was answered first', async () => {
+    const r = rig();
+    const start = r.change({ state: 'started' });
+    const name = r.change({ name: 'new' });
+    await name.accept(row({ name: 'new' }));
+    await start.accept({ ...row({ state: 'started', name: 'old answer' }), pinned: true });
+    expect(r.row()).toEqual(row({ state: 'started', name: 'new', pinned: true }));
+  });
+
   it('keeps a step the daemon did when a later step of the same edit fails', async () => {
     const r = rig();
     await expect(

@@ -1,8 +1,8 @@
 import { deepEqual as same } from './reduce';
 
 type Row = { id: string };
-type Edit<T> = { change: Partial<T>; order: number };
-type Open<T> = { saved: T; shown: T; edits: Edit<T>[]; accepted: number };
+type Edit<T> = { change: Partial<T>; order: number; from: T };
+type Open<T> = { saved: T; shown: T; edits: Edit<T>[]; answered: Edit<T>[] };
 
 /** Edits shown before the daemon answered: what it last said about a row, with the open edits on top. */
 export class Optimistic<T extends Row> {
@@ -33,16 +33,19 @@ export class Optimistic<T extends Row> {
   async save(id: string, change: Partial<T>, send: (accept: (row: T) => void) => Promise<T>): Promise<T> {
     const row = this.current(id);
     if (!row) return send(() => {});
-    const o: Open<T> = this.open.get(id) ?? { saved: row, shown: row, edits: [], accepted: 0 };
+    const o: Open<T> = this.open.get(id) ?? { saved: row, shown: row, edits: [], answered: [] };
     this.open.set(id, o);
-    const edit: Edit<T> = { change, order: ++this.order };
+    const edit: Edit<T> = { change, order: ++this.order, from: o.saved };
     o.edits.push(edit);
     this.show(id, o);
     const accept = (saved: T) => {
       this.current(id);
-      if (edit.order < o.accepted) return;
-      o.accepted = edit.order;
-      o.saved = saved;
+      const later = o.answered.filter((e) => e.order > edit.order);
+      o.answered.push(edit);
+      if (!later.length) return void (o.saved = saved);
+      // An answer overtaken by the one to a later edit is an older row: only what this edit did to it counts.
+      const did = Object.entries(saved).filter(([k, v]) => !same(v, edit.from[k as keyof T]) && !later.some((e) => k in e.change));
+      o.saved = { ...o.saved, ...(Object.fromEntries(did) as Partial<T>) };
     };
     try {
       const saved = await send(accept);

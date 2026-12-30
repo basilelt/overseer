@@ -70,7 +70,7 @@
   const summary = $derived(autoSummary(app.data.tasks));
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') return;
-    untrack(() => pullAutoConcurrency(app.api).catch(() => {}));
+    untrack(() => pullAutoConcurrency(app.api, app.here()).catch(() => {}));
   });
   const next = $derived(nextUp(app.data.tasks, settings.autoConcurrency));
   const ids = $derived(byId(app.data.tasks));
@@ -214,8 +214,9 @@
     if (organizeBusy || orgRunning) return;
     organizeBusy = true;
     try {
+      const here = app.here();
       const r = await app.api.organize(project || undefined);
-      if (r.started.length) app.data = { ...app.data, tasks: [...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started] };
+      if (here() && r.started.length) app.data = { ...app.data, tasks: app.edits.tasks.over([...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started]) };
       app.notify(t('kanban.organizeStarted'));
     } catch (e) {
       if ((e as { status?: number })?.status === 409) app.notify(t('kanban.organizeNothing'));
@@ -269,12 +270,18 @@
 
   async function remove(task: Task) {
     const at = app.data.tasks.findIndex((x) => x.id === task.id);
+    const here = app.here();
+    let gone = false;
+    const off = app.onChange((_, __, e) => (gone ||= e.type === 'task.deleted' && (e.data?.id ?? e.data?.task?.id) === task.id));
     app.data = { ...app.data, tasks: app.data.tasks.filter((x) => x.id !== task.id) };
     try {
       await app.api.deleteTask(task.id);
     } catch (e) {
-      if (!app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks.slice(0, at), task, ...app.data.tasks.slice(at)] };
+      if (gone || (e as { status?: number })?.status === 404) return;
+      if (here() && !app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks.slice(0, at), task, ...app.data.tasks.slice(at)] };
       app.notify(errorText(e), 'error');
+    } finally {
+      off();
     }
   }
 
