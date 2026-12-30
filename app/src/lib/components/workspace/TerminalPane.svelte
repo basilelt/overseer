@@ -18,7 +18,6 @@
   import X from '@lucide/svelte/icons/x';
   import { findHit, viewportFor, type Hit } from '../../terminal/termfind';
   import { type TermIO } from '../../daemon/client';
-  import { isTauri } from '../../platform';
   import { attachIme } from '../../terminal/ime';
   import { keepInputFocus } from '../../terminal/termfocus';
   import { keyToInput } from '../../commands/keys';
@@ -68,7 +67,7 @@
   let io: TermIO | null = null;
   let link: TermLink | null = null;
   let kitty: Promise<KittyTap> | null = null;
-  const replay = replayGuard();
+  const replay = replayGuard(undefined, undefined, () => app.conn.server?.running ?? app.conn.version);
   let refit: (() => void) | null = null;
   let pickFiles: ((files: File[]) => void) | null = null;
   let pastePath: ((path: string) => Promise<void>) | null = null;
@@ -162,8 +161,13 @@
 
   const replies = new ReplyQueue((d) => io?.write(d));
   let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
-  function tapKitty() {
-    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
+  async function tapKitty() {
+    if (!term || !tapper || kitty || !settings.kittyGraphics) return;
+    kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never);
+    await kitty.catch((e) => {
+      kitty = null;
+      app.notify(errorText(e), 'error');
+    });
   }
 
   $effect(() => {
@@ -316,7 +320,7 @@
         const tl = term;
         const sm = (tl as unknown as { selectionManager?: Parameters<typeof guardAutoScroll>[0] & Parameters<typeof routeCopies>[0] }).selectionManager;
         guardAutoScroll(sm);
-        routeCopies(sm, (text) => app.client?.copyText(text) ?? Promise.resolve());
+        routeCopies(sm, (text) => app.copyText(text));
         tl.registerLinkProvider({
           provideLinks(y, cb) {
             const line = tl.buffer.active.getLine(y);
@@ -556,12 +560,7 @@
     copyAt = null;
     if (!term) return;
     const text = term.hasSelection() ? term.getSelection() : screenText(term);
-    try {
-      await app.client?.copyText(text);
-      app.notify(t('mobile.term.copied'));
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
+    await app.copyText(text, t('mobile.term.copied'));
   }
 
   async function pasteImage(): Promise<boolean> {
@@ -595,7 +594,7 @@
       '',
       termMenuItems({
         hasSelection: !!tm?.hasSelection(),
-        copy: () => void (tm && app.client?.copyText(tm.getSelection()).catch(() => {})),
+        copy: () => void (tm && app.copyText(tm.getSelection())),
         paste: () => void paste(),
         hint: keyHint,
       }),
@@ -661,7 +660,7 @@
         void paste();
       } else if (action === 'copy' && tm?.hasSelection()) {
         e.preventDefault();
-        app.client?.copyText(tm.getSelection()).catch(() => {});
+        void app.copyText(tm.getSelection());
       }
     };
     window.addEventListener('sb:term', onAction);

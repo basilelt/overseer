@@ -1,6 +1,6 @@
 export const SLOT_TIMEOUT_MS = 3000;
 
-type Entry = { data?: string; open: boolean };
+type Entry = { data?: string; open: boolean; until: number };
 
 export class ReplyQueue {
   private line: Entry[] = [];
@@ -13,11 +13,11 @@ export class ReplyQueue {
 
   send(data: string): void {
     if (!this.line.length) return this.emit(data);
-    this.line.push({ data, open: false });
+    this.line.push({ data, open: false, until: 0 });
   }
 
   slot(): (data?: string) => void {
-    const entry: Entry = { open: true };
+    const entry: Entry = { open: true, until: performance.now() + this.timeout };
     this.line.push(entry);
     this.arm();
     return (data) => {
@@ -34,14 +34,16 @@ export class ReplyQueue {
     this.line = [];
   }
 
-  private arm(): void {
+  private arm(wait = this.timeout): void {
     if (this.timer || !this.line[0]?.open) return;
     const head = this.line[0];
     this.timer = setTimeout(() => {
       this.timer = null;
       head.open = false;
-      this.drain();
-    }, this.timeout);
+      const now = performance.now();
+      for (const e of this.line) if (e.until <= now) e.open = false;
+      this.drain(true);
+    }, wait);
   }
 
   private disarm(): void {
@@ -49,12 +51,12 @@ export class ReplyQueue {
     this.timer = null;
   }
 
-  private drain(): void {
+  private drain(stuck = false): void {
     while (this.line.length && !this.line[0].open) {
       const { data } = this.line.shift()!;
       if (data) this.emit(data);
     }
-    this.arm();
+    this.arm(stuck && this.line[0]?.open ? this.line[0].until - performance.now() : undefined);
   }
 
   private emit(data: string): void {

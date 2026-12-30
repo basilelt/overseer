@@ -1,3 +1,4 @@
+import { composing } from '../focus';
 import { isSubmitChord } from '../chord';
 import { insertSuggestion } from './threads';
 import type { NewThread, ReviewTarget, Side } from './types';
@@ -45,7 +46,8 @@ export function ready(d: Draft | null): boolean {
 
 export type KeyAction = 'submit' | 'cancel' | null;
 
-export function keyAction(e: { key: string; ctrlKey?: boolean; metaKey?: boolean }): KeyAction {
+export function keyAction(e: { key: string; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean; keyCode?: number }): KeyAction {
+  if (composing(e)) return null;
   if (e.key === 'Escape') return 'cancel';
   if (isSubmitChord(e)) return 'submit';
   return null;

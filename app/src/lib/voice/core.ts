@@ -1,19 +1,42 @@
-import { EchoGuard } from './echo';
+import { cutsIn, EchoGuard, OPENING_MS, silly, type Judged } from './echo';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
-import type { Stt, SttSession } from './stt';
-import { INITIAL, step, type Effect, type TurnEvent, type TurnState } from './turn';
+import type { Stt, SttError, SttSession, Utterance } from './stt';
+import { INITIAL, step, type Effect, type SttFailure, type TurnEvent, type TurnState, type Unsent } from './turn';
+import { errorText } from '../error-text';
 import type { Speaker } from './tts';
 import { FRAME_MS, Vad } from './vad';
 
 export interface Ticket {
   lineId: string;
   cursor: number;
+  /** When the last entry before the message was written, on the clock of the transcript. */
+  last?: number;
+  lastId?: string;
   text?: string;
   queued?: boolean;
 }
 
+export interface Reply {
+  id: string;
+  text: string;
+}
+
+interface Job {
+  to: string | null;
+  text?: string;
+  sound?: Utterance;
+  draft?: boolean;
+  /** Tells the words of the user from the reply that played when it was recorded. */
+  judge?: (text: string) => Judged;
+  /** Sounded like the reply: the user decides whether to send it. */
+  echo?: boolean;
+  /** Its session was closed: only the user can say where it goes. */
+  gone?: boolean;
+}
+
 export class NoSession extends Error {}
+class Unsure extends Error {}
 
 export interface VoiceConfig {
   silenceMs: number;
@@ -26,8 +49,11 @@ export interface VoiceDeps {
   open: MicOpener;
   speaker: Speaker;
   stt: () => Stt | null;
-  send: (text: string) => Promise<Ticket>;
-  reply: (t: Ticket, signal: AbortSignal) => Promise<string>;
+  target: () => string | null;
+  send: (text: string, to: string, signal: AbortSignal) => Promise<Ticket>;
+  reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
+  /** Puts the text in the message box of the session; false when that session is gone or has none. */
+  draft: (text: string, to: string, tell: boolean) => boolean;
   config: () => VoiceConfig;
   words: () => SpokenWords;
   onState: (s: TurnState) => void;
@@ -36,8 +62,15 @@ export interface VoiceDeps {
 }
 
 export const MIN_UTTERANCE_MS = 250;
-export const MAX_TURN_MS = 60_000;
+export const SPLIT_MS = 60_000;
+export const SPLIT_FROM_MS = 45_000;
+export const SPLIT_GAP_MS = 200;
+export const MAX_TURN_MS = 600_000;
+export const MAX_KEPT_MS = 300_000;
 export const STT_TIMEOUT_MS = 20_000;
+export const SEND_TIMEOUT_MS = 60_000;
+export const BACK_MS = 320;
+export const BACK_OVER_REPLY_MS = 1000;
 export const MIC_WAIT_MS = 400;
 
 export const speakBudgetMs = (text: string) => 4000 + text.length * 120;
@@ -51,23 +84,42 @@ const timeout = <T>(p: Promise<T>, ms: number, fallback: T) =>
     );
   });
 
+class Lost extends Error {
+  constructor(
+    readonly code: 'stt-unsupported' | 'stt-offline',
+    readonly sound: Utterance,
+    readonly partial = '',
+  ) {
+    super(code);
+  }
+}
+
 export class VoiceSession {
   state: TurnState = INITIAL;
   private mic: Mic | null = null;
   private inflight = false;
   private wanted = false;
   private opened = false;
-  private late: 'mic-denied' | 'mic-unavailable' | null = null;
+  private late: 'mic-denied' | 'mic-unavailable' | 'mic-blocked' | null = null;
   private vad = new Vad();
   private echo: EchoGuard;
   private sess: SttSession | null = null;
   private early: SttSession | null = null;
-  private epoch = 0;
+  private stt: Stt | null = null;
+  private to: string | null = null;
   private frames = 0;
+  private split = 0;
+  private heardAt = 0;
+  private chain: Promise<void> = Promise.resolve();
+  private outbox = new Map<string, Promise<unknown>>();
+  private turn = 0;
+  private back = BACK_MS;
+  private kept: Job[] = [];
+  private drops = 0;
+  private told = new Map<string, string>();
   private queue: TurnEvent[] = [];
   private draining = false;
-  private capped = false;
-  private replyCtl: AbortController | null = null;
+  private waits = new Set<AbortController>();
   private waitTimer: ReturnType<typeof setTimeout> | undefined;
   private waiting = false;
   private guard: ReturnType<typeof setTimeout> | undefined;
@@ -85,7 +137,7 @@ export class VoiceSession {
       for (let ev = this.queue.shift(); ev; ev = this.queue.shift()) {
         const { state, effects } = step(this.state, ev);
         this.state = state;
-        for (const f of effects) this.run(f);
+        for (const f of effects) this.attempt(f);
       }
     } finally {
       this.draining = false;
@@ -104,28 +156,54 @@ export class VoiceSession {
     this.vad.setHang(this.d.config().silenceMs);
     for (const r of rms) {
       const ev = this.vad.push(r);
+      if (this.vad.speaking) this.frames++;
       if (ev === 'pre') this.warmUp();
       else if (ev === 'drop') this.dropEarly();
       else if (ev === 'start') {
         this.frames = 0;
+        this.split = 0;
+        this.turn++;
+        this.back = this.vad.guarded ? BACK_OVER_REPLY_MS : BACK_MS;
+        this.heardAt = this.now() - this.vad.startMs;
         this.dispatch({ type: 'speechStart' });
       } else if (ev === 'end') this.dispatch({ type: 'speechEnd' });
-      else if (this.vad.speaking && ++this.frames * FRAME_MS > MAX_TURN_MS) {
-        this.vad.reset(true);
-        this.capped = true;
-        this.dispatch({ type: 'speechEnd' });
-      }
+      else if (this.vad.speaking) this.long();
     }
+  }
+
+  private long() {
+    const ms = this.frames * FRAME_MS;
+    if (ms >= MAX_TURN_MS) {
+      this.vad.relearn();
+      return this.dispatch({ type: 'speechEnd' });
+    }
+    const part = ms - this.split;
+    if (this.state.phase !== 'hearing' || this.stt?.kind !== 'endpoint' || (part < SPLIT_MS && (part < SPLIT_FROM_MS || this.vad.gapMs < SPLIT_GAP_MS))) return;
+    this.split = ms;
+    this.dispatch({ type: 'speechSplit' });
+  }
+
+  private now(): number {
+    return (this.d.now ?? Date.now)();
   }
 
   private warmUp() {
     if (this.state.phase === 'off' || this.early || this.state.phase === 'hearing') return;
-    this.early = this.d.stt()?.start() ?? null;
+    this.stt = this.d.stt();
+    this.early = this.stt?.start() ?? null;
   }
 
   private dropEarly() {
     this.early?.cancel();
     this.early = null;
+  }
+
+  private attempt(f: Effect) {
+    try {
+      this.run(f);
+    } catch (e) {
+      console.error('voice:', f.kind, errorText(e));
+    }
   }
 
   private run(f: Effect) {
@@ -141,34 +219,30 @@ export class VoiceSession {
         this.vad.reset(true);
         return;
       case 'startCapture': {
-        const stt = this.d.stt();
-        if (!stt) {
-          this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
-          return;
-        }
-        this.sess?.cancel();
-        this.sess = this.early ?? stt.start();
+        if (!this.early) this.stt = this.d.stt();
+        if (!this.stt) return this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
+        if (!f.more) this.to = this.d.target();
+        this.sess = this.early ?? this.stt.start();
         this.early = null;
-        this.mic?.startCapture();
+        this.mic?.startCapture(f.more ? 0 : this.back);
         return;
       }
       case 'finishCapture':
-        return void this.finish();
-      case 'discardCapture':
-        this.mic?.discardCapture();
-        this.sess?.cancel();
-        this.sess = null;
-        return;
-      case 'cancelStt':
+        return this.finish(!!f.draft);
+      case 'stopWaiting':
         this.late = null;
         this.dropEarly();
-        this.epoch++;
-        this.sess?.cancel();
-        this.sess = null;
-        this.replyCtl?.abort();
+        for (const w of this.waits) w.abort();
+        this.waits.clear();
+        return;
+      case 'dropKept':
+        this.kept = [];
+        this.drops++;
         return;
       case 'send':
-        return void this.send(f.text);
+        return void this.send(f.text, f.to);
+      case 'draft':
+        return void this.draft(f.text, f.to, true, f.echo);
       case 'speak': {
         const c = this.d.config();
         if (!c.speak || !this.d.speaker.supported) return queueMicrotask(() => this.dispatch({ type: 'speakEnd' }));
@@ -184,7 +258,14 @@ export class VoiceSession {
           this.d.speaker.stop();
           end();
         }, speakBudgetMs(words));
-        this.d.speaker.speak(words, c.lang, c.rate, end, () => this.vad.anchorEcho());
+        try {
+          this.d.speaker.speak(words, c.lang, c.rate, end, () => {
+            this.echo.started();
+            this.vad.anchorEcho();
+          });
+        } catch {
+          end();
+        }
         return;
       }
       case 'stopSpeech':
@@ -204,6 +285,7 @@ export class VoiceSession {
 
   private async openMic() {
     this.wanted = true;
+    if (!this.d.stt()) return this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
     if (this.late) {
       const error = this.late;
       this.late = null;
@@ -225,55 +307,181 @@ export class VoiceSession {
       this.inflight = false;
       this.micWait(false);
       const code = (e as { code?: string }).code;
-      const error = code === 'mic-denied' ? 'mic-denied' : 'mic-unavailable';
+      const error = code === 'mic-denied' || code === 'mic-blocked' ? code : 'mic-unavailable';
       if (!this.wanted) this.late = error;
       else this.dispatch({ type: 'micFailed', error });
     }
   }
 
-  private async finish() {
-    const sess = this.sess;
-    const mic = this.mic;
-    const epoch = this.epoch;
-    const at = (this.d.now ?? Date.now)();
+  private finish(draft: boolean) {
+    const { sess, mic, stt, to } = this;
     this.sess = null;
-    if (!sess || !mic) return this.dispatch({ type: 'noSpeech' });
-    const u = await mic.stopCapture();
-    const from = at - (u.pcm.length / u.rate) * 1000;
-    const capped = this.capped;
-    this.capped = false;
-    if (epoch !== this.epoch) return sess.cancel();
-    if (capped || (u.pcm.length / u.rate) * 1000 < MIN_UTTERANCE_MS) {
-      sess.cancel();
-      return this.dispatch({ type: 'noSpeech' });
-    }
-    try {
-      const text = await timeout<string | null>(sess.finish(u), STT_TIMEOUT_MS, null);
-      if (epoch !== this.epoch) return;
-      if (text === null) {
+    if (!sess || !mic || !stt) return this.dispatch({ type: 'noSpeech' });
+    const heard = { from: this.heardAt, after: Math.max(0, this.frames * FRAME_MS - this.vad.gapMs) };
+    const judge = this.echo.hold(heard);
+    const split = this.split > 0;
+    const { turn } = this;
+    const got = mic.stopCapture().then(async (sound) => {
+      const ms = (sound.pcm.length / sound.rate) * 1000;
+      if (ms < MIN_UTTERANCE_MS) {
         sess.cancel();
-        return this.dispatch({ type: 'sttFailed', error: 'stt-offline' });
+        return { sound, text: '' };
       }
-      this.dispatch({ type: 'transcript', text: this.echo.filter(text, from, at) });
+      return { sound, text: await this.transcribe(sess, sound) };
+    });
+    got.catch(() => {});
+    this.chain = this.chain.then(async () => {
+      try {
+        const { text } = await got;
+        if (this.kept.length) await this.deliverKept(false);
+        const { text: own, ignored } = judge(text);
+        if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
+        const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
+        if (noise) this.vad.relearn();
+        this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
+        if (noise) this.dispatch({ type: 'speechEnd' });
+      } catch (e) {
+        this.failed(e, stt, (e as Lost).sound, to, draft, judge);
+      }
+    });
+  }
+
+  private async transcribe(sess: SttSession, sound: Utterance): Promise<string> {
+    const ms = (sound.pcm.length / sound.rate) * 1000;
+    try {
+      const text = await timeout<string | null>(sess.finish(sound), STT_TIMEOUT_MS + ms, null);
+      if (text !== null) return text;
+      const partial = sess.heard?.();
+      sess.cancel();
+      throw new Lost('stt-offline', sound, partial);
     } catch (e) {
-      if (epoch !== this.epoch) return;
-      const code = (e as { code?: string }).code;
-      this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? 'stt-unsupported' : 'stt-offline' });
+      throw e instanceof Lost ? e : new Lost((e as SttError).code === 'stt-unsupported' ? 'stt-unsupported' : 'stt-offline', sound, (e as SttError).partial);
     }
   }
 
-  private async send(text: string) {
-    const epoch = this.epoch;
-    this.replyCtl?.abort();
-    const ctl = (this.replyCtl = new AbortController());
-    try {
-      const ticket = await this.d.send(text);
-      if (epoch !== this.epoch) return;
-      const out = await this.d.reply(ticket, ctl.signal);
-      if (!ctl.signal.aborted && epoch === this.epoch) this.dispatch({ type: 'reply', text: out });
-    } catch (e) {
-      if (ctl.signal.aborted || epoch !== this.epoch) return;
-      this.dispatch(e instanceof NoSession ? { type: 'sendFailed', reason: 'no-session' } : { type: 'sendFailed' });
+  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, judge: (text: string) => Judged) {
+    const { code, partial } = e as Lost;
+    if (stt.kind === 'endpoint' && sound) {
+      this.keep({ to, sound, draft, judge });
+      return this.dispatch({ type: 'sttFailed', error: code });
     }
+    const drafted = !partial || this.draft(partial, to, false, !!judge(partial).ignored);
+    if (!drafted) return this.dispatch({ type: 'noSpeech' });
+    this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? code : partial ? 'stt-partial' : 'stt-lost' });
+  }
+
+  private keep(job: Job) {
+    this.kept.push(job);
+    this.dispatch({ type: 'kept', n: this.kept.length });
+    const ms = this.kept.reduce((n, j) => n + (j.sound ? (j.sound.pcm.length / j.sound.rate) * 1000 : 0), 0);
+    if (ms > MAX_KEPT_MS) this.dispatch({ type: 'mute' });
+  }
+
+  private async deliverKept(asked: boolean): Promise<SttFailure | Unsent | null> {
+    let failure: SttFailure | Unsent | null = null;
+    const drops = this.drops;
+    const jobs = this.kept;
+    this.kept = [];
+    const left: Job[] = [];
+    for (const job of jobs) {
+      if (job.gone && !asked) {
+        left.push(job);
+        continue;
+      }
+      try {
+        const to = job.to ?? this.d.target();
+        if (job.text !== undefined) {
+          if (!to) (left.push(job), (failure = 'no-session'));
+          else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
+          else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked, send: asked });
+          continue;
+        }
+        const stt = this.d.stt();
+        if (stt?.kind !== 'endpoint') {
+          left.push(job);
+          failure = 'stt-offline';
+          continue;
+        }
+        const text = await this.transcribe(stt.start(), job.sound!);
+        if (this.drops !== drops) continue;
+        const { text: own, ignored } = job.judge?.(text) ?? { text, ignored: '' };
+        if (ignored) this.dispatch({ type: 'ignored', text: ignored, to, late: true });
+        else this.dispatch({ type: 'recovered', text: own, to, draft: job.draft, send: asked && !job.draft });
+      } catch (e) {
+        left.push(job);
+        failure = (e as Lost).code ?? 'stt-offline';
+      }
+    }
+    this.kept = [...(this.drops === drops ? left : []), ...this.kept];
+    this.dispatch({ type: 'kept', n: this.kept.length });
+    return this.kept.length ? failure : null;
+  }
+
+  /** Tries again what could not be transcribed or had no session to go to. */
+  retry() {
+    if (!this.kept.length) return;
+    this.dispatch({ type: 'retry' });
+    this.chain = this.chain.then(async () => {
+      const error = await this.deliverKept(true);
+      this.dispatch(error ? { type: 'sttFailed', error } : { type: 'noSpeech' });
+    });
+  }
+
+  private put(text: string, to: string, tell: boolean): boolean {
+    try {
+      return this.d.draft(text, to, tell);
+    } catch {
+      return false;
+    }
+  }
+
+  private draft(text: string, to: string | null, tell: boolean, echo?: boolean): boolean {
+    if (to && this.put(text, to, tell)) return true;
+    this.keep({ to: null, text, draft: true, echo, gone: !!to });
+    this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
+    return false;
+  }
+
+  private async send(text: string, to: string | null) {
+    const ctl = new AbortController();
+    this.waits.add(ctl);
+    const ticket = await this.post(text, to);
+    if (ticket && !ctl.signal.aborted && this.state.phase !== 'off') {
+      const reply = await this.d.reply(ticket, ctl.signal, (r) => this.read(ctl, to, r, true)).catch(() => null);
+      this.read(ctl, to, reply, false);
+    }
+    this.waits.delete(ctl);
+    if (!this.waits.size) this.told.clear();
+  }
+
+  private async post(text: string, to: string | null): Promise<Ticket | null> {
+    try {
+      if (!to) throw new NoSession('no session selected');
+      const post = async () => {
+        const late = new AbortController();
+        const ticket = await timeout<Ticket | null>(this.d.send(text, to, late.signal), SEND_TIMEOUT_MS, null);
+        if (ticket) return ticket;
+        late.abort();
+        throw new Unsure('the session did not answer');
+      };
+      const before = this.outbox.get(to) ?? Promise.resolve();
+      const sent = before.then(post, post);
+      this.outbox.set(to, sent);
+      return await sent;
+    } catch (e) {
+      const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
+      if (!drafted) this.keep({ to: null, text, gone: !!to });
+      this.dispatch({ type: 'sendFailed', reason: !drafted ? (to ? 'not-sent' : 'no-session') : e instanceof Unsure ? 'send-unsure' : undefined });
+      return null;
+    }
+  }
+
+  private read(ctl: AbortController, to: string | null, r: Reply | null, more: boolean) {
+    if (ctl.signal.aborted) return;
+    const key = `${to} ${r?.id}`;
+    const before = this.told.get(key) ?? '';
+    if (r) this.told.set(key, r.text);
+    const text = !r || r.text === before ? '' : before && r.text.startsWith(before) ? r.text.slice(before.length) : r.text;
+    if (text || !more) this.dispatch({ type: 'reply', text, more });
   }
 }

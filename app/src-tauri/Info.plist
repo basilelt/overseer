@@ -6,5 +6,7 @@
   <string>Overseer connects to your machines on the local network over SSH and forwards the ports their programs open.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Overseer listens to your voice only while hands-free voice mode is on, to talk to your agents.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Overseer turns what you say into text for your agents while hands-free voice mode is on.</string>
 </dict>
 </plist>

@@ -16,7 +16,7 @@
   import { saveSettings, settings } from '../../settings/settings.svelte';
   import { holdAll } from '../../workspace/wsactions';
   import { t, type Key } from '../../i18n.svelte';
-  import { autoSummary, blockers, byId, canDrop, cardStatus, chainOf, columns, dropTarget, edgeSpeed, insertIndex, isSession, matrix, moveTask, nextUp, organizing, QUADRANTS, quadrantFlags, rankAt, revertTask, shiftStatus, moveAction, shownCount, grown, newTaskId, CARD_EST, frameLoop, insertBefore, type Quadrant } from '../../kanban/kanban';
+  import { autoSummary, blockers, byId, canDrop, cardStatus, chainOf, columns, dropTarget, edgeSpeed, insertIndex, isSession, matrix, moveTask, nextUp, organizing, QUADRANTS, quadrantFlags, rankAt, shiftStatus, moveAction, shownCount, grown, newTaskId, CARD_EST, frameLoop, insertBefore, type Quadrant } from '../../kanban/kanban';
   import { reveal } from '../../reveal';
   import { inFlight, single } from '../../daemon/inflight';
   import { agentName } from '../../agents';
@@ -37,7 +37,7 @@
   import { fallbackProjectColor } from './project-colors';
   import { errorText } from '../../error-text';
   import { lineKey, termKey } from '../../session/keys';
-  import { patchOptimistic, replaceTask } from '../../kanban/task-store';
+  import { patchOptimistic, replaceTask, saveTask } from '../../kanban/task-store';
 
   let search = $state('');
   let project = $state(app.sidebarMode === 'workspaces' && app.currentWorkspace ? (app.currentWorkspace.path ?? '') : '');
@@ -185,22 +185,21 @@
     }
     const { next: tasks, prev } = moveTask(app.data.tasks, task.id, status, undefined, rank);
     if (!prev) return;
-    app.data = { ...app.data, tasks };
     live = t('kanban.moved', { n: task.number, col: colLabel(status) });
     const reranked = rank !== undefined && rank !== prev.rank;
-    try {
-      const action = moveAction(prev.status, status, isSession(task));
+    const action = moveAction(prev.status, status, isSession(task));
+    const moved = tasks.find((x) => x.id === task.id)!;
+    const change = { status, updatedAt: moved.updatedAt, ...(reranked ? { rank } : {}) };
+    const saved = await saveTask(prev, change, async (accept) => {
       let next: Task | null = null;
       if (action === 'start') next = await app.api.startTask(task.id);
       else if (action === 'reject') next = (await app.api.reviewTask(task.id, 'reject')).task;
+      if (next) accept(next);
       if (next && reranked && next.rank !== rank) next = await app.api.patchTask(task.id, { rank });
       else if (!next) next = await app.api.patchTask(task.id, action === 'patch' || action === 'complete' ? { status, ...(reranked ? { rank } : {}) } : { rank });
-      replaceTask(next);
-      if (action === 'complete') holdSession(task);
-    } catch (e) {
-      app.data = { ...app.data, tasks: revertTask(app.data.tasks, prev) };
-      app.notify(errorText(e), 'error');
-    }
+      return next;
+    });
+    if (saved && action === 'complete') holdSession(task);
   }
 
   async function setQuadrant(task: Task, q: Quadrant) {
@@ -217,7 +216,7 @@
     try {
       const here = app.here();
       const r = await app.api.organize(project || undefined);
-      if (here() && r.started.length) app.data = { ...app.data, tasks: [...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started] };
+      if (here() && r.started.length) app.data = { ...app.data, tasks: app.edits.tasks.over([...app.data.tasks.filter((x) => !r.started.some((s) => s.id === x.id)), ...r.started]) };
       app.notify(t('kanban.organizeStarted'));
     } catch (e) {
       if ((e as { status?: number })?.status === 409) app.notify(t('kanban.organizeNothing'));
@@ -270,14 +269,20 @@
   }
 
   async function remove(task: Task) {
-    const before = app.data.tasks;
+    const at = app.data.tasks.findIndex((x) => x.id === task.id);
+    const was = app.edits.tasks.said(task);
     const here = app.here();
-    app.data = { ...app.data, tasks: before.filter((x) => x.id !== task.id) };
+    let gone = false;
+    const off = app.onChange((_, __, e) => (gone ||= e.type === 'task.deleted' && (e.data?.id ?? e.data?.task?.id) === task.id));
+    app.data = { ...app.data, tasks: app.data.tasks.filter((x) => x.id !== task.id) };
     try {
       await app.api.deleteTask(task.id);
     } catch (e) {
-      if (here()) app.data = { ...app.data, tasks: before };
+      if (gone || (e as { status?: number })?.status === 404) return;
+      if (here() && !app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: app.edits.tasks.over([...app.data.tasks.slice(0, at), was, ...app.data.tasks.slice(at)]) };
       app.notify(errorText(e), 'error');
+    } finally {
+      off();
     }
   }
 
@@ -600,7 +605,7 @@
   </div>
   {#if sheetTask}
     {@const st = sheetTask}
-    <Modal title={t('mobile.tasks.moveTo', { n: st.number })} onclose={() => (sheetId = null)} width={420}>
+    <Modal closeOnEscape title={t('mobile.tasks.moveTo', { n: st.number })} onclose={() => (sheetId = null)} width={420}>
       <div class="sheet">
         <div class="stitle">#{st.number} {st.title}</div>
         {#if isRunning(st.status) || isTesting(st.status) || (isSession(st) && st.lineId)}
@@ -722,7 +727,7 @@
 
 {#if gate}
   {@const g = gate}
-  <Modal title={t('kanban.startBlockedTitle', { n: g.task.number })} onclose={() => (gate = null)} width={420}>
+  <Modal closeOnEscape title={t('kanban.startBlockedTitle', { n: g.task.number })} onclose={() => (gate = null)} width={420}>
     <p class="gate">{t('kanban.startBlockedBody', { n: g.task.number, list: blockers(g.task, ids).map((d) => `#${d.number}`).join(', ') })}</p>
     {#snippet footer()}
       <button class="btn ghost" onclick={() => (gate = null)}>{t('common.cancel')}</button>
@@ -971,7 +976,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    padding: 12px 12px calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .pempty {
     padding: 40px 0;
@@ -986,7 +991,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   .stitle {
     padding: 0 4px 8px;
@@ -1034,7 +1039,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+    padding: 10px 12px calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     border-top: 1px solid var(--border);
   }
   .matrix {

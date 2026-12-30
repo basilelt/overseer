@@ -8,7 +8,7 @@
   import Modal from '../ui/Modal.svelte';
   import ModelField from '../ui/ModelField.svelte';
   import AgentGlyph from '../ui/AgentGlyph.svelte';
-  import { findAgent, taskAgents } from '../../agents';
+  import { taskAgents } from '../../agents';
   import { t, type Key } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { settings } from '../../settings/settings.svelte';

@@ -50,7 +50,7 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
     }
     if (!gfx) {
       gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, slot: h.slot, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
-      bindImages(tm.renderer, gfx);
+      bindImages(tm.renderer, gfx, () => tm.wasmTerm);
     }
     gfx.feed(data, orig);
   };

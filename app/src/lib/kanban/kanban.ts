@@ -218,10 +218,6 @@ export function edgeSpeed(pos: number, start: number, end: number, edge = 48, ma
   return 0;
 }
 
-export function revertTask(tasks: Task[], prev: Task): Task[] {
-  return tasks.map((t) => (t.id === prev.id ? prev : t));
-}
-
 export function relTime(iso: string, now = Date.now()): { key: 'time.now' | 'time.m' | 'time.h' | 'time.d'; n: number } {
   const c = coarseMinutes(wholeMinutes(now - Date.parse(iso)));
   return { key: `time.${c.unit}`, n: c.n };
