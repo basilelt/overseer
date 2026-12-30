@@ -53,6 +53,8 @@ export function api(c: DaemonClient) {
     setAutoOrganize: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/auto-organize', { enabled }),
     agentTasks: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/agent-tasks'),
     setAgentTasks: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/agent-tasks', { enabled }),
+    proofImagesInPr: () => c.request<{ value: boolean }>('GET', '/v1/proofs/pr-images'),
+    setProofImagesInPr: (value: boolean) => c.request<{ value: boolean }>('PUT', '/v1/proofs/pr-images', { value }),
     autoConcurrency: () => c.request<{ value: number }>('GET', '/v1/tasks/auto-concurrency'),
     setAutoConcurrency: (value: number) => c.request<{ value: number }>('PUT', '/v1/tasks/auto-concurrency', { value }),
     organize: (project?: string) => c.request<{ started: Task[] }>('POST', '/v1/tasks/organize', project ? { project } : {}),

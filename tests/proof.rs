@@ -563,6 +563,28 @@ fn every_task_deletion_goes_through_the_shared_helper_that_purges_files() {
     assert_eq!(hits, vec![("tasks.rs".to_string(), 2)], "{hits:?}");
 }
 
+#[test]
+fn the_daemon_rejects_every_shared_validation_case_with_the_exact_message() {
+    let d = tempfile_dir("proof-fixture");
+    let (app, _id, base) = app("proof-fixture", &shooter(&d));
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/proof-validation.json")).unwrap();
+    for (route, target) in [
+        ("attach", base.clone()),
+        ("capture", format!("{base}/capture")),
+    ] {
+        for c in cases[route].as_array().unwrap() {
+            let (code, v) = app.req("POST", &target, c["body"].clone());
+            assert_eq!(
+                code,
+                c["status"].as_u64().unwrap() as u16,
+                "{route} {c}: {v}"
+            );
+            assert_eq!(v["error"], c["error"], "{route} {c}");
+        }
+    }
+}
+
 fn tempfile_dir(tag: &str) -> PathBuf {
     let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);

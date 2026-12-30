@@ -1,0 +1,29 @@
+{
+  "attach": [
+    {"body": {}, "status": 400, "error": "path required"},
+    {"body": {"path": ""}, "status": 400, "error": "path required"},
+    {"body": {"path": 5}, "status": 400, "error": "path required"},
+    {"body": {"path": "relative.png"}, "status": 400, "error": "path must be absolute"},
+    {"body": {"path": "/tmp/run.exe"}, "status": 400, "error": "a proof is a png, jpg, gif, webp, webm or mp4 file"},
+    {"body": {"path": "/tmp/noext"}, "status": 400, "error": "a proof is a png, jpg, gif, webp, webm or mp4 file"},
+    {"body": {"path": "/nope/missing.png"}, "status": 400, "error": "/nope/missing.png: no such file"}
+  ],
+  "capture": [
+    {"body": {}, "status": 400, "error": "url required"},
+    {"body": {"url": "   "}, "status": 400, "error": "url required"},
+    {"body": {"url": "example.com"}, "status": 400, "error": "url must start with http:// or https://"},
+    {"body": {"url": "ftp://localhost"}, "status": 400, "error": "url must start with http:// or https://"},
+    {"body": {"url": "file:///etc/passwd"}, "status": 400, "error": "url must start with http:// or https://"},
+    {"body": {"url": "http://u:p@localhost/"}, "status": 400, "error": "url may not carry credentials"},
+    {"body": {"url": "http://localhost:99999"}, "status": 400, "error": "invalid port in url"},
+    {"body": {"url": "http://localhost:abc"}, "status": 400, "error": "invalid port in url"},
+    {"body": {"url": "http://exa mple.com"}, "status": 400, "error": "invalid host in url"},
+    {"body": {"url": "http://example.com"}, "status": 400, "error": "a proof captures the app you are developing: use a localhost url"},
+    {"body": {"url": "http://127.0.0.1.evil.com"}, "status": 400, "error": "a proof captures the app you are developing: use a localhost url"},
+    {"body": {"url": "http://localhost", "width": 5}, "status": 400, "error": "width must be between 200 and 3840"},
+    {"body": {"url": "http://localhost", "height": 100000}, "status": 400, "error": "height must be between 200 and 4000"},
+    {"body": {"url": "http://localhost", "waitMs": 99999}, "status": 400, "error": "waitMs must be between 0 and 10000"},
+    {"body": {"url": "http://localhost", "width": "wide"}, "status": 400, "error": "width must be between 200 and 3840"},
+    {"body": {"url": "http://localhost", "theme": "pink"}, "status": 400, "error": "theme must be light or dark"}
+  ]
+}

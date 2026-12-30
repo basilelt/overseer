@@ -275,6 +275,8 @@ export interface Proof {
   note?: string;
   url?: string;
   commit?: string;
+  thumb?: boolean;
+  rawUrl?: string;
 }
 
 export interface ProofFile {
