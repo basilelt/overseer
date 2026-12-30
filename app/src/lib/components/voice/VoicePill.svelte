@@ -2,7 +2,7 @@
   import Mic from '@lucide/svelte/icons/mic';
   import MicOff from '@lucide/svelte/icons/mic-off';
   import X from '@lucide/svelte/icons/x';
-  import Check from '@lucide/svelte/icons/check';
+  import Square from '@lucide/svelte/icons/square';
   import '../../i18n/parts/settings.use';
   import { t, type Key } from '../../i18n.svelte';
   import { phoneOrMobile } from '../../mobile/phone.svelte';
@@ -21,10 +21,10 @@
     <button class="icon-btn" aria-pressed={vstate.muted} aria-label={t(vstate.muted ? 'settings.voice.unmute' : 'settings.voice.mute')} title={t(vstate.muted ? 'settings.voice.unmute' : 'settings.voice.mute')} onclick={() => voice.toggleMute()}>
       {#if vstate.muted}<MicOff size={14} />{:else}<Mic size={14} />{/if}
     </button>
-    <button class="icon-btn" aria-label={t('settings.voice.stop')} title={t('settings.voice.stop')} onclick={() => voice.stop()}><X size={14} /></button>
+    <button class="icon-btn" aria-label={t('settings.voice.stop')} title={t('settings.voice.stop')} onclick={() => voice.stop()}><Square size={14} /></button>
   {/if}
   {#if vstate.error}
-    <button class="icon-btn" aria-label={t('settings.voice.dismiss')} title={t('settings.voice.dismiss')} onclick={() => voice.dismissError()}><Check size={14} /></button>
+    <button class="icon-btn" aria-label={t('settings.voice.dismiss')} title={t('settings.voice.dismiss')} onclick={() => voice.dismissError()}><X size={14} /></button>
   {/if}
 </div>
 

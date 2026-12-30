@@ -150,9 +150,9 @@ describe('title bar icon buttons keep their size when the bar is crowded', () =>
     expect(px(declOf(appCss, '.icon-btn', 'width'))).toBeGreaterThanOrEqual(24);
   });
 
-  it('lets the system chip give way with an ellipsis instead of spilling out of the bar', () => {
-    expect(declOf(systemChip, '.chip', 'min-width')).toBe('0');
-    expect(declOf(systemChip, '.chip', 'overflow')).toBe('hidden');
-    expect(declOf(systemChip, '.mono', 'text-overflow')).toBe('ellipsis');
+  it('keeps the system chip whole and swaps its text for a shorter one as the bar narrows', () => {
+    expect(declOf(systemChip, '.chip', 'flex')).toBe('none');
+    expect(declOf(systemChip, '.short', 'display', '@container titlebar (max-width: 1320px)')).toBe('inline');
+    expect(declOf(systemChip, '.short', 'display', '@container titlebar (max-width: 1200px)')).toBe('none');
   });
 });

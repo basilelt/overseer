@@ -91,7 +91,12 @@
   const hint = (a: AcpAgent) => (a.installed ? '' : a.available ? t('acp.new.via', { via: a.via ?? '' }) : t('acp.new.install', { hint: a.install }));
 </script>
 
-<Modal title={t(mode === 'new' ? 'acp.new.title' : 'acp.open.title')} {onclose} width={560}>
+{#snippet actions()}
+  <button class="btn ghost" onclick={onclose}>{t('common.cancel')}</button>
+  <button class="btn primary" disabled={!pick || busy} onclick={start}>{t('acp.new.start')}</button>
+{/snippet}
+
+<Modal title={t(mode === 'new' ? 'acp.new.title' : 'acp.open.title')} {onclose} width={560} footer={mode === 'new' ? actions : undefined}>
   {#if mode === 'new'}
     <form
       onsubmit={(e) => {
@@ -146,10 +151,6 @@
       {/each}
     </ul>
   {/if}
-  {#snippet footer()}
-    <button class="btn ghost" onclick={onclose}>{t('common.cancel')}</button>
-    {#if mode === 'new'}<button class="btn primary" disabled={!pick || busy} onclick={start}>{t('acp.new.start')}</button>{/if}
-  {/snippet}
 </Modal>
 
 <style>
