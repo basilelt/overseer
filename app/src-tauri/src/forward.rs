@@ -74,6 +74,7 @@ struct Inner {
     tracker: Option<JoinHandle<()>>,
     generation: u64,
     stopped: std::collections::HashSet<u16>,
+    moving: std::collections::HashSet<u16>,
     closed: bool,
 }
 
@@ -150,10 +151,11 @@ impl Inner {
             .then_some("the port is no longer open")
     }
 
-    fn serves(&self, port: u16) -> bool {
-        self.forwards
-            .get(&port)
-            .is_some_and(|a| a.info.error.is_none())
+    fn free_for_auto(&self, port: u16) -> bool {
+        let retry = |a: &Active| a.info.error.is_some() && a.info.source == "auto";
+        !self.stopped.contains(&port)
+            && !self.moving.contains(&port)
+            && self.forwards.get(&port).is_none_or(retry)
     }
 }
 
@@ -235,7 +237,11 @@ impl Ports {
                     if g.generation != generation {
                         break;
                     }
-                    g.forwards.remove(&remote)
+                    let old = g.forwards.remove(&remote);
+                    if old.is_some() {
+                        g.moving.insert(remote);
+                    }
+                    old
                 };
                 let Some(Active { info, task }) = old else {
                     continue;
@@ -246,13 +252,13 @@ impl Ports {
                 if let Err(e) = self.listen(remote, local, info.source, generation).await {
                     self.keep_failed(info, generation, e);
                 }
+                self.inner.lock().unwrap().moving.remove(&remote);
             }
         }
         let added = self.sync_auto().await;
         self.notify(added);
     }
 
-    /// Leaves a forward that lost its listener in the list, with the reason.
     fn keep_failed(&self, mut info: Forward, generation: u64, error: String) {
         let mut g = self.inner.lock().unwrap();
         if g.outdated(&info, generation).is_some() || g.forwards.contains_key(&info.remote_port) {
@@ -388,12 +394,12 @@ impl Ports {
             if !g.remote {
                 return vec![];
             }
-            let auto = |a: &&Active| a.info.source == "auto";
+            let auto = |a: &&Active| a.info.source == "auto" && a.info.error.is_none();
             let room = MAX_AUTO.saturating_sub(g.forwards.values().filter(auto).count());
             g.detected
                 .keys()
                 .copied()
-                .filter(|p| wants_auto(&g.settings, *p) && !g.serves(*p) && !g.stopped.contains(p))
+                .filter(|p| wants_auto(&g.settings, *p) && g.free_for_auto(*p))
                 .take(room)
                 .collect()
         };
@@ -483,25 +489,25 @@ impl Ports {
             project: d["project"].as_str().map(String::from),
             error: None,
         };
-        let placed = {
+        {
             let mut g = self.inner.lock().unwrap();
             if let Some(why) = g.outdated(&info, generation) {
                 return Err(why.into());
             }
-            let placed = info.local_addr == bind_addr(&g.settings);
-            if placed {
+            if info.local_addr == bind_addr(&g.settings) {
                 let task = tokio::spawn(serve(listener, self.conn.clone(), remote_port));
-                let info = info.clone();
-                if let Some(old) = g.forwards.insert(remote_port, Active { info, task }) {
+                let active = Active {
+                    info: info.clone(),
+                    task,
+                };
+                if let Some(old) = g.forwards.insert(remote_port, active) {
                     old.task.abort();
                 }
+                return Ok(info);
             }
-            placed
-        };
-        if !placed {
-            return Box::pin(self.listen(remote_port, local_port, source, generation)).await;
         }
-        Ok(info)
+        drop(listener);
+        Box::pin(self.listen(remote_port, local_port, source, generation)).await
     }
 
     fn drop_forward(&self, remote_port: u16) -> bool {
@@ -663,6 +669,63 @@ mod tests {
         };
         tokio::join!(p.configure(all), async { p.unforward(f.remote_port) });
         assert_eq!(p.snapshot().forwards, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_forward_keeps_its_source_when_its_port_opens_during_a_new_listen_address() {
+        let p = remote_ports();
+        let (port, local) = (free_port().await, free_port().await);
+        p.forward(port, Some(local), "manual").await.unwrap();
+        let generation = p.inner.lock().unwrap().generation;
+        let all = PortSettings {
+            localhost_only: false,
+            ..Default::default()
+        };
+        let opened = serde_json::json!({"type": "port.opened", "data": {"port": port}});
+        tokio::join!(p.configure(all), p.apply_event(&opened, generation));
+        let now = p.snapshot().forwards.remove(0);
+        assert_eq!((now.source, now.local_port), ("manual", local));
+        assert!(p.inner.lock().unwrap().moving.is_empty());
+        p.reset();
+    }
+
+    #[tokio::test]
+    async fn a_new_listen_address_that_fails_leaves_the_forward_with_its_error() {
+        let p = remote_ports();
+        let f = p.forward(free_port().await, None, "manual").await.unwrap();
+        p.inner.lock().unwrap().remote = false;
+        p.configure(PortSettings {
+            localhost_only: false,
+            ..Default::default()
+        })
+        .await;
+        let now = p.snapshot().forwards;
+        assert_eq!((now.len(), now[0].remote_port), (1, f.remote_port));
+        assert!(now[0].error.is_some());
+        let mut g = p.inner.lock().unwrap();
+        assert!(
+            !g.free_for_auto(f.remote_port),
+            "a manual one is not retried"
+        );
+        g.forwards.get_mut(&f.remote_port).unwrap().info.source = "auto";
+        assert!(g.free_for_auto(f.remote_port));
+    }
+
+    #[tokio::test]
+    async fn failed_forwards_leave_the_automatic_places_free() {
+        let p = remote_ports();
+        let gen = p.inner.lock().unwrap().generation;
+        let ports: Vec<Value> = (0..MAX_AUTO as u16 + 5)
+            .map(|n| serde_json::json!({ "port": 42_000 + n }))
+            .collect();
+        p.replace_detected(ports, gen).await;
+        for a in p.inner.lock().unwrap().forwards.values_mut().take(3) {
+            a.info.error = Some("too many open files".into());
+        }
+        p.sync_auto().await;
+        let live = p.snapshot().forwards;
+        assert_eq!(live.iter().filter(|f| f.error.is_none()).count(), MAX_AUTO);
+        p.reset();
     }
 
     #[tokio::test]
