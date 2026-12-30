@@ -275,6 +275,8 @@ export interface Proof {
   note?: string;
   url?: string;
   commit?: string;
+  thumb?: boolean;
+  rawUrl?: string;
 }
 
 export interface ProofFile {
@@ -641,6 +643,7 @@ export interface ConnState {
   target: HostTarget;
   version?: string;
   error?: string;
+  errorCode?: string;
   attempt?: number;
   detail?: string;
   resolved?: string;

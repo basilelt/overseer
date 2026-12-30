@@ -239,7 +239,27 @@ pub fn when_started(t: &Term, text: &str, startup: StartupPrompt) {
             return;
         }
     }
+    if awaits_prompt(t) && !empty_prompt_when_changed(t, PROMPT_WAIT, PROMPT_POLL) {
+        if !t.exited() {
+            crate::dlog::line(
+                "warn",
+                "startup prompt not sent: the agent never showed an empty input box",
+            );
+        }
+        return;
+    }
     submit(t, text, READY_WAIT, CONFIRM_POLL, CONFIRM_AFTER);
+}
+
+const PROMPT_WAIT: Duration = Duration::from_secs(86_400);
+const PROMPT_POLL: Duration = Duration::from_millis(250);
+
+fn awaits_prompt(t: &Term) -> bool {
+    t.info()
+        .agent
+        .as_deref()
+        .and_then(agents::get)
+        .is_some_and(|a| a.await_prompt)
 }
 
 const READY_WAIT: Duration = Duration::from_secs(5);
@@ -259,6 +279,31 @@ fn empty_prompt(t: &Term, limit: Duration, poll: Duration) -> bool {
             return false;
         }
         std::thread::sleep(poll);
+    }
+}
+
+fn empty_prompt_when_changed(t: &Term, limit: Duration, poll: Duration) -> bool {
+    let begin = Instant::now();
+    let mut seen = u64::MAX;
+    loop {
+        if t.exited() {
+            return false;
+        }
+        let w = t.written();
+        if w != seen {
+            seen = w;
+            if crate::hold::input_text(&t.grid().ansi()).is_some_and(|s| s.is_empty()) {
+                return true;
+            }
+        }
+        if begin.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(if begin.elapsed() > Duration::from_secs(30) {
+            poll * 8
+        } else {
+            poll
+        });
     }
 }
 

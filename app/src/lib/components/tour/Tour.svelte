@@ -87,7 +87,7 @@
 {#if tour.phase === 'welcome'}
   <div class="scrim dim" role="presentation"></div>
   <div class="card welcome" class:sheet={phone} role="dialog" aria-modal="true" aria-labelledby="tour-title">
-    <img src="/logo.svg" alt="" width="28" height="28" />
+    <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" width="28" height="28" />
     <h2 id="tour-title">{tt('welcomeTitle')}</h2>
     <p>{tt('welcomeBody')}</p>
     <div class="actions">

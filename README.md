@@ -125,7 +125,8 @@ Agents can also leave visual proof: a screenshot of the running app (taken by Ov
 headless Chromium, Chrome or Edge from the dev server's localhost address) or a screenshot or
 recording of their own. The proof is kept with the task and shown as thumbnails above the diff when
 you review it, so you see the change working before you read the code. Open one full size, delete
-it, or copy it as markdown for the pull request description.
+it, or copy it as markdown for the pull request description. Images can go into the pull request
+too, on request: an opt-in setting publishes them to an `overseer-proofs` branch of the repository.
 
 ![Live review](app/docs/screenshots/review-light.png)
 ![Visual proof above the diff](app/docs/screenshots/visual-proof-light.png)

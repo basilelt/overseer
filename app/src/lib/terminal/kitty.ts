@@ -15,10 +15,11 @@ export interface KittyLimits {
   image: number;
   total: number;
   placements: number;
+  images: number;
 }
 
-export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, image: 32 << 20, total: 96 << 20, placements: 4096 };
-export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, image: 12 << 20, total: 32 << 20, placements: 1024 };
+export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, image: 32 << 20, total: 96 << 20, placements: 4096, images: 1024 };
+export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, image: 12 << 20, total: 32 << 20, placements: 1024, images: 256 };
 
 export interface KittyHost {
   cell(): { width: number; height: number } | null;
@@ -26,6 +27,7 @@ export interface KittyHost {
   cursorX(): number;
   write(data: Uint8Array): void;
   reply(data: string): void;
+  slot?(): (data?: string) => void;
   replaying(): boolean;
   changed(): void;
 }
@@ -317,7 +319,7 @@ export class KittyGraphics {
     const data = semi < 0 ? '' : body.slice(semi + 1);
     if (keys.a === undefined && (data === 'OK' || /^E[A-Z]+:/.test(data))) return;
     const p = this.pending;
-    if (p && keys.a === undefined && keys.f === undefined) {
+    if (p && (keys.a === undefined || keys.a === 't' || keys.a === 'T') && keys.f === undefined && keys.s === undefined && keys.v === undefined) {
       p.size += data.length;
       if (p.size > this.limits.payload) {
         this.pending = null;
@@ -346,17 +348,22 @@ export class KittyGraphics {
     if (action === 'd') return this.remove(keys);
   }
 
-  private answer(keys: Keys, id: number, message: string, ok: boolean, muted = this.host.replaying()): void {
+  private reply(keys: Keys, id: number, message: string, ok: boolean, muted: boolean): string | null {
     const q = num(keys.q);
-    if (muted || q === 2 || (ok && q === 1)) return;
+    if (muted || q === 2 || (ok && q === 1)) return null;
     const number = num(keys.I);
-    if (!id && !number) return;
+    if (!id && !number) return null;
     const ids = number ? `i=${id},I=${number}` : `i=${id}`;
-    this.host.reply(`\x1b_G${ids};${message}\x1b\\`);
+    return `\x1b_G${ids};${message}\x1b\\`;
   }
 
-  private fail(keys: Keys, code: string, message: string, id = num(keys.i), muted?: boolean): void {
-    this.answer(keys, id, `${code}:${message}`, false, muted);
+  private answer(keys: Keys, id: number, message: string, ok: boolean, muted = this.host.replaying(), send = (d: string) => this.host.reply(d)): void {
+    const data = this.reply(keys, id, message, ok, muted);
+    if (data) send(data);
+  }
+
+  private fail(keys: Keys, code: string, message: string, id = num(keys.i), muted?: boolean, send?: (d: string) => void): void {
+    this.answer(keys, id, `${code}:${message}`, false, muted, send);
   }
 
   private check(keys: Keys, data: string): { width: number; height: number; format: number; depth: number } | string {
@@ -417,6 +424,8 @@ export class KittyGraphics {
       return this.fail(keys, 'ENOMEM', 'too many images waiting to be decoded', given, muted);
     }
     this.queued += data.length;
+    const settle = muted || this.reply(keys, given, 'E', false, false) === null ? undefined : this.host.slot?.();
+    const send = settle ?? ((d: string) => this.host.reply(d));
     this.queue = this.queue.then(async () => {
       try {
         if (!live()) return;
@@ -424,13 +433,14 @@ export class KittyGraphics {
         if (!live()) return bitmap.close();
         image.bitmap = bitmap;
         this.host.changed();
-        this.answer(keys, given, 'OK', true, muted);
+        this.answer(keys, given, 'OK', true, muted, send);
       } catch {
         if (!live()) return;
         this.discard(image);
-        this.fail(keys, 'EBADF', 'could not decode the image', given, muted);
+        this.fail(keys, 'EBADF', 'could not decode the image', given, muted, send);
       } finally {
         this.queued -= data.length;
+        settle?.();
       }
     });
     if (display) this.place(keys, image);
@@ -462,7 +472,7 @@ export class KittyGraphics {
   }
 
   private evict(keep: KittyImage): void {
-    while (this.total > this.limits.total) {
+    while (this.total > this.limits.total || this.images.size > this.limits.images) {
       let oldest: KittyImage | null = null;
       for (const img of this.images.values()) if (img !== keep && (!oldest || img.used < oldest.used)) oldest = img;
       if (!oldest) return;

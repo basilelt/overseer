@@ -10,7 +10,8 @@
   import { onBack } from '../../mobile/back';
   import { t } from '../../i18n.svelte';
   import '../../i18n/parts/proof.use';
-  import { dataUrl, seen } from '../../proof/proof';
+  import { dataUrl, loadProofFile, seen } from '../../proof/proof';
+  import Image from '@lucide/svelte/icons/image';
   import type { Proof, ProofFile } from '../../types';
 
   let { taskId }: { taskId: string } = $props();
@@ -20,7 +21,8 @@
 
   let proofs = $state<Proof[]>([]);
   let markdown = $state('');
-  let files = $state<Record<string, ProofFile | 'failed'>>({});
+  let thumbs = $state<Record<string, ProofFile | 'failed' | 'none'>>({});
+  let files = $state<Record<string, ProofFile | 'failed' | 'none'>>({});
   let open = $state<Proof | null>(null);
   let busy = $state(false);
   let epoch = 0;
@@ -42,28 +44,26 @@
 
   const pending = new Map<string, Promise<void>>();
 
-  function fetchFile(p: Proof, retry = false): Promise<void> {
-    if (retry && files[p.id] === 'failed') delete files[p.id];
-    if (files[p.id]) return Promise.resolve();
-    const running = pending.get(p.id);
+  function fetchFile(p: Proof, thumb: boolean, retry = false): Promise<void> {
+    const store = thumb ? thumbs : files;
+    const key = `${thumb ? 't' : 'f'}${p.id}`;
+    if (retry && store[p.id] === 'failed') delete store[p.id];
+    if (store[p.id]) return Promise.resolve();
+    const running = pending.get(key);
     if (running) return running;
     const mine = epoch;
     const job = (async () => {
-      let got: ProofFile | 'failed';
-      try {
-        got = await call<ProofFile>('GET', `${base(taskId)}/${encodeURIComponent(p.id)}`);
-      } catch {
-        got = 'failed';
-      }
-      if (mine === epoch) files[p.id] = got;
-    })().finally(() => pending.delete(p.id));
-    pending.set(p.id, job);
+      const got = await loadProofFile(call, base(taskId), p, thumb);
+      if (mine === epoch) store[p.id] = got;
+    })().finally(() => pending.delete(key));
+    pending.set(key, job);
     return job;
   }
 
   $effect(() => {
     taskId;
     proofs = [];
+    thumbs = {};
     files = {};
     open = null;
     pending.clear();
@@ -100,7 +100,7 @@
 
   function show(p: Proof) {
     open = p;
-    void fetchFile(p, true);
+    void fetchFile(p, false, true);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -126,12 +126,14 @@
     </div>
     <div class="row">
       {#each proofs as p (p.id)}
-        {@const f = files[p.id]}
-        <button class="thumb" title={p.name} aria-label={t('proofs.open', { name: p.name })} onclick={() => show(p)} use:seen={() => p.kind === 'image' && fetchFile(p)}>
+        {@const f = thumbs[p.id]}
+        <button class="thumb" title={p.name} aria-label={t('proofs.open', { name: p.name })} onclick={() => show(p)} use:seen={() => p.kind === 'image' && fetchFile(p, true)}>
           {#if p.kind === 'video'}
             <Film size={20} />
-          {:else if f && f !== 'failed'}
+          {:else if f && f !== 'failed' && f !== 'none'}
             <img src={dataUrl(f)} alt={p.name} decoding="async" />
+          {:else if f === 'none'}
+            <span class="faint"><Image size={18} /></span>
           {:else if f === 'failed'}
             <span class="faint"><TriangleAlert size={14} /></span>
           {/if}
@@ -157,7 +159,7 @@
       <div class="media">
         {#if cur === undefined}
           <span class="faint">{t('common.loading')}</span>
-        {:else if cur === 'failed'}
+        {:else if cur === 'failed' || cur === 'none'}
           <span class="faint">{t('proofs.loadFailed')}</span>
         {:else if cur && cur.kind === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->

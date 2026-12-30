@@ -602,6 +602,7 @@ pub async fn term_write(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn term_resize(
     window: Window,
     state: State<'_, AppState>,
@@ -609,9 +610,11 @@ pub async fn term_resize(
     attach: u32,
     cols: u16,
     rows: u16,
+    cell_width: Option<u16>,
+    cell_height: Option<u16>,
 ) -> Result<(), String> {
     term_sender(&state, &window, &slot, attach)?
-        .send(TermInput::Resize(cols, rows))
+        .send(TermInput::Resize(cols, rows, cell_width.zip(cell_height)))
         .await
         .map_err(|_| "terminal closed".into())
 }

@@ -87,7 +87,7 @@ export class TauriDaemon implements DaemonClient {
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));
     return {
       write: (data) => void invoke(CMD.termWrite, this.s({ attach, data })).catch(() => {}),
-      resize: (cols, rows) => void invoke(CMD.termResize, this.s({ attach, cols, rows })).catch(() => {}),
+      resize: (cols, rows, cell) => void invoke(CMD.termResize, this.s({ attach, cols, rows, cellWidth: cell?.width, cellHeight: cell?.height })).catch(() => {}),
       background: (on) => void invoke(CMD.termBackground, this.s({ attach, background: on })).catch(() => {}),
       close: () => void invoke(CMD.termDetach, this.s({ attach })).catch(() => {}),
     };
