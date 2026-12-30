@@ -33,6 +33,21 @@ async function remove(connectedTo: string) {
   return disconnect;
 }
 
+describe('editing the server in use', () => {
+  it('connects anew with the saved details while it is reconnecting', async () => {
+    app.client = { kind: 'web', savedHosts: async () => [{ ...HOST, relay: 'wss://r/ssh' }], deviceKey: async () => ({}), saveHost: async (h: unknown) => [h] } as never;
+    app.conn = { phase: 'connected', target: { kind: 'direct', host: 'h1', label: 'Box' } };
+    const connect = vi.spyOn(app, 'connect').mockResolvedValue(undefined);
+    comp = mount(MobileConnect, { target: document.body, props: { onclose: () => {} } });
+    await vi.waitFor(() => expect(button('Edit server')).toBeTruthy());
+    app.conn = { phase: 'reconnecting', target: { kind: 'direct', host: 'h1', label: 'Box' }, attempt: 3 };
+    button('Edit server').click();
+    flushSync();
+    button('Save and connect').click();
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledWith(expect.objectContaining({ host: 'h1' })));
+  });
+});
+
 describe('deleting a saved server', () => {
   it('disconnects from it first when it is the one in use', async () => {
     expect(await remove('h1')).toHaveBeenCalledTimes(1);

@@ -21,7 +21,7 @@ import { errorText } from '../error-text';
 
 export interface WebDeps {
   kv: KV;
-  relay: (url: string) => Promise<RawTransport>;
+  relay: (url: string, signal?: AbortSignal) => Promise<RawTransport>;
   ssh: typeof realSshConnect;
   sleep: (ms: number, wake: Promise<void>) => Promise<void>;
   visible: () => boolean;
@@ -41,7 +41,7 @@ export const wakeable = (ms: number, wake: Promise<void>) =>
 export function defaultDeps(): WebDeps {
   return {
     kv: idbKV(),
-    relay: connectRelay,
+    relay: (url, signal) => connectRelay(url, signal),
     ssh: realSshConnect,
     sleep: wakeable,
     visible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
@@ -62,6 +62,7 @@ export function pinId(h: Pick<SavedHost, 'host' | 'port' | 'relay'>): string {
 }
 export const PROBE_MS = 5_000;
 export const STEADY_MS = 10_000;
+export const STREAM_MS = 1_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
 
@@ -112,6 +113,7 @@ export class WebDaemon implements DaemonClient {
   private probe: { link: Link; done: Promise<void> } | null = null;
   private abortDial: (() => void) | null = null;
   private hurryDial: (() => void) | null = null;
+  private hurried = false;
   private flaps = 0;
   private subs = 0;
   private live = false;
@@ -229,6 +231,8 @@ export class WebDaemon implements DaemonClient {
           clearTimeout(timer);
           timer = setTimeout(abort, PROBE_MS);
         };
+    if (this.hurried) this.hurryDial?.();
+    this.hurried = false;
     try {
       const link = await Promise.race([this.dial(host, target, dial), stopped]);
       if (gen !== this.gen) abort();
@@ -252,7 +256,10 @@ export class WebDaemon implements DaemonClient {
     const key = await this.keys.ensure();
     const base = host.relay?.trim();
     if (!base) throw new WebError('noRelay');
-    const transport = await this.d.relay(relayUrl(base, host.host, host.port));
+    const url = relayUrl(base, host.host, host.port);
+    const ctl = new AbortController();
+    this.keep(dial, () => ctl.abort());
+    const transport = await this.d.relay(url, ctl.signal);
     this.keep(dial, () => transport.close());
     let session: SshSession;
     try {
@@ -422,6 +429,7 @@ export class WebDaemon implements DaemonClient {
     if (!this.target) return;
     this.woken = true;
     this.nudge();
+    this.hurried = !this.hurryDial;
     this.hurryDial?.();
     const link = this.link;
     if (!link) return;
@@ -441,6 +449,7 @@ export class WebDaemon implements DaemonClient {
       l.mux.ping();
     });
     l.mux.onPong = null;
+    if (pong) this.hurried = false;
     if (!pong && this.link === l) l.mux.close();
   }
 
@@ -502,6 +511,7 @@ export class WebDaemon implements DaemonClient {
           await this.pause(null);
           continue;
         }
+        const since = Date.now();
         const ended = new Promise<boolean>((resolve) => {
           const drop = () => resolve(false);
           this.downs.add(drop);
@@ -531,11 +541,11 @@ export class WebDaemon implements DaemonClient {
         });
         const ok = await ended;
         sse = null;
-        fails = ok ? 0 : fails + 1;
+        fails = ok && Date.now() - since >= STREAM_MS ? 0 : fails + 1;
         if (stopped || this.link !== l) continue;
         this.live = false;
         this.emit({ phase: 'reconnecting', target: this.target!, attempt: fails || 1 });
-        if (ok) continue;
+        if (!fails) continue;
         await this.pause(backoffMs(fails));
         while (!stopped && this.link === l && !(this.d.visible() && this.d.online())) await this.pause(null);
       }

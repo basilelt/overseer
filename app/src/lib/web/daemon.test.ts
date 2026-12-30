@@ -716,6 +716,49 @@ describe('a reconnect under stress', () => {
     await r.d.disconnect();
   });
 
+  it('replaces a dial that starts after the wake and hangs just as fast, and gives up its socket', async () => {
+    timers();
+    let hang = false;
+    const dials: number[] = [];
+    let open = 0;
+    const relay = (_url: string, signal?: AbortSignal) => {
+      dials.push(Date.now());
+      if (!hang) return Promise.resolve(transport());
+      open++;
+      return new Promise<never>((_, reject) => signal!.addEventListener('abort', () => (open--, reject(new Error('aborted')))));
+    };
+    const r = rig(base, {}, { sleep: wakeable, relay });
+    await steps(r.connect());
+    await vi.advanceTimersByTimeAsync(STEADY_MS);
+    r.proxies.at(-1)!.answerPings = false;
+    hang = true;
+    void r.d.wake();
+    await vi.advanceTimersByTimeAsync(PROBE_MS + 10);
+    await steps(Promise.resolve());
+    expect(dials).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(PROBE_MS + 1500);
+    await steps(Promise.resolve());
+    expect(dials).toHaveLength(3);
+    expect(open).toBe(1);
+    await vi.advanceTimersByTimeAsync(SETUP_MS - 5000);
+    expect(dials).toHaveLength(3);
+    await r.d.disconnect();
+    expect(open).toBe(0);
+  });
+
+  it('backs off when the event stream opens and ends at once every time', async () => {
+    timers();
+    let streams = 0;
+    const r = rig((req) => (req.path === '/v1/events' ? (streams++, { keep: (p, end) => (p('retry: 1\n\n'), end()) }) : base(req)), {}, { sleep: wakeable });
+    await steps(r.connect());
+    const stop = r.d.subscribe(() => {});
+    for (let i = 0; i < 100; i++) await vi.advanceTimersByTimeAsync(100);
+    expect(streams).toBeGreaterThan(1);
+    expect(streams).toBeLessThan(8);
+    stop();
+    await r.d.disconnect();
+  });
+
   it('checks a new link on wake even while the old one is still being checked', async () => {
     timers();
     const r = rig(base, {}, { sleep: wakeable });
