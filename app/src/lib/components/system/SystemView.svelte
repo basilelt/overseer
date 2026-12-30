@@ -1,10 +1,13 @@
 <script lang="ts">
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import { app } from '../../state.svelte';
+  import { saveSettings, settings } from '../../settings/settings.svelte';
+  import { dismiss } from '../../dismiss';
   import { t } from '../../i18n.svelte';
   import { system } from '../../system/monitor.svelte';
   import { systemSession } from '../../system/session';
   import { st } from '../../system/strings';
-  import { agentLabel, cpuPct, formatBytes, formatPct, formatRate, formatUptime, memPct, niceMax } from '../../system/format';
+  import { agentLabel, cpuPct, formatBytes, formatPct, formatRate, formatUptime, gpuPct, memPct, niceMax, systemMetrics, toggleSystemHidden, vramPct } from '../../system/format';
   import { level, type Level } from '../../severity';
   import type { SysProc } from '../../system/types';
   import Spark from './Spark.svelte';
@@ -20,6 +23,16 @@
   const gapMs = $derived(Math.max(6000, system.intervalMs * 3));
   const cpu = $derived(cpuPct(cur));
   const mem = $derived(memPct(cur));
+  const gpu = $derived(gpuPct(cur));
+  const vram = $derived(vramPct(cur));
+  const gpus = $derived(cur?.gpus ?? []);
+  const shown = $derived(new Set(systemMetrics(cur, settings.systemHidden)));
+  const hidden = $derived(settings.systemHidden ?? []);
+  let metricsOpen = $state(false);
+  const metricLabels: Record<string, string> = { cpu: st('cpu'), ram: st('memory'), gpu: st('gpu'), vram: st('vram') };
+  const metricRows = $derived(systemMetrics(cur, []).map((id) => ({ id, label: metricLabels[id] })));
+  const vramTotal = $derived(gpus.reduce((a, g) => a + (g.vramTotal ?? 0), 0) || (hist.length ? (hist[hist.length - 1].vramTotal ?? 0) : 0));
+  const vramUsed = $derived(gpus.reduce((a, g) => a + (g.vramUsed ?? 0), 0));
   const memTotal = $derived(cur?.mem?.total ?? (hist.length ? hist[hist.length - 1].memTotal : 0));
   const netMax = $derived(niceMax(Math.max(1024, ...hist.map((p) => Math.max(p.rx, p.tx)))));
   const diskMax = $derived(niceMax(Math.max(1024, ...hist.map((p) => Math.max(p.read, p.write)))));
@@ -34,6 +47,10 @@
     if (!session || !app.client) return;
     return system.use(session, app.client, 'live');
   });
+
+  function toggleMetric(id: string) {
+    saveSettings({ systemHidden: toggleSystemHidden(settings.systemHidden, id) });
+  }
 
   function fsPct(used: number, total: number): number {
     return total > 0 ? (used / total) * 100 : 0;
@@ -59,6 +76,24 @@
       {#if cur.load}<span class="faint">{st('load')} <span class="mono">{cur.load.map((l) => l.toFixed(2)).join(' ')}</span></span>{/if}
       {#if cur.uptimeSec != null}<span class="faint">{st('uptime')} <span class="mono">{formatUptime(cur.uptimeSec)}</span></span>{/if}
     {/if}
+    {#if cur?.supported}
+      <div class="dd">
+        <button class="ddbtn" data-tour="system-metrics" aria-haspopup="true" aria-expanded={metricsOpen} title={st('metricsHint')} onclick={() => (metricsOpen = !metricsOpen)}>
+          {st('metrics')}
+          <span class="chev" class:open={metricsOpen}><ChevronDown size={12} /></span>
+        </button>
+        {#if metricsOpen}
+          <div class="ddmenu" role="group" aria-label={st('metricsHint')} use:dismiss={{ onclose: () => (metricsOpen = false), escape: 'stop', keep: (el) => !!el?.closest('.dd') }}>
+            {#each metricRows as r (r.id)}
+              <label class="ddrow">
+                <input type="checkbox" checked={!hidden.includes(r.id)} onchange={() => toggleMetric(r.id)} />
+                <span class="lbl">{r.label}</span>
+              </label>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
     {#if !system.visible}<span class="faint paused">{st('paused')}</span>{/if}
   </div>
 
@@ -72,6 +107,7 @@
     <p class="empty">{st('waiting')}</p>
   {:else}
     <div class="cards">
+      {#if shown.has('cpu')}
       <section class="card">
         <header><span>{st('cpu')}</span><span class="val mono {tone(cpu)}">{formatPct(cpu)}</span></header>
         <Spark {times} a={hist.map((p) => p.cpu)} max={100} {t1} {gapMs} tone={tone(cpu)} label={st('cpu')} />
@@ -84,6 +120,8 @@
           <div class="sub faint">{st('pressure')} <span class="mono">cpu {cur.pressure.cpu ?? '—'} · mem {cur.pressure.memory ?? '—'} · io {cur.pressure.io ?? '—'}</span></div>
         {/if}
       </section>
+      {/if}
+      {#if shown.has('ram')}
       <section class="card">
         <header><span>{st('memory')}</span><span class="val mono {tone(mem)}">{formatPct(mem)}</span></header>
         <Spark {times} a={hist.map((p) => p.memUsed)} b={hist.map((p) => p.swapUsed)} max={memTotal || 1} {t1} {gapMs} tone={tone(mem)} label={st('memory')} />
@@ -92,6 +130,29 @@
             · {st('swap')} {formatBytes(cur.mem.swapUsed)} / {formatBytes(cur.mem.swapTotal)}{/if}
         </div>
       </section>
+      {/if}
+      {#if shown.has('gpu')}
+        <section class="card">
+          <header><span>{st('gpu')}</span><span class="val mono {tone(gpu)}">{formatPct(gpu)}</span></header>
+          <Spark {times} a={hist.map((p) => p.gpu ?? null)} max={100} {t1} {gapMs} tone={tone(gpu)} label={st('gpu')} />
+          <div class="sub faint mono">
+            {#each gpus as g (g.id)}<span>{gpus.length > 1 ? `${g.name} ${formatPct(g.util)}` : g.name}</span>{/each}
+          </div>
+        </section>
+      {/if}
+      {#if shown.has('vram')}
+        <section class="card">
+          <header><span>{st('vram')}</span><span class="val mono {tone(vram)}">{formatPct(vram)}</span></header>
+          <Spark {times} a={hist.map((p) => p.vramUsed ?? 0)} max={vramTotal || 1} {t1} {gapMs} tone={tone(vram)} label={st('vram')} />
+          <div class="sub faint mono">
+            {#if gpus.length > 1}
+              {#each gpus as g (g.id)}<span>{g.name} {formatBytes(g.vramUsed)} / {formatBytes(g.vramTotal)}</span>{/each}
+            {:else}
+              <span>{formatBytes(vramUsed)} / {formatBytes(vramTotal)}</span>
+            {/if}
+          </div>
+        </section>
+      {/if}
       <section class="card">
         <header><span>{st('network')}</span><span class="val mono">↓ {formatRate(rx)} ↑ {formatRate(tx)}</span></header>
         <Spark {times} a={hist.map((p) => p.rx)} b={hist.map((p) => p.tx)} max={netMax} {t1} {gapMs} label={st('network')} />
@@ -164,6 +225,23 @@
         </tbody>
       </table>
     </section>
+
+    {#if shown.has('vram') && cur.top?.gpu?.length}
+      <section class="block">
+        <h3>{st('topGpu')}</h3>
+        <table>
+          <tbody>
+            {#each cur.top.gpu as p (p.pid)}
+              <tr>
+                <td class="name">{p.name}</td>
+                <td class="num faint mono wide">{p.pid}</td>
+                <td class="num mono">{formatBytes(p.vram)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </section>
+    {/if}
   {/if}
 </div>
 
@@ -246,6 +324,70 @@
   .crit {
     --c: var(--st-failed);
     color: var(--st-failed);
+  }
+  .dd {
+    position: relative;
+  }
+  .ddbtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    font-size: var(--fs-xs);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text-2);
+  }
+  .ddbtn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .ddbtn .chev {
+    display: inline-flex;
+    transition: transform 120ms;
+  }
+  .ddbtn .chev.open {
+    transform: rotate(180deg);
+  }
+  .ddmenu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: var(--z-popover);
+    min-width: 200px;
+    max-width: 300px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+  }
+  .ddrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ddrow:hover {
+    background: var(--surface-hover);
+  }
+  .ddrow .lbl {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ddrow :global(svg) {
+    flex: none;
+    color: var(--text-2);
   }
   .block h3 {
     margin: 0 0 6px;
