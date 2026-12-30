@@ -557,3 +557,34 @@ fn an_acp_session_of_a_terminal_agent_is_refused_when_its_own_defaults_are_loose
     );
     assert_eq!(code, 201, "{v}");
 }
+
+#[test]
+fn an_asking_parent_puts_the_delegated_agent_in_a_mode_that_asks_or_is_refused() {
+    let ask = |app: &App| {
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": false}),
+        );
+        root(app, "claude", "boss")
+    };
+    let open = app("acpd-ask", "", json!({"autoConcurrency": 0}));
+    let parent = ask(&open);
+    let (code, v) = delegate(&open, &parent, "look around");
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["readOnly"], false);
+    let sid = v["id"].as_str().unwrap();
+    assert_eq!(session(&open, sid)["modes"]["currentModeId"], "default");
+
+    let closed = app(
+        "acpd-ask-closed",
+        "--no-modes",
+        json!({"autoConcurrency": 0}),
+    );
+    let parent = ask(&closed);
+    let (code, v) = delegate(&closed, &parent, "look around");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("asks first"), "{v}");
+    let left = closed.ok("GET", "/v1/acp/sessions", Value::Null);
+    assert!(left.as_array().unwrap().is_empty(), "{left}");
+}

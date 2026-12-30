@@ -374,7 +374,13 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 // passed in the server's own env or `send_message` and friends lose track of the sender.
 // Its tools are pre-approved: with `--ask-for-approval never` (auto-approve) Codex otherwise
 // refuses every MCP call, since it cannot ask.
-pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str) -> Vec<String> {
+pub const OVERSEER_MCP: &str = "mcp_servers.overseer.";
+
+pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str, approved: &[&str]) -> Vec<String> {
+    let tools: Vec<String> = approved
+        .iter()
+        .map(|t| format!("{t}={{approval_mode=\"approve\"}}"))
+        .collect();
     let q = |v: &str| serde_json::Value::from(v).to_string();
     [
         format!("mcp_servers.overseer.command={}", q(exe)),
@@ -384,7 +390,7 @@ pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str) -> Vec<String> {
             q(state_dir)
         ),
         format!("mcp_servers.overseer.env.OVERSEER_TASK_ID={}", q(task_id)),
-        "mcp_servers.overseer.default_tools_approval_mode=\"approve\"".to_string(),
+        format!("{OVERSEER_MCP}tools={{{}}}", tools.join(",")),
     ]
     .into_iter()
     .flat_map(|v| ["-c".to_string(), v])
@@ -541,7 +547,12 @@ mod tests {
 
     #[test]
     fn overseer_mcp_passes_task_and_state_dir_as_toml() {
-        let a = overseer_mcp("/opt/my overseer", "/home/u/.overseer", "01ABC");
+        let a = overseer_mcp(
+            "/opt/my overseer",
+            "/home/u/.overseer",
+            "01ABC",
+            &["get_task", "list_tasks"],
+        );
         assert_eq!(
             a,
             [
@@ -554,7 +565,7 @@ mod tests {
                 "-c",
                 "mcp_servers.overseer.env.OVERSEER_TASK_ID=\"01ABC\"",
                 "-c",
-                "mcp_servers.overseer.default_tools_approval_mode=\"approve\"",
+                "mcp_servers.overseer.tools={get_task={approval_mode=\"approve\"},list_tasks={approval_mode=\"approve\"}}",
             ]
         );
         assert_eq!(launch_flags(&a), a);

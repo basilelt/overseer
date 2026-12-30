@@ -300,6 +300,31 @@ pub fn shell_line(cwd: Option<&str>, argv: &[String], powershell: bool) -> Resul
     })
 }
 
+pub fn with_env(env: &[(String, String)], line: &str, powershell: bool) -> Result<String, String> {
+    if env.is_empty() {
+        return Ok(line.into());
+    }
+    let hidden = |s: &str| s.contains(|c: char| c.is_control() || TEXT_OVERRIDES.contains(&c));
+    if env.iter().any(|(k, v)| hidden(k) || hidden(v)) {
+        return Err("the environment of this command cannot be printed; run it without --print".into());
+    }
+    let each = |f: &dyn Fn(&str, &str) -> String| {
+        let l: Vec<String> = env.iter().map(|(k, v)| f(k, v)).collect();
+        l
+    };
+    Ok(match powershell {
+        false => format!(
+            "({}; {line})",
+            each(&|k, v| format!("export {k}={}", shell_quote(v))).join("; ")
+        ),
+        true => format!(
+            "{}; try {{ {line} }} finally {{ {} }}",
+            each(&|k, v| format!("$env:{k} = '{}'", v.replace('\'', "''"))).join("; "),
+            each(&|k, _| format!("Remove-Item Env:{k}")).join("; ")
+        ),
+    })
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -422,6 +447,21 @@ pub(crate) fn make_fifo(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_printed_command_sets_its_environment_for_that_command_only() {
+        let env = [("A".to_string(), "x y".to_string()), ("B".into(), "1".into())];
+        assert_eq!(with_env(&[], "cd /w && c", false).unwrap(), "cd /w && c");
+        assert_eq!(
+            with_env(&env, "cd /w && c", false).unwrap(),
+            "(export A='x y'; export B=1; cd /w && c)"
+        );
+        assert_eq!(
+            with_env(&env[..1], "c", true).unwrap(),
+            "$env:A = 'x y'; try { c } finally { Remove-Item Env:A }"
+        );
+        assert!(with_env(&[("A".into(), "a\nb".into())], "c", false).is_err());
+    }
 
     #[test]
     fn same_dir_follows_links_and_spellings() {

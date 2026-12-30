@@ -1,0 +1,362 @@
+mod common;
+
+use common::{line_json, read_until, send, strs, wait, wait_for, App};
+use serde_json::{json, Value};
+
+fn id(v: &Value) -> String {
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn wt(app: &App) -> String {
+    app.fx.wt.to_string_lossy().into_owned()
+}
+
+fn write_home(app: &App, rel: &str, text: &str) {
+    let p = app.fx.base.join("home").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn asking_root(app: &App, agent: &str) -> Value {
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": agent, "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt(app), "agent": agent}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    root
+}
+
+fn delegate(app: &App, parent: &str, agent: &str) -> (u16, Value) {
+    app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "part", "project": wt(app), "parentId": parent, "origin": "agent",
+               "agent": agent, "status": "auto"}),
+    )
+}
+
+fn started(app: &App, parent: &str, agent: &str) -> Value {
+    let (code, v) = delegate(app, parent, agent);
+    assert_eq!(code, 201, "{v}");
+    wait_for(|| {
+        let t = app.task(&id(&v));
+        (t["termId"].is_string() && t["lineId"].is_string()).then_some(t)
+    })
+}
+
+fn cmd(app: &App, term: &str) -> Vec<String> {
+    strs(&app.ok("GET", &format!("/v1/terms/{term}"), Value::Null)["cmd"])
+}
+
+fn work(app: &App, term: &str, prompt: &str) {
+    let mut ws = app.ws(term);
+    read_until(&mut ws, prompt);
+    send(&mut ws, "busy\r");
+    read_until(&mut ws, prompt);
+}
+
+fn resumed(app: &App, term: &str) -> Vec<String> {
+    wait_for(|| {
+        let c = cmd(app, term);
+        c.iter()
+            .any(|a| a == "--resume" || a == "resume")
+            .then_some(c)
+    })
+}
+
+fn has(cmd: &[String], pair: [&str; 2]) -> bool {
+    cmd.windows(2).any(|w| w == pair)
+}
+
+#[test]
+fn a_model_that_looks_like_an_option_is_refused() {
+    let app = App::new("ll-model", json!({"autoConcurrency": 0}));
+    let new = |model: &str| {
+        app.req(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "t", "project": wt(&app), "agent": "codex", "model": model}),
+        )
+    };
+    let (code, v) = new("--yolo");
+    assert_eq!(code, 400, "{v}");
+    let (code, v) = new("gpt-5.4 mini[fast=true]");
+    assert_eq!(code, 201, "{v}");
+    let path = format!("/v1/tasks/{}", id(&v));
+    let (code, e) = app.req("PATCH", &path, json!({"model": " -c x"}));
+    assert_eq!(code, 400, "{e}");
+    assert_eq!(app.task(&id(&v))["model"], "gpt-5.4 mini[fast=true]");
+    assert_eq!(app.req("PATCH", &path, json!({"model": ""})).0, 200);
+}
+
+#[test]
+fn a_title_that_starts_with_a_dash_stays_the_prompt() {
+    let app = App::new("ll-dash", json!({"autoConcurrency": 0}));
+    let log = || std::fs::read_to_string(app.fx.base.join("stub.log")).unwrap_or_default();
+    for (agent, want) in [
+        ("claude", "--yolo now"),
+        ("codex", "--yolo now"),
+        ("gemini", "--prompt-interactive  --yolo now"),
+    ] {
+        let t = app.ok(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "--yolo now", "project": wt(&app), "agent": agent}),
+        );
+        let s = app.ok("POST", &format!("/v1/tasks/{}/start", id(&t)), json!({}));
+        wait(|| {
+            log()
+                .lines()
+                .any(|l| l.contains(&format!(" {agent} ")) && l.contains(want))
+        });
+        let c = cmd(&app, s["termId"].as_str().unwrap());
+        assert!(!c.iter().any(|a| a.contains("--yolo now")), "{c:?}");
+    }
+}
+
+#[test]
+fn a_restart_and_a_resume_keep_the_limits_of_a_delegated_task() {
+    let mut app = App::new("ll-ask", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let claude = started(&app, &id(&root), "claude");
+    let codex = started(&app, &id(&root), "codex");
+    let opencode = started(&app, &id(&root), "opencode");
+    let term = |t: &Value| t["termId"].as_str().unwrap().to_string();
+    assert!(!has(
+        &cmd(&app, &term(&claude)),
+        ["--permission-mode", "default"]
+    ));
+    work(&app, &term(&claude), "❯");
+    work(&app, &term(&codex), "Ask Codex");
+    wait(|| {
+        line_json(&app, codex["lineId"].as_str().unwrap())["line"]["agentSessionId"].is_string()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+
+    write_home(
+        &app,
+        ".claude/settings.json",
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    );
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    app.crash_and_restart();
+
+    let c = resumed(&app, &term(&claude));
+    assert!(has(&c, ["--permission-mode", "default"]), "{c:?}");
+    let c = resumed(&app, &term(&codex));
+    assert!(has(&c, ["--ask-for-approval", "on-request"]), "{c:?}");
+    if cfg!(target_os = "linux") {
+        let pid = wait_for(|| {
+            let v = app.ok("GET", "/v1/terms", Value::Null);
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == opencode["termId"])
+                .and_then(|t| t["pid"].as_u64())
+        });
+        let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let env = String::from_utf8_lossy(&env);
+        assert!(env.contains("OPENCODE_PERMISSION="), "{env}");
+    }
+
+    let line = claude["lineId"].as_str().unwrap();
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{}/kill", term(&claude)),
+        json!({"confirm": true}),
+    );
+    let t = wait_for(|| {
+        let (code, t) = app.req(
+            "POST",
+            &format!("/v1/lines/{line}/resume"),
+            json!({"target": "term", "cols": 100, "rows": 30}),
+        );
+        (code == 201).then_some(t)
+    });
+    let c = strs(&t["cmd"]);
+    assert!(has(&c, ["--permission-mode", "default"]), "{c:?}");
+    let c = c.join(" ");
+    assert!(c.contains(&id(&claude)), "its own task id: {c}");
+    assert!(!c.contains("mcp__overseer__delegate_task"), "{c}");
+}
+
+#[test]
+fn a_restart_keeps_a_delegated_task_read_only() {
+    let mut app = App::new(
+        "ll-ro",
+        json!({"autoConcurrency": 6, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let root = asking_root(&app, "claude");
+    let codex = started(&app, &id(&root), "codex");
+    let term = codex["termId"].as_str().unwrap().to_string();
+    work(&app, &term, "Ask Codex");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    app.crash_and_restart();
+    let c = resumed(&app, &term);
+    assert!(has(&c, ["--sandbox", "read-only"]), "{c:?}");
+    assert!(!c.iter().any(|a| a == "never"), "{c:?}");
+}
+
+#[test]
+fn a_restart_leaves_a_cancelled_task_alone_and_brings_the_others_back() {
+    let mut app = App::new("ll-cancelled", json!({"autoConcurrency": 6}));
+    let mut tasks = vec![];
+    for title in ["cancelled", "finished", "running"] {
+        let t = app.ok(
+            "POST",
+            "/v1/tasks",
+            json!({"title": title, "project": wt(&app), "agent": "claude"}),
+        );
+        let s = app.ok("POST", &format!("/v1/tasks/{}/start", id(&t)), json!({}));
+        work(&app, s["termId"].as_str().unwrap(), "❯");
+        tasks.push((id(&t), s["termId"].as_str().unwrap().to_string()));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    app.kill_daemon();
+    let db = rusqlite::Connection::open(app.fx.base.join("state/overseer.db")).unwrap();
+    db.execute(
+        "UPDATE tasks SET status = 'completed', error = 'cancelled' WHERE id = ?1",
+        [&tasks[0].0],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE tasks SET status = 'completed' WHERE id = ?1",
+        [&tasks[1].0],
+    )
+    .unwrap();
+    drop(db);
+    app.crash_and_restart();
+    resumed(&app, &tasks[1].1);
+    resumed(&app, &tasks[2].1);
+    let v = app.ok("GET", "/v1/terms", Value::Null);
+    let ids: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert!(!ids.contains(&tasks[0].1.as_str()), "{ids:?}");
+}
+
+#[test]
+fn only_built_in_tools_are_approved_in_advance_and_fewer_for_a_limited_task() {
+    let app = App::new("ll-tools", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let own = app.task(&id(&root));
+    let c = cmd(&app, own["termId"].as_str().unwrap()).join(" ");
+    assert!(c.contains("mcp__overseer__delegate_task"), "{c}");
+    assert!(!c.contains("mcp__overseer "), "{c}");
+    for agent in ["claude", "codex"] {
+        let t = started(&app, &id(&root), agent);
+        let c = cmd(&app, t["termId"].as_str().unwrap()).join(" ");
+        assert!(c.contains("get_task"), "{c}");
+        assert!(!c.contains("delegate_task"), "{c}");
+        assert!(!c.contains("default_tools_approval_mode"), "{c}");
+    }
+}
+
+#[test]
+fn a_limited_task_cannot_hand_work_to_an_agent_that_cannot_be_made_to_ask() {
+    let app = App::new("ll-noask", json!({"autoConcurrency": 0}));
+    let root = asking_root(&app, "claude");
+    for agent in ["agy", "amp", "copilot", "cursor"] {
+        let (code, v) = delegate(&app, &id(&root), agent);
+        assert_eq!(code, 409, "{agent}: {v}");
+        assert!(v["error"].as_str().unwrap().contains("ask"), "{v}");
+    }
+    for agent in ["claude", "codex", "gemini", "opencode", "vibe"] {
+        let (code, v) = delegate(&app, &id(&root), agent);
+        assert_eq!(code, 201, "{agent}: {v}");
+    }
+}
+
+#[test]
+fn a_finished_task_can_no_longer_delegate() {
+    let app = App::new("ll-finished", json!({"autoConcurrency": 0}));
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt(&app), "agent": "claude"}),
+    );
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/cancel", id(&root)),
+        json!({}),
+    );
+    let (code, v) = delegate(&app, &id(&root), "codex");
+    assert_eq!(code, 409, "{v}");
+    let (code, v) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "later", "project": wt(&app), "parentId": id(&root), "origin": "agent"}),
+    );
+    assert_eq!(code, 201, "a task for later is still filed: {v}");
+}
+
+#[test]
+fn cancelling_while_a_task_delegates_leaves_nothing_queued() {
+    let app = App::new("ll-race", json!({"autoConcurrency": 0}));
+    for _ in 0..8 {
+        let root = id(&app.ok(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "root", "project": wt(&app), "agent": "claude"}),
+        ));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| delegate(&app, &root, "codex"));
+            }
+            s.spawn(|| app.ok("POST", &format!("/v1/tasks/{root}/cancel"), json!({})));
+        });
+        let all = app.ok("GET", "/v1/tasks", Value::Null);
+        for t in all.as_array().unwrap() {
+            assert!(
+                t["parentId"] != root.as_str() || t["status"] != "auto",
+                "{t}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_progress_update_never_undoes_a_cancel_or_a_start() {
+    let app = App::new("ll-patch", json!({"autoConcurrency": 0}));
+    for round in 0..10 {
+        let t = id(&app.ok(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "t", "project": wt(&app), "agent": "claude"}),
+        ));
+        let action = if round % 2 == 0 { "cancel" } else { "start" };
+        std::thread::scope(|s| {
+            for w in 0..4 {
+                let (app, t) = (&app, &t);
+                s.spawn(move || {
+                    for i in 0..15 {
+                        let (code, v) = app.req(
+                            "PATCH",
+                            &format!("/v1/tasks/{t}"),
+                            json!({"progress": {"done": i, "total": 15 + w}}),
+                        );
+                        assert_eq!(code, 200, "{v}");
+                    }
+                });
+            }
+            s.spawn(|| app.ok("POST", &format!("/v1/tasks/{t}/{action}"), json!({})));
+        });
+        let now = app.task(&t);
+        if action == "cancel" {
+            assert_eq!(now["status"], "completed", "{now}");
+        } else {
+            assert_ne!(now["status"], "pending", "{now}");
+            assert!(now["termId"].is_string(), "{now}");
+        }
+        assert!(now["progress"].is_object(), "{now}");
+    }
+}

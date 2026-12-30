@@ -701,16 +701,20 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     let applied = crate::agents::get(l.agent)
         .map(|a| crate::profiles::for_resume(&ctx.state_dir, a, &plan.cwd))
         .unwrap_or_default();
+    let (env, flags) = match &plan.relaunch {
+        Some(r) => (r.env(applied.env), r.flags.clone()),
+        None => (applied.env, l.launch_args.clone()),
+    };
     let t = crate::term::spawn(crate::term::Spec {
         cwd: plan.cwd.clone(),
         cmd: plan.argv.clone(),
-        env: applied.env,
+        env,
         cols: size.0,
         rows: size.1,
         title: l.title.clone(),
         line_id: Some(l.id.clone()),
         session: Some(l.session_id.clone()),
-        flags: l.launch_args.clone(),
+        flags,
         profile: applied.chip,
         ..Default::default()
     });

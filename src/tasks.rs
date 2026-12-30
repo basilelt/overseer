@@ -2,7 +2,7 @@ use crate::board::publish;
 use crate::git::git_out;
 use crate::git::Git;
 use crate::http::{bad, Res};
-use crate::registry::{col_at, columns, db, insert_row, sql, update_row, Registry};
+use crate::registry::{col_at, columns, db, insert_row, sql, Registry};
 use crate::status::{self, COMPLETED, IN_PROGRESS, MERGED, PENDING};
 use crate::task_transition::{self, Origin};
 use crate::term::{self, Spec, Term};
@@ -410,41 +410,98 @@ pub(crate) fn logged<T>(what: &str, r: Res<T>) -> bool {
     }
 }
 
+fn stored(t: &Task) -> Vec<(&'static str, rusqlite::types::Value)> {
+    vec![
+        ("title", t.title.clone().into()),
+        ("description", t.description.clone().into()),
+        ("status", t.status.clone().into()),
+        ("agent", t.agent.clone().into()),
+        ("model", t.model.clone().into()),
+        ("effort", t.effort.clone().into()),
+        ("ticket_key", t.ticket_key.clone().into()),
+        ("line_id", t.line_id.clone().into()),
+        ("term_id", t.term_id.clone().into()),
+        ("branch", t.branch.clone().into()),
+        ("worktree_path", t.worktree_path.clone().into()),
+        ("progress", t.progress.as_ref().map(Value::to_string).into()),
+        ("error", t.error.clone().into()),
+        ("started_ms", t.started_ms.into()),
+        ("rank", t.rank.into()),
+        ("manual_status", t.manual_status.clone().into()),
+        ("session_state", t.session_state.clone().into()),
+        ("badge", t.badge.clone().into()),
+        ("profile", t.profile.clone().into()),
+        ("title_source", t.title_source.clone().into()),
+        ("urgent", t.urgent.into()),
+        ("important", t.important.into()),
+        ("depends_on", deps_json(&t.depends_on).into()),
+        ("inherit_branch", t.inherit_branch.into()),
+        ("quorum", t.quorum.as_ref().map(Value::to_string).into()),
+        ("votes", t.votes.as_ref().map(Value::to_string).into()),
+        ("task_type", t.task_type.clone().into()),
+        ("cap", t.cap.clone().into()),
+    ]
+}
+
+fn write(
+    reg: &Registry,
+    t: &Task,
+    cols: Vec<(&'static str, rusqlite::types::Value)>,
+    was: Option<&str>,
+) -> Res<usize> {
+    let set: Vec<String> = cols.iter().map(|(c, _)| format!("{c} = ?")).collect();
+    let guard = was.map_or("", |_| " AND status = ?");
+    let values = cols
+        .into_iter()
+        .map(|(_, v)| v)
+        .chain([t.updated_ms.into(), t.id.clone().into()])
+        .chain(was.map(|w| w.to_string().into()));
+    sql(reg.conn.execute(
+        &format!(
+            "UPDATE tasks SET {}updated_ms = ? WHERE id = ?{guard}",
+            set.iter().map(|c| format!("{c}, ")).collect::<String>()
+        ),
+        rusqlite::params_from_iter(values),
+    ))
+}
+
 pub(crate) fn store(reg: &Registry, t: &mut Task, station: &str) -> Res<()> {
     t.updated_ms = crate::util::now_ms();
-    sql(update_row!(
-        reg.conn, "tasks", id = t.id;
-        title = t.title,
-        description = t.description,
-        status = t.status,
-        agent = t.agent,
-        model = t.model,
-        effort = t.effort,
-        ticket_key = t.ticket_key,
-        line_id = t.line_id,
-        term_id = t.term_id,
-        branch = t.branch,
-        worktree_path = t.worktree_path,
-        progress = t.progress.as_ref().map(Value::to_string),
-        error = t.error,
-        started_ms = t.started_ms,
-        updated_ms = t.updated_ms,
-        rank = t.rank,
-        manual_status = t.manual_status,
-        session_state = t.session_state,
-        badge = t.badge,
-        profile = t.profile,
-        title_source = t.title_source,
-        urgent = t.urgent,
-        important = t.important,
-        depends_on = deps_json(&t.depends_on),
-        inherit_branch = t.inherit_branch,
-        quorum = t.quorum.as_ref().map(Value::to_string),
-        votes = t.votes.as_ref().map(Value::to_string),
-        task_type = t.task_type,
-        cap = t.cap,
-    ))?;
+    write(reg, t, stored(t), None)?;
     published(t, station);
+    Ok(())
+}
+
+// Writes what changed since `before` was read, so a cancel, a start or a vote saved meanwhile
+// stays; a change of status is refused when the status moved.
+pub(crate) fn save_changes(
+    ctx: &Ctx,
+    reg: &Registry,
+    before: &Task,
+    t: &mut Task,
+    guard: bool,
+) -> Res<()> {
+    t.updated_ms = crate::util::now_ms();
+    let old = stored(before);
+    let cols: Vec<_> = stored(t)
+        .into_iter()
+        .zip(old)
+        .filter(|(new, old)| new.1 != old.1)
+        .map(|(new, _)| new)
+        .collect();
+    let guarded = guard && cols.iter().any(|(c, _)| matches!(*c, "status" | "quorum"));
+    if write(reg, t, cols, guarded.then_some(before.status.as_str()))? == 0 {
+        let now = get(reg, &t.id)?;
+        return Err((
+            409,
+            format!(
+                "task #{} changed to {} in the meantime: look at it again and retry",
+                now.number, now.status
+            ),
+        ));
+    }
+    *t = get(reg, &t.id)?;
+    published(t, &ctx.config.station_id);
     Ok(())
 }
 
@@ -649,7 +706,31 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     Some((root, repo))
 }
 
+pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
+    sql(reg
+        .conn
+        .query_row(
+            &format!(
+                "SELECT {COLS} FROM tasks WHERE line_id = ?1
+                 ORDER BY origin = 'session', created_ms DESC LIMIT 1"
+            ),
+            [line],
+            row,
+        )
+        .optional())
+}
+
+fn check_model(model: &str) -> Res<()> {
+    if model.starts_with('-') || model.chars().any(char::is_control) {
+        return Err(bad(format!(
+            "invalid model {model:?}: it cannot start with a dash"
+        )));
+    }
+    Ok(())
+}
+
 pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
+    let _started = (b["origin"] == "agent" && b["parentId"].is_string()).then(start_lock);
     let _spawn = crate::delegation::spawn_lock();
     let title = b["title"]
         .as_str()
@@ -711,16 +792,26 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
         Value::String(s) => s.trim(),
         _ => return Err(bad("model must be a string")),
     };
+    check_model(model)?;
     let origin = pick(b, "origin", &["user", "agent"], "user")?;
     if origin == "agent" {
         if let Some(p) = parent.as_ref() {
+            if status == status::AUTO && status::is_done(&p.status) {
+                return Err((
+                    409,
+                    format!("task #{} is finished: it can no longer delegate", p.number),
+                ));
+            }
+            if status == status::AUTO && p.project != project {
+                return Err(bad(format!(
+                    "a delegated task must run in your own project ({})",
+                    p.project
+                )));
+            }
+            if status == status::AUTO && p.quorum.is_some() {
+                crate::delegation::check_workers(&all(&reg)?, p)?;
+            }
             if status == status::AUTO && p.quorum.is_none() {
-                if p.project != project {
-                    return Err(bad(format!(
-                        "a delegated task must run in your own project ({})",
-                        p.project
-                    )));
-                }
                 if !crate::agents::get(agent).is_some_and(crate::agents::is_installed) {
                     return Err(bad(format!("agent {agent} is not installed")));
                 }
@@ -848,8 +939,8 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let obj = b.as_object().ok_or_else(|| bad("JSON object expected"))?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    let before = t.clone();
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
-    let was = t.status.clone();
     let mut _spawn = None;
     for (k, v) in obj {
         let s = || {
@@ -868,7 +959,10 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                 }
             }
             "description" => t.description = s()?.to_string(),
-            "model" => t.model = s()?.trim().to_string(),
+            "model" => {
+                t.model = s()?.trim().to_string();
+                check_model(&t.model)?;
+            }
             "status" if t.from_session() => {
                 let s = pick(b, k, &status::SESSION_TASK_SETTABLE, "").map_err(|_| {
                     bad(format!(
@@ -932,7 +1026,7 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
             "ticketKey" => t.ticket_key = ticket_of(v)?,
             "progress" => t.progress = progress(v)?,
             "quorum" => {
-                if !status::is_unstarted(&was) {
+                if !status::is_unstarted(&before.status) {
                     return Err((
                         409,
                         "the quorum can only change before the task starts".into(),
@@ -946,7 +1040,7 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     if let Some(line) = t.line_id.as_deref().filter(|_| t.from_session()) {
         reg.keep_line(line).map_err(|e| (500, e))?;
     }
-    task_transition::enter(ctx, &reg, &mut t, &was, Origin::Patch)?;
+    task_transition::enter(ctx, &reg, &mut t, &before, Origin::Patch)?;
     Ok(t)
 }
 
@@ -1202,6 +1296,7 @@ fn launch(
         ));
     }
     crate::quorum::check_start(&reg, &t)?;
+    check_model(&t.model)?;
     if let Some(term) = t.live_term() {
         return Err((
             409,
@@ -1258,20 +1353,12 @@ fn launch(
             crate::agents::capped_args(agent.id, &p.extra, cap == crate::delegation::Cap::ReadOnly);
         p.env = crate::agents::capped_env(agent.id, p.env);
     }
-    let injected = match agent.mcp {
-        crate::agents::Mcp::Codex => crate::codex::overseer_mcp(
-            &crate::actions::self_exe(),
-            &ctx.state_dir.to_string_lossy(),
-            &t.id,
-        ),
-        crate::agents::Mcp::Claude => crate::claude::overseer_mcp(
-            &crate::actions::self_exe(),
-            &ctx.state_dir.to_string_lossy(),
-            &t.id,
-        ),
-        crate::agents::Mcp::VibeTrust => vec!["--trust".to_string()],
-        crate::agents::Mcp::None => vec![],
-    };
+    let mut injected = overseer_mcp(ctx, agent.id, &t.id, capped);
+    if agent.mcp == crate::agents::Mcp::Vibe
+        && crate::vibe::trusts(&crate::vibe::home(), Path::new(&t.project))
+    {
+        injected.push("--trust".into());
+    }
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
     let read_only: Vec<String> = match cap {
@@ -1371,8 +1458,49 @@ fn launch(
     Ok(t)
 }
 
+pub(crate) fn overseer_mcp(ctx: &Ctx, agent: &str, id: &str, capped: bool) -> Vec<String> {
+    let inject = match crate::agents::get(agent).map(|a| a.mcp) {
+        Some(crate::agents::Mcp::Codex) => crate::codex::overseer_mcp,
+        Some(crate::agents::Mcp::Claude) => crate::claude::overseer_mcp,
+        _ => return vec![],
+    };
+    inject(
+        &crate::actions::self_exe(),
+        &ctx.state_dir.to_string_lossy(),
+        id,
+        &crate::mcp::pre_approved(capped),
+    )
+}
+
+pub(crate) fn without_mcp(agent: &str, flags: &[String]) -> Vec<String> {
+    let ours = |w: &[String]| match crate::agents::get(agent).map(|a| a.mcp) {
+        Some(crate::agents::Mcp::Codex) => {
+            w[0] == "-c" && w[1].starts_with(crate::codex::OVERSEER_MCP)
+        }
+        Some(crate::agents::Mcp::Claude) => {
+            w[0] == "--mcp-config"
+                && serde_json::from_str::<Value>(&w[1])
+                    .is_ok_and(|v| v["mcpServers"]["overseer"].is_object())
+        }
+        _ => false,
+    };
+    let mut out = vec![];
+    let mut i = 0;
+    while i < flags.len() {
+        if flags.get(i..i + 2).is_some_and(ours) {
+            i += 2;
+        } else {
+            out.push(flags[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
+pub(crate) const ID_ENV: &str = "OVERSEER_TASK_ID";
+
 pub fn agent_env(task_id: &str, extra: Vec<(String, String)>) -> Vec<(String, String)> {
-    let mut env = vec![("OVERSEER_TASK_ID".into(), task_id.to_string())];
+    let mut env = vec![(ID_ENV.into(), task_id.to_string())];
     env.extend(extra);
     let base = env
         .iter()
@@ -1399,7 +1527,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .filter(|m| !m.is_empty());
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
-    let was = t.status.clone();
+    let before = t.clone();
     let mut out = json!({});
     match action {
         "reject" if t.from_session() => {
@@ -1474,7 +1602,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.session_state = None;
         }
     }
-    task_transition::enter(ctx, &reg, &mut t, &was, Origin::Review)?;
+    task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review)?;
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }
@@ -1525,6 +1653,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         .into_iter()
         .filter(|t| t.status == status::IN_PROGRESS && !t.from_session())
     {
+        let before = t.clone();
         let term = t.term_id.as_deref().and_then(term::get);
         let mut changed = false;
         if t.line_id.is_none() {
@@ -1573,7 +1702,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                 continue;
             }
             seen_busy(|s| s.remove(&t.id));
-            let _ = task_transition::enter(ctx, &reg, &mut t, IN_PROGRESS, Origin::Reconcile);
+            let _ = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Reconcile);
             if turn && one_shot {
                 if let Some(x) = term.as_ref().filter(|x| !x.exited()) {
                     let _ = x.kill();
@@ -1595,9 +1724,10 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                     ctx.config.worktree_fetch,
                 )
             {
-                let was = std::mem::replace(&mut t.status, MERGED.into());
+                let before = t.clone();
+                t.status = MERGED.into();
                 t.session_state = Some(MERGED.into());
-                let _ = task_transition::enter(ctx, &reg, &mut t, &was, Origin::Landed);
+                let _ = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Landed);
             }
         }
     }
