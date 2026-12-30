@@ -271,6 +271,15 @@ mod tests {
         assert!(same_dir(a.to_str().unwrap(), dotted.to_str().unwrap()));
         assert!(!same_dir(a.to_str().unwrap(), d.to_str().unwrap()));
         assert!(same_dir("/no/such", "/no/such") && !same_dir("/no/such", "/no/other"));
+        assert!(same_path(Path::new("/no/such"), Path::new("/no/such")));
+        #[cfg(unix)]
+        {
+            let link = d.join("link");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            assert!(same_path(&a, &link));
+            assert!(same_dir(a.to_str().unwrap(), link.to_str().unwrap()));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
