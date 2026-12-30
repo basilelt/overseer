@@ -1,16 +1,15 @@
+use crate::agent_files::agent_config;
 use crate::exec::RunError;
 use crate::http::Request;
 use crate::Ctx;
 use serde_json::{json, Value};
-use std::collections::HashSet;
-use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-type Res<T> = Result<T, (u16, String, &'static str)>;
+pub(crate) type Res<T> = Result<T, (u16, String, &'static str)>;
 
 const TTL: Duration = Duration::from_secs(60);
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -111,6 +110,7 @@ pub fn run_with(
     timeout: Duration,
     setup: impl FnOnce(&mut Command),
 ) -> Res<String> {
+    let name = args[if args[0] == "-c" { 2 } else { 0 }];
     let mut cmd = Command::new(bin);
     setup(&mut cmd);
     if let Some(d) = dir {
@@ -127,9 +127,9 @@ pub fn run_with(
             "missing",
         ),
         RunError::Spawn(e) => (500, format!("{bin}: {e}"), "failed"),
-        RunError::TimedOut(_) => (504, format!("{bin} {} timed out", args[0]), "timeout"),
+        RunError::TimedOut(_) => (504, format!("{bin} {} timed out", name), "timeout"),
         RunError::Wait(e) => (500, e.to_string(), "failed"),
-        e @ RunError::TooLarge(_) => (502, format!("{bin} {}: {e}", args[0]), "failed"),
+        e @ RunError::TooLarge(_) => (502, format!("{bin} {}: {e}", name), "failed"),
     })?;
     let (status, stdout, stderr) = (out.status, out.stdout, out.stderr);
     if status.success() {
@@ -143,7 +143,7 @@ pub fn run_with(
         .unwrap_or("failed");
     Err((
         502,
-        crate::dlog::redact(&format!("{bin} {}: {first}", args[0])),
+        crate::dlog::redact(&format!("{bin} {}: {first}", name)),
         "failed",
     ))
 }
@@ -285,8 +285,10 @@ pub struct Prepared {
     pub branch: String,
 }
 
-fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
-    run("git", Some(Path::new(dir)), args, timeout)
+// A relative hooks folder is looked up in the checkout, which holds files of the pull request.
+pub(crate) fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
+    let args = [&["-c", "core.hooksPath=/dev/null"], args].concat();
+    run("git", Some(Path::new(dir)), &args, timeout)
 }
 
 fn verify(bin: &str, repo: &str, number: u64, sha: &str, expected: Option<&str>) -> Res<()> {
@@ -334,9 +336,7 @@ fn forward(
             return Err(own(d, "changes"));
         }
         moving(&sha)?;
-        let quiet = ["-c", "core.hooksPath=/dev/null", "reset", "--quiet"];
-        let args = [&quiet[..], &["--keep", &sha]].concat();
-        git(d, &args, FETCH_TIMEOUT)?;
+        git(d, &["reset", "--quiet", "--keep", &sha], FETCH_TIMEOUT)?;
     }
     remember(d, branch, &sha)
 }
@@ -506,170 +506,10 @@ Only after my explicit go-ahead, post exactly what I agreed to: the summary with
     )
 }
 
-#[derive(Debug, PartialEq)]
-pub struct AgentConfig {
-    pub head: String,
-    pub files: Vec<String>,
-}
-
-const MAX_LINKS: usize = 40;
-const MAX_CONFIG_FILE: u64 = 1 << 20;
-const MAX_CONFIG_HOPS: usize = 5;
-
-fn follow(wt: &Path, link: &str) -> Vec<String> {
-    let parts = |p: &Path| -> Vec<OsString> {
-        let mut v: Vec<OsString> = p.components().map(|c| c.as_os_str().into()).collect();
-        v.reverse();
-        v
-    };
-    let mut todo = parts(Path::new(link));
-    let (mut at, mut seen) = (PathBuf::new(), vec![]);
-    while let Some(c) = todo.pop() {
-        match Path::new(&c).components().next() {
-            Some(Component::Normal(n)) => at.push(n),
-            Some(Component::ParentDir) if at.pop() => continue,
-            Some(Component::CurDir) => continue,
-            _ => return seen,
-        }
-        let Ok(target) = std::fs::read_link(wt.join(&at)) else {
-            continue;
-        };
-        seen.push(at.to_string_lossy().into_owned());
-        if seen.len() > MAX_LINKS {
-            return seen;
-        }
-        at.pop();
-        todo.extend(parts(&target));
-    }
-    seen.push(at.to_string_lossy().into_owned());
-    seen.retain(|p| !p.is_empty());
-    seen
-}
-
-fn named_in(file: &str, text: &str, known: &HashSet<String>) -> Vec<String> {
-    let lower = file.to_ascii_lowercase();
-    let prose = lower.ends_with(".md") || lower.ends_with(".mdc");
-    let mut dirs = vec![];
-    let mut dir = file;
-    while let Some((d, _)) = dir.rsplit_once('/') {
-        dirs.push(d);
-        dir = d;
-    }
-    let word = |c: char| c.is_alphanumeric() || "_-./@+".contains(c);
-    let mut out = vec![];
-    for token in text.split(|c| !word(c)) {
-        let token = token.trim_end_matches('.');
-        let token = match token.strip_prefix('@') {
-            Some(t) => t,
-            None if prose => continue,
-            None => token,
-        };
-        if !token.contains(['/', '.']) {
-            continue;
-        }
-        let mut tail = Some(token);
-        while let Some(t) = tail {
-            let there = dirs.iter().map(|d| format!("{d}/{t}"));
-            out.extend(there.chain([t.to_string()]).filter(|p| known.contains(p)));
-            tail = t.split_once('/').map(|(_, rest)| rest);
-        }
-    }
-    out
-}
-
-fn text_of(wt: &str, file: &str) -> Option<String> {
-    let at = Path::new(wt).join(file);
-    let m = std::fs::symlink_metadata(&at).ok()?;
-    if !m.is_file() || m.len() > MAX_CONFIG_FILE {
-        return None;
-    }
-    std::fs::read(&at)
-        .ok()
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
-fn listed(wt: &str, first: &[&str], paths: &[String]) -> Res<Vec<String>> {
-    let mut args = first.to_vec();
-    args.push("--");
-    args.extend(paths.iter().map(String::as_str));
-    let out = git(wt, &args, FETCH_TIMEOUT)?;
-    let names = out.split('\0').filter(|p| !p.is_empty());
-    Ok(names.map(String::from).collect())
-}
-
-fn tracked(wt: &str, paths: &[String]) -> Res<Vec<(bool, String)>> {
-    let all = listed(wt, &["ls-files", "-s", "-z"], paths)?;
-    let split = all.iter().filter_map(|e| e.split_once('\t'));
-    Ok(split
-        .map(|(meta, p)| (meta.starts_with("120000 "), p.to_string()))
-        .collect())
-}
-
-pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> {
-    let base = base.filter(|b| crate::git::valid_branch(wt, b).is_ok());
-    if let Some(b) = base {
-        let spec = format!("+refs/heads/{b}:refs/remotes/origin/{b}");
-        let _ = git(
-            wt,
-            &["fetch", "--quiet", "--no-tags", "origin", &spec],
-            FETCH_TIMEOUT,
-        );
-    }
-    let head = git(wt, &["rev-parse", at], GH_TIMEOUT)?.trim().to_string();
-    let mut paths: Vec<String> = crate::agents::REPO_CONFIG
-        .iter()
-        .flat_map(|p| {
-            [
-                format!(":(icase,glob)**/{p}"),
-                format!(":(icase,glob)**/{p}/**"),
-            ]
-        })
-        .collect();
-    let mut loaded = tracked(wt, &paths)?;
-    let targets: Vec<String> = loaded
-        .iter()
-        .filter(|(link, _)| *link)
-        .flat_map(|(_, p)| follow(Path::new(wt), p))
-        .map(|p| format!(":(literal){p}"))
-        .collect();
-    if !targets.is_empty() {
-        loaded.extend(tracked(wt, &targets)?);
-        paths.extend(targets);
-    }
-    let from = match base {
-        Some(b) => format!("refs/remotes/origin/{b}"),
-        None => "refs/remotes/origin/HEAD".into(),
-    };
-    let range = format!("{from}...{head}");
-    let diff = ["diff", "--name-only", "--no-renames", "-z", &range];
-    let mut files = match (listed(wt, &diff, &paths), listed(wt, &diff, &[])) {
-        (Ok(mut files), Ok(changed)) => {
-            let known = listed(wt, &["ls-files", "-z"], &[])?.into_iter().collect();
-            let mut now: Vec<String> = loaded.into_iter().map(|(_, p)| p).collect();
-            let mut seen: HashSet<String> = now.iter().cloned().collect();
-            for _ in 0..MAX_CONFIG_HOPS {
-                let mut next = vec![];
-                for f in &now {
-                    let text = text_of(wt, f).unwrap_or_default();
-                    let named = named_in(f, &text, &known).into_iter();
-                    next.extend(named.filter(|p| seen.insert(p.clone())));
-                }
-                now = next;
-                files.extend(now.iter().cloned());
-            }
-            let changed: HashSet<String> = changed.into_iter().collect();
-            files.retain(|p| changed.contains(p));
-            files
-        }
-        _ => loaded.into_iter().map(|(_, p)| p).collect(),
-    };
-    files.sort();
-    files.dedup();
-    Ok(AgentConfig { head, files })
-}
-
 fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)> {
-    let base = job["pr"]["baseRefName"].as_str();
+    let base = [&job["pr"], &job["body"]]
+        .iter()
+        .find_map(|v| v["baseRefName"].as_str());
     let found = agent_config(worktree, base, at).map_err(answer)?;
     let accept = format!("{} {}", found.head, base.unwrap_or_default());
     if found.files.is_empty() || job["body"]["acceptConfig"] == accept.as_str() {

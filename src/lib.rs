@@ -3,6 +3,7 @@ pub mod acp_catalog;
 pub mod acp_stub;
 pub mod actions;
 pub mod activity;
+pub mod agent_files;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;

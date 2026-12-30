@@ -20,12 +20,14 @@ const CSS: &str = include_str!("../board/board.css");
 const OFFLINE_AFTER_MS: i64 = 120_000;
 const DIFF_CAP: usize = 512 * 1024;
 const REPLAY: usize = 256;
+// A page that reloads while a question is sent has no last event to ask from.
+const ASKED_AGAIN: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Bus {
     next: u64,
     subs: Vec<Sender<Arc<String>>>,
-    recent: VecDeque<(u64, Arc<String>)>,
+    recent: VecDeque<(u64, Option<Instant>, Arc<String>)>,
 }
 
 static BUS: Mutex<Option<Bus>> = Mutex::new(None);
@@ -40,15 +42,17 @@ pub fn subscribe(after: Option<u64>) -> (Receiver<Arc<String>>, Vec<Arc<String>>
     let (tx, rx) = channel();
     let mut g = BUS.lock().unwrap_or_else(|e| e.into_inner());
     let bus = g.get_or_insert_with(Bus::default);
-    let backlog = after
-        .map(|a| {
-            bus.recent
-                .iter()
-                .filter(|(id, _)| *id > a)
-                .map(|(_, e)| e.clone())
-                .collect()
-        })
-        .unwrap_or_default();
+    let known = after.map(|a| if a > bus.next { 0 } else { a });
+    let missed = |id: u64, asked: &Option<Instant>| match known {
+        Some(a) => id > a,
+        None => asked.is_some_and(|t| t.elapsed() < ASKED_AGAIN),
+    };
+    let backlog = bus
+        .recent
+        .iter()
+        .filter(|(id, asked, _)| missed(*id, asked))
+        .map(|(_, _, e)| e.clone())
+        .collect();
     bus.subs.push(tx);
     (rx, backlog)
 }
@@ -64,10 +68,11 @@ pub fn publish(kind: &str, data: Value) {
     let bus = g.get_or_insert_with(Bus::default);
     bus.next += 1;
     let id = bus.next;
+    let asked = (data["code"] == "agent_config").then(Instant::now);
     let env = json!({"id": id.to_string(), "type": kind, "at": format_rfc3339(crate::util::now_ms()), "data": data});
     let frame = Arc::new(sse_frame(id, kind, &env));
     bus.subs.retain(|s| s.send(frame.clone()).is_ok());
-    bus.recent.push_back((id, frame));
+    bus.recent.push_back((id, asked, frame));
     if bus.recent.len() > REPLAY {
         bus.recent.pop_front();
     }

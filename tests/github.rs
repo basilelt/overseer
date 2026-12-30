@@ -431,7 +431,11 @@ fn agent_configuration_changed_by_a_pull_request_is_named() {
         git(&work, &["add", "-A", "-f"]);
         git(&work, &["commit", "-q", "-m", "c"]);
     };
-    let found = |base: Option<&str>| github::agent_config(&s(&work), base, "HEAD").unwrap().files;
+    let found = |base: Option<&str>| {
+        overseer::agent_files::agent_config(&s(&work), base, "HEAD")
+            .unwrap()
+            .files
+    };
 
     write("docs/rules.md", "one\n");
     write(".claude/settings.json", "{}\n");
@@ -564,7 +568,7 @@ fn files_that_agent_configuration_reaches_are_named_too() {
         git(&work, &["reset", "-q", "--hard", &clean]);
         write(p, "changed\n");
         commit();
-        github::agent_config(&s(&work), Some("main"), "HEAD")
+        overseer::agent_files::agent_config(&s(&work), Some("main"), "HEAD")
             .unwrap()
             .files
     };
@@ -584,11 +588,78 @@ fn files_that_agent_configuration_reaches_are_named_too() {
     git(&work, &["reset", "-q", "--hard", &clean]);
     git(&work, &["rm", "-q", "scripts/lib.sh"]);
     git(&work, &["commit", "-q", "-m", "gone"]);
-    let gone = github::agent_config(&s(&work), Some("main"), "HEAD").unwrap();
+    let gone = overseer::agent_files::agent_config(&s(&work), Some("main"), "HEAD").unwrap();
     assert!(
         gone.files.is_empty(),
         "a removed script adds nothing to run"
     );
+}
+
+#[test]
+fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
+    let d = setup();
+    let (bare, _) = origin(&d);
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let work = d.join("work");
+    git(&d, &["clone", "-q", &s(&bare), &s(&work)]);
+    git(&work, &["config", "user.email", "t@example.com"]);
+    git(&work, &["config", "user.name", "t"]);
+    let write = |p: &str, text: &str| {
+        std::fs::create_dir_all(work.join(p).parent().unwrap()).unwrap();
+        std::fs::write(work.join(p), text).unwrap();
+    };
+    let link = |to: &str, p: &str| {
+        std::fs::create_dir_all(work.join(p).parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, work.join(p)).unwrap();
+    };
+    let commit = || {
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "c"]);
+    };
+    link("../skills", ".claude/skills");
+    link("../shared/foo", "skills/foo");
+    write("CLAUDE.md", "@docs/rules.md\n");
+    link("../policy/rules.md", "docs/rules.md");
+    write(".mcp.json", r#"{"args": ["./tools/server"]}"#);
+    write("opencode.json", r#"{"instructions": ["guides/*.md"]}"#);
+    write(
+        ".opencode/plugin/p.ts",
+        "import { x } from \"../../lib/helper\";\n",
+    );
+    write(
+        ".claude/settings.json",
+        r#"{"command": "powershell -File .\\win\\check.ps1", "allow": "Edit(src/**)"}"#,
+    );
+    let reached = [
+        "shared/foo/SKILL.md",
+        "policy/rules.md",
+        "tools/server/index.js",
+        "guides/a.md",
+        "lib/helper.ts",
+        "win/check.ps1",
+    ];
+    for p in reached.iter().chain(&["src/a.ts", "tools/server/util.js"]) {
+        write(p, "one\n");
+    }
+    commit();
+    git(&work, &["push", "-q", "origin", "main"]);
+    let clean = git(&work, &["rev-parse", "HEAD"]);
+    let found = |p: &str| {
+        git(&work, &["checkout", "-q", "--detach", &clean]);
+        write(p, "two\n");
+        commit();
+        let tip = git(&work, &["rev-parse", "HEAD"]);
+        git(&work, &["checkout", "-q", "--detach", &clean]);
+        overseer::agent_files::agent_config(&s(&work), Some("main"), tip.trim())
+            .unwrap()
+            .files
+    };
+    for p in reached {
+        assert_eq!(found(p), [p], "{p}");
+    }
+    for p in ["src/a.ts", "tools/server/util.js"] {
+        assert!(found(p).is_empty(), "{p}");
+    }
 }
 
 #[test]

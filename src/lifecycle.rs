@@ -396,6 +396,16 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
             _ => applied,
         };
         let asker = crate::agents::of_launch_argv(&r.cmd).filter(|_| s.asks);
+        if let Some(a) = asker.filter(|a| crate::approval_cfg::never_asks(a.id)) {
+            crate::dlog::line(
+                "warn",
+                &format!(
+                    "overseer daemon: term {} not restored: it was started to ask before it runs commands, and {} does not ask with its current settings",
+                    s.id, a.name
+                ),
+            );
+            continue;
+        }
         let applied = match asker {
             Some(a) => crate::profiles::Applied {
                 env: crate::agents::capped_env(a.id, applied.env.clone()),
@@ -473,6 +483,12 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
             );
         }
     }
+}
+
+pub fn asks(state_dir: &Path, line: &str) -> bool {
+    Registry::open(state_dir)
+        .and_then(|r| r.get(&asks_key(line)))
+        .map_or(true, |v| v.is_some())
 }
 
 pub fn asks_key(line: &str) -> String {

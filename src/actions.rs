@@ -1005,6 +1005,7 @@ pub struct ResumePlan {
     pub r#where: &'static str,
     pub pane: Option<String>,
     pub session: Option<String>,
+    pub env: Vec<(String, String)>,
 }
 
 impl ResumePlan {
@@ -1013,7 +1014,24 @@ impl ResumePlan {
     }
 
     pub fn shell(&self) -> Result<String, String> {
-        crate::util::shell_line(Some(&self.cwd), &self.argv, crate::util::uses_powershell())
+        if crate::util::uses_powershell() {
+            let line = crate::util::shell_line(Some(&self.cwd), &self.argv, true)?;
+            let set = self
+                .env
+                .iter()
+                .map(|(k, v)| format!("$env:{k}='{}'; ", v.replace('\'', "''")));
+            return Ok(set.chain([line]).collect());
+        }
+        crate::util::shell_line(Some(&self.cwd), &self.with_env(), false)
+    }
+
+    fn with_env(&self) -> Vec<String> {
+        if self.env.is_empty() {
+            return self.argv.clone();
+        }
+        let set = self.env.iter().map(|(k, v)| format!("{k}={v}"));
+        let env = ["env".to_string()].into_iter().chain(set);
+        env.chain(self.argv.iter().cloned()).collect()
     }
 }
 
@@ -1044,6 +1062,7 @@ pub fn resume_plan(
         r#where: "here",
         pane: None,
         session: None,
+        env: vec![],
     };
     if let Some(pid) = l.pid {
         if let (Launch::Attach, Some(p)) = (launch, &l.pane) {
@@ -1064,6 +1083,17 @@ pub fn resume_plan(
             "working directory {} does not exist on this station",
             l.cwd
         ));
+    }
+    if crate::lifecycle::asks(&ctx.state_dir, &l.id) {
+        if crate::approval_cfg::never_asks(l.agent) {
+            let name = crate::agents::get(l.agent).map_or(l.agent, |a| a.name);
+            return Err(format!(
+                "this session was started to ask before it runs commands, and {name} does not ask with its current settings: change them, then resume it"
+            ));
+        }
+        plan.argv =
+            crate::approval_cfg::keep_asking(l.agent, &plan.argv, std::path::Path::new(&l.cwd));
+        plan.env = crate::agents::capped_env(l.agent, vec![]);
     }
     let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let sock = ctx.tmux.as_ref().is_some_and(|t| t.socket.is_some());
@@ -1094,7 +1124,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         ctx,
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
-    let argv: Vec<String> = plan.argv.iter().map(|a| shell_quote(a)).collect();
+    let argv: Vec<String> = plan.with_env().iter().map(|a| shell_quote(a)).collect();
     let cmd = format!("{}; {}", argv.join(" "), crate::util::SHELL_FALLBACK);
     match plan.r#where {
         "tmux-pane" => {
@@ -1115,6 +1145,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         _ => {
             let err = std::process::Command::new(&plan.argv[0])
                 .args(&plan.argv[1..])
+                .envs(plan.env.clone())
                 .current_dir(&plan.cwd)
                 .exec();
             return Err(format!("exec {}: {err}", plan.argv[0]));
@@ -1246,6 +1277,7 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
     );
     let err = std::process::Command::new(&plan.argv[0])
         .args(&plan.argv[1..])
+        .envs(plan.env.clone())
         .current_dir(&plan.cwd)
         .exec();
     Err(format!("exec {}: {err}", plan.argv[0]))
@@ -1379,6 +1411,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_command_carries_the_environment_of_a_session_that_asks() {
+        let mut plan = ResumePlan {
+            line_id: "l".into(),
+            argv: vec!["opencode".into(), "--continue".into()],
+            cwd: "/w".into(),
+            r#where: "here",
+            pane: None,
+            session: None,
+            env: vec![],
+        };
+        assert_eq!(plan.shell().unwrap(), "cd /w && opencode --continue");
+        plan.env = vec![("OPENCODE_PERMISSION".into(), r#"{"*":"ask"}"#.into())];
+        assert_eq!(
+            plan.shell().unwrap(),
+            r#"cd /w && env 'OPENCODE_PERMISSION={"*":"ask"}' opencode --continue"#
+        );
+    }
 
     fn report(ok: bool, error: Option<&str>, pending: bool) -> Report {
         Report {

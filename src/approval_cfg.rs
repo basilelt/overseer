@@ -327,11 +327,11 @@ pub fn ask_first(id: &str, args: &[String], cwd: &Path) -> Vec<String> {
 }
 
 fn ask_first_in(id: &str, args: &[String], cwd: &Path, home: &Path) -> Vec<String> {
-    if id != crate::agents::CODEX {
-        return enforce_ask(id, args, cwd);
-    }
     if effective_in(id, args, cwd, home) == Some(Level::ReadOnly) {
         return vec![];
+    }
+    if id != crate::agents::CODEX {
+        return ask_args(id).iter().map(|a| (*a).to_string()).collect();
     }
     let mut out = vec!["--ask-for-approval".to_string(), "untrusted".to_string()];
     if reviews_by_itself(cwd, home) {
@@ -647,6 +647,14 @@ mod tests {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let first = |args: &[&str]| ask_first_in("codex", &v(args), &repo, &cfg);
         assert_eq!(first(&[]), ["--ask-for-approval", "untrusted"]);
+        let claude = |args: &[&str]| ask_first_in("claude", &v(args), &repo, &cfg);
+        std::fs::write(
+            cfg.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+        )
+        .unwrap();
+        assert_eq!(claude(&[]), ["--permission-mode", "default"]);
+        assert!(claude(&["--permission-mode", "plan"]).is_empty());
         assert!(first(&["--sandbox", "read-only"]).is_empty());
         std::fs::write(
             cfg.join("config.toml"),

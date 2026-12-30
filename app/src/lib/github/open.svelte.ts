@@ -87,6 +87,7 @@ export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boole
       ...launchDefaults(agentId, app.agents),
       ...DEFAULT_PTY,
       ...opts,
+      baseRefName: pr.baseRefName,
     })
     .catch((e) => {
       if (!(e instanceof DaemonError) || !e.status) throw e;

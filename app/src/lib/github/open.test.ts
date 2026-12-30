@@ -126,7 +126,7 @@ describe('opening PR reviews', () => {
     const t = term('r1', 'PR #42');
     request.mockResolvedValue({ term: t, worktree: '/wt/42', project: '/p', branch: 'fix' });
     const res = await startReview(pr);
-    expect(request).toHaveBeenCalledWith('POST', '/v1/github/review-requests/acme/web%20app/42/review', { agent: 'claude', model: 'opus', effort: 'high', cols: 120, rows: 32 });
+    expect(request).toHaveBeenCalledWith('POST', '/v1/github/review-requests/acme/web%20app/42/review', { agent: 'claude', model: 'opus', effort: 'high', cols: 120, rows: 32, baseRefName: 'develop' });
     expect(res?.term).toBe(t);
     expect(app.data.terms.map((x) => x.id)).toEqual(['old', 'r1']);
     expect(app.selectedKey).toBe('term:r1');

@@ -790,7 +790,12 @@ impl App {
     }
 
     pub fn crash_and_restart(&mut self) {
+        self.crash_and_restart_after(|_| ());
+    }
+
+    pub fn crash_and_restart_after(&mut self, f: impl FnOnce(&App)) {
         drop(self._d.take());
+        f(self);
         let env: Vec<(&str, &str)> = self
             .env
             .iter()
