@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockDaemon } from '../daemon/mock';
 import { DaemonError } from '../daemon/client';
-import { api as makeApi } from '../daemon/api';
+import type { Proof, ProofFile } from '../types';
 import { app } from '../state.svelte';
 import { dataUrl, seen } from './proof';
 
 afterEach(() => vi.unstubAllGlobals());
+
+const proofApi = (m: MockDaemon) => ({
+  taskProofs: (id: string) => m.request<{ proofs: Proof[]; markdown: string }>('GET', `/v1/tasks/${id}/proofs`),
+  proofFile: (id: string, p: string) => m.request<ProofFile>('GET', `/v1/tasks/${id}/proofs/${p}`),
+  deleteProof: (id: string, p: string) => m.request('DELETE', `/v1/tasks/${id}/proofs/${p}`),
+});
 
 describe('dataUrl', () => {
   it('builds a data url from the daemon reply', () => {
@@ -44,7 +50,7 @@ describe('proof routes of the mock daemon', () => {
   const seeded = async () => {
     const m = new MockDaemon({ live: false, delayMs: 0 });
     const task = m.tasks.find((t) => m.proofs.has(t.id))!;
-    return { m, task, api: makeApi(m) };
+    return { m, task, api: proofApi(m) };
   };
 
   it('lists the proofs of a task with a markdown section', async () => {

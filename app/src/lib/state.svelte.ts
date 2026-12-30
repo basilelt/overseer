@@ -670,11 +670,9 @@ class AppState {
         });
       return null;
     }
-    if (e.type === 'proof.added' || e.type === 'proof.removed') {
-      if (e.data?.taskId)
-        after.push(() => {
-          for (const l of this.proofListeners) l(e.data.taskId);
-        });
+    if (e.type.startsWith('proof.')) {
+      const id = e.data?.taskId;
+      if (id) after.push(() => this.proofListeners.forEach((l) => l(id)));
       return null;
     }
     if (e.type === 'task.message') {

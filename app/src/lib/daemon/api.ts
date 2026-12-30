@@ -2,7 +2,7 @@ import { DaemonError, type DaemonClient } from './client';
 import type { StatuslineStatus } from '../usage/types';
 import type { LogTail } from '../diag/diag';
 import type { DirListing } from '../dirs';
-import type { Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Proof, ProofFile, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
+import type { Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
 
 const enc = encodeURIComponent;
 
@@ -48,9 +48,6 @@ export function api(c: DaemonClient) {
       return r.task;
     },
     taskMessages: (id: string) => c.request<TaskMessage[]>('GET', `/v1/tasks/${enc(id)}/messages`),
-    taskProofs: (id: string) => c.request<{ proofs: Proof[]; markdown: string }>('GET', `/v1/tasks/${enc(id)}/proofs`),
-    proofFile: (id: string, proof: string) => c.request<ProofFile>('GET', `/v1/tasks/${enc(id)}/proofs/${enc(proof)}`),
-    deleteProof: (id: string, proof: string) => c.request('DELETE', `/v1/tasks/${enc(id)}/proofs/${enc(proof)}`),
     sendTaskMessage: (id: string, body: string) => c.request<TaskMessage>('POST', `/v1/tasks/${enc(id)}/messages`, { body }),
     autoOrganize: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/auto-organize'),
     setAutoOrganize: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/auto-organize', { enabled }),

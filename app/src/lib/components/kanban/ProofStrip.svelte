@@ -1,6 +1,7 @@
 <script lang="ts">
   import Copy from '@lucide/svelte/icons/copy';
   import Film from '@lucide/svelte/icons/film';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import X from '@lucide/svelte/icons/x';
   import { onDestroy } from 'svelte';
@@ -14,6 +15,9 @@
 
   let { taskId }: { taskId: string } = $props();
 
+  const base = (id: string) => `/v1/tasks/${encodeURIComponent(id)}/proofs`;
+  const call = <T,>(method: string, path: string) => app.requireClient().request<T>(method, path);
+
   let proofs = $state<Proof[]>([]);
   let markdown = $state('');
   let files = $state<Record<string, ProofFile | 'failed'>>({});
@@ -26,7 +30,7 @@
   async function load() {
     const mine = ++epoch;
     try {
-      const got = await app.api.taskProofs(taskId);
+      const got = await call<{ proofs: Proof[]; markdown: string }>('GET', base(taskId));
       if (mine !== epoch) return;
       proofs = got.proofs;
       markdown = got.markdown;
@@ -47,7 +51,7 @@
     const job = (async () => {
       let got: ProofFile | 'failed';
       try {
-        got = await app.api.proofFile(taskId, p.id);
+        got = await call<ProofFile>('GET', `${base(taskId)}/${encodeURIComponent(p.id)}`);
       } catch {
         got = 'failed';
       }
@@ -84,10 +88,9 @@
     if (busy) return;
     busy = true;
     try {
-      await app.api.deleteProof(taskId, p.id);
+      await call('DELETE', `${base(taskId)}/${encodeURIComponent(p.id)}`);
       open = null;
       await load();
-      app.notify(t('proof.deleted'));
     } catch (e) {
       app.notify(errText(e), 'error');
     } finally {
@@ -135,7 +138,7 @@
           {:else if f && f !== 'failed'}
             <img src={dataUrl(f)} alt={p.name} decoding="async" />
           {:else if f === 'failed'}
-            <span class="faint">{t('proof.failedMark')}</span>
+            <span class="faint"><TriangleAlert size={14} /></span>
           {/if}
           <span class="cap">{p.name}</span>
         </button>
@@ -151,14 +154,14 @@
       <header>
         <div class="who">
           <strong>{p.name}</strong>
-          <span class="faint">{ago(p.createdAt)}{p.commit ? ` · ${t('proof.at', { commit: p.commit })}` : ''}</span>
+          <span class="faint">{ago(p.createdAt)}{p.commit ? ` · ${p.commit}` : ''}</span>
         </div>
         <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proof.delete')}</button>
         <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
       </header>
       <div class="media">
         {#if cur === undefined}
-          <span class="faint">{t('proof.loading')}</span>
+          <span class="faint">{t('common.loading')}</span>
         {:else if cur === 'failed'}
           <span class="faint">{t('proof.loadFailed')}</span>
         {:else if cur && cur.kind === 'video'}
@@ -170,7 +173,7 @@
       </div>
       <footer>
         {#if p.note}<p>{p.note}</p>{/if}
-        <span class="faint">{p.url ? t('proof.fromUrl', { url: p.url }) : t('proof.attached')}</span>
+        {#if p.url}<span class="faint">{t('proof.fromUrl', { url: p.url })}</span>{/if}
       </footer>
     </div>
   </div>
