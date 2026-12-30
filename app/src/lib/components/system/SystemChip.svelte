@@ -56,7 +56,7 @@
       display: inline;
     }
   }
-  @container titlebar (max-width: 1100px) {
+  @container titlebar (max-width: 1200px) {
     .short {
       display: none;
     }

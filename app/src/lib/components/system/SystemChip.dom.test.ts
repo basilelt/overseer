@@ -27,11 +27,11 @@ describe('SystemChip in a narrow title bar', () => {
     expect(document.body.querySelector('.short')?.textContent).toMatch(/^C \d+%/);
   });
 
-  it('shortens below 1320 px of title bar and falls back to the icon below 1100 px', () => {
+  it('shortens below 1320 px of title bar content and falls back to the icon below 1200 px', () => {
     expect(declOf(source, '.short', 'display')).toBe('none');
     expect(declOf(source, '.full', 'display', '@container titlebar (max-width: 1320px)')).toBe('none');
     expect(declOf(source, '.short', 'display', '@container titlebar (max-width: 1320px)')).toBe('inline');
-    expect(declOf(source, '.short', 'display', '@container titlebar (max-width: 1100px)')).toBe('none');
+    expect(declOf(source, '.short', 'display', '@container titlebar (max-width: 1200px)')).toBe('none');
   });
 
   it('measures against the title bar', () => {

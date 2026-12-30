@@ -153,6 +153,6 @@ describe('title bar icon buttons keep their size when the bar is crowded', () =>
   it('keeps the system chip whole and swaps its text for a shorter one as the bar narrows', () => {
     expect(declOf(systemChip, '.chip', 'flex')).toBe('none');
     expect(declOf(systemChip, '.short', 'display', '@container titlebar (max-width: 1320px)')).toBe('inline');
-    expect(declOf(systemChip, '.short', 'display', '@container titlebar (max-width: 1100px)')).toBe('none');
+    expect(declOf(systemChip, '.short', 'display', '@container titlebar (max-width: 1200px)')).toBe('none');
   });
 });

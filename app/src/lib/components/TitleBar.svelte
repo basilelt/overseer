@@ -96,8 +96,6 @@
     padding: 0 10px 0 12px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-subtle);
-  }
-  .bar {
     container: titlebar / inline-size;
   }
   .bar.mac {

@@ -40,6 +40,9 @@ beforeEach(() => {
   fake.app.notify.mockReset();
   fake.app.patchWorkspace.mockClear();
   fake.app.moveToWorkspace.mockClear();
+  fake.app.canMoveToWorkspace.mockReset().mockReturnValue(true);
+  fake.app.sidebarMode = 'workspaces';
+  fake.app.api.patchFolder = async () => ({});
   vi.stubGlobal('document', { elementFromPoint: vi.fn() });
 });
 afterEach(() => vi.useRealTimers());
@@ -87,14 +90,12 @@ describe('WsDrag with the app deps', () => {
     fake.app.sidebarMode = 'sessions';
     await drag('session', 't1', el({ drop: 'session', id: 't3', zone: 'w2' }), 'w2');
     expect(fake.app.patchWorkspace).toHaveBeenCalledWith('w2', { tabs: ['t2', 't3', 't1'] });
-    fake.app.sidebarMode = 'workspaces';
   });
 
   it('does nothing for a zone with no workspace', async () => {
     fake.app.sidebarMode = 'sessions';
     await drag('session', 't1', el({ drop: 'session', id: 't3', zone: 'ghost' }), 'ghost');
     expect(fake.app.patchWorkspace).not.toHaveBeenCalled();
-    fake.app.sidebarMode = 'workspaces';
   });
 
   it('updates a folder at once and keeps the server answer', async () => {
