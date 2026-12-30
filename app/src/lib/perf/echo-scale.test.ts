@@ -24,7 +24,7 @@ function cells(transcript: string, spoken: string): number {
 
 describe('echo stripping work is bounded', () => {
   const spoken = words(MAX_SPOKEN_WORDS * 4, 's');
-  const bound = (MAX_ALIGN_WORDS + 1) * (3 * MAX_SPOKEN_WORDS + 1);
+  const bound = 2 * (MAX_ALIGN_WORDS + 1) * (3 * MAX_SPOKEN_WORDS + 1);
 
   it('grows with a short transcript but stays under the cap bound for 10x and 100x input', () => {
     const one = cells(words(40, 't'), spoken);

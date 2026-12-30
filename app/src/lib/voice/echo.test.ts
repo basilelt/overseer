@@ -187,6 +187,16 @@ describe('stripEcho on very long transcripts', () => {
     expect(stripEcho(`${PR} ${tail}`.replace(/\s+/g, ' '), PR)).toBe(tail);
   });
 
+  it('removes an echo that sits in the tail of a long utterance and keeps the rest', () => {
+    const head = words(MAX_ALIGN_WORDS * 2, 'head');
+    expect(stripEcho(`${head} ${PR}`.replace(/\s+/g, ' '), PR)).toBe(head);
+  });
+
+  it('removes echoes at both ends of a long utterance and keeps the middle', () => {
+    const mid = words(MAX_ALIGN_WORDS, 'mid');
+    expect(stripEcho(`${PR} ${mid} ${PR}`.replace(/\s+/g, ' '), PR)).toBe(mid);
+  });
+
   it('keeps a normal short utterance untouched', () => {
     expect(stripEcho('Open the settings page please', LOGIN)).toBe('Open the settings page please');
   });

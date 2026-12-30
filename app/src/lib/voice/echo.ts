@@ -72,8 +72,10 @@ function align(t: string[], s: string[]): { hit: boolean[]; at: number[] } {
 export function stripEcho(transcript: string, spoken: string): string {
   const words = split(transcript);
   if (words.length > MAX_ALIGN_WORDS) {
+    const tailAt = Math.max(MAX_ALIGN_WORDS, words.length - MAX_ALIGN_WORDS);
     const head = stripEcho(words.slice(0, MAX_ALIGN_WORDS).join(' '), spoken);
-    return [head, ...words.slice(MAX_ALIGN_WORDS)].filter(Boolean).join(' ');
+    const tail = stripEcho(words.slice(tailAt).join(' '), spoken);
+    return [head, ...words.slice(MAX_ALIGN_WORDS, tailAt), tail].filter(Boolean).join(' ');
   }
   const once = split(spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
   const ref = [...once, ...once, ...once];
