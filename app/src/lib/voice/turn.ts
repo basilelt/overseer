@@ -41,7 +41,7 @@ export type TurnEvent =
   | { type: 'sendIgnored' }
   | ({ type: 'recovered'; draft?: boolean; send?: boolean } & Said)
   | { type: 'retry' }
-  | { type: 'unsent'; error: Unsent }
+  | { type: 'unsent'; error: SttFailure | Unsent }
   | { type: 'sttFailed'; error: SttFailure | Unsent }
   | { type: 'kept'; n: number }
   | { type: 'sendFailed'; reason?: 'send-unsure' | Unsent }

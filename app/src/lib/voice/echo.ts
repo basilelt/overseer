@@ -107,6 +107,13 @@ export interface Judged {
   ignored: string;
 }
 
+export interface Over {
+  spoken: string;
+  from: number;
+  until: number;
+  heard: Heard;
+}
+
 export class EchoGuard {
   private spoken = '';
   private from = 0;
@@ -153,11 +160,15 @@ export class EchoGuard {
     return echoed.length * 2 >= keys.length;
   }
 
-  /** Judges what was heard against the reply of now, even once another one plays. */
-  hold(h: Heard): (transcript: string) => Judged {
-    const then = new EchoGuard(this.now);
-    Object.assign(then, { spoken: this.spoken, from: this.from, until: this.until });
-    return (transcript) => then.judge(transcript, h);
+  /** What was playing when a sound was heard, to judge it once another reply plays. */
+  over(heard: Heard): Over {
+    return { spoken: this.spoken, from: this.from, until: this.until, heard };
+  }
+
+  static judge(o: Over, transcript: string): Judged {
+    const then = new EchoGuard();
+    [then.spoken, then.from, then.until] = [o.spoken, o.from, o.until];
+    return then.judge(transcript, o.heard);
   }
 
   judge(transcript: string, h: Heard): Judged {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACK_MS, BACK_OVER_REPLY_MS, MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, SEND_TIMEOUT_MS, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply, type Ticket } from './core';
+import { keptStore } from './kept-store';
+import { mockIdb } from './mock-idb';
 import { QUIET, rig, SPEECH } from './mock-rig';
 import { SttError } from './stt';
 
@@ -414,6 +416,73 @@ describe('VoiceSession', () => {
       r.v.retry();
       await quiet();
       expect(r.deps.send).toHaveBeenCalledTimes(1);
+    });
+
+    async function afterReload(fail = 1) {
+      const m = mockIdb();
+      const before = rig({ saved: keptStore(m.idb, m.locks) });
+      await before.start();
+      for (let i = 0; i < fail; i++) {
+        before.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+        if (i) before.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+        await before.say();
+        await quiet();
+      }
+      expect(m.data.size).toBe(fail);
+      const saved = keptStore(m.idb, m.locks);
+      const r = rig({ saved });
+      r.v.restore(await saved.load());
+      return { r, m, before };
+    }
+
+    it('sends what it kept on Retry after a reload, to the session it was said in, and deletes it', async () => {
+      const { r, m } = await afterReload();
+      expect(r.v.state).toMatchObject({ phase: 'off', kept: 1, error: 'stt-offline' });
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
+      r.v.retry();
+      await quiet();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledWith('fix the bug', 'l1', expect.any(AbortSignal));
+      expect(r.v.state).toMatchObject({ kept: 0, error: null });
+      expect(m.data.size).toBe(0);
+    });
+
+    it('keeps the recording for the next reload while the server stays down', async () => {
+      const { r, m } = await afterReload();
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+      r.v.retry();
+      await quiet();
+      await quiet();
+      expect(r.v.state).toMatchObject({ kept: 1, error: 'stt-offline' });
+      expect(m.data.size).toBe(1);
+    });
+
+    it('sends a recording once when the window it was said in is still open', async () => {
+      const { r, before } = await afterReload();
+      r.v.retry();
+      await quiet();
+      await quiet();
+      before.v.retry();
+      await quiet();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(before.deps.send).not.toHaveBeenCalled();
+      expect(before.v.state).toMatchObject({ kept: 0, error: null, phase: 'listening' });
+    });
+
+    it('deletes what the user discards, also while it is being tried again', async () => {
+      const { r, m } = await afterReload(2);
+      let answer!: (t: string) => void;
+      r.sess.finish.mockImplementationOnce(() => new Promise<string>((res) => (answer = res)));
+      r.v.retry();
+      await quiet();
+      r.v.dispatch({ type: 'dismissError' });
+      answer('too late');
+      await quiet();
+      await quiet();
+      expect(r.deps.send).not.toHaveBeenCalled();
+      expect(r.v.state.kept).toBe(0);
+      expect(m.data.size).toBe(0);
     });
 
     it('sends the kept audio with the next sentence once the server is back', async () => {

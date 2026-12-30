@@ -9,6 +9,7 @@ import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
 import { awaitReply, sendTo, type AgentPort } from './agent';
 import { VoiceSession, type VoiceConfig } from './core';
+import { keptStore } from './kept-store';
 import { openMic, type MicHandlers } from './mic';
 import { pickStt } from './stt';
 import { pickSpeaker } from './tts';
@@ -92,6 +93,8 @@ function publish(s: TurnState) {
   syncPill();
 }
 
+const saved = keptStore();
+
 const CLICKS = ['pointerup', 'keydown'];
 
 class Voice {
@@ -109,6 +112,7 @@ class Voice {
       if (tell) app.notify(t('settings.voice.drafted'), 'info');
       return true;
     },
+    saved,
     config,
     words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
     onState: publish,
@@ -144,6 +148,10 @@ class Voice {
 
   toggleMute() {
     this.session.dispatch({ type: this.session.state.muted ? 'unmute' : 'mute' });
+  }
+
+  async restoreKept() {
+    this.session.restore(await saved.load());
   }
 
   retry() {

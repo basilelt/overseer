@@ -239,10 +239,10 @@ describe('the reply heard back through the microphone', () => {
     g.begin(LOGIN);
     t = 1400;
     g.end();
-    const judge = g.hold({ from: 1100, after: 100 });
+    const over = JSON.parse(JSON.stringify(g.over({ from: 1100, after: 100 })));
     t = 90_000;
     g.begin(PR);
-    expect(judge('I edit.')).toEqual({ text: '', ignored: 'I edit.' });
+    expect(EchoGuard.judge(over, 'I edit.')).toEqual({ text: '', ignored: 'I edit.' });
   });
 
   it('does not send the last words that ring on when the reply ends', () => {

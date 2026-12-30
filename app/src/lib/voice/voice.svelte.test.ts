@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MicHandlers } from './mic';
+import { keptStore } from './kept-store';
+import { mockIdb } from './mock-idb';
 
 const hoisted = vi.hoisted(() => {
   const ch = new Set<() => void>();
@@ -291,5 +293,21 @@ describe('voice controller', () => {
     await port.broadcast({ text: 'x' });
     await port.chat('l1', {});
     expect(hoisted.app.api.broadcast).toHaveBeenCalled();
+  });
+
+  it('shows what was kept before a reload with Retry, without listening', async () => {
+    const m = mockIdb();
+    vi.stubGlobal('indexedDB', m.idb);
+    vi.stubGlobal('navigator', { locks: m.locks });
+    keptStore().save({ to: null, text: 'fix it' });
+    vi.resetModules();
+    const { voice: again } = await import('./voice.svelte');
+    const { vstate: shown } = await import('./voice-state.svelte');
+    await again.restoreKept();
+    expect(shown).toMatchObject({ phase: 'off', kept: 1, error: 'no-session' });
+    again.retry();
+    await vi.waitFor(() => expect(shown).toMatchObject({ kept: 0, error: null }));
+    expect(hoisted.app.api.broadcast).toHaveBeenCalledTimes(1);
+    expect(m.data.size).toBe(0);
   });
 });

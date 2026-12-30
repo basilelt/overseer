@@ -1,4 +1,5 @@
-import { cutsIn, EchoGuard, OPENING_MS, silly, type Judged } from './echo';
+import { cutsIn, EchoGuard, OPENING_MS, silly, type Over } from './echo';
+import type { KeptStore } from './kept-store';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttError, SttSession, Utterance } from './stt';
@@ -22,13 +23,15 @@ export interface Reply {
   text: string;
 }
 
-interface Job {
+export interface Job {
+  /** Given by the store that keeps it across a reload. */
+  id?: string;
   to: string | null;
   text?: string;
   sound?: Utterance;
   draft?: boolean;
-  /** Tells the words of the user from the reply that played when it was recorded. */
-  judge?: (text: string) => Judged;
+  /** The reply that played when it was recorded. */
+  over?: Over;
   /** Sounded like the reply: the user decides whether to send it. */
   echo?: boolean;
   /** Its session was closed: only the user can say where it goes. */
@@ -54,6 +57,7 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
+  saved?: KeptStore;
   config: () => VoiceConfig;
   words: () => SpokenWords;
   onState: (s: TurnState) => void;
@@ -236,6 +240,7 @@ export class VoiceSession {
         this.waits.clear();
         return;
       case 'dropKept':
+        this.d.saved?.drop(this.kept);
         this.kept = [];
         this.drops++;
         return;
@@ -318,7 +323,7 @@ export class VoiceSession {
     this.sess = null;
     if (!sess || !mic || !stt) return this.dispatch({ type: 'noSpeech' });
     const heard = { from: this.heardAt, after: Math.max(0, this.frames * FRAME_MS - this.vad.gapMs) };
-    const judge = this.echo.hold(heard);
+    const over = this.echo.over(heard);
     const split = this.split > 0;
     const { turn } = this;
     const got = mic.stopCapture().then(async (sound) => {
@@ -334,14 +339,14 @@ export class VoiceSession {
       try {
         const { text } = await got;
         if (this.kept.length) await this.deliverKept(false);
-        const { text: own, ignored } = judge(text);
+        const { text: own, ignored } = EchoGuard.judge(over, text);
         if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
         const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
         if (noise) this.dispatch({ type: 'speechEnd' });
       } catch (e) {
-        this.failed(e, stt, (e as Lost).sound, to, draft, judge);
+        this.failed(e, stt, (e as Lost).sound, to, draft, over);
       }
     });
   }
@@ -359,18 +364,19 @@ export class VoiceSession {
     }
   }
 
-  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, judge: (text: string) => Judged) {
+  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, over: Over) {
     const { code, partial } = e as Lost;
     if (stt.kind === 'endpoint' && sound) {
-      this.keep({ to, sound, draft, judge });
+      this.keep({ to, sound, draft, over });
       return this.dispatch({ type: 'sttFailed', error: code });
     }
-    const drafted = !partial || this.draft(partial, to, false, !!judge(partial).ignored);
+    const drafted = !partial || this.draft(partial, to, false, !!EchoGuard.judge(over, partial).ignored);
     if (!drafted) return this.dispatch({ type: 'noSpeech' });
     this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? code : partial ? 'stt-partial' : 'stt-lost' });
   }
 
   private keep(job: Job) {
+    this.d.saved?.save(job);
     this.kept.push(job);
     this.dispatch({ type: 'kept', n: this.kept.length });
     const ms = this.kept.reduce((n, j) => n + (j.sound ? (j.sound.pcm.length / j.sound.rate) * 1000 : 0), 0);
@@ -388,33 +394,49 @@ export class VoiceSession {
         left.push(job);
         continue;
       }
+      const free = this.d.saved ? await this.d.saved.claim(job) : () => {};
+      if (!free) continue;
+      let done = true;
+      const leave = () => ((done = false), left.push(job));
       try {
+        if (this.drops !== drops) continue;
         const to = job.to ?? this.d.target();
         if (job.text !== undefined) {
-          if (!to) (left.push(job), (failure = 'no-session'));
+          if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
           else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked, send: asked });
           continue;
         }
         const stt = this.d.stt();
         if (stt?.kind !== 'endpoint') {
-          left.push(job);
+          leave();
           failure = 'stt-offline';
           continue;
         }
         const text = await this.transcribe(stt.start(), job.sound!);
         if (this.drops !== drops) continue;
-        const { text: own, ignored } = job.judge?.(text) ?? { text, ignored: '' };
+        const { text: own, ignored } = job.over ? EchoGuard.judge(job.over, text) : { text, ignored: '' };
         if (ignored) this.dispatch({ type: 'ignored', text: ignored, to, late: true });
         else this.dispatch({ type: 'recovered', text: own, to, draft: job.draft, send: asked && !job.draft });
       } catch (e) {
-        left.push(job);
+        leave();
         failure = (e as Lost).code ?? 'stt-offline';
+      } finally {
+        free(done || this.drops !== drops);
       }
     }
     this.kept = [...(this.drops === drops ? left : []), ...this.kept];
     this.dispatch({ type: 'kept', n: this.kept.length });
     return this.kept.length ? failure : null;
+  }
+
+  /** Takes back what was kept before a reload. */
+  restore(jobs: Job[]) {
+    if (!jobs.length) return;
+    this.kept = [...jobs, ...this.kept];
+    this.dispatch({ type: 'kept', n: this.kept.length });
+    const { sound, gone } = jobs[0];
+    this.dispatch({ type: 'unsent', error: sound ? 'stt-offline' : gone ? 'not-sent' : 'no-session' });
   }
 
   /** Tries again what could not be transcribed or had no session to go to. */
