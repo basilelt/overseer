@@ -1,23 +1,40 @@
 <script lang="ts">
+  import { acpTitles, titleOf } from '../../acp/acp.svelte';
+  import { openAcpTab } from '../../acp/open';
   import { agentName } from '../../agents';
+  import '../../i18n/parts/delegation.use';
   import { t } from '../../i18n.svelte';
-  import type { Delegation } from '../../panel/delegations';
+  import { acpDelegationState, type Delegation } from '../../panel/delegations';
   import { app } from '../../state.svelte';
   import { formatCost } from '../../usage/format';
   import AgentGlyph from '../ui/AgentGlyph.svelte';
 
   let { items }: { items: Delegation[] } = $props();
+
+  function openAcp(s: NonNullable<Delegation['acp']>) {
+    acpTitles.set(s.id, titleOf(s));
+    openAcpTab(s.id);
+  }
 </script>
 
 <ul class="deleg" data-tour="delegations">
-  {#each items as d (d.task.id)}
+  {#each items as d (d.task ? d.task.id : d.acp.id)}
     <li style:padding-left="{(d.depth - 1) * 12}px">
-      <button class="row" onclick={() => app.open('taskDetail', d.task.id)} title={d.task.title}>
-        <AgentGlyph agent={d.task.agent} size={12} />
-        <span class="name" title={agentName(app.agents, d.task.agent)}>#{d.task.number} {d.task.title}</span>
-        <span class="state faint {d.task.status}">{t(`kanban.col.${d.task.status}`)}</span>
-        {#if d.task.cost?.cost != null}<span class="usd faint mono">{formatCost(d.task.cost.cost, d.task.cost.partial)}</span>{/if}
-      </button>
+      {#if d.task}
+        <button class="row" onclick={() => app.open('taskDetail', d.task.id)} title={d.task.title}>
+          <AgentGlyph agent={d.task.agent} size={12} />
+          <span class="name" title={agentName(app.agents, d.task.agent)}>#{d.task.number} {d.task.title}</span>
+          <span class="state faint {d.task.status}">{t(`kanban.col.${d.task.status}`)}</span>
+          {#if d.task.cost?.cost != null}<span class="usd faint mono">{formatCost(d.task.cost.cost, d.task.cost.partial)}</span>{/if}
+        </button>
+      {:else}
+        {@const st = acpDelegationState(d.acp)}
+        <button class="row" onclick={() => openAcp(d.acp)} title={titleOf(d.acp)}>
+          <AgentGlyph agent={d.acp.agent} size={12} />
+          <span class="name" title={d.acp.name ?? d.acp.agent}>{titleOf(d.acp)}</span>
+          <span class="state faint {st}">{t(`delegation.acp.${st}`)}</span>
+        </button>
+      {/if}
     </li>
   {/each}
 </ul>
@@ -62,7 +79,14 @@
     flex: none;
     font-size: var(--fs-sm);
   }
-  .in_progress {
+  .in_progress,
+  .running {
     color: var(--st-working);
+  }
+  .input {
+    color: var(--st-input-ink);
+  }
+  .failed {
+    color: var(--attention-ink);
   }
 </style>

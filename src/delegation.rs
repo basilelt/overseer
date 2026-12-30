@@ -109,36 +109,101 @@ fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level,
         extra.extend(ctx.config.start_args.iter().cloned());
     }
     let auto = crate::agents::auto_approve_enabled(reg, &t.agent)?;
-    Ok(crate::agents::approval_level(agent.id, &extra, auto))
+    let level = crate::agents::approval_level(agent.id, &extra, auto);
+    let cwd = t.worktree_path.as_deref().unwrap_or(&t.project);
+    if level == crate::agents::Level::Ask
+        && crate::approval_cfg::config_read_only(agent.id, &extra, std::path::Path::new(cwd))
+    {
+        return Ok(crate::agents::Level::ReadOnly);
+    }
+    Ok(level)
 }
 
-pub fn cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, String> {
-    if t.origin.as_deref() != Some("agent") && !crate::quorum::is_reviewer(t) {
-        return Ok(Cap::None);
+impl Cap {
+    fn name(self) -> &'static str {
+        match self {
+            Cap::None => "none",
+            Cap::Ask => "ask",
+            Cap::ReadOnly => "readonly",
+        }
     }
+
+    fn parse(s: &str) -> Option<Cap> {
+        match s {
+            "none" => Some(Cap::None),
+            "ask" => Some(Cap::Ask),
+            "readonly" => Some(Cap::ReadOnly),
+            _ => None,
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Cap::None => 0,
+            Cap::Ask => 1,
+            Cap::ReadOnly => 2,
+        }
+    }
+
+    fn max(self, other: Cap) -> Cap {
+        if other.rank() > self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+fn applies(t: &Task) -> bool {
+    t.origin.as_deref() == Some("agent") || crate::quorum::is_reviewer(t)
+}
+
+fn stored(t: &Task) -> Option<Cap> {
+    t.cap.as_deref().and_then(Cap::parse)
+}
+
+fn of_level(level: crate::agents::Level) -> Cap {
+    match level {
+        crate::agents::Level::ReadOnly => Cap::ReadOnly,
+        crate::agents::Level::Ask => Cap::Ask,
+        _ => Cap::None,
+    }
+}
+
+fn derive(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, String> {
     let mut cap = Cap::None;
     let mut cur = t.clone();
     for _ in 0..=MAX_CHAIN {
         let Some(pid) = cur.parent_id.clone() else {
             return Ok(cap);
         };
-        let level = match tasks::get(reg, &pid) {
-            Ok(parent) => {
-                let l = level_of(ctx, reg, &parent)?;
-                cur = parent;
-                l
-            }
-            Err(_) => {
-                return Ok(if cap == Cap::ReadOnly { cap } else { Cap::Ask });
-            }
+        let Ok(parent) = tasks::get(reg, &pid) else {
+            return Ok(cap.max(Cap::Ask));
         };
-        cap = match level {
-            crate::agents::Level::ReadOnly => Cap::ReadOnly,
-            crate::agents::Level::Ask if cap != Cap::ReadOnly => Cap::Ask,
-            _ => cap,
-        };
+        cap = cap.max(of_level(level_of(ctx, reg, &parent)?));
+        if let Some(c) = stored(&parent) {
+            return Ok(cap.max(c));
+        }
+        cur = parent;
     }
     Ok(Cap::ReadOnly)
+}
+
+pub fn cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, String> {
+    if !applies(t) {
+        return Ok(Cap::None);
+    }
+    if let Some(c) = stored(t) {
+        return Ok(c);
+    }
+    derive(ctx, reg, t)
+}
+
+pub fn stamp(ctx: &Ctx, reg: &Registry, t: &mut Task) -> Result<(), String> {
+    if applies(t) && stored(t).is_none() {
+        t.cap = Some(derive(ctx, reg, t)?.name().into());
+    }
+    Ok(())
 }
 
 pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res<()> {
@@ -147,6 +212,7 @@ pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res
         origin: Some("agent".into()),
         agent: agent.into(),
         quorum: None,
+        cap: None,
         ..parent.clone()
     };
     check_cap(ctx, reg, &probe).map(|_| ())
@@ -299,14 +365,19 @@ fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
     (children, in_project)
 }
 
-fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
+fn child_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<Cap> {
     let probe = Task {
         parent_id: Some(parent.id.clone()),
         origin: Some("agent".into()),
         quorum: None,
+        cap: None,
         ..parent.clone()
     };
-    Ok(cap(ctx, reg, &probe).map_err(|e| (500, e))? == Cap::ReadOnly)
+    cap(ctx, reg, &probe).map_err(|e| (500, e))
+}
+
+fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
+    Ok(child_cap(ctx, reg, parent)? == Cap::ReadOnly)
 }
 
 fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
@@ -361,6 +432,18 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
         )));
     }
     let read_only = read_only_cap(ctx, &reg, &parent)?;
+    if !entry.agent.is_empty()
+        && child_cap(ctx, &reg, &parent)? != Cap::None
+        && !crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
+            .is_some_and(|l| l <= crate::agents::Level::Ask)
+    {
+        return Err((
+            409,
+            format!(
+                "{agent} would run with approval defaults looser than the delegating agent's: delegate it as a task instead"
+            ),
+        ));
+    }
     let s = {
         let _spawn = spawn_lock();
         let all = tasks::all(&reg)?;
@@ -458,7 +541,7 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
     if body.chars().count() > MAX_BODY {
         return Err(bad(format!("body must be at most {MAX_BODY} characters")));
     }
-    let read_only = read_only_cap(ctx, &reg, &parent)?;
+    let read_only = read_only_cap(ctx, &reg, &parent)? || s.is_read_only();
     s.set_read_only(read_only);
     if s.is_stopped() {
         {

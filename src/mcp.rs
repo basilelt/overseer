@@ -100,11 +100,12 @@ fn tools(file_tasks: bool) -> Value {
             json!([])),
         tool("get_session_brief", "Brief of one session: goal, todos, edited files and last message. Read only.",
             json!({"id": s("Line id")}), json!(["id"])),
-        tool("list_agents", "List the coding agents (CLIs and providers) installed on this machine that you can delegate to, with their models and effort levels. Read only.",
+        tool("list_agents", "List the coding agents (CLIs and providers) installed on this machine that you can delegate to, with their models and effort levels. Agents with acpMode: true can also run as an ACP session (delegate_task with acp: true). Read only.",
             json!({}), json!([])),
         tool("delegate_task", "Hand a piece of work to another agent: it creates a task for the agent you name (any installed CLI or provider, for example claude, codex, gemini, or an ACP-only agent listed with acp: true, which runs as a session in your project's directory and returns an id like acp:<id>), in its own worktree, and starts it at once. Returns the task id; use await_task to wait for its result. Limited in depth and in how many run at once. Use it for work another agent suits better or to run independent work in parallel, not for what you can finish yourself.",
             json!({"title": s("Task title"), "description": s("Everything the agent needs: it does not see your conversation"),
                    "agent": s("Agent CLI that runs it, from list_agents"),
+                   "acp": b("Run the agent as an ACP session instead of in a terminal. Only for agents listed with acpMode: true (they have both); ACP-only agents always run as ACP. Default false"),
                    "model": s("Model of that agent, from list_agents (default its own)"),
                    "effort": s("Effort level, from list_agents"),
                    "project": s("Absolute path of the project's main worktree root (default your own task's project)"),
@@ -190,13 +191,13 @@ fn daemon(
     Ok(v)
 }
 
-fn acp_only(call: &mut Call) -> Vec<Value> {
+fn acp_available(call: &mut Call) -> Vec<Value> {
     daemon(call, "GET", "/v1/acp/agents", None)
         .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
-        .filter(|a| a["agent"].is_null() && a["available"] == true)
+        .filter(|a| a["available"] == true)
         .collect()
 }
 
@@ -257,11 +258,24 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             let title = s("title").ok_or("title is required")?;
             if delegating {
                 let agent = s("agent").unwrap_or_default();
-                if acp_only(call).iter().any(|e| e["id"] == agent) {
+                let want_acp = a["acp"].as_bool().unwrap_or(false);
+                let acp = acp_available(call);
+                if want_acp && !acp.iter().any(|e| e["id"] == agent) {
+                    return Err(format!(
+                        "{agent} has no ACP mode available on this machine: leave acp out to run it in a terminal"
+                    ));
+                }
+                let in_acp = acp
+                    .iter()
+                    .any(|e| e["id"] == agent && (want_acp || e["agent"].is_null()));
+                if in_acp {
                     let own =
                         own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
                     let mut body = json!({"agent": agent, "title": title,
                         "description": s("description").unwrap_or("")});
+                    if want_acp {
+                        body["acp"] = json!(true);
+                    }
                     if let Some(p) = s("project") {
                         body["project"] = json!(p);
                     }
@@ -536,7 +550,13 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 .filter(|a| a["installed"] == true && a["id"] != "shell")
                 .map(|a| pick(a, &keep))
                 .collect();
-            agents.extend(acp_only(call).into_iter().map(|a| {
+            let acp = acp_available(call);
+            for a in agents.iter_mut() {
+                if acp.iter().any(|e| e["id"] == a["id"]) {
+                    a["acpMode"] = json!(true);
+                }
+            }
+            agents.extend(acp.into_iter().filter(|a| a["agent"].is_null()).map(|a| {
                 json!({"id": a["id"], "name": a["name"], "models": [], "efforts": [], "acp": true})
             }));
             Ok(json!({"agents": agents}))
@@ -1874,6 +1894,58 @@ not json\n";
             .collect();
         assert_eq!(ids, ["claude", "goose"]);
         assert_eq!(v[1]["acp"], true);
+    }
+
+    #[test]
+    fn list_agents_flags_terminal_agents_that_also_have_an_acp_mode() {
+        let (out, _) = with_fake(tool("list_agents", json!({})), None, acp_fake);
+        let v = out.unwrap()["result"]["structuredContent"]["agents"].clone();
+        assert_eq!(v[0]["acpMode"], true);
+        assert!(v[1].get("acpMode").is_none());
+    }
+
+    #[test]
+    fn acp_true_runs_an_agent_with_a_terminal_mode_as_an_acp_session() {
+        let (out, log) = with_fake(
+            tool(
+                "delegate_task",
+                json!({"title": "t", "description": "d", "agent": "claude", "acp": true}),
+            ),
+            Some("OWN"),
+            acp_fake,
+        );
+        assert_eq!(out.unwrap()["result"]["structuredContent"]["id"], "acp:S1");
+        let (_, t, b) = log.last().unwrap();
+        assert_eq!(t, "/v1/tasks/OWN/acp-delegations");
+        assert_eq!(b.as_ref().unwrap()["acp"], true);
+    }
+
+    #[test]
+    fn without_acp_an_agent_with_a_terminal_mode_still_becomes_a_task() {
+        let (_, log) = with_fake(
+            tool(
+                "delegate_task",
+                json!({"title": "t", "description": "d", "agent": "claude"}),
+            ),
+            Some("OWN"),
+            acp_fake,
+        );
+        assert!(log.iter().all(|(_, t, _)| !t.contains("acp-delegations")));
+    }
+
+    #[test]
+    fn acp_true_on_an_agent_without_an_acp_mode_is_refused() {
+        let (out, log) = with_fake(
+            tool(
+                "delegate_task",
+                json!({"title": "t", "description": "d", "agent": "gemini", "acp": true}),
+            ),
+            Some("OWN"),
+            acp_fake,
+        );
+        let v = out.unwrap();
+        assert!(v.to_string().contains("no ACP mode"), "{v}");
+        assert!(log.iter().all(|(m, _, _)| m == "GET"));
     }
 
     #[test]

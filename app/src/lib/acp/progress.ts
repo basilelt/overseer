@@ -1,4 +1,5 @@
-import { NO_PROGRESS, type PlanStep, type ProgressAgent, type RunProgress, type StepState } from '../chat/progress';
+import type { Delegation } from '../panel/delegations';
+import { NO_PROGRESS, withDelegated, type PlanStep, type ProgressAgent, type RunProgress, type StepState } from '../chat/progress';
 import type { SubagentSummary } from '../types';
 import { clip, isObj, MAX_AGENTS, MAX_PLAN, MAX_PLAN_TEXT } from './limits';
 import type { AcpView, Block } from './reduce';
@@ -72,7 +73,7 @@ export function harnessOf(s: AcpSession | null | undefined): { harness?: string;
   return { harness: harness || undefined, model: model || undefined };
 }
 
-export function acpProgress(view: AcpView, session?: AcpSession | null): RunProgress {
+export function acpProgress(view: AcpView, session?: AcpSession | null, delegated: readonly Delegation[] = []): RunProgress {
   const blocks = view.blocks;
   let from = 0;
   for (let i = blocks.length - 1; i >= 0; i--)
@@ -121,5 +122,5 @@ export function acpProgress(view: AcpView, session?: AcpSession | null): RunProg
   const h = harnessOf(session);
   if (h.harness) p.harness = h.harness;
   if (h.model) p.model = h.model;
-  return p;
+  return withDelegated(p, delegated);
 }

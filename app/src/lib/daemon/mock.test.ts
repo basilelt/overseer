@@ -952,3 +952,17 @@ describe('mock device key send and remove old', () => {
     await expect(m.removeOldDeviceKey('nope')).rejects.toThrow('no saved host nope');
   });
 });
+
+describe('MockDaemon ACP child', () => {
+  it('seeds a delegated ACP session only when asked', async () => {
+    vi.useFakeTimers();
+    try {
+      const off = await new MockDaemon({ delayMs: 0 }).request<{ parent?: string }[]>('GET', '/v1/acp/sessions');
+      const on = await new MockDaemon({ delayMs: 0, acpChild: true }).request<{ parent?: string }[]>('GET', '/v1/acp/sessions');
+      expect(off).toEqual([]);
+      expect(on.map((x) => x.parent)).toEqual(['tk_07']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

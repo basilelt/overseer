@@ -270,6 +270,7 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
     }
     let mut started = vec![];
     for r in &mut fresh {
+        let _ = crate::delegation::stamp(ctx, &reg, r);
         if tasks::insert(&reg, r, &ctx.config.station_id).is_ok() {
             started.push(format!("#{} ({})", r.number, r.agent));
         }

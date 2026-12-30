@@ -205,6 +205,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("tasks", "quorum", "TEXT"),
     ("tasks", "votes", "TEXT"),
     ("tasks", "task_type", "TEXT"),
+    ("tasks", "cap", "TEXT"),
     ("workspaces", "worktrees", "INTEGER"),
 ];
 
