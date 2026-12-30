@@ -31,29 +31,38 @@ fn pulls(app: &App) {
 
 fn push(app: &App, n: u32, file: &str, text: &str) {
     let src = app.fx.base.join("src");
-    let from = if n == 8 && src.join(".mcp.json").exists() {
-        "HEAD"
-    } else {
-        "main"
-    };
+    let bare = app.fx.base.join("gh/acme_api.git");
+    let head = format!("refs/pull/{n}/head");
+    let from = git(&bare, &["for-each-ref", "--format=%(objectname)", &head]);
+    let from = from.lines().next().unwrap_or("main");
     git(&src, &["checkout", "-q", "--detach", from]);
     write(&src.join(file), text);
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-q", "-m", "change"]);
-    let bare = app.fx.base.join("gh/acme_api.git");
     git(
         &src,
         &[
             "push",
             "-q",
             &bare.to_string_lossy(),
-            &format!("HEAD:refs/pull/{n}/head"),
+            &format!("HEAD:{head}"),
         ],
     );
 }
 
 fn stub(app: &App) -> String {
     std::fs::read_to_string(app.fx.base.join("stub.log")).unwrap_or_default()
+}
+
+fn runs(app: &App) -> Vec<String> {
+    stub(app)
+        .lines()
+        .filter(|l| {
+            let pid = l.split(' ').next().unwrap_or("");
+            !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map(String::from)
+        .collect()
 }
 
 fn auto_everywhere(app: &App) {
@@ -120,8 +129,8 @@ fn review_and_feedback_agents_ask_unless_the_run_opts_in() {
         json!({"agent": "claude"}),
     );
     feedback(json!({}));
-    common::wait(|| stub(&app).lines().count() == 2);
-    for l in stub(&app).lines() {
+    common::wait(|| runs(&app).len() == 2);
+    for l in runs(&app) {
         assert!(l.contains("--permission-mode default"), "{l}");
         assert!(
             l.contains("--verbose") && !l.contains("--dangerously"),
@@ -134,8 +143,8 @@ fn review_and_feedback_agents_ask_unless_the_run_opts_in() {
         json!({"agent": "claude", "autoApprove": true}),
     );
     feedback(json!({"autoApprove": true}));
-    common::wait(|| stub(&app).lines().count() == 4);
-    for l in stub(&app).lines().skip(2) {
+    common::wait(|| runs(&app).len() == 4);
+    for l in runs(&app).iter().skip(2) {
         assert!(l.contains("--dangerously-skip-permissions"), "{l}");
         assert!(!l.contains("--permission-mode default"), "{l}");
     }

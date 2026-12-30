@@ -40,6 +40,12 @@ describe('agent files of a pull request', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it('closes on Escape without starting anything', () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(review.ask).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('starts the review for the head that was shown and reports a failure', async () => {
     const notify = vi.spyOn(app, 'notify').mockImplementation(() => {});
     request.mockRejectedValue(new DaemonError(502, 'no network', { error: 'no network' }));

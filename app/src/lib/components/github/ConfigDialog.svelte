@@ -13,6 +13,13 @@
 
   const close = () => (review.ask = null);
 
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    close();
+  }
+
   async function start() {
     const { pr, head, autoApprove } = ask;
     close();
@@ -23,6 +30,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydowncapture={onkeydown} />
 
 <Modal title={gt('configTitle')} onclose={close} width={520}>
   <p class="muted">{gt('configBody', { n: ask.pr.number })}</p>
