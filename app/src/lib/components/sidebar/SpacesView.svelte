@@ -229,7 +229,7 @@
   }
   .chip {
     max-width: 100%;
-    height: 22px;
+    height: 24px;
     padding: 0 8px;
     border: 1px dashed var(--ws-frame-border);
     border-radius: var(--radius-xl);
@@ -311,8 +311,8 @@
   .add {
     display: inline-grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     border-radius: var(--radius);
     color: var(--text-3);
   }

@@ -6,7 +6,6 @@ export type StepState = Todo['state'];
 export interface PlanStep {
   text: string;
   state: StepState;
-  priority?: 'high' | 'medium' | 'low';
 }
 
 export interface ProgressAgent {
@@ -20,8 +19,6 @@ export interface ProgressAgent {
   tokens: number;
   toolCount: number;
   activity: string | null;
-  harness?: string;
-  model?: string;
 }
 
 export interface RunProgress {
@@ -46,7 +43,7 @@ export const NO_PROGRESS: RunProgress = {
   startedAt: null,
 };
 
-export function deriveProgress(entries: ChatEntry[]): RunProgress {
+export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null): RunProgress {
   let plan: Todo[] | undefined;
   let activity: string | null = null;
   const agents: ProgressAgent[] = [];
@@ -82,7 +79,7 @@ export function deriveProgress(entries: ChatEntry[]): RunProgress {
       } else if (a.state === 'failed') failed++;
     } else if (tool.state === 'running') activity = tool.label;
   }
-  const steps = (plan ?? []).map((s) => ({ text: s.text, state: s.state }));
+  const steps = (loadedPlan ?? plan ?? []).map((s) => ({ text: s.text, state: s.state }));
   let done = 0;
   let current = -1;
   for (let i = 0; i < steps.length; i++) {
@@ -92,7 +89,8 @@ export function deriveProgress(entries: ChatEntry[]): RunProgress {
   return { steps, done, current, activity, agents, running, failed, startedAt };
 }
 
-export function visible(p: RunProgress, busy: boolean): boolean {
+export function visible(p: RunProgress, busy: boolean, live = true): boolean {
+  if (!live) return false;
   if (p.running > 0) return true;
   return busy && p.steps.length > 0 && p.done < p.steps.length;
 }

@@ -303,7 +303,7 @@
   }
   .chev {
     flex: none;
-    width: 20px;
+    width: 24px;
     justify-content: center;
     padding: 0;
     color: var(--text-2);

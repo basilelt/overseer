@@ -407,7 +407,7 @@
   }
   .profile {
     margin: 4px 0 0;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -417,7 +417,7 @@
     align-items: center;
     gap: 8px;
     margin: 6px 0 0;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .meta .agent {
