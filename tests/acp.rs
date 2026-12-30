@@ -1018,7 +1018,7 @@ fn running(tag: &str) -> usize {
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|l| l.contains(tag) && l.contains("acp-stub"))
+        .filter(|l| l.contains(tag) && l.contains("acp-stub") && !l.contains("overseer-acp"))
         .count()
 }
 
@@ -1155,4 +1155,143 @@ fn a_plan_sent_just_before_a_kill_is_still_there_after_the_restart() {
     let v = state(&app, &id);
     assert_eq!(v["state"], "stopped");
     assert_eq!(v["plan"].as_array().map(|p| p.len()), Some(2), "{v}");
+}
+
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, r)| !r.starts_with('Z')))
+        .unwrap_or(false)
+}
+
+fn gone(pids: &[u32]) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if pids.iter().all(|p| !alive(*p)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+fn agent_pids(app: &App) -> Vec<u32> {
+    let file = app.fx.wt.join("stub-pids");
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        if let Ok(t) = std::fs::read_to_string(&file) {
+            let v: Vec<u32> = t
+                .split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect();
+            if v.len() == 2 {
+                return v;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the stub never wrote its pids");
+}
+
+fn daemon_dies_with_its_agents(tag: &str, sig: i32) {
+    let app = app(tag, &[("QWEN", "--grandchild")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let pids = agent_pids(&app);
+    assert!(pids.iter().all(|p| alive(*p)));
+    unsafe { libc::kill(app.daemon_pid() as i32, sig) };
+    assert!(
+        gone(&pids),
+        "agent or its grandchild outlived the daemon: {pids:?}"
+    );
+}
+
+#[test]
+fn sigterm_of_the_daemon_leaves_no_agent_or_grandchild() {
+    daemon_dies_with_its_agents("acp-orphan-term", libc::SIGTERM);
+}
+
+#[test]
+fn sigint_of_the_daemon_leaves_no_agent_or_grandchild() {
+    daemon_dies_with_its_agents("acp-orphan-int", libc::SIGINT);
+}
+
+#[test]
+fn kill_9_of_the_daemon_leaves_no_agent_or_grandchild() {
+    daemon_dies_with_its_agents("acp-orphan-kill", libc::SIGKILL);
+}
+
+#[test]
+fn agents_started_from_a_short_lived_thread_survive_it() {
+    let app = app("acp-orphan-thread", &[("QWEN", "--grandchild")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let pids = agent_pids(&app);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(pids.iter().all(|p| alive(*p)));
+    assert_eq!(say(&app, &id, "hi")["stopReason"], "end_turn");
+}
+
+#[test]
+fn stopping_a_session_kills_the_agent_and_its_grandchild() {
+    let app = app("acp-orphan-stop", &[("QWEN", "--grandchild")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let pids = agent_pids(&app);
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    assert!(gone(&pids));
+}
+
+#[test]
+fn a_stale_agent_from_a_dead_daemon_is_reaped_at_startup() {
+    let mut app = app("acp-orphan-stale", &[]);
+    let mut sleeper = std::process::Command::new("sleep");
+    sleeper.arg("300").current_dir(&app.fx.wt);
+    std::os::unix::process::CommandExt::process_group(&mut sleeper, 0);
+    let mut child = sleeper.spawn().unwrap();
+    let pid = child.id();
+    let stamp = String::from_utf8(
+        std::process::Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let dir = app.fx.state.join("acp-pids");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("stale"),
+        format!("{pid}\t{stamp}\tsleep\t{}", app.fx.wt.display()),
+    )
+    .unwrap();
+    app.crash_and_restart();
+    let end = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let dead = child.try_wait().unwrap().is_some();
+    let _ = child.kill();
+    assert!(dead, "the stale agent survived the daemon start");
+}
+
+#[test]
+fn a_non_auth_32000_on_prompt_is_a_normal_error_even_with_auth_methods() {
+    let app = app("acp-busy", &[("QWEN", "--busy-on-prompt")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let end = say(&app, &id, "hi");
+    assert_eq!(end["stopReason"], "error");
+    assert!(
+        end["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("overloaded")
+            || events(&app, &id)
+                .iter()
+                .any(|e| e.to_string().contains("overloaded"))
+    );
+    assert_eq!(state(&app, &id)["state"], "ready");
 }

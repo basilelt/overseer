@@ -31,6 +31,35 @@ const MAX_PERMS: usize = 32;
 const MAX_WAIT_MS: u64 = 60_000;
 const LOG_CAP: u64 = 16 << 20;
 const AUTH_REQUIRED: i64 = -32000;
+const AUTH_WORDS: [&str; 10] = [
+    "auth",
+    "sign in",
+    "sign-in",
+    "signin",
+    "log in",
+    "log-in",
+    "login",
+    "logged in",
+    "credential",
+    "api key",
+];
+
+fn auth_shaped(code: i64, message: &str, data: &Value) -> bool {
+    if code != AUTH_REQUIRED {
+        return false;
+    }
+    let m = message.to_lowercase();
+    if AUTH_WORDS.iter().any(|w| m.contains(w)) {
+        return true;
+    }
+    let d = data.to_string().to_lowercase();
+    d.contains("authmethods") || d.contains("auth_required") || d.contains("authrequired")
+}
+
+fn is_auth_error(e: &CallError) -> bool {
+    matches!(e, CallError::Rpc(c, m, d) if auth_shaped(*c, m, d))
+}
+
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL: i64 = -32603;
@@ -290,6 +319,74 @@ fn spawn_group(c: &mut Command) {
         c.process_group(0);
     }
     let _ = c;
+}
+
+fn spawn_tied(c: Command) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::extensions::spawn_child_sig(c, 9)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut c = c;
+        c.spawn()
+    }
+}
+
+const GUARD: &str = r#"exec 3<&0
+trap 'kill -s KILL -- -$$' TERM HUP INT
+"$@" <&3 3<&- &
+p=$!
+wait $p
+exit $?"#;
+
+fn pids_dir(session_dir: &Path) -> PathBuf {
+    session_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(session_dir)
+        .join("acp-pids")
+}
+
+pub fn on_daemon_start(state: &Path) {
+    crate::extensions::reap_orphans_in(&state.join("acp-pids"));
+}
+
+fn spawn_guarded(
+    program: &str,
+    args: &[String],
+    c: Command,
+    stdin: Stdio,
+) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut g = Command::new("sh");
+        g.arg("-c")
+            .arg(GUARD)
+            .arg("overseer-acp")
+            .arg(program)
+            .args(args);
+        g.current_dir(c.get_current_dir().unwrap_or(Path::new("/")));
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => g.env(k, v),
+                None => g.env_remove(k),
+            };
+        }
+        g.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::extensions::spawn_child_sig(g, libc::SIGTERM)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (program, args, stdin);
+        let mut c = c;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c.spawn()
+    }
 }
 
 enum Line {
@@ -947,9 +1044,15 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", crate::shellenv::path());
-        if let Some(a) = p["args"].as_array() {
-            c.args(a.iter().filter_map(|x| x.as_str()));
-        }
+        let targs: Vec<String> = p["args"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        c.args(&targs);
         if let Some(e) = p["env"].as_array() {
             for kv in e {
                 if let (Some(k), Some(v)) = (kv["name"].as_str(), kv["value"].as_str()) {
@@ -969,9 +1072,7 @@ impl Session {
                 return Err((INTERNAL, "too many terminals".into()));
             }
         }
-        let mut child = c
-            .spawn()
-            .map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
+        let mut child = spawn_tied(c).map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
         let pid = child.id();
         let out = Arc::new(Mutex::new((Vec::new(), false)));
         let exit = Arc::new((Mutex::new(None), Condvar::new()));
@@ -1188,11 +1289,19 @@ impl Session {
         for (k, v) in self.entry.env {
             c.env(k, v);
         }
-        spawn_group(&mut c);
-        let mut child = c
-            .spawn()
+        let mut child = spawn_guarded(&launch.program, &launch.args, c, Stdio::piped())
             .map_err(|e| format!("cannot start {}: {e}", launch.program))?;
         let pid = child.id();
+        let pidfile = crate::extensions::write_pidfile_in(
+            &pids_dir(&self.dir),
+            &self.id,
+            pid,
+            Path::new(&launch.program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&launch.program),
+            &self.cwd,
+        );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -1296,6 +1405,7 @@ impl Session {
                         .unwrap_or_else(|| "killed by a signal".into()),
                     Err(e) => e.to_string(),
                 };
+                crate::extensions::remove_pidfile(&pidfile, pid);
                 cn.reaped.store(true, Ordering::SeqCst);
                 cn.fail_pending();
                 lock(&cn.stdin).take();
@@ -1543,7 +1653,7 @@ impl Session {
                             reloaded = Some(Ok((id.clone(), v)));
                             break;
                         }
-                        Err(CallError::Rpc(c, m, _)) if c != AUTH_REQUIRED => last = Some(m),
+                        Err(CallError::Rpc(c, m, d)) if !auth_shaped(c, &m, &d) => last = Some(m),
                         Err(CallError::Timeout) => {
                             last = Some(CallError::Timeout.text());
                             break;
@@ -1609,7 +1719,7 @@ impl Session {
                 }
                 self.save();
             }
-            Err(CallError::Rpc(c, m, _)) if c == AUTH_REQUIRED => {
+            Err(CallError::Rpc(c, m, d)) if auth_shaped(c, &m, &d) => {
                 let mut g = self.inner();
                 if g.boot == epoch && g.proc == Proc::Starting {
                     self.set_proc(&mut g, Proc::Auth, Some(m));
@@ -1807,7 +1917,7 @@ impl Session {
                 if seed.is_some() {
                     self.inner().seed = seed;
                 }
-                if matches!(&e, CallError::Rpc(c, _, _) if *c == AUTH_REQUIRED) {
+                if is_auth_error(&e) {
                     late.set(Some(e.text()));
                 }
                 finish("error", Some(e.text()));
@@ -2493,6 +2603,18 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_auth_shaped_32000_errors_count_as_auth_required() {
+        use super::auth_shaped;
+        let n = Value::Null;
+        assert!(auth_shaped(-32000, "Authentication required", &n));
+        assert!(auth_shaped(-32000, "Please run `tool login`", &n));
+        assert!(auth_shaped(-32000, "denied", &json!({"authMethods": []})));
+        assert!(!auth_shaped(-32000, "Server overloaded, retry later", &n));
+        assert!(!auth_shaped(-32603, "Authentication required", &n));
+        assert!(!auth_shaped(-32000, "", &n));
+    }
+
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {

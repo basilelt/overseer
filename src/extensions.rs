@@ -603,6 +603,11 @@ type Job = (Command, Sender<std::io::Result<Child>>);
 static SPAWNER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 
 fn spawn_child(cmd: Command) -> std::io::Result<Child> {
+    spawn_child_sig(cmd, 9)
+}
+
+pub(crate) fn spawn_child_sig(cmd: Command, death_sig: i32) -> std::io::Result<Child> {
+    let _ = death_sig;
     #[cfg(unix)]
     let mut cmd = cmd;
     #[cfg(unix)]
@@ -614,7 +619,7 @@ fn spawn_child(cmd: Command) -> std::io::Result<Child> {
             let parent = unsafe { libc::getpid() };
             unsafe {
                 cmd.pre_exec(move || {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                    libc::prctl(libc::PR_SET_PDEATHSIG, death_sig as libc::c_ulong);
                     if libc::getppid() != parent {
                         libc::_exit(1);
                     }
@@ -669,8 +674,18 @@ fn ps(field: &str, pid: u32) -> String {
 }
 
 fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str, dir: &Path) -> PathBuf {
-    let path = pid_dir(state).join(id);
-    let _ = std::fs::create_dir_all(pid_dir(state));
+    write_pidfile_in(&pid_dir(state), id, pid, entry, dir)
+}
+
+pub(crate) fn write_pidfile_in(
+    pids: &Path,
+    id: &str,
+    pid: u32,
+    entry: &str,
+    dir: &Path,
+) -> PathBuf {
+    let path = pids.join(id);
+    let _ = std::fs::create_dir_all(pids);
     #[cfg(unix)]
     let stamp = ps("lstart=", pid);
     #[cfg(not(unix))]
@@ -679,7 +694,7 @@ fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str, dir: &Path) -> P
     path
 }
 
-fn remove_pidfile(path: &Path, pid: u32) {
+pub(crate) fn remove_pidfile(path: &Path, pid: u32) {
     let mine = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| t.split('\t').next().and_then(|p| p.parse::<u32>().ok()))
@@ -710,7 +725,11 @@ fn group_members_in(pgid: u32, dir: &Path) -> Vec<i32> {
 }
 
 pub fn reap_orphans(state: &Path) {
-    let Ok(rd) = std::fs::read_dir(pid_dir(state)) else {
+    reap_orphans_in(&pid_dir(state));
+}
+
+pub(crate) fn reap_orphans_in(pids: &Path) {
+    let Ok(rd) = std::fs::read_dir(pids) else {
         return;
     };
     for e in rd.flatten() {
