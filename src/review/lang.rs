@@ -300,12 +300,83 @@ pub enum Markup {
     Html,
 }
 
+fn extension(path: &str) -> &str {
+    path.rsplit_once('.').map_or("", |(_, e)| e)
+}
+
 pub fn markup(path: &str) -> Markup {
-    match path.rsplit_once('.').map_or("", |(_, e)| e) {
-        "tsx" | "jsx" | "js" => Markup::Jsx,
-        "svelte" | "php" => Markup::Html,
+    match extension(path) {
+        "tsx" | "jsx" | "js" | "mjs" | "cjs" => Markup::Jsx,
+        "svelte" | "php" | "ts" | "mts" | "cts" => Markup::Html,
         _ => Markup::None,
     }
+}
+
+pub fn statement(path: &str, code: &str) -> bool {
+    let t = code.trim();
+    if ["</", "/>", "?>", "{{", "&nbsp;"]
+        .iter()
+        .any(|m| t.contains(m))
+    {
+        return false;
+    }
+    if matches!(extension(path), "ts" | "mts" | "cts") {
+        return true;
+    }
+    let name = t.trim_start_matches(|c| is_ident(c) || c == '-');
+    if name.len() < t.len() && name.trim_start().starts_with(':') {
+        return false;
+    }
+    let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
+    let assigns = t.contains('=');
+    (t.ends_with(';') && (assigns || t.contains('(')))
+        || (assigns && starts(&["const ", "let ", "export const "]))
+        || starts(&[
+            "if (",
+            "for (",
+            "while (",
+            "function ",
+            "async function ",
+            "export function ",
+            "export async function ",
+            "export default function ",
+        ])
+}
+
+pub fn annotation(path: &str, line: &str) -> bool {
+    let t = line.trim_start();
+    let lang = of(path);
+    if !free_spacing(path) || lang == Lang::Doc || lang.is_comment(t) {
+        return false;
+    }
+    match t.as_bytes().first() {
+        Some(b'@') => true,
+        Some(b'#') if lang == Lang::Rust => t.starts_with("#[") || t.starts_with("#!["),
+        Some(b'#') => lang == Lang::Other && !t.starts_with("#endif"),
+        Some(b'[') => extension(path) == "cs",
+        _ => false,
+    }
+}
+
+pub fn open_brackets(line: &str) -> i32 {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0;
+    for c in line.chars() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
+            },
+        }
+    }
+    depth
 }
 
 pub fn movable(lang: Lang, line: &str) -> bool {
