@@ -1432,7 +1432,8 @@ export class MockDaemon implements DaemonClient {
     const results: BroadcastResult[] = this.targetsOf(b).map((target) => {
       const why = this.busyReason(target);
       if (why === 'gone') return { target, result: 'refused', reason: 'not running' };
-      if (!why || !onlyIdle) {
+      if (!onlyIdle && why === 'needs input' && !b.queue) return { target, result: 'skipped', reason: 'the agent is waiting for your answer: answer it in its terminal first' };
+      if (!why || (!onlyIdle && why === 'busy')) {
         this.delivered.push({ target, text });
         this.chatSent(target, text);
         return { target, result: 'sent' };

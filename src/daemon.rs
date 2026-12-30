@@ -1515,6 +1515,7 @@ pub fn run(
     let _ = std::fs::write(state_dir.join("daemon.pid"), std::process::id().to_string());
     let _wal_keeper = crate::registry::Registry::open(&state_dir).ok();
     let adopted = crate::upgrade::resume(saved, &state_dir);
+    crate::pasted::load(&state_dir);
     crate::shellenv::init();
     let unstarted = crate::lifecycle::on_start(&state_dir, restarted || once);
     crate::power::on_start(&state_dir);

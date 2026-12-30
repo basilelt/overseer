@@ -220,18 +220,23 @@ fn is_rule(l: &[Cell]) -> bool {
 }
 
 fn prompt_input(screen: &str) -> Result<String, &'static str> {
-    typed_text(screen, false)
+    typed_text(screen, false, MARKERS, 15)
 }
 
 // Codex draws no line under its input box: with `skip_footer`, the lines after the last blank
 // one are its footer and not typed text.
-fn typed_text(screen: &str, skip_footer: bool) -> Result<String, &'static str> {
+fn typed_text(
+    screen: &str,
+    skip_footer: bool,
+    markers: &[char],
+    height: usize,
+) -> Result<String, &'static str> {
     let lines = cells(screen);
     let last = lines.iter().rposition(|l| !trim_box(l).is_empty());
     let Some(last) = last else {
         return Err("prompt not found on screen");
     };
-    let from = last.saturating_sub(15);
+    let from = last.saturating_sub(height);
     let prompt = (from..=last).rev().find(|&i| {
         let t = trim_box(&lines[i]);
         let dim_codex_composer = t.first().is_some_and(|c| c.c == '›')
@@ -240,7 +245,12 @@ fn typed_text(screen: &str, skip_footer: bool) -> Result<String, &'static str> {
                 .collect::<String>()
                 .contains("Ask Codex to do anything");
         !t.is_empty()
-            && MARKERS.contains(&t[0].c)
+            && markers.contains(&t[0].c)
+            // Claude's footer says "! for bash mode": the input is the line between the rules.
+            && (t[0].c != '!'
+                || i > 0
+                    && is_rule(&lines[i - 1])
+                    && lines[i + 1..].iter().any(|l| is_rule(l)))
             // Codex renders its idle composer marker in dim gray. Accept that style
             // only with Codex's empty-composer placeholder; typed text remains guarded below.
             && (!t[0].dim || dim_codex_composer)
@@ -274,7 +284,58 @@ fn typed_text(screen: &str, skip_footer: bool) -> Result<String, &'static str> {
 }
 
 pub fn input_text(screen: &str) -> Option<String> {
-    typed_text(screen, true).ok()
+    typed_text(screen, true, MARKERS, 15).ok()
+}
+
+pub fn tall_text(screen: &str) -> Option<String> {
+    typed_text(screen, true, MARKERS, usize::MAX).ok()
+}
+
+pub fn shell_text(screen: &str) -> Option<String> {
+    typed_text(screen, true, &['!'], 15).ok()
+}
+
+pub fn above_footer(screen: &str) -> Vec<String> {
+    let lines = cells(screen);
+    let Some(last) = lines.iter().rposition(|l| !trim_box(l).is_empty()) else {
+        return vec![];
+    };
+    let text = |end: usize| {
+        lines[..end]
+            .iter()
+            .flat_map(|l| trim_box(l).iter().map(|c| c.c))
+            .collect::<String>()
+    };
+    let rule = lines[..=last].iter().rposition(|l| is_rule(l));
+    let gap = lines[..=last].iter().rposition(|l| trim_box(l).is_empty());
+    [rule, gap.filter(|_| rule.is_none()), Some(last + 1)]
+        .into_iter()
+        .flatten()
+        .map(text)
+        .collect()
+}
+
+pub fn echoes(screen: &str) -> Vec<String> {
+    let lines = cells(screen);
+    let starts: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let t = trim_box(&lines[i]);
+            t.first().is_some_and(|c| MARKERS.contains(&c.c))
+                && t.get(1).is_some_and(|c| c.c.is_whitespace())
+        })
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            let end = starts.get(n + 1).copied().unwrap_or(lines.len());
+            lines[i..end]
+                .iter()
+                .flat_map(|l| trim_box(l).iter().map(|c| c.c).chain([' ']))
+                .skip(1)
+                .collect()
+        })
+        .collect()
 }
 
 pub fn plain_text(screen: &str) -> String {

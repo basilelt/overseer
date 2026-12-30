@@ -364,7 +364,7 @@ fn delivery_pastes_into_the_agents_tmux_pane() {
     common::git(&t.wt, &["add", "-A"]);
     common::git(&t.wt, &["commit", "-qm", "init"]);
     std::fs::write(t.wt.join("a.txt"), "one\ntwo\n").unwrap();
-    let pane = t.start_agent("a", common::SID, "claude --model opus");
+    let pane = t.start_agent("a", common::SID, "SB_STUB_PASTE=1 claude --model opus");
     let sock =
         std::env::temp_dir().join(format!("sb-test-review-tmux-{}.sock", std::process::id()));
     std::fs::create_dir_all(t.base.join("state")).unwrap();

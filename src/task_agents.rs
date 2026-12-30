@@ -113,12 +113,26 @@ pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
     sql(rows.collect())
 }
 
+static UNMARKED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn unmarked<T>(f: impl FnOnce(&mut BTreeSet<String>) -> T) -> T {
+    f(&mut UNMARKED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// A message that was typed but could not be marked is remembered, so it is not typed again.
 pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
     for m in ms {
-        let _ = reg.conn.execute(
+        let r = reg.conn.execute(
             "UPDATE task_messages SET delivered = 1 WHERE id = ?1",
             [&m.id],
         );
+        match r {
+            Ok(_) => unmarked(|s| s.remove(&m.id)),
+            Err(e) => {
+                crate::dlog::line("warn", &format!("message {} not marked: {e}", m.id));
+                unmarked(|s| s.insert(m.id.clone()))
+            }
+        };
     }
 }
 
@@ -261,8 +275,10 @@ fn hand_over(
 ) -> Result<(), String> {
     let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
-        to.send(&delivery_text(&m), None, "")
-            .map_err(|e| e.to_string())?;
+        if !unmarked(|s| s.contains(&m.id)) {
+            to.send(&delivery_text(&m), None, "", Some(&m.id))
+                .map_err(|e| e.to_string())?;
+        }
         mark_delivered(reg, std::slice::from_ref(&m));
         if posting != Some(m.id.as_str()) {
             m.delivered = true;

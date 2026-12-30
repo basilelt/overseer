@@ -279,6 +279,7 @@ pub struct Term {
     info: Mutex<Info>,
     out: Mutex<Out>,
     writer: Mutex<Box<dyn Write + Send>>,
+    draft: Mutex<crate::draft::Draft>,
     master: Mutex<Master>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     gen: AtomicU64,
@@ -706,6 +707,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
         }),
         out: Mutex::default(),
         writer: Mutex::new(writer),
+        draft: Default::default(),
         master: Mutex::new(Master::Pty(master)),
         killer: Mutex::new(Some(child.clone_killer())),
         gen: AtomicU64::new(0),
@@ -919,6 +921,7 @@ impl Term {
             i.exited = false;
             i.exit_code = None;
         }
+        *lock(&self.draft) = Default::default();
         {
             let mut o = lock(&self.out);
             o.closed = false;
@@ -1092,8 +1095,13 @@ impl Term {
             lock(&self.out).submit_ms = now_ms();
         }
         let mut w = lock(&self.writer);
+        lock(&self.draft).feed(b);
         w.write_all(b)?;
         w.flush()
+    }
+
+    pub fn unsent(&self) -> Option<usize> {
+        lock(&self.draft).count()
     }
 
     pub fn resize(
@@ -1218,6 +1226,7 @@ impl Term {
             last_ms: o.last_ms,
             closed: o.closed,
             ring,
+            unsent: self.unsent(),
             ..i.into()
         }
     }
@@ -1287,6 +1296,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         (Master::Gone, Box::new(std::io::sink()), None)
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
+    let unsent = s.unsent;
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1304,6 +1314,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
             ..Default::default()
         }),
         writer: Mutex::new(writer),
+        draft: Mutex::new(crate::draft::Draft::with(unsent)),
         master: Mutex::new(master),
         killer: Mutex::new(None),
         gen: AtomicU64::new(0),

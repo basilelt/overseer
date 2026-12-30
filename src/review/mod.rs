@@ -1268,7 +1268,8 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
             None,
         ),
         Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
-            crate::deliver::send(x, &text, tmux, &format!("sb-{id}")).map_err(|e| e.to_string())
+            crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
+                .map_err(|e| e.to_string())
         }) {
             Ok(()) => ("delivered", None, Some(x.label())),
             Err(e) => ("queued", Some(e), Some(x.label())),

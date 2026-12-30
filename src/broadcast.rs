@@ -182,10 +182,14 @@ pub fn post(ctx: &Ctx, b: &Value) -> Res<Value> {
         };
         if let Some(ch) = send {
             let (text, tmux, buffer) = (text.to_string(), ctx.tmux.clone(), format!("sb-{id}-{i}"));
+            let job = queue.then(|| id.clone());
             jobs.push((
                 results.len(),
                 target.clone(),
-                std::thread::spawn(move || deliver::send(&ch, &text, tmux.as_ref(), &buffer)),
+                std::thread::spawn(move || match job {
+                    Some(j) => deliver::send_job(&ch, &text, tmux.as_ref(), &buffer, &j),
+                    None => deliver::send(&ch, &text, tmux.as_ref(), &buffer),
+                }),
             ));
         }
         results.push(r);
@@ -264,7 +268,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                     at_ms: q.at_ms,
                 };
                 std::thread::spawn(move || {
-                    match deliver::send(&ch, &q.text, tmux.as_ref(), &buffer) {
+                    match deliver::send_job(&ch, &q.text, tmux.as_ref(), &buffer, &q.id) {
                         Ok(()) => delivered(&q, "sent", None),
                         Err(SendError::NotReady(_)) => QUEUE.push(q),
                         Err(e) => delivered(&q, "dropped", Some(&e.to_string())),

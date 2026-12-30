@@ -156,6 +156,7 @@ export const core = {
   'chat.cmdProject': 'project',
   'chat.busyChoice': 'The agent is working.',
   'chat.waitingChoice': 'The agent is waiting for an answer.',
+  'chat.heldChoice': 'Not sent: {why}.',
   'chat.queue': 'Queue',
   'chat.attach': 'Attach files',
   'chat.placeholder': 'Message the agent — Enter to send, Shift+Enter for a new line, / for commands',

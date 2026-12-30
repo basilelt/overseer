@@ -1353,6 +1353,7 @@ fn launch(
     t.session_state = None;
     t.started_ms = Some(crate::util::now_ms());
     seen_busy(|s| s.remove(&t.id));
+    let claim = crate::deliver::Claim::take(&crate::deliver::Channel::Term(term.clone())).ok();
     save(ctx, &reg, &mut t)?;
     crate::task_agents::mark_delivered(&reg, &waiting);
     let late: Vec<_> = crate::task_agents::undelivered(&reg, &t.id)?
@@ -1372,7 +1373,10 @@ fn launch(
         false => crate::deliver::StartupPrompt::WaitForUser,
     };
     if !text.is_empty() {
-        std::thread::spawn(move || crate::deliver::when_started(&term, &text, startup));
+        std::thread::spawn(move || match claim {
+            Some(c) => crate::deliver::when_claimed(&term, &text, startup, c),
+            None => crate::deliver::when_started(&term, &text, startup),
+        });
     }
     Ok(t)
 }

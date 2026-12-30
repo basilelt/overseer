@@ -1455,7 +1455,8 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   why under **Not delivered yet**, and it goes out on its own once the agent is ready. Sending
   back or approving with a message, and messages between sessions, are refused with that reason
   instead: answer the agent in its terminal, then do it again. If an agent shows the text but does
-  not take it, the reason says so: press Enter in its terminal, it is not typed twice.
+  not take it, the reason says so: press Enter in its terminal, or clear the text and
+  send the message again. In a `tmux` pane, half-typed text is only noticed for Claude and Codex.
   When a task moves to Review and other running tasks of the project changed some of the
   same files, Overseer messages both agents by itself (`[Overseer] Overlap: task #A ... and
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted

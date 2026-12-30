@@ -1,4 +1,5 @@
 use crate::agents::{self, Agent};
+use crate::pasted::{self, Pasted};
 use crate::term::{self, Term};
 use crate::tmux::Tmux;
 use crate::util::now_ms;
@@ -14,10 +15,9 @@ const CONFIRM_POLL: Duration = Duration::from_millis(200);
 const CLAIM_WAIT: Duration = Duration::from_millis(500);
 const REDRAW_WAIT: Duration = Duration::from_millis(700);
 const LAND_WAIT: Duration = Duration::from_secs(3);
-const HEAD: usize = 24;
-const TAIL: usize = 200;
-const STALL_WAIT: Duration = Duration::from_secs(300);
-const REPASTE_AFTER: Duration = Duration::from_secs(10);
+const STALL_MS: i64 = 300_000;
+const REPASTE_MS: i64 = 10_000;
+const PLACEHOLDERS: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StartupPrompt {
@@ -288,42 +288,24 @@ fn blocked(a: &Agent, screen: &str) -> Option<&'static str> {
 }
 
 fn landed(a: &Agent, screen: &str, text: &str) -> bool {
-    if !a.reads_box {
-        return !crate::hold::menu_open(screen);
+    match a.reads_box {
+        true => pasted::in_box(screen, text),
+        false => !crate::hold::menu_open(screen),
     }
-    match crate::hold::input_text(screen) {
-        Some(t) if ours(&t, text) || starts_as(&t, text) => return true,
-        Some(t) if t.is_empty() || crate::hold::numbered(&t) => return false,
-        _ => {}
-    }
-    let words: Vec<char> = squash(text).chars().collect();
-    if words.is_empty() || (words.len() < HEAD && !text.starts_with('!')) {
-        return false;
-    }
-    let tail: String = words[words.len().saturating_sub(TAIL)..].iter().collect();
-    squash(&crate::hold::plain_text(screen)).contains(&tail)
 }
 
-struct Pasted {
-    text: String,
-    entered: bool,
-    mark: u64,
-    at: Instant,
+fn pid(ch: &Channel) -> u32 {
+    match ch {
+        Channel::Term(t) => t.info().pid,
+        Channel::Pane(_) => seen(ch).map_or(0, |s| s.pid),
+    }
 }
 
-// Text typed into an agent that has not taken it yet. Only this text may be completed with an
-// Enter later: anything else in an input box is the user's draft.
-static PASTED: Mutex<Option<HashMap<String, Pasted>>> = Mutex::new(None);
-
-fn pasted<T>(f: impl FnOnce(&mut HashMap<String, Pasted>) -> T) -> T {
-    f(PASTED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new))
-}
-
-fn forget(ch: &Channel) {
-    pasted(|m| m.remove(&ch.label()));
+fn unsent(ch: &Channel) -> Option<usize> {
+    match ch {
+        Channel::Term(t) => t.unsent(),
+        Channel::Pane(_) => None,
+    }
 }
 
 fn mark(ch: &Channel, screen: &str) -> u64 {
@@ -334,8 +316,34 @@ fn mark(ch: &Channel, screen: &str) -> u64 {
 }
 
 fn left_over(ch: &Channel, screen: &str) -> bool {
-    let typed = crate::hold::input_text(screen).unwrap_or_default();
-    pasted(|m| m.get(&ch.label()).is_some_and(|p| ours(&typed, &p.text)))
+    pasted::get(&ch.label(), pid(ch)).is_some_and(|p| pasted::in_box(screen, &p.text))
+}
+
+static HINTS: Mutex<Vec<(&'static str, String)>> = Mutex::new(vec![]);
+
+// The hint an agent shows in an empty input box is not always dim. What the box holds while
+// nothing was typed is that hint, so it is remembered and not taken for a draft later.
+fn has_draft(ch: &Channel, a: &Agent, screen: &str) -> bool {
+    let typed = crate::hold::input_text(screen);
+    let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
+    match (unsent(ch), typed) {
+        (_, Some(t)) if t.is_empty() => false,
+        (Some(0), Some(t)) => {
+            if !hints.iter().any(|h| h.0 == a.id && h.1 == t) {
+                if hints.len() >= PLACEHOLDERS {
+                    hints.remove(0);
+                }
+                hints.push((a.id, t));
+            }
+            false
+        }
+        (Some(n), Some(t)) => {
+            let shown = t.chars().filter(|c| !c.is_whitespace()).count();
+            (n > 2 || shown == n) && !hints.iter().any(|h| h.0 == a.id && h.1 == t)
+        }
+        (Some(n), None) => n > 2,
+        (None, _) => false,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -345,36 +353,64 @@ enum Step {
     Done,
 }
 
-fn next_step(ch: &Channel, a: &Agent, screen: &str, text: &str) -> Result<Step, &'static str> {
-    let now = mark(ch, screen);
-    let before = pasted(|m| {
-        m.get(&ch.label())
-            .map(|p| (p.text == text, p.entered, p.mark != now, p.at.elapsed()))
-    });
-    let shown = || {
-        let words = squash(text);
-        words.chars().count() >= HEAD && squash(&crate::hold::plain_text(screen)).contains(&words)
+// `job` names a delivery that is tried again until it goes through. The same text sent again
+// without it is a new wish of the user, so it is not taken for the earlier one.
+fn next_step(
+    ch: &Channel,
+    a: &Agent,
+    screen: &str,
+    text: &str,
+    job: Option<&str>,
+) -> Result<Step, &'static str> {
+    let before = pasted::get(&ch.label(), pid(ch));
+    let (same, other) = match before {
+        Some(p) if p.text == text => (Some(p), None),
+        p => (None, p),
     };
+    let again = same
+        .as_ref()
+        .is_some_and(|p| job.is_some() && p.job.as_deref() == job);
     if !a.reads_box {
-        return match before {
-            _ if asking(ch) || crate::hold::menu_open(screen) => Err(ASKING),
-            Some((true, _, moved, _)) if !moved || shown() => Ok(Step::Enter),
+        if asking(ch) || crate::hold::menu_open(screen) {
+            return Err(ASKING);
+        }
+        return match (same, unsent(ch)) {
+            (Some(p), None) => Ok(match crate::hold::input_text(screen) {
+                Some(_) if pasted::in_box(screen, text) => Step::Enter,
+                Some(_) if again && p.entered => Step::Done,
+                Some(_) => Step::Paste,
+                None => Step::Enter,
+            }),
+            (Some(p), Some(n)) if n == p.unsent && n > 0 => Ok(Step::Enter),
+            (Some(_), Some(0)) if again => Ok(Step::Done),
+            (Some(_), Some(n)) if n > 0 => Err(BOX_FULL),
+            _ if has_draft(ch, a, screen) => Err(BOX_FULL),
             _ => Ok(Step::Paste),
         };
     }
-    let typed = crate::hold::input_text(screen);
-    let empty = typed.as_deref() == Some("");
-    match before {
-        Some((true, ..)) if typed.as_deref().is_some_and(|t| ours(t, text)) => Ok(Step::Enter),
-        Some((true, true, ..)) => typed.map(|_| Step::Done).ok_or(NO_BOX),
-        Some((true, false, ..)) if empty && shown() => Ok(Step::Done),
-        Some((same, false, moved, age))
-            if empty && age < STALL_WAIT && (!moved || (same && age < REPASTE_AFTER)) =>
-        {
-            Err(SENDING)
+    let now = mark(ch, screen);
+    let moved = |p: &Pasted| p.mark != Some(now);
+    let age = |p: &Pasted| now_ms() - p.at_ms;
+    let empty = crate::hold::input_text(screen).as_deref() == Some("");
+    if let Some(p) = same {
+        if pasted::in_box(screen, text) {
+            return Ok(Step::Enter);
         }
-        _ => blocked(a, screen).map_or(Ok(Step::Paste), Err),
+        if empty {
+            let taken = moved(&p) && pasted::copies(screen, text) > p.copies;
+            return match p.entered {
+                _ if taken => Ok(Step::Done),
+                true if again => Ok(Step::Done),
+                false if !moved(&p) && age(&p) < STALL_MS => Err(SENDING),
+                false if again && age(&p) < REPASTE_MS => Err(SENDING),
+                _ => Ok(Step::Paste),
+            };
+        }
     }
+    if other.is_some_and(|p| empty && !p.entered && !moved(&p) && age(&p) < STALL_MS) {
+        return Err(SENDING);
+    }
+    blocked(a, screen).map_or(Ok(Step::Paste), Err)
 }
 
 struct Busy(String);
@@ -411,14 +447,27 @@ pub fn held(ch: &Channel, tmux: Option<&Tmux>) -> Option<SendError> {
     if !a.reads_box && asking(ch) {
         return Some(SendError::NotReady(ASKING));
     }
-    if a.reads_box && left_over(ch, &screen) {
+    if left_over(ch, &screen) {
         return Some(SendError::NotReady(NOT_TAKEN));
+    }
+    if !a.reads_box && has_draft(ch, a, &screen) {
+        return Some(SendError::NotReady(BOX_FULL));
     }
     blocked(a, &screen).map(SendError::NotReady)
 }
 
 pub fn send(ch: &Channel, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
-    Claim::take(ch)?.send(text, tmux, buffer)
+    Claim::take(ch)?.send(text, tmux, buffer, None)
+}
+
+pub fn send_job(
+    ch: &Channel,
+    text: &str,
+    tmux: Option<&Tmux>,
+    buffer: &str,
+    job: &str,
+) -> Result<(), SendError> {
+    Claim::take(ch)?.send(text, tmux, buffer, Some(job))
 }
 
 pub struct Claim {
@@ -443,44 +492,72 @@ impl Claim {
         }
     }
 
-    pub fn send(&self, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
+    pub fn send(
+        &self,
+        text: &str,
+        tmux: Option<&Tmux>,
+        buffer: &str,
+        job: Option<&str>,
+    ) -> Result<(), SendError> {
         let who = recipient(&self.ch, tmux)?;
-        type_in(&self.ch, who, text, tmux, buffer, None)
+        type_in(&self.ch, who, text, tmux, buffer, job, None)
     }
 }
 
-// The agent can open a dialog between the paste and the Enter, and an Enter would answer it.
-// `startup` is set for a first prompt, and says whether the agent showed its input box.
 fn type_in(
     ch: &Channel,
     who: Option<&'static Agent>,
     text: &str,
     tmux: Option<&Tmux>,
     buffer: &str,
+    job: Option<&str>,
     startup: Option<bool>,
 ) -> Result<(), SendError> {
+    let r = put_and_enter(ch, who, text, tmux, buffer, job, startup);
+    match &r {
+        Err(SendError::NotReady(_)) => pasted::keep(&ch.label()),
+        _ => pasted::forget(&ch.label()),
+    }
+    r
+}
+
+// The agent can open a dialog between the paste and the Enter, and an Enter would answer it.
+// `startup` is set for a first prompt, and says whether the agent showed its input box.
+fn put_and_enter(
+    ch: &Channel,
+    who: Option<&'static Agent>,
+    text: &str,
+    tmux: Option<&Tmux>,
+    buffer: &str,
+    job: Option<&str>,
+    startup: Option<bool>,
+) -> Result<(), SendError> {
+    let label = ch.label();
     let step = match who {
-        Some(a) => first_step(ch, a, text, tmux)?,
+        Some(a) => first_step(ch, a, text, tmux, job)?,
         None => Step::Paste,
     };
     if step == Step::Done {
-        forget(ch);
         return Ok(());
     }
+    let mut copies = pasted::get(&label, pid(ch)).map_or(0, |p| p.copies);
     if step == Step::Paste {
-        let mark = mark(ch, &shown(ch, tmux));
+        let screen = shown(ch, tmux);
+        copies = pasted::copies(&screen, text);
+        let mark = mark(ch, &screen);
         insert(ch, text, tmux, buffer).map_err(SendError::Failed)?;
         if who.is_some() {
             let now = Pasted {
                 text: text.into(),
+                job: job.map(String::from),
+                pid: pid(ch),
                 entered: false,
-                mark,
-                at: Instant::now(),
+                copies,
+                unsent: unsent(ch).unwrap_or(0),
+                at_ms: now_ms(),
+                mark: Some(mark),
             };
-            pasted(|m| {
-                m.retain(|_, p| p.at.elapsed() < PROMPT_WAIT);
-                m.insert(ch.label(), now)
-            });
+            pasted::put(label.clone(), now);
         }
         std::thread::sleep(PASTE_SETTLE);
     }
@@ -496,37 +573,46 @@ fn type_in(
             }
             std::thread::sleep(ANSWER_GAP);
         }
-        if !a.reads_box && asking(ch) {
-            return Err(SendError::NotReady(ASKING));
+        if !a.reads_box {
+            if asking(ch) {
+                return Err(SendError::NotReady(ASKING));
+            }
+            let kept = pasted::get(&label, pid(ch));
+            if unsent(ch).is_some_and(|n| kept.is_some_and(|p| p.unsent != n)) {
+                return Err(SendError::NotReady(BOX_FULL));
+            }
         }
     }
     enter(ch, tmux)?;
-    pasted(|m| {
-        if let Some(p) = m.get_mut(&ch.label()) {
-            p.entered = true;
-        }
-    });
-    let reads = who.is_some_and(|a| a.reads_box);
-    if reads || startup.is_some() {
-        let blind = match startup {
-            Some(false) => READY_WAIT * 3,
-            _ => CONFIRM_AFTER,
-        };
-        if !taken(ch, text, tmux, blind)? && reads {
-            return Err(SendError::NotReady(NOT_TAKEN));
+    pasted::entered(&label);
+    match who.is_some_and(|a| a.reads_box) {
+        false if startup.is_none() => Ok(()),
+        reads => {
+            let blind = match startup {
+                Some(false) => READY_WAIT * 3,
+                _ => CONFIRM_AFTER,
+            };
+            match taken(ch, text, tmux, blind, copies, reads) {
+                Err(SendError::NotReady(_)) if !reads => Ok(()),
+                r => r,
+            }
         }
     }
-    forget(ch);
-    Ok(())
 }
 
 // A "needs input" flag can outlive its dialog, and can also come just before the dialog is
 // drawn: an input box that stays empty for a moment tells the two apart.
-fn first_step(ch: &Channel, a: &Agent, text: &str, tmux: Option<&Tmux>) -> Result<Step, SendError> {
+fn first_step(
+    ch: &Channel,
+    a: &Agent,
+    text: &str,
+    tmux: Option<&Tmux>,
+    job: Option<&str>,
+) -> Result<Step, SendError> {
     let begin = Instant::now();
     loop {
         let waited = begin.elapsed() >= REDRAW_WAIT;
-        match next_step(ch, a, &shown(ch, tmux), text) {
+        match next_step(ch, a, &shown(ch, tmux), text, job) {
             Ok(s) if waited || !asking(ch) => return Ok(s),
             Err(why) if waited || why == ASKING => return Err(SendError::NotReady(why)),
             _ => std::thread::sleep(REDRAW_WAIT / 10),
@@ -545,13 +631,16 @@ fn enter(ch: &Channel, tmux: Option<&Tmux>) -> Result<(), SendError> {
 
 // An agent can show the pasted text yet miss the Enter that follows it. Press Enter again
 // only while its input box still holds this text, so a dialog or menu that replaced the box
-// is never answered by mistake.
+// is never answered by mistake. While the box is hidden, only a new copy of the text in the
+// conversation tells that it was taken and not covered.
 fn taken(
     ch: &Channel,
     text: &str,
     tmux: Option<&Tmux>,
     blind: Duration,
-) -> Result<bool, SendError> {
+    copies: usize,
+    reads: bool,
+) -> Result<(), SendError> {
     let begin = Instant::now();
     let (mut pressed, mut resent) = (begin, 0);
     loop {
@@ -560,21 +649,36 @@ fn taken(
             Channel::Pane(_) => CONFIRM_POLL,
         });
         if matches!(ch, Channel::Term(t) if t.exited()) {
-            return Ok(true);
+            return Ok(());
         }
-        match crate::hold::input_text(&shown(ch, tmux)) {
-            Some(typed) if ours(&typed, text) => {
-                if pressed.elapsed() < CONFIRM_AFTER {
-                    continue;
-                }
-                if resent == RESENDS {
-                    return Ok(false);
-                }
-                enter(ch, tmux)?;
-                (pressed, resent) = (Instant::now(), resent + 1);
+        let screen = shown(ch, tmux);
+        let typed = crate::hold::input_text(&screen);
+        if typed.as_deref() == Some("") {
+            return Ok(());
+        }
+        if pasted::in_box(&screen, text) {
+            if pressed.elapsed() < CONFIRM_AFTER {
+                continue;
             }
-            None if begin.elapsed() < blind => {}
-            _ => return Ok(true),
+            if resent == RESENDS {
+                return Err(SendError::NotReady(NOT_TAKEN));
+            }
+            enter(ch, tmux)?;
+            (pressed, resent) = (Instant::now(), resent + 1);
+            continue;
+        }
+        if text.starts_with('/')
+            || pasted::copies(&screen, text) > copies
+            || (!reads && typed.is_some())
+        {
+            return Ok(());
+        }
+        if begin.elapsed() >= blind {
+            return Err(SendError::NotReady(match typed {
+                Some(t) if crate::hold::numbered(&t) => ASKING,
+                Some(_) => BOX_FULL,
+                None => NO_BOX,
+            }));
         }
     }
 }
@@ -668,9 +772,14 @@ fn claim_when_free(t: &Term, ch: &Channel) -> Option<Busy> {
 
 pub fn when_started(t: &Arc<Term>, text: &str, startup: StartupPrompt) {
     let ch = Channel::Term(t.clone());
-    let Some(_busy) = claim_when_free(t, &ch) else {
+    let Some(busy) = claim_when_free(t, &ch) else {
         return;
     };
+    when_claimed(t, text, startup, Claim { ch, _busy: busy });
+}
+
+pub fn when_claimed(t: &Arc<Term>, text: &str, startup: StartupPrompt, claim: Claim) {
+    let ch = claim.ch.clone();
     if !settle(t, Duration::from_secs(30), Duration::from_millis(100)) {
         return;
     }
@@ -707,7 +816,7 @@ pub fn when_started(t: &Arc<Term>, text: &str, startup: StartupPrompt) {
         if t.exited() {
             return;
         }
-        match type_in(&ch, who, text, None, "", Some(ready)) {
+        match type_in(&ch, who, text, None, "", Some(FIRST), Some(ready)) {
             Err(SendError::NotReady(_)) if begin.elapsed() < PROMPT_WAIT => {
                 std::thread::sleep(CONFIRM_AFTER)
             }
@@ -722,9 +831,11 @@ pub fn when_started(t: &Arc<Term>, text: &str, startup: StartupPrompt) {
     }
 }
 
+const FIRST: &str = "first prompt";
 const PROMPT_WAIT: Duration = Duration::from_secs(86_400);
 const PROMPT_POLL: Duration = Duration::from_millis(250);
 
+const RECHECK: Duration = Duration::from_secs(10);
 const READY_WAIT: Duration = Duration::from_secs(5);
 const CONFIRM_AFTER: Duration = Duration::from_secs(1);
 const RESENDS: usize = 3;
@@ -753,10 +864,11 @@ fn unblocked(ch: &Channel, t: &Term, a: &Agent, text: &str) -> bool {
             return false;
         }
         let w = t.written();
-        if w != seen || looked.elapsed() >= REPASTE_AFTER && pasted(|m| m.contains_key(&ch.label()))
+        if w != seen
+            || looked.elapsed() >= RECHECK && pasted::get(&ch.label(), t.info().pid).is_some()
         {
             (seen, looked) = (w, Instant::now());
-            if next_step(ch, a, &t.grid().ansi(), text).is_ok() {
+            if next_step(ch, a, &t.grid().ansi(), text, Some(FIRST)).is_ok() {
                 return true;
             }
         }
@@ -769,36 +881,6 @@ fn unblocked(ch: &Channel, t: &Term, a: &Agent, text: &str) -> bool {
             PROMPT_POLL
         });
     }
-}
-
-fn squash(s: &str) -> String {
-    let words: String = s.chars().filter(|c| c.is_alphanumeric()).collect();
-    match words.is_empty() {
-        true => s
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '\u{fe0f}')
-            .collect(),
-        false => words,
-    }
-}
-
-fn starts_as(typed: &str, text: &str) -> bool {
-    let head: String = squash(text).chars().take(HEAD).collect();
-    head.chars().count() == HEAD && squash(typed).starts_with(&head)
-}
-
-fn ours(typed: &str, text: &str) -> bool {
-    let typed = typed.trim();
-    if text.is_empty() || typed.is_empty() {
-        return false;
-    }
-    let placeholder = typed.starts_with("[Pasted")
-        && typed.ends_with(']')
-        && typed.matches(['[', ']']).count() == 2;
-    let (words, all) = (squash(typed), squash(text));
-    placeholder
-        || (words.chars().count() >= all.chars().count().min(HEAD) && all.contains(&words))
-        || (typed.contains("Truncated text #") && starts_as(typed, text))
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -843,7 +925,11 @@ impl Queue {
         let pending = std::mem::take(&mut *self.lock());
         let mut kept: Vec<Job> = pending.into_iter().filter(|j| keep(j)).collect();
         let mut g = self.lock();
-        kept.append(&mut g);
+        for j in g.drain(..) {
+            if !kept.iter().any(|x| x.id == j.id && x.target == j.target) {
+                kept.push(j);
+            }
+        }
         *g = kept;
     }
 }
@@ -885,7 +971,7 @@ mod tests {
 
     fn unsent(screen: &str, text: &str) -> bool {
         let shown = crate::screen::render(screen.as_bytes(), 60, 12).ansi();
-        crate::hold::input_text(&shown).is_some_and(|typed| ours(&typed, text))
+        crate::hold::input_text(&shown).is_some_and(|typed| pasted::ours(&typed, text))
     }
 
     #[test]
@@ -945,7 +1031,16 @@ mod tests {
 
     #[cfg(unix)]
     fn first(t: &Arc<Term>, text: &str, ready: bool) {
-        type_in(&Channel::Term(t.clone()), None, text, None, "", Some(ready)).unwrap();
+        type_in(
+            &Channel::Term(t.clone()),
+            None,
+            text,
+            None,
+            "",
+            None,
+            Some(ready),
+        )
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -957,10 +1052,14 @@ mod tests {
     #[cfg(unix)]
     impl Fake {
         fn new(tag: &str, body: &str) -> Fake {
+            Fake::of("claude", tag, body)
+        }
+
+        fn of(agent: &str, tag: &str, body: &str) -> Fake {
             let dir = std::env::temp_dir().join(format!("sb-deliver-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let (bin, script) = (dir.join("claude"), dir.join("script"));
+            let (bin, script) = (dir.join(agent), dir.join("script"));
             std::os::unix::fs::symlink("/bin/sh", &bin).unwrap();
             let head = r##"cd "$(dirname "$0")"
 stty -echo -icanon
@@ -980,13 +1079,17 @@ take() { rd >/dev/null; echo "$a" >> got; }
                 ..Default::default()
             })
             .unwrap();
-            assert_eq!(t.info().agent.as_deref(), Some("claude"));
+            assert_eq!(t.info().agent.as_deref(), Some(agent));
             wait_screen(&t, "❯");
             Fake { t, dir }
         }
 
         fn ch(&self) -> Channel {
             Channel::Term(self.t.clone())
+        }
+
+        fn send_job(&self, text: &str, job: &str) -> Result<(), SendError> {
+            send_job(&self.ch(), text, None, "", job)
         }
 
         fn send(&self, text: &str) -> Result<(), SendError> {
@@ -1091,11 +1194,136 @@ take() { rd >/dev/null; echo "$a" >> got; }
             "stall",
             "draw ''; sleep 8; a=$(rd); draw \"$a\"; take; draw ''",
         );
-        let refused = f.send(ONE);
+        let refused = f.send_job(ONE, "m1");
         assert_eq!(refused, Err(SendError::NotReady(SENDING)));
         let begin = Instant::now();
-        while f.send(ONE).is_err() && begin.elapsed() < Duration::from_secs(20) {}
+        while f.send_job(ONE, "m1").is_err() && begin.elapsed() < Duration::from_secs(20) {}
         f.wait_got(&format!("{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn words_typed_by_the_user_during_a_delivery_are_not_sent_with_it() {
+        for (tag, shown) in [("before", "abc $a"), ("after", "$a and also my own words")] {
+            let f = Fake::new(
+                tag,
+                &format!("draw ''; a=$(rd); draw \"{shown}\"; a=entered; take"),
+            );
+            assert_eq!(f.send(ONE), Err(SendError::NotReady(BOX_FULL)), "{tag}");
+            assert_eq!(f.got(), "");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dialog_without_numbers_is_not_answered_when_the_text_was_sent_before() {
+        let f = Fake::new(
+            "plain-dialog",
+            &format!("draw ''; a=$(rd); printf '\\033[2J\\033[H❯ {ONE}\\n● ok\\nMay I?\\n❯ Yes, allow\\n  No\\n'; a=answered; take"),
+        );
+        assert!(matches!(f.send(ONE), Err(SendError::NotReady(_))));
+        assert_eq!(f.got(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dialog_that_takes_the_enter_does_not_count_as_sent() {
+        let f = Fake::new(
+            "swallow",
+            "draw ''; a=$(rd); draw \"$a\"; rd >/dev/null; printf '\\033[2J\\033[HProceed?\\n❯ 1. Yes\\n  2. No\\n'; sleep 3; draw \"$a\"; take; draw ''; a=$(rd); draw \"$a\"; take; draw ''",
+        );
+        assert_eq!(f.send_job(ONE, "m1"), Err(SendError::NotReady(ASKING)));
+        assert_eq!(f.got(), "");
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(f.send_job(ONE, "m1"), Ok(()));
+        f.wait_got(&format!("{ONE}\n"), 5);
+        assert_eq!(f.send(TWO), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dialog_the_agent_opens_after_taking_the_text_counts_as_sent() {
+        let f = Fake::new(
+            "answered",
+            "draw ''; a=$(rd); draw \"$a\"; take; printf '\\033[2J\\033[H❯ %s\\n\\nProceed?\\n❯ 1. Yes\\n  2. No\\n' \"$a\"",
+        );
+        assert_eq!(f.send(ONE), Ok(()));
+        f.wait_got(&format!("{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn text_the_user_cleared_is_typed_again_when_it_is_sent_again() {
+        let f = Fake::new(
+            "cleared",
+            "draw ''; a=$(rd); draw \"$a\"; for i in 1 2 3 4; do rd >/dev/null; done; sleep 2; draw ''; a=$(rd); draw \"$a\"; take; draw ''",
+        );
+        assert_eq!(f.send(ONE), Err(SendError::NotReady(NOT_TAKEN)));
+        wait_empty(&f.t);
+        assert_eq!(f.send(ONE), Ok(()));
+        f.wait_got(&format!("{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    fn wait_empty(t: &Arc<Term>) {
+        assert!(empty_prompt(
+            t,
+            Duration::from_secs(5),
+            Duration::from_millis(50)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repeated_text_is_not_lost_when_the_agent_stalls() {
+        let f = Fake::new(
+            "repeat",
+            "echo2() { printf '\\033[2J\\033[H❯ %s\\n● ok\\n%s\\n❯ %s\\n%s\\n' \"$o\" \"$r\" \"$1\" \"$r\"; }; draw ''; a=$(rd); draw \"$a\"; take; o=$a; echo2 ''; sleep 6; a=$(rd); echo2 \"$a\"; take; echo2 ''",
+        );
+        assert_eq!(f.send(ONE), Ok(()));
+        assert_eq!(f.send_job(ONE, "m2"), Err(SendError::NotReady(SENDING)));
+        let begin = Instant::now();
+        while f.send_job(ONE, "m2").is_err() && begin.elapsed() < Duration::from_secs(15) {}
+        f.wait_got(&format!("{ONE}\n{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_is_left_alone_in_every_agent() {
+        let f = Fake::of(
+            "gemini",
+            "gemini-draft",
+            "p() { printf '\\033[2J\\033[H%s\\n> %s\\n%s\\n' \"$r\" \"$1\" \"$r\"; }; p '❯ hint'; a=$(rd); p \"$a\"; rd >/dev/null; echo \"user: $a\" >> got; p '❯ hint'; a=$(rd); p \"$a\"; take",
+        );
+        assert_eq!(held(&f.ch(), None), None);
+        f.t.input(b"delete the").unwrap();
+        wait_screen(&f.t, "delete the");
+        assert_eq!(held(&f.ch(), None), Some(SendError::NotReady(BOX_FULL)));
+        assert_eq!(f.send(ONE), Err(SendError::NotReady(BOX_FULL)));
+        f.t.input(b"\r").unwrap();
+        f.wait_got("user: delete the\n", 5);
+        assert_eq!(f.send(ONE), Ok(()));
+        f.wait_got(&format!("user: delete the\n{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_short_text_kept_back_by_a_menu_is_typed_once_in_every_agent() {
+        let f = Fake::of(
+            "gemini",
+            "gemini-menu",
+            "printf '❯ \\n'; a=$(rd); printf '\\033[2J\\033[HAllow?\\n❯ 1. Yes\\n  2. No\\n'; sleep 5; printf '\\033[2J\\033[H> %s\\n' \"$a\"; b=$(rd); a=\"$a$b\"; echo \"$a\" >> got",
+        );
+        assert_eq!(
+            f.send_job("continue", "m1"),
+            Err(SendError::NotReady(ASKING))
+        );
+        let begin = Instant::now();
+        while f.send_job("continue", "m1").is_err() && begin.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(f.got().trim(), "continue");
     }
 
     #[cfg(unix)]
@@ -1314,6 +1542,11 @@ take() { rd >/dev/null; echo "$a" >> got; }
             j.id == "b"
         });
         assert_eq!(seen, ["a", "b"]);
+        q.drain(|j| {
+            q.push(j.clone());
+            true
+        });
+        assert_eq!(q.snapshot().len(), 1);
         assert!(!q.contains("a") && q.contains("b"));
         q.remove("b");
         assert!(!q.contains("b"));
