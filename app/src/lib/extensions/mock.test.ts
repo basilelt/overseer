@@ -17,6 +17,12 @@ describe('mock /v1/extensions answers like the daemon', () => {
     expect(await err(m.request('POST', '/v1/extensions/hello/panels/main/render', {}))).toMatchObject({ status: 409 });
   });
 
+  it('refuses an approval of other access than it asks for', async () => {
+    const m = make();
+    expect(await err(m.request('POST', '/v1/extensions/hello/enable', { capabilities: ['notify'] }))).toMatchObject({ status: 409, message: 'the access extension hello asks for has changed; review it again' });
+    expect(await m.request('POST', '/v1/extensions/hello/enable', { capabilities: ['events.read', 'notify', 'lines.read'] })).toMatchObject({ enabled: true });
+  });
+
   it('404s an unknown extension, command and panel, and 400s a bad id', async () => {
     const m = make();
     await m.request('POST', '/v1/extensions/hello/enable');

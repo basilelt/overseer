@@ -2416,9 +2416,10 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   after two minutes without use. With no extension installed Overseer starts no thread or process
   for them.
 - An extension that asks for more or other access than you approved is off until you enable it again;
-  the dialog says what is new, and a message with **Review** tells you once after the app connects.
-  This also happens once, after the update to 1.0, to an extension that listens to events: receiving
-  them is now part of the access you approve. Extensions that listen to no events stay on.
+  the dialog says what is new, and a message with **Review** tells you when the app opens. **Keep off**
+  ends the reminder. This also happens once, after the update to 1.0, to an extension that listens to
+  events you did not approve yet: receiving them is now part of the access you approve. Extensions
+  that listen to no events stay on.
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was

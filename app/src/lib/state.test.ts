@@ -638,7 +638,7 @@ describe('daemon events', () => {
   it('offers a review of an extension whose access has to be approved again', async () => {
     m.override['GET /v1/extensions'] = () => [{ id: 'watcher', name: 'Watcher', enabled: false, running: false, needsApproval: true, newAccess: ['events.read'] }];
     await app.refresh();
-    await vi.waitFor(() => expect(app.toast?.text).toBe('Watcher is off until you approve the access it asks for.'));
+    await vi.waitFor(() => expect(app.toast?.text).toBe('Off until you approve the access they ask for: Watcher'));
     app.runToastAction();
     expect(app.overlay).toBe('extensions');
     app.overlay = null;

@@ -102,7 +102,7 @@ events need `lines.read`, all others need `events.read`, and a pattern that cove
 both. List them in `capabilities`. When a manifest does not (it was written before `events.read`
 existed), Overseer adds them itself: the approval box and `overseer ext check`, `install` and
 `enable` show them together with the event names, and nothing in the extension has to change. An
-extension that was enabled before then and listens to events is off until the user enables it
+extension that was enabled without the access its events need is off until the user enables it
 again; one without `events` is not affected.
 
 Overseer 0.40 and older refuse a manifest that lists `events.read`. Leave it out if the same folder

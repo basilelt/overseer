@@ -404,14 +404,7 @@ fn read_enabled(state: &Path) -> HashMap<String, Vec<String>> {
         .map(|o| {
             o.iter()
                 .map(|(k, v)| {
-                    let caps = v["capabilities"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|c| c.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let caps = strings(&v["capabilities"]).unwrap_or_default();
                     (k.clone(), caps)
                 })
                 .collect()
@@ -448,6 +441,14 @@ pub fn is_enabled(state: &Path, m: &Manifest) -> bool {
         .is_some_and(|granted| *granted == m.sorted_caps())
 }
 
+fn strings(v: &Value) -> Option<Vec<String>> {
+    v.as_array().map(|a| {
+        a.iter()
+            .filter_map(|c| c.as_str().map(String::from))
+            .collect()
+    })
+}
+
 fn new_access(granted: &[String], m: &Manifest) -> Vec<String> {
     m.sorted_caps()
         .into_iter()
@@ -461,11 +462,20 @@ fn not_enabled(state: &Path, m: &Manifest) -> String {
         return format!("extension {id} is not enabled");
     };
     let more = new_access(&granted, m);
-    let what = if more.is_empty() {
+    let mut what = if more.is_empty() {
         "the access it asks for changed".into()
     } else {
         format!("it now also asks for {}", more.join(", "))
     };
+    if more
+        .iter()
+        .any(|c| m.events.iter().flat_map(|e| event_caps(e)).any(|n| n == c))
+    {
+        what.push_str(&format!(
+            " because it receives events ({})",
+            m.events.join(", ")
+        ));
+    }
     format!("extension {id} is not enabled: {what}; approve it under Extensions in the app or with `overseer ext enable {id}`")
 }
 
@@ -1609,7 +1619,12 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     Ok(json!({"id": id, "removed": true}))
 }
 
-pub fn set_enabled(state: &Path, id: &str, enable: bool) -> Result<Value, (u16, String)> {
+pub fn set_enabled(
+    state: &Path,
+    id: &str,
+    enable: bool,
+    shown: Option<Vec<String>>,
+) -> Result<Value, (u16, String)> {
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
@@ -1623,7 +1638,18 @@ pub fn set_enabled(state: &Path, id: &str, enable: bool) -> Result<Value, (u16, 
             .manifest
             .as_ref()
             .map_err(|e| (409, format!("extension {id} is invalid: {e}")))?;
-        on.insert(id.to_string(), m.sorted_caps());
+        if shown.is_some_and(|mut s| {
+            s.sort();
+            s != m.sorted_caps()
+        }) {
+            return Err((
+                409,
+                format!("the access extension {id} asks for has changed; review it again"),
+            ));
+        }
+        if on.insert(id.to_string(), m.sorted_caps()) != Some(m.sorted_caps()) {
+            stop(id);
+        }
     } else {
         on.remove(id);
     }
@@ -1803,8 +1829,11 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
     let state = ctx.state_dir.as_path();
     let ext = |id: &str, rest: &[&str]| -> Option<(u16, Value)> {
         Some(match (r.method.as_str(), rest) {
-            ("POST", ["enable"]) => res(200, set_enabled(state, id, true)),
-            ("POST", ["disable"]) => res(200, set_enabled(state, id, false)),
+            ("POST", ["enable"]) => res(
+                200,
+                set_enabled(state, id, true, strings(&body["capabilities"])),
+            ),
+            ("POST", ["disable"]) => res(200, set_enabled(state, id, false, None)),
             ("DELETE", []) => res(200, uninstall(state, id)),
             ("GET", ["log"]) => {
                 if !valid_id(id) {
@@ -2098,6 +2127,9 @@ mod tests {
         let e = not_enabled(&state, &m);
         assert!(e.contains("now also asks for events.read;"), "{e}");
         assert!(e.contains("overseer ext enable hello"), "{e}");
+        let m = manifest(json!({"capabilities": ["notify", EVENTS_READ], "events": ["task.*"]}));
+        let e = not_enabled(&state, &m);
+        assert!(e.contains("because it receives events (task.*);"), "{e}");
         grant(&["net", "notify", EVENTS_READ]);
         assert!(not_enabled(&state, &m).contains("access it asks for changed"));
         let _ = std::fs::remove_dir_all(&state);

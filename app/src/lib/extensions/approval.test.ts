@@ -12,22 +12,24 @@ describe('askApproval', () => {
   it('asks once per extension and opens the dialog', () => {
     const app = { open: vi.fn(), notify: vi.fn() };
     extensions.list = [ext('one', true), ext('off', false)];
-    askApproval(app);
-    askApproval(app);
+    askApproval(app, 'local');
+    askApproval(app, 'local');
     expect(app.notify).toHaveBeenCalledTimes(1);
     const [text, , action] = app.notify.mock.calls[0];
-    expect(text).toBe('ONE is off until you approve the access it asks for.');
+    expect(text).toBe('Off until you approve the access they ask for: ONE');
     action.run();
     expect(app.open).toHaveBeenCalledWith('extensions');
     extensions.list = [ext('one', true), ext('two', true)];
-    askApproval(app);
-    expect(app.notify.mock.calls[1][0]).toBe('TWO is off until you approve the access it asks for.');
+    askApproval(app, 'local');
+    expect(app.notify.mock.calls[1][0]).toBe('Off until you approve the access they ask for: TWO');
+    askApproval(app, 'box');
+    expect(app.notify.mock.calls[2][0]).toContain('ONE, TWO');
   });
 
   it('stays quiet when nothing waits', () => {
     const app = { open: vi.fn(), notify: vi.fn() };
     extensions.list = [ext('three', false)];
-    askApproval(app);
+    askApproval(app, 'local');
     expect(app.notify).not.toHaveBeenCalled();
   });
 });

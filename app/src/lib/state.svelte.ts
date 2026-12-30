@@ -339,7 +339,7 @@ class AppState {
     const a = this.api;
     this.loadProfiles();
     void reloadExtensions(this.client).then(() => {
-      if (extensions.list.some((e) => e.needsApproval)) void import('./extensions/approval').then((m) => m.askApproval(this));
+      if (extensions.list.some((e) => e.needsApproval)) void import('./extensions/approval').then((m) => m.askApproval(this, hostKey(this.conn.target)));
     });
     this.refreshing++;
     const epoch = this.epoch;

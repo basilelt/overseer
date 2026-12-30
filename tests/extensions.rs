@@ -561,6 +561,14 @@ fn an_extension_that_listens_to_events_waits_for_their_approval() {
     let (_, out, _) = cli(&app, &["ext", "list"]);
     assert!(out.contains("needs approval"), "{out}");
     assert!(out.contains("(new: events.read)"), "{out}");
+    assert!(why.contains("receives events (workspace.*)"), "{why}");
+    let other = app.fx.base.join("early");
+    std::fs::create_dir_all(&other).unwrap();
+    app.ok(
+        "POST",
+        "/v1/workspaces",
+        json!({"name": "early", "path": other}),
+    );
     let (ok, _, err) = cli(&app, &["ext", "enable", "hello"]);
     assert!(ok, "{err}");
     let dir = app.fx.wt.to_string_lossy().into_owned();
@@ -571,6 +579,40 @@ fn an_extension_that_listens_to_events_waits_for_their_approval() {
             .as_str()
             .is_some_and(|t| t.contains("1 workspace events"))
     });
+}
+
+#[test]
+fn approving_a_changed_manifest_restarts_the_extension_with_the_access_that_was_shown() {
+    let app = App::new("ext-changed", json!({"autoConcurrency": 0}));
+    installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/hello/overseer-extension.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    m["capabilities"] = json!(["notify", "lines.read"]);
+    m["events"] = json!([]);
+    std::fs::write(&path, m.to_string()).unwrap();
+    let (code, v) = app.req(
+        "POST",
+        "/v1/extensions/hello/enable",
+        json!({"capabilities": ["notify", "lines.read", "events.read"]}),
+    );
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("has changed"), "{v}");
+    app.ok(
+        "POST",
+        "/v1/extensions/hello/enable",
+        json!({"capabilities": ["notify", "lines.read"]}),
+    );
+    assert_eq!(state_of(&app)["running"], false);
+    let dir = app.fx.wt.to_string_lossy().into_owned();
+    app.ok("POST", "/v1/workspaces", json!({"name": "w", "path": dir}));
+    let v = app.ok("POST", "/v1/extensions/hello/panels/main/render", json!({}));
+    let text = v["ui"]["children"][1]["text"].as_str().unwrap();
+    assert!(text.contains("0 workspace events"), "{text}");
 }
 
 #[test]

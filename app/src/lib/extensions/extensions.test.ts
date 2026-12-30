@@ -16,7 +16,7 @@ describe('extensions api', () => {
     const { calls, c } = capture();
     const a = extensionsApi(c);
     await a.install('/home/me/my ext');
-    await a.enable('a b');
+    await a.enable('a b', ['notify']);
     await a.disable('x');
     await a.remove('x');
     await a.log('x');
@@ -25,7 +25,7 @@ describe('extensions api', () => {
     await a.action('x', 'p', 'add', 1, { note: 'n' });
     expect(calls).toEqual([
       ['POST', '/v1/extensions/install', { path: '/home/me/my ext' }],
-      ['POST', '/v1/extensions/a%20b/enable'],
+      ['POST', '/v1/extensions/a%20b/enable', { capabilities: ['notify'] }],
       ['POST', '/v1/extensions/x/disable'],
       ['DELETE', '/v1/extensions/x'],
       ['GET', '/v1/extensions/x/log'],
