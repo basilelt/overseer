@@ -321,6 +321,7 @@ export const core = {
   'task.fromOverseer': 'Overseer',
   'task.toTask': 'to #{n}',
   'task.undelivered': 'Not delivered yet',
+  'task.held': 'Sent as soon as it can be: {why}',
   'task.new': 'New task',
   'task.title': 'Title',
   'task.titlePlaceholder': 'What should the agent do?',

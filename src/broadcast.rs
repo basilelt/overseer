@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::deliver::{self, Channel, Job, NotIdle, Queue, Rules};
+use crate::deliver::{self, Channel, Job, NotIdle, Queue, Rules, SendError};
 use crate::http::{bad, Res};
 use crate::registry::db;
 use crate::term;
@@ -184,20 +184,33 @@ pub fn post(ctx: &Ctx, b: &Value) -> Res<Value> {
             let (text, tmux, buffer) = (text.to_string(), ctx.tmux.clone(), format!("sb-{id}-{i}"));
             jobs.push((
                 results.len(),
+                target.clone(),
                 std::thread::spawn(move || deliver::send(&ch, &text, tmux.as_ref(), &buffer)),
             ));
         }
         results.push(r);
     }
-    for (at, job) in jobs {
+    for (at, target, job) in jobs {
         match job
             .join()
-            .unwrap_or_else(|_| Err("delivery panicked".into()))
+            .unwrap_or_else(|_| Err(SendError::Failed("delivery panicked".into())))
         {
             Ok(()) => results[at]["result"] = json!("sent"),
+            Err(SendError::NotReady(why)) => {
+                results[at]["result"] = json!(if queue { "queued" } else { "skipped" });
+                results[at]["reason"] = json!(why);
+                if queue {
+                    QUEUE.push(Job {
+                        id: id.clone(),
+                        target,
+                        text: text.to_string(),
+                        at_ms: now_ms(),
+                    });
+                }
+            }
             Err(e) => {
                 results[at]["result"] = json!("refused");
-                results[at]["reason"] = json!(e);
+                results[at]["reason"] = json!(e.to_string());
             }
         }
     }
@@ -253,7 +266,8 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                 std::thread::spawn(move || {
                     match deliver::send(&ch, &q.text, tmux.as_ref(), &buffer) {
                         Ok(()) => delivered(&q, "sent", None),
-                        Err(e) => delivered(&q, "dropped", Some(e.as_str())),
+                        Err(SendError::NotReady(_)) => QUEUE.push(q),
+                        Err(e) => delivered(&q, "dropped", Some(&e.to_string())),
                     }
                 });
             }

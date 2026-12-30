@@ -1423,6 +1423,23 @@ pub fn link_lines(lines: &[crate::Line]) {
             );
         }
     }
+    let bound: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter(|l| l.alive() || l.held_reason == Some("user"))
+        .map(|l| l.id.as_str())
+        .collect();
+    for t in all() {
+        let left = {
+            let i = lock(&t.info);
+            !i.exited
+                && i.agent.is_none()
+                && !crate::lifecycle::is_stub_wrapper(&i.cmd)
+                && i.line_id.as_deref().is_some_and(|l| !bound.contains(l))
+        };
+        if left {
+            t.detach();
+        }
+    }
 }
 
 pub fn plain(text: &str) -> String {

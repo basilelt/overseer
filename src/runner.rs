@@ -3,12 +3,10 @@ use crate::git::{git, valid_branch, Git};
 use crate::hold::{evaluate, input_empty};
 use crate::registry::Registry;
 use crate::sync::safe_id;
-use crate::sys::OpenOptionsExt;
 use crate::tmux::Tmux;
 use crate::util::{ticket, ticket_exact};
-use crate::{mkdir_private, scan, Ctx, Line};
+use crate::{scan, Ctx, Line};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -52,21 +50,6 @@ pub fn clone_for(ctx: &Ctx, repo: &str) -> Option<PathBuf> {
         })
 }
 
-fn content_file(ctx: &Ctx, id: &str, text: &str) -> Result<PathBuf, String> {
-    let dir = ctx.state_dir.join(crate::paths::TMP_DIR);
-    mkdir_private(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{id}.prompt"));
-    let _ = std::fs::remove_file(&path);
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .and_then(|mut f| f.write_all(text.as_bytes()))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
-}
-
 fn wait_ready(tmux: &Tmux, target: &str) -> bool {
     let end = Instant::now() + ready_timeout();
     while Instant::now() < end {
@@ -78,25 +61,12 @@ fn wait_ready(tmux: &Tmux, target: &str) -> bool {
     false
 }
 
-fn deliver(ctx: &Ctx, tmux: &Tmux, target: &str, id: &str, text: &str) -> Result<(), String> {
+fn deliver(tmux: &Tmux, target: &str, id: &str, text: &str) -> Result<(), String> {
     if !wait_ready(tmux, target) {
         return Err(format!("the agent in {target} did not reach its prompt"));
     }
-    let file = content_file(ctx, id, text)?;
-    let buf = format!("sb-{id}");
-    let f = file.to_string_lossy();
-    let r = tmux
-        .ok(&["load-buffer", "-b", &buf, &f])
-        .and_then(|_| tmux.ok(&["paste-buffer", "-d", "-p", "-b", &buf, "-t", target]))
-        .and_then(|_| {
-            std::thread::sleep(Duration::from_millis(300));
-            tmux.ok(&["send-keys", "-t", target, "Enter"])
-        });
-    let _ = std::fs::remove_file(&file);
-    if r.is_err() {
-        let _ = tmux.ok(&["delete-buffer", "-b", &buf]);
-    }
-    r
+    let pane = crate::deliver::Channel::Pane(target.into());
+    crate::deliver::send(&pane, text, Some(tmux), &format!("sb-{id}")).map_err(|e| e.to_string())
 }
 
 struct Plan {
@@ -255,7 +225,7 @@ fn launch(ctx: &Ctx, reg: &Registry, line_id: &str, args: &Value, p: &Plan) -> R
         &wt_top.to_string_lossy(),
         &cmd,
     ])?;
-    deliver(ctx, &tmux, &p.session, line_id, &s("prompt"))
+    deliver(&tmux, &p.session, line_id, &s("prompt"))
 }
 
 fn claude_bin() -> &'static str {
@@ -303,7 +273,7 @@ pub fn relaunch(ctx: &Ctx, line_id: &str, message: &str, dry: bool) -> Outcome {
                 Some(format!("would send the message to {pane}")),
             );
         }
-        deliver(ctx, &tmux, &pane, &l.id, message).map(|_| format!("message sent to {pane}"))
+        deliver(&tmux, &pane, &l.id, message).map(|_| format!("message sent to {pane}"))
     } else {
         if dry {
             return actions::resume_plan(ctx, &lines, l, Launch::Detached)
@@ -324,7 +294,7 @@ pub fn relaunch(ctx: &Ctx, line_id: &str, message: &str, dry: bool) -> Outcome {
                 .clone()
                 .or(p.session.clone())
                 .ok_or("resumed, but no tmux target")?;
-            deliver(ctx, &tmux, &target, &l.id, message)
+            deliver(&tmux, &target, &l.id, message)
                 .map(|_| format!("resumed in {} and sent the message", p.r#where))
         })
     };
@@ -490,7 +460,7 @@ pub fn patch_local(ctx: &Ctx, l: &Line, print: bool) -> Result<String, String> {
         &top.to_string_lossy(),
         &cmd,
     ])?;
-    deliver(ctx, &tmux, &session, &id, &text)?;
+    deliver(&tmux, &session, &id, &text)?;
     log_action(
         ctx,
         &json!({"action": "patch", "lineId": id, "from": l.id, "worktree": top, "titles": titles.len()}),

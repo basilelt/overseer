@@ -1571,6 +1571,7 @@ pub fn run(
                     let st = actions::status(&ctx, &lines);
                     write_status(&state_dir, st.to_string());
                     crate::board::observe(&ctx, &lines);
+                    crate::deliver::observe(&lines);
                     crate::term::link_lines(&lines);
                     crate::term::trim_exited(ctx.now_ms);
                     crate::lifecycle::persist(&state_dir, &lines);

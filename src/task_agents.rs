@@ -43,6 +43,7 @@ pub struct Message {
     pub body: String,
     pub created_ms: i64,
     pub delivered: bool,
+    pub held: Option<String>,
 }
 
 impl Message {
@@ -56,6 +57,9 @@ impl Message {
         }
         if let Some(t) = &self.from_title {
             v["fromTitle"] = json!(t);
+        }
+        if let Some(why) = &self.held {
+            v["held"] = json!(why);
         }
         v
     }
@@ -75,6 +79,7 @@ fn msg_row(r: &Row) -> rusqlite::Result<Message> {
         body: r.get(5)?,
         created_ms: r.get(6)?,
         delivered: r.get::<_, i64>(7)? != 0,
+        held: None,
     })
 }
 
@@ -87,7 +92,17 @@ pub fn messages(reg: &Registry, id: &str) -> Res<Vec<Message>> {
         "{MSG_SELECT} WHERE m.task_id = ?1 OR m.from_id = ?1 ORDER BY m.created_ms, m.rowid"
     )))?;
     let rows = sql(st.query_map([id], msg_row))?;
-    sql(rows.collect())
+    let mut out: Vec<Message> = sql(rows.collect())?;
+    if out.iter().any(|m| m.task_id == id && !m.delivered) {
+        let why = tasks::get(reg, id)?
+            .live_term()
+            .and_then(|t| crate::deliver::held(&Channel::Term(t), None))
+            .map(|e| e.to_string());
+        for m in out.iter_mut().filter(|m| m.task_id == id && !m.delivered) {
+            m.held = why.clone();
+        }
+    }
+    Ok(out)
 }
 
 pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
@@ -219,6 +234,7 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         body: body.into(),
         created_ms: now,
         delivered: false,
+        held: None,
     };
     store_message(reg, &m)?;
     if let Some(f) = &m.from {
@@ -228,13 +244,60 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         }
     }
     if let Some(term) = target.live_term() {
-        if send(&Channel::Term(term), &delivery_text(&m), None, "").is_ok() {
-            mark_delivered(reg, std::slice::from_ref(&m));
-            m.delivered = true;
-        }
+        m.held = hand_over(reg, id, &term, Some(&m.id)).err();
+        m.delivered = m.held.is_none();
     }
     publish("task.message", json!({"message": m.to_json()}));
     Ok(m)
+}
+
+static HANDING_OVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn hand_over(
+    reg: &Registry,
+    id: &str,
+    term: &std::sync::Arc<crate::term::Term>,
+    posting: Option<&str>,
+) -> Result<(), String> {
+    let _g = HANDING_OVER.lock().unwrap_or_else(|e| e.into_inner());
+    for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
+        send(&Channel::Term(term.clone()), &delivery_text(&m), None, "")
+            .map_err(|e| e.to_string())?;
+        mark_delivered(reg, std::slice::from_ref(&m));
+        if posting != Some(m.id.as_str()) {
+            m.delivered = true;
+            publish("task.message", json!({"message": m.to_json()}));
+        }
+    }
+    Ok(())
+}
+
+static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
+    use std::sync::atomic::Ordering;
+    let waiting: Vec<String> = reg
+        .conn
+        .prepare_cached("SELECT DISTINCT task_id FROM task_messages WHERE delivered = 0")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let todo: Vec<_> = tasks
+        .iter()
+        .filter(|t| waiting.contains(&t.id))
+        .filter_map(|t| Some((t.id.clone(), t.live_term()?)))
+        .collect();
+    if todo.is_empty() || FLUSHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dir = state_dir.to_path_buf();
+    std::thread::spawn(move || {
+        if let Ok(reg) = Registry::open(&dir) {
+            for (id, term) in todo {
+                let _ = hand_over(&reg, &id, &term, None);
+            }
+        }
+        FLUSHING.store(false, Ordering::SeqCst);
+    });
 }
 
 pub fn intersect(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {

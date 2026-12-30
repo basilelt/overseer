@@ -1265,9 +1265,9 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
-        Some(x) => match deliver::ready(line, x, tmux)
-            .and_then(|_| crate::deliver::send(x, &text, tmux, &format!("sb-{id}")))
-        {
+        Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            crate::deliver::send(x, &text, tmux, &format!("sb-{id}")).map_err(|e| e.to_string())
+        }) {
             Ok(()) => ("delivered", None, Some(x.label())),
             Err(e) => ("queued", Some(e), Some(x.label())),
         },

@@ -640,6 +640,30 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
 
 const MAX_BODY: usize = 8000;
 
+fn allow_level(ctx: &Ctx, reg: &Registry, sender: &Task, l: &crate::Line) -> Res<()> {
+    let most = match child_cap(ctx, reg, sender)? {
+        Cap::None => return Ok(()),
+        Cap::Ask => crate::agents::Level::Ask,
+        Cap::ReadOnly => crate::agents::Level::ReadOnly,
+    };
+    let all = tasks::all(reg)?;
+    let starter = all
+        .iter()
+        .any(|t| t.line_id.as_deref() == Some(l.id.as_str()) && is_ancestor(&all, &t.id, sender));
+    let level =
+        crate::approval_cfg::effective(l.agent, &l.launch_args, std::path::Path::new(&l.cwd));
+    if starter || level.is_some_and(|x| x <= most) {
+        return Ok(());
+    }
+    Err((
+        409,
+        format!(
+            "session {} acts with fewer approvals than you: ask the user to pass the message on. Do not retry.",
+            l.id
+        ),
+    ))
+}
+
 pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let body = b["body"]
         .as_str()
@@ -672,6 +696,10 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     if !crate::agents::get(l.agent).is_some_and(|a| a.coding()) {
         return Err((409, format!("line {} is not a coding agent session", l.id)));
     }
+    if !l.alive() {
+        return Err((409, format!("session {}: {}", l.id, crate::deliver::GONE)));
+    }
+    allow_level(ctx, &reg, &sender, l)?;
     let ch = crate::deliver::channel(l)
         .ok_or_else(|| (409, format!("line {} has no live terminal", l.id)))?;
     if l.needs_input
@@ -699,8 +727,12 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         "[Overseer] Message from {} task #{} \"{}\" (id {}): {body}{reply}",
         sender.agent, sender.number, sender.title, sender.id
     );
-    crate::deliver::send(&ch, &text, ctx.tmux.as_ref(), "overseer-agent-msg")
-        .map_err(|e| (502, e))?;
+    crate::deliver::send(&ch, &text, ctx.tmux.as_ref(), "overseer-agent-msg").map_err(
+        |e| match e {
+            crate::deliver::SendError::NotReady(why) => (409, format!("session {}: {why}", l.id)),
+            crate::deliver::SendError::Failed(e) => (502, e),
+        },
+    )?;
     Ok(json!({"lineId": l.id, "delivered": true}))
 }
 

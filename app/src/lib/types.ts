@@ -261,6 +261,7 @@ export interface TaskMessage {
   body: string;
   createdAt: string;
   delivered: boolean;
+  held?: string;
 }
 
 export interface Proof {

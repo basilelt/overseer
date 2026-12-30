@@ -264,6 +264,30 @@ pub fn input_text(screen: &str) -> Option<String> {
     prompt_input(screen).ok()
 }
 
+pub fn plain_text(screen: &str) -> String {
+    cells(screen)
+        .iter()
+        .flat_map(|l| trim_box(l).iter().map(|c| c.c))
+        .collect()
+}
+
+pub fn numbered(text: &str) -> bool {
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    (1..3).contains(&digits) && text[digits..].starts_with(['.', ')'])
+}
+
+pub fn menu_open(screen: &str) -> bool {
+    let lines = cells(screen);
+    let Some(last) = lines.iter().rposition(|l| !trim_box(l).is_empty()) else {
+        return false;
+    };
+    lines[last.saturating_sub(20)..=last].iter().any(|l| {
+        let t: String = trim_box(l).iter().map(|c| c.c).collect();
+        t.strip_prefix(['❯', '›', '●'])
+            .is_some_and(|rest| numbered(rest.trim_start()))
+    })
+}
+
 pub fn input_empty(screen: Option<&str>) -> Check {
     let Some(screen) = screen else {
         return check_unknown("inputEmpty", "terminal content unavailable");
@@ -323,6 +347,17 @@ mod tests {
     }
 
     const RULE: &str = "────────────────────────────────────";
+
+    #[test]
+    fn a_numbered_choice_under_the_cursor_is_an_open_menu() {
+        assert!(menu_open("Allow this?\n│ ● 1. Allow once │\n│   2. No │"));
+        assert!(menu_open("Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n"));
+        assert!(!menu_open("> 1. quoted item\n> "));
+        assert!(!menu_open("● Done\n❯ fix 1. first\n"));
+        assert!(!menu_open(""));
+        let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
+        assert!(!menu_open(&old));
+    }
 
     #[test]
     fn empty_prompt_passes() {

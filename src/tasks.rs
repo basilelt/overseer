@@ -232,7 +232,13 @@ impl Task {
         self.term_id
             .as_deref()
             .and_then(term::get)
-            .filter(|t| !t.exited())
+            .filter(|t| {
+                let i = t.info();
+                !i.exited
+                    && (i.agent.is_some()
+                        || i.task_id.as_deref() == Some(self.id.as_str())
+                        || (i.line_id.is_some() && i.line_id == self.line_id))
+            })
             .or_else(|| self.line_id.as_deref().and_then(term::live_of_line))
     }
 
@@ -1413,8 +1419,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                     )
                 })?;
                 t.term_id = Some(term.info().id);
-                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
-                    .map_err(|e| (500, e))?;
+                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")?;
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1423,8 +1428,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
                 if let Some(m) = m {
-                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")
-                        .map_err(|e| (500, e))?;
+                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")?;
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -1510,6 +1514,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let Ok(tasks) = all(&reg) else {
         return;
     };
+    crate::task_agents::deliver_waiting(&ctx.state_dir, &reg, &tasks);
     for mut t in tasks
         .into_iter()
         .filter(|t| t.status == status::IN_PROGRESS && !t.from_session())

@@ -64,7 +64,7 @@ export function matrix(tasks: Task[], f: Filter = {}): Record<Quadrant, Task[]> 
 export function mergeMessage(list: TaskMessage[], m: TaskMessage): TaskMessage[] {
   const i = list.findIndex((x) => x.id === m.id);
   if (i < 0) return [...list, m].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  return list[i].delivered === m.delivered ? list : list.map((x, j) => (j === i ? m : x));
+  return list[i].delivered === m.delivered && list[i].held === m.held ? list : list.map((x, j) => (j === i ? m : x));
 }
 
 export function organizing(tasks: Task[], project?: string): boolean {

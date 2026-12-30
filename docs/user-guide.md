@@ -1375,10 +1375,17 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   agent of a task too: the message button on a card (or **Details and messages** in the phone
   menu) opens the task detail with its message thread and a send box (Ctrl/Cmd+Enter sends).
   A message to a task whose agent is not running is kept and added to its prompt when it starts.
+  Overseer types into an agent only while its input box is empty and nothing is asked: a message
+  to an agent that shows a permission question, a menu or a half-typed text waits, the thread says
+  why under **Not delivered yet**, and it goes out on its own once the agent is ready. Sending
+  back or approving with a message, and messages between sessions, are refused with that reason
+  instead: answer the agent in its terminal, then do it again.
   When a task moves to Review and other running tasks of the project changed some of the
   same files, Overseer messages both agents by itself (`[Overseer] Overlap: task #A ... and
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted
   again unless the set of shared files changes.
+- **Session messages**: an agent that must ask before acting (or is read-only) cannot message a
+  session that acts with fewer approvals, except the one that started it.
 - **Agent messaging**: agents only message tasks of their own project; a message to a task of
   another project is refused (403, "belongs to another project"), and `list_tasks` lists the
   agent's own project unless it names another. There is no switch for it (the old **Agents
@@ -1906,7 +1913,8 @@ lines or terms, every agent of a workspace, or a group — and only into idle on
 curl --unix-socket "$S" -X POST -d '{"text":"rebase on main","workspaceId":"<id>","queue":true}' http://unix/v1/broadcast
 ```
 
-Each target answers `sent`, `skipped` (busy or waiting for a permission answer), `queued`
+Each target answers `sent`, `skipped` (busy, waiting for an answer, or with text in its input
+box; `reason` says which, and `onlyIdle: false` only overrides busy), `queued`
 (typed when the agent becomes idle, within an hour, unless the daemon restarts) or `refused`
 (not running, no terminal). `actions.log` records the outcome and the text length, never the text.
 
