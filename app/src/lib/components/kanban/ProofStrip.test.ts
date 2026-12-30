@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { render } from 'svelte/server';
+import ProofStrip from './ProofStrip.svelte';
+import source from './ProofStrip.svelte?raw';
+import review from './ReviewDialog.svelte?raw';
+import { declOf } from '../../../test/css';
+
+describe('ProofStrip', () => {
+  it('draws nothing until the task has proof, so a review without it gains no row', () => {
+    const html = render(ProofStrip, { props: { taskId: 't1' } }).body;
+    expect(html).not.toContain('class="proof');
+    expect(html).not.toContain('role="dialog"');
+  });
+
+  it('sits in the review dialog above the diff', () => {
+    expect(review).toMatch(/<ProofStrip taskId=\{task\.id\} \/>\s*\{#if !reviewable\}/);
+  });
+
+  it('is the tour target, scrolls its thumbnails sideways and keeps the full size on screen', () => {
+    expect(source).toContain('data-tour="visual-proof"');
+    expect(declOf(source, '.row', 'overflow-x')).toBe('auto');
+    expect(declOf(source, '.media img', 'max-width')).toBe('100%');
+    expect(declOf(source, '.veil', 'position')).toBe('fixed');
+  });
+
+  it('closes the full size on Escape before the dialog under it can', () => {
+    expect(source).toContain('onkeydowncapture={onKey}');
+    expect(source).toMatch(/e\.stopPropagation\(\);\s*e\.preventDefault\(\);\s*open = null/);
+  });
+
+  it('loads a thumbnail only when it scrolls into view', () => {
+    expect(source).toContain("use:seen={() => p.kind === 'image' && fetchFile(p)}");
+  });
+});

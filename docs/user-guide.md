@@ -1876,6 +1876,9 @@ The same server has two review tools (§14.8): `list_review_comments {status?, w
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
 
+Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
+height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.
+
 Organize tools (14.7b), read-only: `list_sessions {project?, sinceDays?, limit?}` (up to 300),
 `get_session_brief {id}` (goal, todos, edited files, last message), `list_projects`,
 `list_worktrees {project}` (with merged and dirty), `list_layout` (workspaces, folders, groups).
@@ -2195,6 +2198,36 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   was written on.
 - Every agent gets the typed instruction; agents with the Overseer MCP server can also list the
   threads and answer each one.
+
+### 14.8b Visual proof
+
+An agent shows that its change works by leaving evidence on its task. Two MCP tools (14.5) do it:
+
+- `capture_proof` takes a screenshot of a page of the running app. The address must be on this
+  computer (`localhost`, `127.0.0.1`, `[::1]` or `*.localhost`), for example the dev server. The
+  daemon checks that something is listening, then runs a headless Chromium, Chrome, Chromium-based
+  Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
+  viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
+- `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
+  8 MB, which is how a screen recording is added.
+
+Each proof records its caption, note, the page address and the commit the task's worktree was at.
+They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
+for the full size, with its note, age and commit, and **Delete**. **Copy as markdown** puts a
+"Visual proof" section on the clipboard. When you approve with **Approve the PR** or **Merge the
+PR**, an agent whose task has proof is told to paste that section into the pull request description
+(GitHub cannot take images from the command line, so the pull request carries the captions and
+commits, and the pictures stay in the review).
+
+Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
+64 MB in all, the oldest removed first; it is deleted with the task, and proof of a task that no
+longer exists or untouched for 30 days is swept. Errors tell the agent what to do: no browser found,
+nothing listening on that port (start the dev server first), the page did not finish loading, the
+file is too big.
+
+Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
+(`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
+`/v1/tasks/<id>/proofs/<proof id>` (the file as base64).
 
 ### 14.8a PR reviews (GitHub)
 

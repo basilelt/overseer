@@ -50,6 +50,7 @@ pub mod ports;
 pub mod power;
 pub mod procs;
 pub mod profiles;
+pub mod proof;
 pub mod proxy;
 pub mod quorum;
 pub mod registry;
