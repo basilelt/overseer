@@ -99,7 +99,6 @@ export const dict: Partial<Dict> = {
   'group.ready': 'Ouverte',
   'group.paused': 'En pause',
   'group.stopped': 'Fermée',
-  'card.goal': 'Objectif',
   'agents.notInstalled': 'Non installé',
   'agents.notInstalledCount': 'Non installés ({n})',
   'agents.install': 'Installer',
