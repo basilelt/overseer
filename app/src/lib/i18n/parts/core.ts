@@ -132,6 +132,8 @@ export const core = {
   'chat.progress.running': '{n} agent{s} running',
   'chat.progress.failed': '{n} failed',
   'chat.progress.plan': 'Plan',
+  'chat.progress.priority.high': 'high',
+  'chat.progress.priority.low': 'low',
   'chat.progress.show': 'Show {name} in the conversation',
   'chat.agent.tokens': '{n} token{s}',
   'chat.agent.tools': '{n} tool{s}',

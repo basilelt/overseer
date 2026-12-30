@@ -2429,7 +2429,7 @@ choice is remembered per tab. Other agents always show the terminal.
   shows the current plan step (`Step 2/6` with one segment per step), the running tool, how many
   sub-agents run and for how long. Click it to open the plan and a tree of the sub-agents with their
   state, elapsed time, tokens and latest step; click a sub-agent to jump to its card. It hides when
-  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
+  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards in terminal sessions. ACP sessions (agents started through the Agent Client Protocol) show the same strip: the agent's plan with each step's status, the tool it is running and, when it delegates work to a sub-agent, that sub-agent; the tree also names the agent and its model, and tags a step `high` or `low` when the plan's priorities differ.
 - The view follows new messages unless you scrolled up ("N new" pill). "Load earlier" fetches
   older entries; only a window of entries is kept on screen.
 - **Composer**: Enter sends on desktop (Shift+Enter for a new line), the send button on phone.

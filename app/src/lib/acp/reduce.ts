@@ -4,7 +4,7 @@ export type Block =
   | { id: string; seq: number; kind: 'user'; text: string; at?: number }
   | { id: string; seq: number; kind: 'agent'; text: string }
   | { id: string; seq: number; kind: 'thought'; text: string }
-  | { id: string; seq: number; kind: 'tool'; call: AcpToolCall }
+  | { id: string; seq: number; kind: 'tool'; call: AcpToolCall; at?: number; endAt?: number }
   | { id: string; seq: number; kind: 'permission'; reqId: string; toolCall?: AcpToolCall; options: PermissionOption[]; outcome?: Outcome }
   | { id: string; seq: number; kind: 'notice'; text: string }
   | { id: string; seq: number; kind: 'error'; text: string }
@@ -57,6 +57,8 @@ const text = (c: unknown): string => {
   const o = c as { type?: string; text?: string } | null | undefined;
   return o && o.type === 'text' && typeof o.text === 'string' ? o.text : '';
 };
+
+const closed = (c: AcpToolCall): boolean => c.status === 'completed' || c.status === 'failed';
 
 function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { toolCallId: string }): AcpToolCall {
   const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
@@ -190,12 +192,14 @@ function applyUpdate(
       if (!id) return;
       const at = v.tools.get(id);
       if (at === undefined) {
-        push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call: mergeCall(undefined, u as unknown as AcpToolCall) });
+        const call = mergeCall(undefined, u as unknown as AcpToolCall);
+        push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call, at: e.at, endAt: closed(call) ? e.at : undefined });
         v.tools.set(id, v.blocks.length - 1);
       } else {
         edit(at, (b) => {
           const t = b as Extract<Block, { kind: 'tool' }>;
           t.call = mergeCall(t.call, u as unknown as AcpToolCall);
+          if (closed(t.call) && t.endAt === undefined) t.endAt = e.at;
           return b;
         });
       }

@@ -1,5 +1,6 @@
 import type { ChatEntry, ChatTool, ToolKind } from '../types';
 import type { Block } from './reduce';
+import { agentSummary } from './progress';
 import type { AcpToolCall } from './types';
 
 const KINDS: Record<string, ToolKind> = { read: 'read', edit: 'edit', delete: 'edit', move: 'edit', search: 'search', execute: 'bash', fetch: 'web' };
@@ -38,6 +39,8 @@ export function toolOf(call: AcpToolCall): ChatTool {
   };
 }
 
+const withAgent = (tool: ChatTool, agent: ChatTool['agent'] | null): ChatTool => (agent ? { ...tool, kind: 'task', agent } : tool);
+
 const cache = new WeakMap<Block, ChatEntry>();
 
 export function entryOf(b: Block): ChatEntry | null {
@@ -47,7 +50,7 @@ export function entryOf(b: Block): ChatEntry | null {
   const base = { id: b.id, seq: b.seq, rev: 0, at: null as string | null };
   if (b.kind === 'user') e = { ...base, at: b.at ? new Date(b.at).toISOString() : null, kind: 'user', text: b.text };
   else if (b.kind === 'agent') e = { ...base, kind: 'assistant', text: b.text };
-  else if (b.kind === 'tool') e = { ...base, kind: 'tool', tool: toolOf(b.call) };
+  else if (b.kind === 'tool') e = { ...base, kind: 'tool', tool: withAgent(toolOf(b.call), agentSummary(b)) };
   else if (b.kind === 'notice' || b.kind === 'error') e = { ...base, kind: 'notice', text: b.text };
   if (e) cache.set(b, e);
   return e;
