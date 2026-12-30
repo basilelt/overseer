@@ -1381,6 +1381,7 @@ fn claude_rows(app: &App) -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_acp_agents_own_claude_process_and_transcript_are_not_external_sessions() {
     let app = app("qa-acp-own", &[("GOOSE", "qa-acp-own --claude-live")]);
@@ -1416,4 +1417,65 @@ fn an_acp_agents_own_claude_process_and_transcript_are_not_external_sessions() {
         "{rows:?}"
     );
     assert!(!rows.contains(&"stub-1".to_string()), "{rows:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stale_session_file_on_a_reused_pid_under_a_guard_keeps_its_external_row() {
+    let app = app("qa-acp-reuse", &[("GOOSE", "qa-acp-reuse --claude-live")]);
+    let claude = app.fx.base.join("home/.claude");
+    let projects = claude.join("projects/p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let cwd = cwd(&app);
+    std::fs::write(
+        projects.join("external-1.jsonl"),
+        format!("{{\"type\":\"user\",\"sessionId\":\"external-1\",\"cwd\":\"{cwd}\"}}\n"),
+    )
+    .unwrap();
+    let id = start(&app, "goose");
+    until(&app, &id, "ready");
+    let sessions = claude.join("sessions");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&sessions).map_or(0, |d| d.count()) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the stub never wrote its session"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let file = std::fs::read_dir(&sessions)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(
+        &file,
+        json!({"sessionId": "external-1", "cwd": cwd, "procStart": "1", "startedAt": 1000})
+            .to_string(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(claude_rows(&app).contains(&"external-1".to_string()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_removed_acp_session_stops_hiding_its_transcript() {
+    let app = app("qa-acp-rm", &[("GOOSE", "qa-acp-rm")]);
+    let projects = app.fx.base.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let cwd = cwd(&app);
+    std::fs::write(
+        projects.join("stub-1.jsonl"),
+        format!("{{\"type\":\"user\",\"sessionId\":\"stub-1\",\"cwd\":\"{cwd}\"}}\n"),
+    )
+    .unwrap();
+    let id = start(&app, "goose");
+    until(&app, &id, "ready");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!claude_rows(&app).contains(&"stub-1".to_string()));
+    app.ok("DELETE", &path(&id, ""), Value::Null);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(claude_rows(&app).contains(&"stub-1".to_string()));
 }

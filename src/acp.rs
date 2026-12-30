@@ -2600,8 +2600,20 @@ pub fn remove(state: &Path, id: &str) -> Res<Value> {
     } else if !valid_id(id) || load_meta(&acp_dir(state).join(id)).is_none() {
         return Err((404, format!("no ACP session {id}")));
     }
+    let owned = lock(sessions())
+        .get(id)
+        .and_then(|s| s.inner().acp_id.clone())
+        .or_else(|| {
+            load_meta(&acp_dir(state).join(id))
+                .and_then(|m| m["acpSessionId"].as_str().map(str::to_string))
+        });
     lock(sessions()).remove(id);
     let _ = std::fs::remove_dir_all(acp_dir(state).join(id));
+    if let (Some(owned), Some(m)) = (owned, lock(&OWNED).as_mut()) {
+        if let Some(set) = m.get_mut(&acp_dir(state)) {
+            set.remove(&owned);
+        }
+    }
     Ok(json!({"ok": true}))
 }
 

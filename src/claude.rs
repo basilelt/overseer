@@ -369,8 +369,9 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             _ => None,
         };
         let started_ms = v["startedAt"].as_i64();
+        let mut same = false;
         let flags = probe.info(pid).and_then(|i| {
-            let same = match (&i.start, &proc_start) {
+            same = match (&i.start, &proc_start) {
                 (Some(a), Some(b)) => a == b,
                 _ => same_process(started_ms, i.start_ms),
             };
@@ -382,7 +383,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             })
         });
         let launch_id = flags.as_deref().and_then(launch_session);
-        let acp = under_acp_guard(probe, pid);
+        let acp = same && under_acp_guard(probe, pid);
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
@@ -403,6 +404,12 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
     out
 }
 
+#[cfg(not(target_os = "linux"))]
+fn under_acp_guard(_: &dyn Probe, _: u32) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
 fn under_acp_guard(probe: &dyn Probe, pid: u32) -> bool {
     let mut at = pid;
     if probe.info(pid).is_none() {
@@ -558,6 +565,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_process_under_an_acp_guard_is_owned_by_overseer() {
         let tree = Tree(vec![
@@ -571,6 +579,8 @@ mod tests {
         assert!(under_acp_guard(&tree, 40));
         assert!(!under_acp_guard(&tree, 60));
         assert!(!under_acp_guard(&tree, 99));
+        let deep = Tree((1..40).map(|p| (p + 100, p + 101, v(&["sh"]))).collect());
+        assert!(!under_acp_guard(&deep, 101));
     }
 
     #[test]
