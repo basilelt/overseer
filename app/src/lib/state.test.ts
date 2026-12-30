@@ -635,6 +635,15 @@ describe('daemon events', () => {
     expect(m.hits(/^GET \/v1\/extensions$/).length).toBe(before + 1);
   });
 
+  it('offers a review of an extension whose access has to be approved again', async () => {
+    m.override['GET /v1/extensions'] = () => [{ id: 'watcher', name: 'Watcher', enabled: false, running: false, needsApproval: true, newAccess: ['events.read'] }];
+    await app.refresh();
+    await vi.waitFor(() => expect(app.toast?.text).toBe('Watcher is off until you approve the access it asks for.'));
+    app.runToastAction();
+    expect(app.overlay).toBe('extensions');
+    app.overlay = null;
+  });
+
   it('clears the profiles when they fail to load', async () => {
     m.override['GET /v1/profiles'] = fail(500);
     await app.loadProfiles();

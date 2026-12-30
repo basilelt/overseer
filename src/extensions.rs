@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 pub const API: u32 = 1;
 pub const MANIFEST: &str = "overseer-extension.json";
-pub const CAPABILITIES: [&str; 3] = ["notify", "lines.read", "net"];
+pub const LINES_READ: &str = "lines.read";
+pub const EVENTS_READ: &str = "events.read";
+pub const CAPABILITIES: [&str; 4] = ["notify", LINES_READ, EVENTS_READ, "net"];
 const IDLE: Duration = Duration::from_secs(120);
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -125,6 +127,18 @@ pub fn event_matches(patterns: &[String], kind: &str) -> bool {
         Some(prefix) => kind.starts_with(prefix),
         None => p == kind,
     })
+}
+
+fn event_caps(pattern: &str) -> impl Iterator<Item = &'static str> {
+    const LINES: &str = "line.";
+    let only_lines = pattern.starts_with(LINES);
+    let lines = only_lines
+        || pattern
+            .strip_suffix('*')
+            .is_some_and(|prefix| LINES.starts_with(prefix));
+    [(lines, LINES_READ), (!only_lines, EVENTS_READ)]
+        .into_iter()
+        .filter_map(|(needed, cap)| needed.then_some(cap))
 }
 
 pub fn entry_name(dir: &Path, entry: &str, windows: bool) -> String {
@@ -291,6 +305,14 @@ impl Manifest {
         entry_path(dir, &self.entry, windows).map(|_| ())
     }
 
+    fn add_event_caps(&mut self) {
+        for cap in self.events.iter().flat_map(|e| event_caps(e)) {
+            if !self.capabilities.iter().any(|c| c == cap) {
+                self.capabilities.push(cap.into());
+            }
+        }
+    }
+
     fn can(&self, cap: &str) -> bool {
         self.capabilities.iter().any(|c| c == cap)
     }
@@ -330,9 +352,10 @@ pub fn read_manifest_for(dir: &Path, windows: bool) -> Result<Manifest, String> 
     }
     let text =
         std::fs::read_to_string(&path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
-    let m: Manifest =
+    let mut m: Manifest =
         serde_json::from_str(&text).map_err(|e| format!("invalid {MANIFEST}: {e}"))?;
     m.validate_for(dir, windows)?;
+    m.add_event_caps();
     Ok(m)
 }
 
@@ -425,6 +448,27 @@ pub fn is_enabled(state: &Path, m: &Manifest) -> bool {
         .is_some_and(|granted| *granted == m.sorted_caps())
 }
 
+fn new_access(granted: &[String], m: &Manifest) -> Vec<String> {
+    m.sorted_caps()
+        .into_iter()
+        .filter(|c| !granted.contains(c))
+        .collect()
+}
+
+fn not_enabled(state: &Path, m: &Manifest) -> String {
+    let id = &m.id;
+    let Some(granted) = read_enabled(state).remove(id) else {
+        return format!("extension {id} is not enabled");
+    };
+    let more = new_access(&granted, m);
+    let what = if more.is_empty() {
+        "the access it asks for changed".into()
+    } else {
+        format!("it now also asks for {}", more.join(", "))
+    };
+    format!("extension {id} is not enabled: {what}; approve it under Extensions in the app or with `overseer ext enable {id}`")
+}
+
 pub fn enabled_manifests(state: &Path) -> Vec<(Manifest, PathBuf)> {
     let on = read_enabled(state);
     if on.is_empty() {
@@ -449,7 +493,7 @@ fn find_enabled(state: &Path, id: &str) -> Result<(Manifest, PathBuf), (u16, Str
         .manifest
         .map_err(|e| (409, format!("extension {id} is invalid: {e}")))?;
     if !is_enabled(state, &m) {
-        return Err((409, format!("extension {id} is not enabled")));
+        return Err((409, not_enabled(state, &m)));
     }
     Ok((m, f.dir))
 }
@@ -981,7 +1025,7 @@ impl Proc {
                 Ok(json!({}))
             }
             "host/lines" => {
-                if !self.manifest.can("lines.read") {
+                if !self.manifest.can(LINES_READ) {
                     return Err((-32001, "capability lines.read was not granted".into()));
                 }
                 self.take("host/lines", LINES_BURST, LINES_PER_SEC)?;
@@ -1449,7 +1493,8 @@ fn summary(f: &Found, state: &Path, on: &HashMap<String, Vec<String>>) -> Value 
             "tools": m.tools.iter().map(|t| json!({"name": t.name, "description": t.description})).collect::<Vec<_>>(),
             "events": m.events,
             "enabled": on.get(&m.id).is_some_and(|g| *g == m.sorted_caps()),
-            "needsApproval": on.contains_key(&m.id) && on.get(&m.id).is_some_and(|g| *g != m.sorted_caps()),
+            "needsApproval": on.get(&m.id).is_some_and(|g| *g != m.sorted_caps()),
+            "newAccess": on.get(&m.id).map(|g| new_access(g, m)).unwrap_or_default(),
             "running": running(&m.id),
             "log": log_file(state, &m.id).exists(),
         }),
@@ -1709,8 +1754,19 @@ pub fn resume_workers() {
 pub fn on_daemon_start(state: &Path) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
-    for (m, _) in enabled_manifests(state) {
-        ensure_worker(state, &m);
+    let on = read_enabled(state);
+    if on.is_empty() {
+        return;
+    }
+    for m in discover().into_iter().filter_map(|f| f.manifest.ok()) {
+        match on.get(&m.id) {
+            Some(g) if *g == m.sorted_caps() => ensure_worker(state, &m),
+            Some(_) => crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: {}", not_enabled(state, &m)),
+            ),
+            None => {}
+        }
     }
 }
 
@@ -1991,6 +2047,60 @@ mod tests {
         assert!(!event_matches(&p, "task.updated"));
         assert!(!event_matches(&[], "line.state"));
         assert!(event_matches(&["*".into()], "anything"));
+    }
+
+    #[test]
+    fn an_event_pattern_asks_for_the_access_its_events_give() {
+        let needs = |p: &str| event_caps(p).collect::<Vec<_>>();
+        assert_eq!(needs("line.updated"), [LINES_READ]);
+        assert_eq!(needs("line.*"), [LINES_READ]);
+        assert_eq!(needs("workspace.*"), [EVENTS_READ]);
+        assert_eq!(needs("lines"), [EVENTS_READ]);
+        for wide in ["*", "l*", "line*"] {
+            assert_eq!(needs(wide), [LINES_READ, EVENTS_READ], "{wide}");
+        }
+    }
+
+    #[test]
+    fn a_read_manifest_lists_the_access_of_its_events_once() {
+        let d = dir();
+        let read = |extra: Value| {
+            let mut v = json!({"id": "hello", "name": "Hello", "version": "1", "api": 1, "entry": "bin/run"});
+            for (k, val) in extra.as_object().cloned().unwrap() {
+                v[k] = val;
+            }
+            std::fs::write(d.join(MANIFEST), v.to_string()).unwrap();
+            read_manifest(&d).unwrap().capabilities
+        };
+        assert_eq!(read(json!({"capabilities": ["notify"]})), ["notify"]);
+        assert_eq!(
+            read(json!({"capabilities": ["notify"], "events": ["workspace.*", "task.created"]})),
+            ["notify", EVENTS_READ]
+        );
+        assert_eq!(
+            read(json!({"capabilities": [EVENTS_READ], "events": ["*"]})),
+            [EVENTS_READ, LINES_READ]
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_refusal_says_what_the_extension_newly_asks_for() {
+        let state = std::env::temp_dir().join(format!("ov-ext-why-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let m = manifest(json!({"capabilities": ["notify", EVENTS_READ]}));
+        assert_eq!(not_enabled(&state, &m), "extension hello is not enabled");
+        let grant = |caps: &[&str]| {
+            let caps = caps.iter().map(|c| c.to_string()).collect();
+            write_enabled(&state, &HashMap::from([("hello".to_string(), caps)])).unwrap();
+        };
+        grant(&["notify"]);
+        let e = not_enabled(&state, &m);
+        assert!(e.contains("now also asks for events.read;"), "{e}");
+        assert!(e.contains("overseer ext enable hello"), "{e}");
+        grant(&["net", "notify", EVENTS_READ]);
+        assert!(not_enabled(&state, &m).contains("access it asks for changed"));
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]

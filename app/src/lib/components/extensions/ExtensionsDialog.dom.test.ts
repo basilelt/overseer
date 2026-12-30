@@ -62,6 +62,37 @@ describe('ExtensionsDialog in a DOM', () => {
     await vi.waitFor(() => expect(button('Disable')).toBeDefined());
   });
 
+  it('names the events in the approval box', () => {
+    button('Enable')!.click();
+    flushSync();
+    const items = [...document.querySelectorAll('.grant .caps li')].map((li) => li.textContent);
+    expect(items).toEqual([
+      'show notifications',
+      'read your sessions',
+      'follow what happens in Overseer (tasks, reviews, workspaces, terminals)',
+      'receive these events as they happen: workspace.*',
+    ]);
+  });
+
+  it('says what an extension newly asks for until it is approved', async () => {
+    const waiting = { needsApproval: true, newAccess: ['events.read'] };
+    const request = client.request;
+    client.request = async (m, p, b) => {
+      const v = await request(m, p, b);
+      return m === 'GET' ? (v as object[]).map((e) => ({ ...e, ...waiting })) : v;
+    };
+    await reloadExtensions(client as never);
+    flushSync();
+    expect(document.body.textContent).toContain('It is off until you approve what it now also asks for:');
+    expect([...document.querySelectorAll('.caps li')].map((li) => li.textContent)).toEqual(['follow what happens in Overseer (tasks, reviews, workspaces, terminals)']);
+    client.request = request;
+    button('Enable')!.click();
+    flushSync();
+    (document.querySelector('.grant .btn.primary') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(button('Disable')).toBeDefined());
+    expect(document.body.textContent).not.toContain('now also asks for');
+  });
+
   it('removes an extension only after the confirmation click', async () => {
     button('Remove')!.click();
     flushSync();

@@ -8,7 +8,7 @@ const err = (p: Promise<unknown>) => p.catch((e) => e);
 describe('mock /v1/extensions answers like the daemon', () => {
   it('lists the example extension, off and asleep', async () => {
     const [e] = await make().request<Record<string, unknown>[]>('GET', '/v1/extensions');
-    expect(e).toMatchObject({ id: 'hello', enabled: false, running: false, runtime: 'native', capabilities: ['notify', 'lines.read'] });
+    expect(e).toMatchObject({ id: 'hello', enabled: false, running: false, runtime: 'native', capabilities: ['notify', 'lines.read', 'events.read'], events: ['workspace.*'], needsApproval: false, newAccess: [] });
   });
 
   it('refuses everything on a disabled extension with 409', async () => {

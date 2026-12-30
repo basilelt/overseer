@@ -66,7 +66,10 @@ fn an_installed_extension_stays_off_and_asleep_until_enabled_and_used() {
     let e = state_of(&app);
     assert_eq!(e["enabled"], false);
     assert_eq!(e["running"], false);
-    assert_eq!(e["capabilities"], json!(["notify", "lines.read"]));
+    assert_eq!(
+        e["capabilities"],
+        json!(["notify", "lines.read", "events.read"])
+    );
     let (code, v) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
     assert_eq!(code, 409, "{v}");
     assert!(v["error"].as_str().unwrap().contains("not enabled"));
@@ -352,7 +355,10 @@ fn the_cli_installs_enables_lists_and_removes_through_the_daemon() {
     assert!(out.contains("hello") && out.contains("off"), "{out}");
     let (ok, out, err) = cli(&app, &["ext", "enable", "hello"]);
     assert!(ok, "{err}");
-    assert!(out.contains("notify, lines.read"), "{out}");
+    assert!(
+        out.contains("notify, lines.read, events.read; receives events: workspace.*"),
+        "{out}"
+    );
     assert_eq!(state_of(&app)["enabled"], true);
     let (_, out, _) = cli(&app, &["ext", "list"]);
     assert!(out.contains("enabled"), "{out}");
@@ -525,4 +531,61 @@ fn disabling_while_calls_are_in_flight_never_leaves_a_process_behind() {
         }
         assert_eq!(state_of(&app)["running"], false);
     }
+}
+
+fn grants_before_events_had_a_capability(app: &App) {
+    std::fs::write(
+        app.fx.state.join("extensions.json"),
+        json!({"enabled": {"hello": {"capabilities": ["lines.read", "notify"]}}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_extension_that_listens_to_events_waits_for_their_approval() {
+    let app = App::new("ext-events-grant", json!({"autoConcurrency": 0}));
+    let src = source(&app, "hello", |m| {
+        m["capabilities"] = json!(["notify", "lines.read"])
+    });
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    grants_before_events_had_a_capability(&app);
+    let e = state_of(&app);
+    assert_eq!(
+        (&e["enabled"], &e["needsApproval"], &e["newAccess"]),
+        (&json!(false), &json!(true), &json!(["events.read"]))
+    );
+    let (code, v) = app.req("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    assert_eq!(code, 409, "{v}");
+    let why = v["error"].as_str().unwrap();
+    assert!(why.contains("also asks for events.read"), "{why}");
+    let (_, out, _) = cli(&app, &["ext", "list"]);
+    assert!(out.contains("needs approval"), "{out}");
+    assert!(out.contains("(new: events.read)"), "{out}");
+    let (ok, _, err) = cli(&app, &["ext", "enable", "hello"]);
+    assert!(ok, "{err}");
+    let dir = app.fx.wt.to_string_lossy().into_owned();
+    app.ok("POST", "/v1/workspaces", json!({"name": "w", "path": dir}));
+    wait(|| {
+        app.ok("POST", "/v1/extensions/hello/panels/main/render", json!({}))["ui"]["children"][1]
+            ["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("1 workspace events"))
+    });
+}
+
+#[test]
+fn an_extension_without_events_keeps_its_approval() {
+    let app = App::new("ext-no-events", json!({"autoConcurrency": 0}));
+    let src = source(&app, "hello", |m| {
+        m["capabilities"] = json!(["notify", "lines.read"]);
+        m["events"] = json!([]);
+    });
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    grants_before_events_had_a_capability(&app);
+    let e = state_of(&app);
+    assert_eq!(
+        (&e["enabled"], &e["needsApproval"], &e["newAccess"]),
+        (&json!(true), &json!(false), &json!([]))
+    );
+    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
 }

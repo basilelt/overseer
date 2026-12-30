@@ -33,7 +33,7 @@ import { browsers, openOutside } from './browsers.svelte';
 import { isPhone, isPhoneOr, ui } from './mobile/ui.svelte';
 import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
-import { reloadExtensions } from './extensions/extensions.svelte';
+import { extensions, reloadExtensions } from './extensions/extensions.svelte';
 import { errorText } from './error-text';
 import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
@@ -338,7 +338,9 @@ class AppState {
     if (!this.connected) return;
     const a = this.api;
     this.loadProfiles();
-    void reloadExtensions(this.client);
+    void reloadExtensions(this.client).then(() => {
+      if (extensions.list.some((e) => e.needsApproval)) void import('./extensions/approval').then((m) => m.askApproval(this));
+    });
     this.refreshing++;
     const epoch = this.epoch;
     const since = this.eventSeq;

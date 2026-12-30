@@ -2404,8 +2404,8 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 
 - **Command palette > Extensions** lists what is installed. Type the path of an extension folder
   (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
-  and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, use
-  the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
+  and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, follow
+  what happens in Overseer, with the events it receives, use the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
   **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
 - An enabled extension adds its commands to the palette as "Name: command", and its panels as
   "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
@@ -2415,7 +2415,10 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   commands, open its panel, an agent calls its tool or an event it subscribed to happens, and stops
   after two minutes without use. With no extension installed Overseer starts no thread or process
   for them.
-- An extension that changes the access it asks for is switched off until you enable it again.
+- An extension that asks for more or other access than you approved is off until you enable it again;
+  the dialog says what is new, and a message with **Review** tells you once after the app connects.
+  This also happens once, after the update to 1.0, to an extension that listens to events: receiving
+  them is now part of the access you approve. Extensions that listen to no events stay on.
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was

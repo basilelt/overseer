@@ -19,7 +19,7 @@
   let logText = $state('');
 
   const api = () => extensionsApi(app.requireClient());
-  const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', net: 'cap.net' };
+  const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', 'events.read': 'cap.events_read', net: 'cap.net' };
   const capLabel = (c: string) => (CAPS[c] ? xt(CAPS[c]) : c);
   const stateOf = (e: ExtInfo) => (e.error ? 'invalid' : e.enabled ? (e.running ? 'running' : 'idle') : e.needsApproval ? 'needsApproval' : 'off');
 
@@ -100,12 +100,17 @@
           {#if e.description}<p class="desc">{e.description}</p>{/if}
           <p class="faint">{xt('provides', { commands: e.commands?.length ?? 0, panels: e.panels?.length ?? 0, tools: e.tools?.length ?? 0 })}</p>
           {#if e.runtime}<p class="faint">{xt(`runtime.${e.runtime}`)}</p>{/if}
+          {#if e.needsApproval && e.newAccess?.length && granting !== e.id}
+            <p>{xt('newAccess')}</p>
+            <ul class="caps">{#each e.newAccess as c (c)}<li>{capLabel(c)}</li>{/each}</ul>
+          {/if}
         {/if}
         {#if granting === e.id}
           <div class="grant">
             <span>{xt('grant', { name: e.name })}</span>
             <ul class="caps">
               {#each e.capabilities ?? [] as c}<li>{capLabel(c)}</li>{:else}<li>{xt('noCaps')}</li>{/each}
+              {#if e.events?.length}<li>{xt('listens')} <span class="mono">{e.events.join(', ')}</span></li>{/if}
             </ul>
             <div class="row">
               <button class="btn primary" disabled={busy} onclick={() => enable(e.id)}>{xt('confirmEnable')}</button>
