@@ -447,13 +447,18 @@ fn local(f: &File) -> Local {
         }
         for side in [false, true] {
             let mut depth = 0;
-            let mine = |l: &&mut L| !l.change || l.add == side;
-            let lines = ls.iter_mut().zip(&h.lines).filter(|(l, _)| mine(l));
-            for (l, line) in lines {
-                if depth > 0 || (l.late != "comment" && lang::annotation(&f.path, &line.text)) {
-                    l.annotation[side as usize] = true;
-                    depth = (depth + lang::open_brackets(&line.text)).max(0);
+            for (l, line) in ls.iter_mut().zip(&h.lines) {
+                if l.change && l.add != side {
+                    continue;
                 }
+                let marks = l.late != "comment" && lang::annotation(&f.path, &line.text);
+                if depth == 0 && !marks {
+                    continue;
+                }
+                let inside = depth > 0;
+                depth = (depth + lang::open_brackets(&line.text)).max(0);
+                let declares = line.text.trim_end().ends_with([';', '{', '}']);
+                l.annotation[side as usize] = inside || depth > 0 || !declares;
             }
         }
         let changed: Vec<usize> = (0..ls.len()).filter(|&i| ls[i].change).collect();
@@ -601,9 +606,8 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         let t = text((f, h, l)).trim_start();
         ls[f].hunks[h][l].late == "comment"
             || langs[f].is_comment(t)
-            || (langs[f] == Lang::Other
-                && lang::free_spacing(&files[f].path)
-                && ["//", "/*", "*"].iter().any(|m| t.starts_with(m)))
+            || langs[f].in_block(t)
+            || (langs[f] == Lang::Other && ["//", "/*", "*"].iter().any(|m| t.starts_with(m)))
     };
     let side = |(f, h, l): Loc| ls[f].hunks[h][l].add as usize;
     let whole = |(f, h, start): Loc, last: usize| {
@@ -623,6 +627,7 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                 };
                 (indent(l).len() >= top && t.starts_with([')', '}']))
                     || t.starts_with("where")
+                    || (langs[f] == Lang::Other && t.starts_with('#'))
                     || indent(l).len() > top
                     || lang::movable(langs[f], l)
             })
@@ -639,24 +644,39 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         }
         cut
     };
-    let left_behind = |(f, h, start): Loc, last: usize| {
+    const REACH: usize = 64;
+    let above = |(f, h, start): Loc| {
         let (hunk, side) = (&ls[f].hunks[h], side((f, h, start)));
-        let run = |ks: &mut dyn Iterator<Item = usize>| {
-            let mut out = vec![];
-            for k in ks {
-                if hunk[k].annotation[side] {
-                    out.push(hunk[k].norm);
-                } else if hunk[k].norm != 0 && !remark((f, h, k)) {
-                    break;
-                }
-            }
-            out
-        };
         let own = |&k: &usize| !hunk[k].change || hunk[k].add as usize == side;
-        let mut above = run(&mut (0..start).rev().filter(own));
-        above.reverse();
-        let same = |&k: &usize| hunk[k].change && hunk[k].add as usize == side;
-        !above.is_empty() && above != run(&mut (last + 1..hunk.len()).take_while(same))
+        let (mut found, mut kept) = (vec![], false);
+        for (n, k) in (0..start).rev().filter(own).enumerate() {
+            if hunk[k].annotation[side] {
+                found.push(hunk[k].norm);
+                kept |= !hunk[k].change;
+            } else if hunk[k].norm != 0 && !remark((f, h, k)) {
+                break;
+            }
+            if n == REACH {
+                kept = true;
+                break;
+            }
+        }
+        found.reverse();
+        (found, kept)
+    };
+    let below = |(f, h, last): Loc| -> Vec<u64> {
+        let (hunk, side) = (&ls[f].hunks[h], side((f, h, last)));
+        let more = (last + 1..hunk.len())
+            .take_while(|&k| hunk[k].change && hunk[k].add as usize == side)
+            .take(REACH);
+        more.filter(|&k| hunk[k].norm != 0 && !remark((f, h, k)))
+            .take_while(|&k| hunk[k].annotation[side])
+            .map(|k| hunk[k].norm)
+            .collect()
+    };
+    let left_behind = |at: Loc, last: usize, from: Loc| {
+        let (found, kept) = above(at);
+        kept && found != above(from).0 && found != below((at.0, at.1, last))
     };
     let step = |(f, h, l): Loc, back: bool| -> Option<Loc> {
         let hunk = &ls[f].hunks[h];
@@ -748,7 +768,7 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                     }
                     (first, start) = (a, b.2);
                 }
-                if left_behind((fi, hi, start), last) {
+                if left_behind((fi, hi, start), last, first) {
                     continue;
                 }
                 let side = h[last].add;
@@ -1166,6 +1186,16 @@ mod tests {
             ("a.tsx", "-<p id=\"x\">Hello, world (beta) - now</p>\n+<p\n+  id=\"x\">Hello,world(beta)-now</p>\n"),
             ("a.php", "-<?= $first ?> <?= $last ?>\n+<?= $first ?>\n+<?= $last ?>\n"),
             ("a.svelte", "-  width: calc(1px + 2px);\n+  width: calc(1px +2px);\n"),
+            ("a.ts", "-.card .title {\n+.card.title {\n"),
+            ("a.ts", "-  div .card,\n+  div.card,\n"),
+            ("a.ts", "-.menu :hover {\n+.menu:hover {\n"),
+            ("a.ts", "-  ${this.a} ${this.b}\n+  ${this.a}${this.b}\n"),
+            ("a.ts", "-  Hello, <b>\n+  Hello,<b>\n"),
+            (
+                "a.tsx",
+                "-const hi = <p id=\"a\">Hello, {first} {last}\n+const hi = <p id=\"a\">Hello, {first}{last}\n",
+            ),
+            ("a.svelte", "-    calc(1px + 2px);\n+    calc(1px +2px);\n"),
             ("a.ts", "-<p>{{ first }} {{ last }}</p>\n+<p>{{ first }}{{ last }}</p>\n"),
         ] {
             let got = kind_of(path, &format!("@@ -1,3 +1,3 @@\n{body}"));
@@ -1270,6 +1300,8 @@ mod tests {
                 "@permission_required(\n    \"billing.delete_invoice\",\n    raise_exception=True,\n)",
             ),
             ("a.java", "@PreAuthorize(\"hasRole('ADMIN')\")\n// only admins"),
+            ("a.swift", "@available(iOS 17.0, macOS 14.0, *)"),
+            ("a.kts", "@OptIn(ExperimentalCoroutinesApi::class)"),
             ("a.cs", "[Authorize(Roles = \"Administrator\")]"),
             ("a.rs", "#[cfg(any(\n    feature = \"admin\",\n    feature = \"root\"\n))]"),
         ] {
@@ -1298,6 +1330,70 @@ mod tests {
         };
         assert!(guarded("@admin_only", "")["logic"] >= 2);
         assert_eq!(guarded("@admin_only", "-@admin_only\n")["logic"], 1);
+        let tests = |names: &[&str], k: &str| -> String {
+            let one =
+                |n: &&str| format!("{k}#[test]\n{k}fn {n}() {{\n{k}    check(\"{n}\");\n{k}}}\n");
+            names.iter().map(one).collect()
+        };
+        let t = analyze(&[
+            file(
+                "a.rs",
+                &format!("@@ -1,0 +1,9 @@\n{}", tests(&["brand_new"], "+")),
+            ),
+            file(
+                "b.rs",
+                &format!(
+                    "@@ -1,9 +1,0 @@\n{}",
+                    tests(&["adds_two", "subtracts_two"], "-")
+                ),
+            ),
+            file(
+                "c.rs",
+                &format!(
+                    "@@ -1,0 +1,9 @@\n{}",
+                    tests(&["adds_two", "subtracts_two"], "+")
+                ),
+            ),
+        ]);
+        assert!(t.by_kind["move"] >= 14, "{:?}", t.by_kind);
+        let clamp = |k: &str| {
+            format!("{k}static int clamp_value(int value, int top) {{\n{k}  return value > top ? top : value;\n{k}}}\n")
+        };
+        let field = |k: &str| {
+            format!(
+                "{k}  renderTheWholeName() {{\n{k}    return this.name.toUpperCase();\n{k}  }}\n"
+            )
+        };
+        let shape = |k: &str, more: &str| {
+            format!("{k}#[derive(Debug{more})]\n{k}struct Rectangle {{\n{k}    width_in_pixels: u32,\n{k}}}\n")
+        };
+        for (path, old, new, logic) in [
+            (
+                "a.c",
+                format!(" #include <stdio.h>\n \n{}", clamp("-")),
+                format!("+#include \"clamp.h\"\n+\n{}", clamp("+")),
+                1,
+            ),
+            (
+                "a.ts",
+                format!("   @Input() name: string;\n{}", field("-")),
+                field("+"),
+                0,
+            ),
+            ("a.rs", shape("-", ""), shape("+", ", Clone"), 2),
+        ] {
+            let ext = path.split_once('.').unwrap().1;
+            let t = analyze(&[
+                file(path, &format!("@@ -1,9 +1,9 @@\n{old}")),
+                file(&format!("b.{ext}"), &format!("@@ -1,9 +1,9 @@\n{new}")),
+            ]);
+            assert_eq!(
+                t.by_kind.get("logic").copied().unwrap_or(0),
+                logic,
+                "{path}"
+            );
+            assert!(t.by_kind["move"] >= 6, "{path} {:?}", t.by_kind);
+        }
         let guard = "@permission_required(\"billing.delete_invoice\")";
         let a = file("a.py", &format!("@@ -1,1 +1,0 @@\n-{guard}\n"));
         let b = file("b.py", &format!("@@ -1,0 +1,1 @@\n+{guard}\n"));
@@ -1327,6 +1423,14 @@ mod tests {
             (
                 "a.svelte",
                 "-  const x = list.filter((a) => a.on).map(({ id }) => id);\n+  const x = list\n+    .filter((a) => a.on)\n+    .map(({ id }) => id);\n",
+            ),
+            ("a.js", "-if(a){\n+if (a) {\n"),
+            ("a.js", "-}else{\n+} else {\n"),
+            ("a.js", "-return a+b;\n+return a + b;\n"),
+            ("a.js", "-  save(user, project) {\n+  save(\n+    user,\n+    project) {\n"),
+            (
+                "a.php",
+                "-  public function save(User $u, Project $p) {\n+  public function save(\n+    User $u,\n+    Project $p) {\n",
             ),
             ("a.js", "-run(a);  \n+run(a);\n"),
             ("a.tsx", "-<p>{a}</p>\r\n+<p>{a}</p>\n"),

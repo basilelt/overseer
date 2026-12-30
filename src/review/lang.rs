@@ -312,12 +312,20 @@ pub fn markup(path: &str) -> Markup {
     }
 }
 
+fn spaced(text: &str) -> bool {
+    let mut last = [' '; 3];
+    text.chars().any(|c| {
+        let [a, gap, mark] = last;
+        last = [gap, mark, c];
+        !a.is_whitespace() && gap == ' ' && ".:#<".contains(mark) && c.is_alphabetic()
+    })
+}
+
 pub fn statement(path: &str, code: &str) -> bool {
     let t = code.trim();
-    if ["</", "/>", "?>", "{{", "&nbsp;"]
-        .iter()
-        .any(|m| t.contains(m))
-    {
+    let marked = ["</", "/>", "?>", "{{", "&nbsp;", "calc("];
+    let template = t.contains("${") && !t.contains('`');
+    if marked.iter().any(|m| t.contains(m)) || template || spaced(t) {
         return false;
     }
     if matches!(extension(path), "ts" | "mts" | "cts") {
@@ -329,12 +337,18 @@ pub fn statement(path: &str, code: &str) -> bool {
     }
     let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
     let assigns = t.contains('=');
-    (t.ends_with(';') && (assigns || t.contains('(')))
+    (t.ends_with(';') && (assigns || t.contains('(') || t.starts_with("return ")))
+        || (t.ends_with(") {") && !t.starts_with('@'))
         || (assigns && starts(&["const ", "let ", "export const "]))
         || starts(&[
             "if (",
+            "if(",
             "for (",
+            "for(",
             "while (",
+            "while(",
+            "} else",
+            "}else",
             "function ",
             "async function ",
             "export function ",
@@ -346,14 +360,16 @@ pub fn statement(path: &str, code: &str) -> bool {
 pub fn annotation(path: &str, line: &str) -> bool {
     let t = line.trim_start();
     let lang = of(path);
-    if !free_spacing(path) || lang == Lang::Doc || lang.is_comment(t) {
+    if lang == Lang::Doc || lang.is_comment(t) {
         return false;
     }
-    match t.as_bytes().first() {
-        Some(b'@') => true,
-        Some(b'#') if lang == Lang::Rust => t.starts_with("#[") || t.starts_with("#!["),
-        Some(b'#') => lang == Lang::Other && !t.starts_with("#endif"),
-        Some(b'[') => extension(path) == "cs",
+    let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
+    match lang {
+        _ if t.starts_with('@') => true,
+        Lang::Rust => starts(&["#[", "#!["]),
+        Lang::Other => {
+            starts(&["#[", "#if", "#el", "[["]) || (extension(path) == "cs" && t.starts_with('['))
+        }
         _ => false,
     }
 }
