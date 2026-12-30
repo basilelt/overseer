@@ -57,7 +57,7 @@
   }
   h3 {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-2);
   }
@@ -69,7 +69,7 @@
   }
   .seg button {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .seg button.on {
@@ -77,7 +77,7 @@
     color: var(--text);
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0;
   }
   table {

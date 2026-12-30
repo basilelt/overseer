@@ -43,24 +43,20 @@
 
 <style>
   .chip {
-    --use-warn: #b45309;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     height: 26px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 13px;
+    border-radius: var(--radius-xl);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     max-width: 440px;
     min-width: 0;
     overflow: hidden;
     transition: background var(--ease);
-  }
-  :global(:root[data-theme='dark']) .chip {
-    --use-warn: #f59e0b;
   }
   .chip > :global(svg) {
     flex-shrink: 0;
@@ -70,7 +66,7 @@
     color: var(--text);
   }
   .chip.warn {
-    border-color: color-mix(in srgb, var(--use-warn) 45%, var(--border));
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
   }
   .chip.crit {
     border-color: color-mix(in srgb, var(--st-failed) 45%, var(--border));
@@ -81,7 +77,7 @@
     text-overflow: ellipsis;
   }
   .seg.warn {
-    color: var(--use-warn);
+    color: var(--warn);
   }
   .seg.crit {
     color: var(--st-failed);

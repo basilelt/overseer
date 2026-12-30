@@ -92,14 +92,14 @@
     align-items: center;
     gap: 10px;
     margin-top: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
   }
   .track {
     flex: 1;
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-2);
     overflow: hidden;
   }

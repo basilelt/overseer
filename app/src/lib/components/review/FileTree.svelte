@@ -66,7 +66,7 @@
     padding-right: 8px;
     border-radius: var(--radius);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
   }
   .row:hover {
@@ -100,7 +100,7 @@
   }
   .st {
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     font-weight: 600;
     width: 10px;
     flex: none;
@@ -113,10 +113,7 @@
     color: var(--diff-del);
   }
   .st-modified {
-    color: #b45309;
-  }
-  :global([data-theme='dark']) .st-modified {
-    color: #fbbf24;
+    color: var(--note-ink);
   }
   .st-renamed,
   .st-submodule {
@@ -126,7 +123,7 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--accent);
   }
   .ok {
@@ -137,9 +134,9 @@
     flex: none;
     min-width: 22px;
     padding: 0 4px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     line-height: 16px;
     text-align: center;
     color: var(--text-2);

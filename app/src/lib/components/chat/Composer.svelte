@@ -395,7 +395,7 @@
     height: 44px;
   }
   :global(.phone) textarea {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   .ask {
     display: flex;
@@ -404,7 +404,7 @@
     flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .ab {
     display: flex;
@@ -451,10 +451,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .src {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   :global(.phone) .cmd {
     min-height: 44px;

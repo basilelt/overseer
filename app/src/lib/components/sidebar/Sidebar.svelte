@@ -147,8 +147,8 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     height: 24px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
     transition:
@@ -161,7 +161,7 @@
     box-shadow: 0 0 0 1px var(--border);
   }
   .count {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     padding: 0 6px;
     font-variant-numeric: tabular-nums;
   }
@@ -199,7 +199,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .nudge .msg {
     flex: 1;
@@ -209,7 +209,7 @@
   .nudge .btn {
     flex: none;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .selbar {
     display: flex;
@@ -223,7 +223,7 @@
   }
   .n {
     flex: 1;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
   }
   :global(:root.phone) header {
@@ -232,13 +232,13 @@
   :global(:root.phone) .modes {
     margin-right: 0;
     padding: 3px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .modes button {
     flex: 1 1 0;
     height: 40px;
-    border-radius: 8px;
-    font-size: 14px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-lg);
   }
   :global(:root.phone) .tools {
     display: flex;
@@ -250,7 +250,7 @@
     flex: 1;
     min-width: 0;
     margin: 0 4px 0 0;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .filter input {
     padding: 0;

@@ -74,10 +74,10 @@
     width: 100%;
     max-height: 280px;
     border-radius: var(--radius);
-    background: #000;
+    background: var(--black);
   }
   .small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     margin: 0;
   }
   .events {
@@ -96,8 +96,8 @@
     align-items: baseline;
     width: 100%;
     padding: 3px 6px;
-    border-radius: 4px;
-    font-size: 11px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
     text-align: left;
     color: var(--text-2);
   }

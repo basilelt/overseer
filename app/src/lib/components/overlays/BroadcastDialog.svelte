@@ -165,13 +165,13 @@
     resize: vertical;
     min-height: 84px;
     font-family: var(--mono);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -179,7 +179,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     font-weight: 400;
   }
@@ -198,7 +198,7 @@
     align-items: center;
     gap: 8px;
     padding: 4px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
   .rows label:hover:not(.off) {
     background: var(--surface-hover);
@@ -214,7 +214,7 @@
     white-space: nowrap;
   }
   .st {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     white-space: nowrap;
   }
@@ -234,14 +234,14 @@
   }
   .none {
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   small {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
   .sum {

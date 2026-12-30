@@ -237,7 +237,7 @@
     padding: 0 4px 0 8px;
     border-radius: var(--radius);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: pointer;
     flex: none;
   }
@@ -262,7 +262,7 @@
     height: 18px;
     padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-3);
     cursor: pointer;
@@ -309,7 +309,7 @@
     padding: 0;
     background: transparent;
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .view {
     position: relative;
@@ -321,6 +321,6 @@
     width: 100%;
     height: 100%;
     border: 0;
-    background: #fff;
+    background: var(--white);
   }
 </style>

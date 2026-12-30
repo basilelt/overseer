@@ -108,7 +108,7 @@
     border-bottom: 1px solid var(--border);
     background: var(--bg-subtle);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .error {
     color: var(--st-failed);
@@ -132,6 +132,6 @@
   }
   .btn {
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

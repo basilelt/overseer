@@ -30,8 +30,8 @@
     flex: none;
     padding: 0 6px;
     border: 1px solid color-mix(in srgb, var(--c) 40%, transparent);
-    border-radius: 4px;
-    font-size: 10.5px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
     line-height: 16px;
     white-space: nowrap;
     color: var(--c);
