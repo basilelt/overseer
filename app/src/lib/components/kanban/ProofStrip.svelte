@@ -9,6 +9,7 @@
   import { holdPopup } from '../../popup.svelte';
   import { onBack } from '../../mobile/back';
   import { t } from '../../i18n.svelte';
+  import '../../i18n/parts/proof.use';
   import { relTime } from '../../kanban/kanban';
   import { dataUrl, seen } from '../../proof/proof';
   import type { Proof, ProofFile } from '../../types';
@@ -78,7 +79,7 @@
   async function copy() {
     try {
       await navigator.clipboard.writeText(markdown);
-      app.notify(t('proof.copied'));
+      app.notify(t('proofs.copied'));
     } catch (e) {
       app.notify(errText(e), 'error');
     }
@@ -124,15 +125,15 @@
 <svelte:window onkeydowncapture={onKey} />
 
 {#if proofs.length}
-  <section class="proof" data-tour="visual-proof" aria-label={t('proof.title')}>
+  <section class="proof" data-tour="visual-proof" aria-label={t('proofs.title')}>
     <div class="top">
-      <h4>{t('proof.title')} · {proofs.length}</h4>
-      <button class="btn ghost small" onclick={copy}><Copy size={12} />{t('proof.copy')}</button>
+      <h4>{t('proofs.title')} · {proofs.length}</h4>
+      <button class="btn ghost small" onclick={copy}><Copy size={12} />{t('proofs.copy')}</button>
     </div>
     <div class="row">
       {#each proofs as p (p.id)}
         {@const f = files[p.id]}
-        <button class="thumb" title={p.name} aria-label={t('proof.open', { name: p.name })} onclick={() => show(p)} use:seen={() => p.kind === 'image' && fetchFile(p)}>
+        <button class="thumb" title={p.name} aria-label={t('proofs.open', { name: p.name })} onclick={() => show(p)} use:seen={() => p.kind === 'image' && fetchFile(p)}>
           {#if p.kind === 'video'}
             <Film size={20} />
           {:else if f && f !== 'failed'}
@@ -156,14 +157,14 @@
           <strong>{p.name}</strong>
           <span class="faint">{ago(p.createdAt)}{p.commit ? ` · ${p.commit}` : ''}</span>
         </div>
-        <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proof.delete')}</button>
+        <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proofs.delete')}</button>
         <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
       </header>
       <div class="media">
         {#if cur === undefined}
           <span class="faint">{t('common.loading')}</span>
         {:else if cur === 'failed'}
-          <span class="faint">{t('proof.loadFailed')}</span>
+          <span class="faint">{t('proofs.loadFailed')}</span>
         {:else if cur && cur.kind === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->
           <video src={dataUrl(cur)} controls preload="metadata"></video>
@@ -173,7 +174,7 @@
       </div>
       <footer>
         {#if p.note}<p>{p.note}</p>{/if}
-        {#if p.url}<span class="faint">{t('proof.fromUrl', { url: p.url })}</span>{/if}
+        {#if p.url}<span class="faint">{t('proofs.fromUrl', { url: p.url })}</span>{/if}
       </footer>
     </div>
   </div>
