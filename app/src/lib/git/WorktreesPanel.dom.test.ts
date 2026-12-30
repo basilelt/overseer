@@ -49,3 +49,8 @@ it('shows a worktree git gave no answer about as unknown, never as clean or unus
   expect(document.body.textContent).toContain(gt('unpushed', { n: '?' }));
   expect(document.body.textContent).toContain(gt('cleanupUnused', { n: 0 }));
 });
+
+it('shows what the main checkout is ahead or behind as unknown too', async () => {
+  await show({ kind: 'main', ahead: null, behind: null });
+  expect(document.querySelector('.sync')?.textContent).toContain('↑? ↓?');
+});

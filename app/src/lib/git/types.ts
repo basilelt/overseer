@@ -174,14 +174,14 @@ export interface ScmStatus {
   head: string | null;
   upstream: string | null;
   base: string;
-  ahead: number;
-  behind: number;
+  ahead: number | null;
+  behind: number | null;
   staged: ScmFile[];
   changes: ScmFile[];
   conflicts: ScmFile[];
   outgoing: ScmCommit[];
   incoming: ScmCommit[];
-  stashes: number;
+  stashes: number | null;
   branches: string[];
   submodules: ScmSubmodule[];
   operation: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | null;

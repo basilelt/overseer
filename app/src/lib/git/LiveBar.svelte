@@ -168,8 +168,8 @@
     const canCommit = !!message.trim() && total > 0 && !s.conflicts.length;
     app.openMenu(e, gt('live.more'), [
       { label: gt('sc.fetch'), disabled: busy, run: () => scm.fetch() },
-      { label: s.behind ? gt('live.pull', { n: s.behind }) : gt('sc.pull'), disabled: busy || !s.upstream, run: () => scm.pull() },
-      { label: s.upstream ? (s.ahead ? gt('live.push', { n: s.ahead }) : gt('sc.push')) : gt('live.publish'), disabled: busy || !s.branch, run: () => scm.push() },
+      { label: s.behind !== 0 ? gt('live.pull', { n: s.behind ?? '?' }) : gt('sc.pull'), disabled: busy || !s.upstream, run: () => scm.pull() },
+      { label: s.upstream ? (s.ahead !== 0 ? gt('live.push', { n: s.ahead ?? '?' }) : gt('sc.push')) : gt('live.publish'), disabled: busy || !s.branch, run: () => scm.push() },
       { label: '', separator: true },
       { label: gt('sc.commitPush'), disabled: busy || !canCommit, run: () => commit({ push: true }) },
       { label: gt('sc.commitAllOpt'), disabled: busy || !canCommit, run: () => commit({ all: true }) },
@@ -181,7 +181,7 @@
       { label: gt('mergeBase', { base: s.base }), disabled: busy || s.branch === s.base, run: () => scm.merge(s.base) },
       { label: gt('sc.merge'), disabled: busy || s.branches.length < 2, run: () => mergeMenu(e) },
       { label: gt('sc.stash'), disabled: busy || !total, run: () => scm.stash() },
-      { label: gt('sc.pop', { n: s.stashes }), disabled: busy || !s.stashes, run: () => scm.pop() },
+      { label: gt('sc.pop', { n: s.stashes ?? '?' }), disabled: busy || s.stashes === 0, run: () => scm.pop() },
       { label: '', separator: true },
       { label: gt('live.openGraph'), run: openGraph },
     ]);

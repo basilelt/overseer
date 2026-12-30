@@ -449,14 +449,22 @@ fn same(a: &Path, b: &Path) -> bool {
 fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
     let unknown = Some("could not be checked for work of yours");
     let dir = clone.to_string_lossy();
-    match git_out(&dir, &["status", "--porcelain"]) {
-        Ok(s) if s.trim().is_empty() => {}
-        Ok(_) => return Some("holds uncommitted changes"),
-        Err(_) => return unknown,
-    }
     let trees = worktrees::entries(&dir);
     if !trees.iter().any(|e| same(Path::new(&e.path), clone)) {
         return unknown;
+    }
+    match git_out(
+        &dir,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+    ) {
+        Ok(s) if s.trim().is_empty() => {}
+        Ok(_) => return Some("holds uncommitted changes"),
+        Err(_) => return unknown,
     }
     let left: Vec<_> = trees
         .iter()
@@ -480,7 +488,14 @@ fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
     args.extend(gone.map(|(_, b)| format!("--exclude=refs/heads/{b}")));
     args.push("--all".into());
     let heads = left.iter().filter_map(|e| e.head.clone());
-    args.extend(heads.filter(|h| h.bytes().any(|b| b != b'0')));
+    let heads: Vec<_> = heads.filter(|h| h.bytes().any(|b| b != b'0')).collect();
+    if !heads.is_empty() {
+        let Ok(visited) = git_out(&dir, &["log", "-g", "--format=%H", "HEAD", "--"]) else {
+            return unknown;
+        };
+        args.extend(visited.lines().map(String::from));
+    }
+    args.extend(heads);
     args.extend(["--not".into(), "--remotes".into()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git_out(&dir, &args).map(|n| n.trim().parse::<u64>()) {
