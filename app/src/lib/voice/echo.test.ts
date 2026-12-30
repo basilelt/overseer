@@ -112,6 +112,10 @@ describe('the reply heard back through the microphone', () => {
     [DB, 'or in this.', 2212, 220],
     [PR, "We're running.", 3228, 180],
     [FIX, 'should I think?', 2642, 260],
+    [PR, 'on the.', 736, 320],
+    [LOGIN, 'I added the right.', 694, 400],
+    [CI, 'Sure.', 696, 340],
+    ['Nice work, the build is green on every platform and the release notes are ready.', 'Nice work.', 650, 280],
   ])('does not send the scrap of %j heard as %j on a real loopback', (reply, heard, at, after) => {
     expect(hear(reply, heard, { at, after }).ignored).toBe(heard);
   });

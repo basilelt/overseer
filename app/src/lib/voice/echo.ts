@@ -1,6 +1,7 @@
 export const ECHO_TAIL_MS = 400;
 export const ONSET_MS = 1500;
-export const BRIEF_MS = 350;
+export const BRIEF_MS = 450;
+export const OPENING_MS = 600;
 export const LEAD_MS = 150;
 export const MAX_SPOKEN_WORDS = 200;
 
@@ -110,15 +111,16 @@ export class EchoGuard {
 
   private echoes(text: string, h: Heard): boolean {
     // The reply stops as soon as a voice is detected, so a sound that goes on is not the reply.
-    if (h.after > BRIEF_MS || h.from + LEAD_MS < this.from) return false;
+    if (h.after > OPENING_MS || h.from + LEAD_MS < this.from) return false;
     const keys = split(text).map(norm);
     const reply = split(this.spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
     if (!keys.length) return false;
     const words = content(keys);
-    if (h.from >= this.until) return !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
+    if (h.from >= this.until) return h.after <= BRIEF_MS && !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
     const elapsed = (h.from - this.from) / 1000;
     const early = elapsed * 1000 < ONSET_MS;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
+    if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
