@@ -136,6 +136,7 @@
     }
     armed = false;
     try {
+      if (app.conn.phase !== 'idle' && app.conn.target.host === h.id) await app.disconnect();
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
       screen = 'list';
     } catch (e) {

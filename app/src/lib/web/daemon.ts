@@ -61,6 +61,7 @@ export function pinId(h: Pick<SavedHost, 'host' | 'port' | 'relay'>): string {
   return `${via}${h.host}:${h.port}`;
 }
 export const PROBE_MS = 5_000;
+export const STEADY_MS = 10_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
 
@@ -108,8 +109,10 @@ export class WebDaemon implements DaemonClient {
   private promptId = 0;
   private nudges = new Set<() => void>();
   private woken = false;
-  private probe: Promise<void> | null = null;
+  private probe: { link: Link; done: Promise<void> } | null = null;
   private abortDial: (() => void) | null = null;
+  private hurryDial: (() => void) | null = null;
+  private flaps = 0;
   private subs = 0;
   private live = false;
   private stash = new Map<string, { name: string; bytes: Uint8Array }>();
@@ -145,9 +148,10 @@ export class WebDaemon implements DaemonClient {
   }
 
   async connect(target: HostTarget, onState: (s: ConnState) => void, _opts: ConnectOptions = {}): Promise<void> {
-    await this.teardown();
+    this.teardown();
     const gen = ++this.gen;
     this.failed = false;
+    this.flaps = 0;
     this.target = target;
     this.onState = onState;
     const host = (await this.savedHosts()).find((h) => h.id === target.host);
@@ -174,11 +178,18 @@ export class WebDaemon implements DaemonClient {
   }
 
   private adopt(link: Link, host: SavedHost, target: HostTarget, gen: number): void {
+    if (gen !== this.gen) {
+      link.mux.close();
+      link.session.close();
+      throw new WebError('cancelled');
+    }
+    const since = Date.now();
     this.link = link;
     const dead = () => {
       if (this.link !== link) return;
       this.link = null;
       this.live = false;
+      this.flaps = Date.now() - since < STEADY_MS ? this.flaps + 1 : 0;
       link.mux.close();
       link.session.close();
       for (const f of [...this.downs]) f();
@@ -211,13 +222,20 @@ export class WebDaemon implements DaemonClient {
       abort = () => stop(new WebError('cancelled'));
     });
     this.abortDial = abort;
+    this.hurryDial = interactive
+      ? null
+      : () => {
+          this.hurryDial = null;
+          clearTimeout(timer);
+          timer = setTimeout(abort, PROBE_MS);
+        };
     try {
       const link = await Promise.race([this.dial(host, target, dial), stopped]);
       if (gen !== this.gen) abort();
       return dial.over ? await stopped : link;
     } finally {
       clearTimeout(timer);
-      if (this.abortDial === abort) this.abortDial = null;
+      if (this.abortDial === abort) this.abortDial = this.hurryDial = null;
     }
   }
 
@@ -328,7 +346,7 @@ export class WebDaemon implements DaemonClient {
 
   private async reconnect(host: SavedHost, target: HostTarget, gen: number): Promise<void> {
     this.woken = false;
-    for (let attempt = 1, wait = 0; gen === this.gen; attempt++, wait++) {
+    for (let attempt = Math.max(1, this.flaps), wait = attempt - 1; gen === this.gen; attempt++, wait++) {
       this.emit({ phase: 'reconnecting', target, attempt });
       if (wait && !this.woken) await this.pause(backoffMs(wait));
       while (gen === this.gen && (!this.d.visible() || (wait && !this.woken && !this.d.online()))) await this.pause(null);
@@ -372,7 +390,7 @@ export class WebDaemon implements DaemonClient {
     });
   }
 
-  private async teardown(): Promise<void> {
+  private teardown(): void {
     this.gen++;
     const l = this.link;
     this.link = null;
@@ -396,7 +414,7 @@ export class WebDaemon implements DaemonClient {
   }
 
   async disconnect(): Promise<void> {
-    await this.teardown();
+    this.teardown();
     this.target = null;
   }
 
@@ -404,7 +422,13 @@ export class WebDaemon implements DaemonClient {
     if (!this.target) return;
     this.woken = true;
     this.nudge();
-    if (this.link) await (this.probe ??= this.check(this.link).finally(() => (this.probe = null)));
+    this.hurryDial?.();
+    const link = this.link;
+    if (!link) return;
+    if (this.probe?.link !== link) this.probe = { link, done: this.check(link) };
+    const probe = this.probe;
+    await probe.done;
+    if (this.probe === probe) this.probe = null;
   }
 
   private async check(l: Link): Promise<void> {
@@ -511,7 +535,9 @@ export class WebDaemon implements DaemonClient {
         if (stopped || this.link !== l) continue;
         this.live = false;
         this.emit({ phase: 'reconnecting', target: this.target!, attempt: fails || 1 });
-        if (!ok) await this.pause(backoffMs(fails));
+        if (ok) continue;
+        await this.pause(backoffMs(fails));
+        while (!stopped && this.link === l && !(this.d.visible() && this.d.online())) await this.pause(null);
       }
     };
     void run();
@@ -546,6 +572,7 @@ export class WebDaemon implements DaemonClient {
       onData(all);
     };
     let closed = false;
+    let ended = false;
     let dropped: (() => void) | undefined;
     const ws = await openWs(mux, `/v1/terms/${encodeURIComponent(termId)}/io`, {
       onMessage: (b) => {
@@ -557,6 +584,7 @@ export class WebDaemon implements DaemonClient {
       },
       onClose: () => {
         flush();
+        ended = true;
         if (dropped) this.downs.delete(dropped);
         if (!closed) onClose?.();
       },
@@ -564,7 +592,7 @@ export class WebDaemon implements DaemonClient {
       throw new DaemonError(/\b404\b|not found/i.test(String((e as Error)?.message)) ? 404 : 0, errorText(e));
     });
     dropped = () => ws.close();
-    this.downs.add(dropped);
+    if (!ended) this.downs.add(dropped);
     return {
       write: (data) => ws.send(utf8(data)),
       resize: (cols, rows, cell) => ws.send(JSON.stringify({ resize: { cols, rows, cellWidth: cell?.width, cellHeight: cell?.height }, client: this.d.phone() ? 'phone' : 'desktop' })),
@@ -653,6 +681,7 @@ export class WebDaemon implements DaemonClient {
   }
 
   async deleteHost(id: string): Promise<SavedHost[]> {
+    if (this.target?.host === id) await this.disconnect();
     const all = (await this.savedHosts()).filter((h) => h.id !== id);
     await this.d.kv.put('meta', 'hosts', all);
     return all;

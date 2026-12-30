@@ -225,7 +225,7 @@ def main():
         show(pg, True)
         pg.evaluate("window.dispatchEvent(new Event('online'))")
         check(shows(pg, "while-asleep"), f"O13 sleep and wake: the board is current after {time.time() - frozen:.0f} s")
-        steady(pg, link, "O13 sleep and wake", close=10)
+        steady(pg, link, "O13 sleep and wake", close=70)
 
         link.mode = "refuse"
         link.cut()

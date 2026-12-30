@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnState, SavedHost } from '../types';
 import { text, utf8 } from './bytes';
-import { SETUP_MS, UP_WAIT_MS, WebDaemon, wakeable, describeSshError, pinId, type WebDeps } from './daemon';
+import { PROBE_MS, SETUP_MS, STEADY_MS, UP_WAIT_MS, WebDaemon, wakeable, describeSshError, pinId, type WebDeps } from './daemon';
 import { FAKE_HOST_KEY, fakeSsh, type FakeProxy, type FakeSshOptions, type Handler, type ServerWs } from './mock-server';
 import { BINARY, TEXT } from './wsframe';
 import { memoryKV } from './store';
@@ -668,6 +668,126 @@ describe('a reconnect that survives', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(close).toHaveBeenCalled();
     expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+describe('a reconnect under stress', () => {
+  const timers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+  const steps = async (p: Promise<unknown>) => {
+    for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(5);
+    await p;
+  };
+
+  it('backs off when every new link dies as soon as it is up', async () => {
+    timers();
+    let dials = 0;
+    let flap = false;
+    const r = rig(base, {}, { sleep: wakeable, relay: async () => (dials++, transport()), ssh: fakeSsh({ handler: base, onSession: (s) => (r.sessions.push(s), flap && void setTimeout(() => s.close(), 100)) }) });
+    await steps(r.connect());
+    flap = true;
+    r.sessions.at(-1)!.close();
+    for (let i = 0; i < 600; i++) await vi.advanceTimersByTimeAsync(100);
+    expect(dials).toBeGreaterThan(4);
+    expect(dials).toBeLessThan(15);
+    flap = false;
+    await r.d.disconnect();
+  });
+
+  it('gives a dial that hangs a few seconds after a wake, not its whole deadline', async () => {
+    timers();
+    let hang = false;
+    let dials = 0;
+    const r = rig(base, {}, { sleep: wakeable, relay: () => (dials++, hang ? new Promise(() => {}) : Promise.resolve(transport())) });
+    const p = r.connect();
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    await vi.advanceTimersByTimeAsync(STEADY_MS);
+    hang = true;
+    r.sessions.at(-1)!.close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(dials).toBe(2);
+    hang = false;
+    await r.d.wake();
+    await r.d.wake();
+    await vi.advanceTimersByTimeAsync(PROBE_MS + 50);
+    expect(dials).toBe(3);
+    expect(r.states.at(-1)?.phase).toBe('connected');
+    await r.d.disconnect();
+  });
+
+  it('checks a new link on wake even while the old one is still being checked', async () => {
+    timers();
+    const r = rig(base, {}, { sleep: wakeable });
+    await steps(r.connect());
+    await vi.advanceTimersByTimeAsync(STEADY_MS);
+    r.proxies.at(-1)!.answerPings = false;
+    void r.d.wake();
+    r.sessions.at(-1)!.close();
+    await steps(Promise.resolve());
+    expect(r.sessions.length).toBe(2);
+    r.proxies.at(-1)!.answerPings = false;
+    void r.d.wake();
+    await vi.advanceTimersByTimeAsync(PROBE_MS);
+    await vi.advanceTimersByTimeAsync(2000);
+    await steps(Promise.resolve());
+    expect(r.sessions.length).toBe(3);
+    await r.d.disconnect();
+  });
+
+  it('leaves a refused event stream alone while the page is hidden, and opens it on the way back', async () => {
+    timers();
+    let visible = true;
+    let streams = 0;
+    const r = rig((req) => (req.path === '/v1/events' ? (streams++, json({}, 503)) : base(req)), {}, { sleep: wakeable, visible: () => visible });
+    const p = r.connect();
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    const stop = r.d.subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(1000);
+    visible = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    const before = streams;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(streams).toBe(before);
+    visible = true;
+    void r.d.wake();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(streams).toBe(before + 1);
+    stop();
+    await r.d.disconnect();
+  });
+
+  it('keeps nothing of a server disconnected or deleted at any moment of the dial', async () => {
+    for (const end of ['disconnect', 'deleteHost'] as const)
+      for (let at = 0; at < 120; at++) {
+        const open = new Set<SshSession>();
+        const r = rig(base, {}, { ssh: async (t, o) => {
+          const s = await fakeSsh({ handler: base })(t, o);
+          const close = s.close.bind(s);
+          s.close = () => (open.delete(s), close());
+          open.add(s);
+          return s;
+        } });
+        await r.d.saveHost(HOST);
+        const p = r.d.connect(T, (s) => (r.states.push(s), s.prompt && void r.d.answerPrompt(s.prompt.id, 'yes'))).catch(() => {});
+        for (let i = 0; i < at; i++) await Promise.resolve();
+        const states = r.states.length;
+        await (end === 'disconnect' ? r.d.disconnect() : r.d.deleteHost('h1'));
+        await p;
+        await flush();
+        expect([end, at, open.size]).toEqual([end, at, 0]);
+        if (states) expect(r.states.at(-1)?.phase).not.toBe('error');
+      }
+  });
+
+  it('forgets a terminal that ended before it was attached', async () => {
+    const r = rig((req) => (req.path === '/v1/terms/gone/io' ? { upgrade: (w) => (w.send(utf8('bye')), w.close()) } : base(req)));
+    await r.connect();
+    const downs = (r.d as unknown as { downs: Set<unknown> }).downs;
+    for (let i = 0; i < 5; i++) await r.d.attachTerm('gone', () => {});
+    expect(downs.size).toBe(0);
+    await r.d.disconnect();
   });
 });
 
