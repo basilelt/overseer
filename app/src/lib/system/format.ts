@@ -1,5 +1,5 @@
 import { splitMinutes } from '../duration';
-import type { SysAgent, SysPoint, SysSample } from './types';
+import type { SysAgent, SysMetric, SysPoint, SysSample } from './types';
 
 import { level, worst, type Level } from '../severity';
 
@@ -50,13 +50,53 @@ export function cpuPct(s: SysSample | null | undefined): number | null {
   return s?.cpu?.total ?? null;
 }
 
-export function chipText(s: SysSample | null | undefined): string | null {
-  if (!s?.supported) return null;
-  return `CPU ${formatPct(cpuPct(s))} · RAM ${formatPct(memPct(s))}`;
+export function gpuPct(s: SysSample | null | undefined): number | null {
+  const u = (s?.gpus ?? []).map((g) => g.util).filter((v): v is number => v != null);
+  return u.length ? Math.max(...u) : null;
 }
 
-export function chipLevel(s: SysSample | null | undefined): Level {
-  return worst([level(cpuPct(s)), level(memPct(s))]);
+export function vramPct(s: SysSample | null | undefined): number | null {
+  let used = 0;
+  let total = 0;
+  for (const g of s?.gpus ?? []) {
+    if (g.vramUsed == null || g.vramTotal == null || g.vramTotal <= 0) continue;
+    used += g.vramUsed;
+    total += g.vramTotal;
+  }
+  return total > 0 ? (used / total) * 100 : null;
+}
+
+export function systemMetrics(s: SysSample | null | undefined, hidden?: readonly string[] | null): SysMetric[] {
+  const off = new Set(hidden ?? []);
+  const all: [SysMetric, number | null, boolean][] = [
+    ['cpu', cpuPct(s), true],
+    ['ram', memPct(s), true],
+    ['gpu', gpuPct(s), gpuPct(s) != null],
+    ['vram', vramPct(s), vramPct(s) != null],
+  ];
+  return all.filter(([id, , on]) => on && !off.has(id)).map(([id]) => id);
+}
+
+const LABELS: Record<SysMetric, string> = { cpu: 'CPU', ram: 'RAM', gpu: 'GPU', vram: 'VRAM' };
+
+function metricValue(s: SysSample | null | undefined, m: SysMetric): number | null {
+  return m === 'cpu' ? cpuPct(s) : m === 'ram' ? memPct(s) : m === 'gpu' ? gpuPct(s) : vramPct(s);
+}
+
+export function chipText(s: SysSample | null | undefined, hidden?: readonly string[] | null): string | null {
+  if (!s?.supported) return null;
+  const shown = systemMetrics(s, hidden);
+  return shown.length ? shown.map((m) => `${LABELS[m]} ${formatPct(metricValue(s, m))}`).join(' · ') : null;
+}
+
+export function chipLevel(s: SysSample | null | undefined, hidden?: readonly string[] | null): Level {
+  return worst(systemMetrics(s, hidden).map((m) => level(metricValue(s, m))));
+}
+
+export function toggleSystemHidden(hidden: string[] | null | undefined, id: string): string[] {
+  const next = new Set(hidden ?? []);
+  if (!next.delete(id)) next.add(id);
+  return [...next].sort();
 }
 
 export function niceMax(max: number): number {
