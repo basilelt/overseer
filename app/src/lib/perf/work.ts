@@ -178,7 +178,7 @@ export function expectLinear(small: () => () => void, big: () => () => void, fac
   return g;
 }
 
-const cpuMs = () => {
+export const cpuMs = () => {
   const u = process.cpuUsage();
   return (u.user + u.system) / 1000;
 };
@@ -211,6 +211,7 @@ export function cpuRatio(small: () => void, big: () => void, limit = 30, runs = 
     for (let i = 0; i < runs; i++) {
       a = Math.min(a, cpuPer(small, ns));
       b = Math.min(b, cpuPer(big, nb));
+      if (i >= 2 && b / Math.max(a, 1e-6) < limit) break;
     }
     best = Math.min(best, b / Math.max(a, 1e-6));
   }

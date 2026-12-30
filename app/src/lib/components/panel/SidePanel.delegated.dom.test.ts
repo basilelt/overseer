@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { resetAcpKids } from '../../acp/children.svelte';
 import { setPresence } from '../../presence';
+import { app } from '../../state.svelte';
+import SidePanel from './SidePanel.svelte';
 
 const acpSessions = vi.fn(async () => [] as object[]);
 vi.mock('../../acp/api', () => ({ acpApi: () => ({ acpSessions }) }));
@@ -35,12 +37,10 @@ const kid = { id: 'a', number: 2, title: 'Kid', agent: 'codex', status: 'in_prog
 
 let comp: Record<string, unknown> | null = null;
 
-async function open(tasks: object[]) {
-  const { app } = await import('../../state.svelte');
+function open(tasks: object[]) {
   state.data.tasks = tasks;
   state.data.lines = [{ line: { id: 'l1', agent: 'claude', state: 'active' }, project: 'p' }];
   state.data.activity = { l1: { workLog: [], todos: [], editedFiles: [], needsInput: false, lastAssistantText: '' } };
-  const { default: SidePanel } = await import('./SidePanel.svelte');
   comp = mount(SidePanel, { target: document.body, props: {} });
   flushSync();
   return app;
@@ -62,14 +62,14 @@ afterEach(() => {
 
 describe('SidePanel delegated refresh', () => {
   it('loads the delegated ACP sessions once when the session opens and does not poll while nothing runs', async () => {
-    await open([own, { ...kid, status: 'completed' }]);
+    open([own, { ...kid, status: 'completed' }]);
     expect(acpSessions).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(acpSessions).toHaveBeenCalledTimes(1);
   });
 
   it('polls while a delegated child runs and stops when it ends', async () => {
-    await open([own, kid]);
+    open([own, kid]);
     expect(acpSessions).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(acpSessions.mock.calls.length).toBeGreaterThan(1);
@@ -82,7 +82,7 @@ describe('SidePanel delegated refresh', () => {
   });
 
   it('does nothing for a line without a task', async () => {
-    await open([]);
+    open([]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(acpSessions).not.toHaveBeenCalled();
   });
