@@ -328,6 +328,7 @@ Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and 
 - **O10** Paste 300 KB of text into a shell running `cat > file` → the file holds every line in order. Paste a 3 MB file into the terminal → it is uploaded and its path typed, byte for byte.
 - **O11** Open the app in a second tab → it connects with no prompt (key and host pins are shared) and drives the same sessions; the first tab stays connected.
 - **O12** Open the app address in each mode → no request in `web.log` answers 404 and the browser console shows no CSP violation (both `web_ssh*.py` scripts assert it from the 404 responses and the console errors).
+- **O13** `scripts/qa/web_ssh_cuts.py <mode>` puts a cut-off switch in front of the relay and checks each time that the board is current, "Reconnecting" is gone and exactly one connection is open, with no click: a dropped link while 300 changes happen elsewhere, a second and third drop during the reconnect, `kill -9` of the daemon, a daemon that restarts by itself, several wake-ups at once (the link stays), sleep and wake on a dead link, a 90 s outage (the tries get rarer, then stop while the page is hidden), and the browser offline then online. By hand: turn the Wi-Fi of a phone off and on with the page open, then lock it for a minute.
 
 ### P. Hands-free voice
 
