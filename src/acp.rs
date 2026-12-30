@@ -31,6 +31,53 @@ const MAX_PERMS: usize = 32;
 const MAX_WAIT_MS: u64 = 60_000;
 const LOG_CAP: u64 = 16 << 20;
 const AUTH_REQUIRED: i64 = -32000;
+const AUTH_WORDS: [&str; 10] = [
+    "auth",
+    "authentication",
+    "authenticated",
+    "unauthenticated",
+    "unauthorized",
+    "login",
+    "signin",
+    "credential",
+    "credentials",
+    "forbidden",
+];
+
+const AUTH_PAIRS: [(&str, &str); 6] = [
+    ("sign", "in"),
+    ("signed", "in"),
+    ("logged", "in"),
+    ("api", "key"),
+    ("token", "expired"),
+    ("not", "authorized"),
+];
+
+fn auth_shaped(code: i64, message: &str, data: &Value) -> bool {
+    if code != AUTH_REQUIRED {
+        return false;
+    }
+    let m = message.to_lowercase();
+    let words: Vec<&str> = m
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.iter().any(|w| {
+        AUTH_WORDS.contains(w) || *w == "401" || w.contains("api_key") || w.contains("apikey")
+    }) {
+        return true;
+    }
+    if words.windows(2).any(|p| AUTH_PAIRS.contains(&(p[0], p[1]))) {
+        return true;
+    }
+    let d = data.to_string().to_lowercase();
+    d.contains("authmethods") || d.contains("auth_required") || d.contains("authrequired")
+}
+
+fn is_auth_error(e: &CallError) -> bool {
+    matches!(e, CallError::Rpc(c, m, d) if auth_shaped(*c, m, d))
+}
+
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL: i64 = -32603;
@@ -137,6 +184,7 @@ pub struct Conn {
     born: std::time::Instant,
     activity: AtomicU64,
     pid: u32,
+    guarded: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -262,10 +310,23 @@ impl Conn {
     fn kill(&self) {
         self.dead.store(true, Ordering::SeqCst);
         if !self.reaped.load(Ordering::SeqCst) {
-            kill_pid(self.pid);
+            if self.guarded {
+                kill_agent(self.pid);
+            } else {
+                kill_pid(self.pid);
+            }
         }
         lock(&self.stdin).take();
     }
+}
+
+fn kill_agent(pid: u32) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+    #[cfg(not(target_os = "linux"))]
+    kill_pid(pid);
 }
 
 fn kill_pid(pid: u32) {
@@ -290,6 +351,124 @@ fn spawn_group(c: &mut Command) {
         c.process_group(0);
     }
     let _ = c;
+}
+
+fn spawn_tied(c: Command) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::extensions::spawn_child_sig(c, 9)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut c = c;
+        c.spawn()
+    }
+}
+
+#[cfg(unix)]
+static GUARD_CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+extern "C" fn guard_kill(_: libc::c_int) {
+    let c = GUARD_CHILD.load(Ordering::SeqCst);
+    unsafe {
+        if c > 0 {
+            libc::killpg(c, libc::SIGKILL);
+        }
+        libc::_exit(137);
+    }
+}
+
+pub fn guard(args: &[String]) -> i32 {
+    let Some((program, rest)) = args.split_first() else {
+        return 2;
+    };
+    #[cfg(unix)]
+    let parent = unsafe { libc::getppid() };
+    #[cfg(unix)]
+    unsafe {
+        for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            libc::signal(sig, guard_kill as *const () as libc::sighandler_t);
+        }
+    }
+    let mut cmd = Command::new(program);
+    cmd.args(rest);
+    spawn_group(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cannot start {program}: {e}");
+            return 127;
+        }
+    };
+    #[cfg(unix)]
+    {
+        GUARD_CHILD.store(child.id() as i32, Ordering::SeqCst);
+        if unsafe { libc::getppid() } != parent {
+            guard_kill(0);
+        }
+    }
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+        if let Some(sig) = status.signal() {
+            unsafe {
+                libc::signal(sig, libc::SIG_DFL);
+                libc::kill(libc::getpid(), sig);
+            }
+        }
+    }
+    status.code().unwrap_or(1)
+}
+
+fn pids_dir(session_dir: &Path) -> PathBuf {
+    session_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(session_dir)
+        .join("acp-pids")
+}
+
+pub fn on_daemon_start(state: &Path) {
+    crate::extensions::reap_orphans_in(&state.join("acp-pids"));
+}
+
+fn spawn_guarded(
+    program: &str,
+    args: &[String],
+    c: Command,
+    stdin: Stdio,
+) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut g = Command::new(std::env::current_exe()?);
+        g.arg("acp-guard").arg(program).args(args);
+        g.current_dir(c.get_current_dir().unwrap_or(Path::new("/")));
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => g.env(k, v),
+                None => g.env_remove(k),
+            };
+        }
+        g.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::extensions::spawn_child_sig(g, libc::SIGTERM)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (program, args, stdin);
+        let mut c = c;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c.spawn()
+    }
 }
 
 enum Line {
@@ -947,9 +1126,15 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", crate::shellenv::path());
-        if let Some(a) = p["args"].as_array() {
-            c.args(a.iter().filter_map(|x| x.as_str()));
-        }
+        let targs: Vec<String> = p["args"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        c.args(&targs);
         if let Some(e) = p["env"].as_array() {
             for kv in e {
                 if let (Some(k), Some(v)) = (kv["name"].as_str(), kv["value"].as_str()) {
@@ -969,9 +1154,7 @@ impl Session {
                 return Err((INTERNAL, "too many terminals".into()));
             }
         }
-        let mut child = c
-            .spawn()
-            .map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
+        let mut child = spawn_tied(c).map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
         let pid = child.id();
         let out = Arc::new(Mutex::new((Vec::new(), false)));
         let exit = Arc::new((Mutex::new(None), Condvar::new()));
@@ -1188,11 +1371,19 @@ impl Session {
         for (k, v) in self.entry.env {
             c.env(k, v);
         }
-        spawn_group(&mut c);
-        let mut child = c
-            .spawn()
+        let mut child = spawn_guarded(&launch.program, &launch.args, c, Stdio::piped())
             .map_err(|e| format!("cannot start {}: {e}", launch.program))?;
         let pid = child.id();
+        let pidfile = crate::extensions::write_pidfile_in(
+            &pids_dir(&self.dir),
+            &self.id,
+            pid,
+            Path::new(&launch.program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&launch.program),
+            &self.cwd,
+        );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -1204,13 +1395,14 @@ impl Session {
             dead: AtomicBool::new(false),
             born: std::time::Instant::now(),
             activity: AtomicU64::new(0),
+            guarded: cfg!(target_os = "linux"),
             pid,
         });
         let gen = {
             let mut g = self.inner();
             if g.proc != Proc::Starting || g.boot != epoch {
                 drop(g);
-                kill_pid(pid);
+                kill_agent(pid);
                 let _ = child.wait();
                 return Err(String::new());
             }
@@ -1281,7 +1473,7 @@ impl Session {
                 }
             })
             .map_err(|e| {
-                kill_pid(pid);
+                kill_agent(pid);
                 e.to_string()
             })?;
         let me = self.clone();
@@ -1296,6 +1488,9 @@ impl Session {
                         .unwrap_or_else(|| "killed by a signal".into()),
                     Err(e) => e.to_string(),
                 };
+                #[cfg(not(target_os = "linux"))]
+                kill_pid(pid);
+                crate::extensions::remove_pidfile(&pidfile, pid);
                 cn.reaped.store(true, Ordering::SeqCst);
                 cn.fail_pending();
                 lock(&cn.stdin).take();
@@ -1308,7 +1503,7 @@ impl Session {
                 me.on_exit(gen, status);
             });
         if waiter.is_err() {
-            kill_pid(pid);
+            kill_agent(pid);
             return Err("cannot watch the agent process".into());
         }
         Ok(conn)
@@ -1443,19 +1638,21 @@ impl Session {
             Ok(v) => v,
             Err(CallError::Closed | CallError::Write(_)) => return,
             Err(e) => {
+                self.fail_at(epoch, format!("initialize failed: {}", e.text()));
                 conn.kill();
-                return self.fail_at(epoch, format!("initialize failed: {}", e.text()));
+                return;
             }
         };
         let version = init["protocolVersion"].as_u64().unwrap_or(0);
         if version == 0 || version > PROTOCOL_VERSION {
-            conn.kill();
-            return self.fail_at(
+            self.fail_at(
                 epoch,
                 format!(
                     "the agent speaks ACP version {version}, Overseer speaks {PROTOCOL_VERSION}"
                 ),
             );
+            conn.kill();
+            return;
         }
         {
             let mut g = self.inner();
@@ -1543,7 +1740,7 @@ impl Session {
                             reloaded = Some(Ok((id.clone(), v)));
                             break;
                         }
-                        Err(CallError::Rpc(c, m, _)) if c != AUTH_REQUIRED => last = Some(m),
+                        Err(CallError::Rpc(c, m, d)) if !auth_shaped(c, &m, &d) => last = Some(m),
                         Err(CallError::Timeout) => {
                             last = Some(CallError::Timeout.text());
                             break;
@@ -1579,8 +1776,9 @@ impl Session {
         match res {
             Ok((id, v)) => {
                 if id.is_empty() {
+                    self.fail_at(epoch, "the agent returned no sessionId".into());
                     conn.kill();
-                    return self.fail_at(epoch, "the agent returned no sessionId".into());
+                    return;
                 }
                 {
                     let mut g = self.inner();
@@ -1609,7 +1807,7 @@ impl Session {
                 }
                 self.save();
             }
-            Err(CallError::Rpc(c, m, _)) if c == AUTH_REQUIRED => {
+            Err(CallError::Rpc(c, m, d)) if auth_shaped(c, &m, &d) => {
                 let mut g = self.inner();
                 if g.boot == epoch && g.proc == Proc::Starting {
                     self.set_proc(&mut g, Proc::Auth, Some(m));
@@ -1617,8 +1815,8 @@ impl Session {
             }
             Err(CallError::Closed | CallError::Write(_)) => {}
             Err(e) => {
-                conn.kill();
                 self.fail_at(epoch, format!("cannot open the session: {}", e.text()));
+                conn.kill();
             }
         }
     }
@@ -1807,7 +2005,7 @@ impl Session {
                 if seed.is_some() {
                     self.inner().seed = seed;
                 }
-                if matches!(&e, CallError::Rpc(c, _, _) if *c == AUTH_REQUIRED) {
+                if is_auth_error(&e) {
                     late.set(Some(e.text()));
                 }
                 finish("error", Some(e.text()));
@@ -2493,6 +2691,27 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_auth_shaped_32000_errors_count_as_auth_required() {
+        use super::auth_shaped;
+        let n = Value::Null;
+        assert!(auth_shaped(-32000, "Authentication required", &n));
+        assert!(auth_shaped(-32000, "Please run `tool login`", &n));
+        assert!(auth_shaped(-32000, "denied", &json!({"authMethods": []})));
+        assert!(!auth_shaped(-32000, "Server overloaded, retry later", &n));
+        assert!(!auth_shaped(-32603, "Authentication required", &n));
+        assert!(!auth_shaped(-32000, "", &n));
+        assert!(auth_shaped(-32000, "You are not signed in", &n));
+        assert!(auth_shaped(-32000, "GEMINI_API_KEY is not set", &n));
+        assert!(auth_shaped(-32000, "Access token expired", &n));
+        assert!(!auth_shaped(
+            -32000,
+            "the author wrote a dialog in the catalog",
+            &n
+        ));
+        assert!(!auth_shaped(-32000, "cannot write log in /tmp/x", &n));
+    }
+
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
@@ -2631,6 +2850,7 @@ mod tests {
             dead: AtomicBool::new(false),
             born: std::time::Instant::now(),
             activity: AtomicU64::new(0),
+            guarded: false,
             pid,
         });
         let s = Arc::new(Session {

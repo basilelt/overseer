@@ -78,6 +78,8 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--load-only-fails",
                 "--auth-on-prompt",
                 "--auth-on-prompt-no-methods",
+                "--busy-on-prompt",
+                "--grandchild",
                 "--need-vt-env",
                 "--future",
                 "--noise-first",
@@ -157,7 +159,8 @@ pub fn check(cmd: &str, rest: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const UNCHECKED: [&str; 11] = [
+    const UNCHECKED: [&str; 12] = [
+        "acp-guard",
         "login",
         "enroll",
         "sync",

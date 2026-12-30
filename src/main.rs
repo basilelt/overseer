@@ -371,6 +371,7 @@ fn main() -> ExitCode {
         "tool" => return overseer::mcp::cli_tool(rest),
         "ext" => return overseer::ext_cli::run(rest),
         "proxy" => return overseer::proxy::run(),
+        "acp-guard" => return ExitCode::from(overseer::acp::guard(rest) as u8),
         "acp-stub" => return ExitCode::from(overseer::acp_stub::run(rest) as u8),
         "relay" => return overseer::relay::run(rest),
         "statusline-tap" => return overseer::statusline::tap(rest),

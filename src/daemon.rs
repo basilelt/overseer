@@ -1534,6 +1534,7 @@ pub fn run(
     let sd = state_dir.clone();
     std::thread::spawn(move || crate::install::on_daemon_start(&sd));
     crate::extensions::on_daemon_start(&state_dir);
+    crate::acp::on_daemon_start(&state_dir);
     let ctx = Ctx::from_env(&probe);
     crate::lifecycle::restart_tasks(&ctx, &unstarted);
     let (cd, xd, gd) = (

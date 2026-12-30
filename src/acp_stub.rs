@@ -291,6 +291,11 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("stub refuses to start");
         return 2;
     }
+    if flag("--grandchild") {
+        if let Ok(g) = std::process::Command::new("sleep").arg("300").spawn() {
+            let _ = std::fs::write("stub-pids", format!("{} {}", std::process::id(), g.id()));
+        }
+    }
     let mut authed = !flag("--auth");
     let mut prompt_authed = !(flag("--auth-on-prompt") || flag("--auth-on-prompt-no-methods"));
     let mut sessions = 0;
@@ -316,11 +321,12 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--resume-only") || flag("--load-only-fails") {
                     caps["sessionCapabilities"] = json!({"resume": {}});
                 }
-                let methods = if flag("--auth") || flag("--auth-on-prompt") {
-                    json!([{"id": "key", "name": "API key"}])
-                } else {
-                    json!([])
-                };
+                let methods =
+                    if flag("--auth") || flag("--auth-on-prompt") || flag("--busy-on-prompt") {
+                        json!([{"id": "key", "name": "API key"}])
+                    } else {
+                        json!([])
+                    };
                 s.reply(id, json!({"protocolVersion": version, "agentCapabilities": caps, "agentInfo": {"name": "stub", "version": "0"}, "authMethods": methods}));
             }
             Some("authenticate") => {
@@ -390,6 +396,9 @@ pub fn run(args: &[String]) -> i32 {
             }
             Some("session/set_model") => s.reply(id, json!({})),
             Some("session/set_config_option") => s.reply(id, json!({"configOptions": []})),
+            Some("session/prompt") if flag("--busy-on-prompt") => {
+                s.fail(id, -32000, "Server overloaded, retry later");
+            }
             Some("session/prompt") if !prompt_authed => {
                 s.fail(
                     id,
