@@ -1,5 +1,5 @@
 export const core = {
-  'app.previousKeyUnreadable': 'The previous device key cannot be read. Servers that only know that key will refuse this phone: see Connect to a server, Device key.',
+  'app.previousKeyUnreadable': 'The previous device key cannot be read. Servers that only know that key will refuse this phone. Open Device key to see what to do.',
   'app.passwordNotSaved': 'The keystore of this phone refused to save the password. You are connected, but it will be asked again after the app restarts.',
   'app.name': 'Overseer',
   'common.cancel': 'Cancel',

@@ -378,7 +378,7 @@ describe('transmission', () => {
     const limits = { ...DESKTOP_LIMITS, cells: 100 };
     const put = (n: number) => `${n};` + apc(`a=p,i=1,c=10,r=10,q=2`);
     const puts = (n: number) => Array.from({ length: n }, (_, i) => put(i)).join('');
-    const keptAfter = (r: Rig) => [...r.log.join('').matchAll(/(\d+);(?=<image>)/g)].map((m) => Number(m[1]));
+    const keptAfter = (r: { log: string[] }) => [...r.log.join('').matchAll(/(\d+);(?=<image>)/g)].map((m) => Number(m[1]));
     const rigged = () => {
       const log: string[] = [];
       const r = rig(limits, { write: () => log.push('<image>') });

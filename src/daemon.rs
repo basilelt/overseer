@@ -2002,10 +2002,12 @@ mod tests {
         let heard = std::thread::spawn(move || {
             [0, 1].map(|_| {
                 let (mut s, _) = l.accept().unwrap();
-                let mut buf = vec![0; 4096];
-                let n = s.read(&mut buf).unwrap();
+                let (mut heard, mut byte) = (vec![], [0]);
+                while !heard.ends_with(b"\r\n\r\n") && s.read(&mut byte).unwrap() == 1 {
+                    heard.push(byte[0]);
+                }
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}");
-                String::from_utf8_lossy(&buf[..n]).into_owned()
+                String::from_utf8_lossy(&heard).into_owned()
             })
         });
         let err = request_over_tcp(&file, "GET", "/v1/version", None, |_, _| false).unwrap_err();

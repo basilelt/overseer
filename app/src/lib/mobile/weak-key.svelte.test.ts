@@ -81,12 +81,15 @@ describe('weak key prompt', () => {
     expect(weakKey.open).toBe(false);
   });
 
-  it('stays closed and does not even read the key while snoozed', async () => {
+  it('stays closed while snoozed, reading the key once per start', async () => {
     store.set(KEY_WEAK_KEY_SNOOZE, String(Date.now() + 1000));
     const spy = vi.spyOn(app.client as MockDaemon, 'deviceKey');
     weakKey.sync();
+    weakKey.sync();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(weakKey.open).toBe(false);
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('stays closed in the demo, while the tour or an auth prompt is open, and off the phone app', () => {
