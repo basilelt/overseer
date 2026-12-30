@@ -124,6 +124,7 @@
       else screen = 'list';
     } catch (e) {
       saveError = errorText(e);
+      await load();
     } finally {
       saving = false;
     }
@@ -137,10 +138,11 @@
     armed = false;
     try {
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
-      screen = 'list';
     } catch (e) {
       app.notify(errorText(e), 'error');
+      await load();
     }
+    if (!hosts.some((x) => x.id === h.id)) screen = 'list';
   }
 
   async function forget(id: string | undefined) {

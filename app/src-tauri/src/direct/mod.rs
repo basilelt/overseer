@@ -91,7 +91,7 @@ impl Store {
             secrets.set(&format!("{prefix}0"), &pems.concat())?;
         }
         for i in usize::from(!set.is_empty())..keys::MAX_KEYS {
-            secrets.delete(&format!("{prefix}{i}"));
+            let _ = secrets.delete(&format!("{prefix}{i}"));
         }
         Ok(())
     }
@@ -134,7 +134,7 @@ impl Store {
             let Ok(Some(pems)) = secrets.get(&name) else {
                 continue;
             };
-            for key in keys::from_pems(&pems).unwrap_or_default() {
+            for key in keys::readable(&pems) {
                 if !out.iter().any(|k| k.public_key() == key.public_key()) {
                     out.push(key);
                 }
@@ -142,6 +142,17 @@ impl Store {
         }
         out.truncate(keys::MAX_KEYS);
         out
+    }
+
+    /// Why the previous key is missing from what `load` gives, when it cannot be read.
+    fn previous_error(&self) -> Option<String> {
+        let _guard = key_guard();
+        let old = || match self.secrets().get(PREVIOUS_KEY)? {
+            Some(pem) => keys::from_pem(&pem).map(|_| ()),
+            None => Ok(()),
+        };
+        let set = self.read_set(PREVIOUS_PREFIX).map(|_| ());
+        set.and_then(|_| old()).err()
     }
 
     pub fn device_keys(&self) -> Result<(Vec<PrivateKey>, Vec<PrivateKey>), String> {
@@ -169,8 +180,8 @@ impl Store {
         }
         self.write_set(CURRENT_PREFIX, &set)?;
         let secrets = self.secrets();
-        secrets.delete(DEVICE_KEY);
-        secrets.delete(PREVIOUS_KEY);
+        let _ = secrets.delete(DEVICE_KEY);
+        let _ = secrets.delete(PREVIOUS_KEY);
         self.write_states(&[])?;
         Ok(set)
     }
@@ -178,7 +189,7 @@ impl Store {
     pub fn forget_previous_device_key(&self) {
         let _guard = key_guard();
         let secrets = self.secrets();
-        secrets.delete(PREVIOUS_KEY);
+        let _ = secrets.delete(PREVIOUS_KEY);
         if self
             .read_set(CURRENT_PREFIX)
             .is_ok_and(|current| !current.is_empty())
@@ -244,27 +255,36 @@ impl Store {
         let old = self.hosts().get(&host.id);
         let all = self.hosts().save(host)?;
         if let Some(old) = old {
-            self.drop_passwords(&old, &all);
+            self.drop_passwords(&old, &all)
+                .map_err(|e| format!("The host is saved, but {e}"))?;
         }
         Ok(all)
     }
 
     /// Erases the saved passwords of `old` that no host of `left` still uses.
-    fn drop_passwords(&self, old: &SavedHost, left: &[SavedHost]) {
+    fn drop_passwords(&self, old: &SavedHost, left: &[SavedHost]) -> Result<(), String> {
         let secrets = self.secrets();
+        let mut done = Ok(());
         for who in old.logins() {
             let kept = |h: &SavedHost| h.remember_password && h.logins().contains(&who);
             if !left.iter().any(kept) {
-                secrets.delete(&password_name(&who));
+                let erased = secrets.delete(&password_name(&who));
+                if old.remember_password {
+                    done = done.and(erased.map_err(|e| {
+                        format!("the saved password of {who} could not be erased: {e}")
+                    }));
+                }
             }
         }
+        done
     }
 
     pub fn delete_host(&self, id: &str) -> Result<Vec<SavedHost>, String> {
         let old = self.hosts().get(id);
         let left = self.hosts().delete(id)?;
+        let mut erased = Ok(());
         if let Some(old) = old {
-            self.drop_passwords(&old, &left);
+            erased = self.drop_passwords(&old, &left);
             if let Some(typed) = TYPED.lock().unwrap().as_mut() {
                 for who in old.logins() {
                     if !left.iter().any(|h| h.logins().contains(&who)) {
@@ -280,6 +300,7 @@ impl Store {
         if all.len() != before {
             let _ = self.write_states_locked(&all);
         }
+        erased.map_err(|e| format!("The host is removed, but {e}"))?;
         Ok(left)
     }
 
@@ -335,7 +356,7 @@ impl Passwords for PasswordCache {
         if let Some(m) = TYPED.lock().unwrap().as_mut() {
             m.remove(who);
         }
-        self.secrets.delete(&password_name(who));
+        let _ = self.secrets.delete(&password_name(who));
     }
 }
 
@@ -432,11 +453,28 @@ pub async fn connect(
         unsaved.clone(),
     );
     let described = host.describe();
-    let t = client::connect(&host, &session, replace, on_step)
-        .await
-        .map_err(|e| format!("{e}\n({described})"))?;
+    let t = match client::connect(&host, &session, replace, on_step).await {
+        Ok(t) => t,
+        Err(e) => {
+            let e = tokio::task::spawn_blocking(move || blame_previous_key(&store, e))
+                .await
+                .map_err(|e| e.to_string())?;
+            return Err(format!("{e}\n({described})"));
+        }
+    };
     rep.remember_unsaved_password(unsaved.load(Ordering::Relaxed));
     Ok((t, described))
+}
+
+/// A server that only knows the previous key refuses the new one: say when the old one was not tried.
+fn blame_previous_key(store: &Store, err: String) -> String {
+    if !err.contains(client::KEY_REFUSED) {
+        return err;
+    }
+    match store.previous_error() {
+        Some(why) => format!("{err}\nThe previous device key could not be tried: {why}"),
+        None => err,
+    }
 }
 
 #[derive(Default)]
@@ -939,6 +977,57 @@ mod tests {
             assert_eq!(kept, readable);
             let _ = std::fs::remove_dir_all(&s.dir);
         }
+    }
+
+    #[test]
+    fn a_password_that_stays_in_the_keystore_is_reported() {
+        let (s, fake) = on_keystore("stays");
+        let all = s.save_host(remembering("a", None)).unwrap();
+        fake.fail(true);
+        let err = s.delete_host(&all[0].id).unwrap_err();
+        assert!(err.starts_with("The host is removed, but"), "{err}");
+        assert!(err.contains("u@a:22") && err.contains("keystore locked"));
+        assert!(s.hosts().list().is_empty());
+        let key_only = SavedHost {
+            remember_password: false,
+            ..remembering("b", None)
+        };
+        let all = s.save_host(key_only).unwrap();
+        s.save_host(all[0].clone()).unwrap();
+        s.delete_host(&all[0].id).unwrap();
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_refused_key_mentions_a_previous_key_that_cannot_be_read() {
+        let (s, fake) = on_keystore("blame");
+        s.new_device_key("ed25519", false).unwrap();
+        s.new_device_key("ed25519", false).unwrap();
+        let refused = client::auth_failed("u@a:22");
+        assert_eq!(blame_previous_key(&s, refused.clone()), refused);
+        let name = format!("{PREVIOUS_PREFIX}0");
+        fake.values.lock().unwrap().insert(name, "not a key".into());
+        assert_eq!(s.device_keys().unwrap().0.len(), 1);
+        assert_eq!(blame_previous_key(&s, "reset".into()), "reset");
+        let err = blame_previous_key(&s, refused);
+        assert!(err.contains("previous device key could not be tried"));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_damaged_key_does_not_cost_the_others_of_its_set() {
+        let (s, fake) = on_keystore("damaged");
+        let set = s.new_device_key("mldsa44-ed25519", false).unwrap();
+        let name = format!("{CURRENT_PREFIX}0");
+        let pem = keys::to_pem(&set[0]).unwrap();
+        let cut = "-----BEGIN OPENSSH PRIVATE KEY-----\nAA\n";
+        for damaged in [format!("{pem}{cut}"), format!("{cut}{pem}")] {
+            fake.values.lock().unwrap().insert(name.clone(), damaged);
+            assert!(s.device_keys().is_err());
+            s.new_device_key("ed25519", true).unwrap();
+            assert_eq!(lines(&s.device_keys().unwrap().1), lines(&set[..1]));
+        }
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 
     #[test]
