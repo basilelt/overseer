@@ -396,10 +396,6 @@ pub(crate) fn published(t: &Task, station: &str) {
     publish("task.updated", json!({"task": t.to_json(station)}));
 }
 
-pub(crate) fn save(ctx: &Ctx, reg: &Registry, t: &mut Task) -> Res<()> {
-    store(reg, t, &ctx.config.station_id)
-}
-
 pub(crate) fn logged<T>(what: &str, r: Res<T>) -> bool {
     match r {
         Ok(_) => true,
@@ -1283,6 +1279,7 @@ fn launch(
     let _g = start_lock();
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    let before = t.clone();
     if queued && t.status != status::AUTO {
         return Err((409, format!("task #{} is no longer queued", t.number)));
     }
@@ -1434,7 +1431,7 @@ fn launch(
     t.session_state = None;
     t.started_ms = Some(crate::util::now_ms());
     seen_busy(|s| s.remove(&t.id));
-    save(ctx, &reg, &mut t)?;
+    save_changes(ctx, &reg, &before, &mut t, false)?;
     crate::task_agents::mark_delivered(&reg, &waiting);
     let late: Vec<_> = crate::task_agents::undelivered(&reg, &t.id)?
         .into_iter()
@@ -1775,11 +1772,12 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             if n.status != status::AUTO {
                 continue;
             }
+            let before = n.clone();
             n.status = PENDING.into();
             n.error = Some(e);
             logged(
                 "task not saved after a failed start",
-                save(ctx, &reg, &mut n),
+                save_changes(ctx, &reg, &before, &mut n, true),
             );
         }
     }
@@ -1938,7 +1936,7 @@ mod tests {
         assert!(e.contains("moved on"), "{e}");
         t.status = status::IN_PROGRESS.into();
         t.term_id = Some("T2".into());
-        save(&ctx, &reg, &mut t).unwrap();
+        store(&reg, &mut t, &ctx.config.station_id).unwrap();
         assert_eq!(
             restart_unstarted(&ctx, &u).unwrap_err().0,
             409,

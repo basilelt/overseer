@@ -455,9 +455,10 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 crate::dlog::line("warn", &format!("cancel {}: {e}", s.id));
             }
         }
+        let before = s.clone();
         s.status = status::COMPLETED.into();
         s.error = Some(tasks::CANCELLED.into());
-        tasks::save(ctx, &reg, s)?;
+        tasks::save_changes(ctx, &reg, &before, s, false)?;
     }
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len() + acp_stopped}))
 }
