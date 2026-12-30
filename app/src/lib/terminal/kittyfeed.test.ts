@@ -62,6 +62,18 @@ describe('attachKitty', () => {
     expect(sm.copyToClipboard).toBe(copy);
   });
 
+  it('blanks marker cells in getSelection and restores it on dispose', async () => {
+    const r = await rig(true);
+    const select = vi.fn(() => `a${MARK}${MARK}b`);
+    const tm = { ...r.tm, getSelection: select } as typeof r.tm & { getSelection: () => string };
+    vi.resetModules();
+    const { attachKitty } = await import('./kittyfeed');
+    const tap = await attachKitty(tm, { reply: vi.fn(), replaying: () => false });
+    expect(tm.getSelection()).toBe('a  b');
+    tap.dispose();
+    expect(tm.getSelection).toBe(select);
+  });
+
   it('passes text writes through untouched', async () => {
     const r = await rig(true);
     r.tm.write('hello');

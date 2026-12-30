@@ -29,6 +29,7 @@
   import { termLink, type TermLink } from '../../terminal/termlink';
   import { replayGuard, replayPaint } from '../../terminal/termreplay';
   import type { KittyTap } from '../../terminal/kittyfeed';
+  import { blankMarkers } from '../../terminal/kittycells';
   import { ReplyQueue } from '../../terminal/replyqueue';
   import { LONG_PRESS_MS, pinchFontSize, pressTimer, touchDistance } from '../../mobile/gestures';
   import { canResize, fitTo, isAgentTerm, shouldReassert, sizedElsewhere, startSize } from '../../mobile/termsize';
@@ -538,7 +539,7 @@
     const b = tm.buffer.active;
     const lines: string[] = [];
     for (let y = Math.max(0, b.length - tm.rows); y < b.length; y++) lines.push(b.getLine(y)?.translateToString(true) ?? '');
-    return lines.join('\n').replace(/\s+$/, '');
+    return blankMarkers(lines.join('\n')).replace(/\s+$/, '');
   }
 
   async function copy() {
