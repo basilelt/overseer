@@ -39,6 +39,27 @@ describe('kitty graphics work', () => {
     }
   });
 
+  it('draws a bounded number of cells for one chunk of output, live or replayed', () => {
+    const image = apc('a=t,f=32,s=1,v=1,i=1,q=2', rgba(1, 1));
+    const put = apc('a=p,i=1,c=50,r=20,q=2', '');
+    const limits = { ...DESKTOP_LIMITS, cells: 10_000 };
+    for (const replaying of [false, true]) {
+      let written = 0;
+      let live = !replaying;
+      const g = new KittyGraphics(host({ replaying: () => !live, write: (d) => void (written += d.length) }), limits);
+      const flood = enc.encode(image + put.repeat(500));
+      g.feed(flood, () => {});
+      const cap = limits.cells * (replaying ? 4 : 1);
+      expect(g.placements.size).toBe(cap / 1000);
+      const once = written;
+      g.feed(enc.encode(put.repeat(10)), () => {});
+      if (replaying) expect(written).toBe(once);
+      live = true;
+      g.feed(enc.encode(put), () => {});
+      expect(written).toBeGreaterThan(once);
+    }
+  });
+
   it('decodes each kept image once and keeps memory under the cap as the number of images grows', async () => {
     const limits = { ...DESKTOP_LIMITS, total: 64 * 64 * 4 * 8 };
     const peaks: number[] = [];

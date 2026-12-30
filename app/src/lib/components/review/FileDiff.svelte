@@ -6,7 +6,8 @@
   import UnfoldVertical from '@lucide/svelte/icons/unfold-vertical';
   import { t } from '../../i18n.svelte';
   import * as D from '../../review/draft';
-  import { highlightHunks, type Highlighted } from '../../review/highlight';
+  import { hidden, visible, visibleHtml } from '../../chat/visible';
+  import { escapeHtml, highlightHunks, type Highlighted } from '../../review/highlight';
   import { buildRows, linesFor, openHunks, placeThreads, type Cell, type FoldRow, type Row } from '../../review/rows';
   import { TAG_COLOR } from '../../review/triage';
   import type { Key } from '../../i18n.svelte';
@@ -27,14 +28,14 @@
 
   const STATUS: Record<string, string> = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', submodule: 'S' };
 
-  const expanded = $derived(new Set(store.expanded[file.path] ?? []));
-  const fileLines = $derived(store.fileLines[file.path]);
+  const expanded = $derived(new Set(store.expanded.get(file.path) ?? []));
+  const fileLines = $derived(store.fileLines.get(file.path));
   const phone = $derived(isPhone());
   const mode = $derived(phone ? 'unified' : store.mode);
   const threads = $derived(store.threads.filter((x) => x.path === file.path));
   const draft = $derived(store.draft?.path === file.path ? store.draft : null);
   const open = $derived(
-    openHunks(file, store.unfolded[file.path], [...threads.filter((x) => !x.outdated).map((x) => ({ side: x.side, line: x.endLine })), ...(draft ? [{ side: draft.side, line: draft.end }] : [])]),
+    openHunks(file, store.unfolded.get(file.path), [...threads.filter((x) => !x.outdated).map((x) => ({ side: x.side, line: x.endLine })), ...(draft ? [{ side: draft.side, line: draft.end }] : [])]),
   );
   const rows = $derived(buildRows(file, mode, expanded, fileLines, open));
   const placed = $derived(placeThreads(rows, threads));
@@ -138,7 +139,7 @@
 {/snippet}
 
 {#snippet code(h: string | undefined, text: string)}
-  {#if h !== undefined}<span class="code">{@html h || ' '}</span>{:else}<span class="code">{text || ' '}</span>{/if}
+  {#if h !== undefined || hidden(text)}<span class="code">{@html visibleHtml(h ?? escapeHtml(text)) || ' '}</span>{:else}<span class="code">{text || ' '}</span>{/if}
 {/snippet}
 
 {#if file.status === 'submodule'}
@@ -146,7 +147,7 @@
   <header class="fhead">
     <span class="chev"><Boxes size={14} /></span>
     <span class="st st-submodule">S</span>
-    <span class="path mono" title={file.path}>{file.path}</span>
+    <span class="path mono" title={visible(file.path)}>{visible(file.path)}</span>
     <span class="range mono faint">
       {#if sub?.from && sub.to}{short(sub.from)} → {short(sub.to)}{:else if sub?.to}{t('review.subAdded', { sha: short(sub.to) })}{:else if sub?.from}{t('review.subRemoved', { sha: short(sub.from) })}{/if}
     </span>
@@ -156,10 +157,10 @@
 {:else}
 <section class="file" class:ro={store.readOnly} data-path={file.path} bind:this={section}>
   <header class="fhead">
-    <button class="chev" class:open={!collapsed} aria-label={t('review.toggleFile')} onclick={() => (store.collapsed[file.path] = !collapsed)}><ChevronRight size={14} /></button>
+    <button class="chev" class:open={!collapsed} aria-label={t('review.toggleFile')} onclick={() => store.collapsed.set(file.path, !collapsed)}><ChevronRight size={14} /></button>
     <span class="st st-{file.status}">{STATUS[file.status]}</span>
-    <span class="path mono" title={file.path}>
-      {#if (file.status === 'renamed' || file.status === 'copied') && file.oldPath !== file.path}<span class="faint">{file.oldPath} → </span>{/if}{file.path}
+    <span class="path mono" title={visible(file.path)}>
+      {#if (file.status === 'renamed' || file.status === 'copied') && file.oldPath !== file.path}<span class="faint">{visible(file.oldPath ?? '')} → </span>{/if}{visible(file.path)}
     </span>
     <span class="n-add">+{file.additions}</span>
     <span class="n-del">−{file.deletions}</span>
@@ -530,6 +531,12 @@
   }
   .code {
     padding-right: 16px;
+  }
+  .code :global(.unseen) {
+    border-radius: var(--radius-sm);
+    color: var(--st-failed);
+    outline: 1px solid var(--st-failed);
+    outline-offset: -1px;
   }
   .split .code {
     overflow: hidden;

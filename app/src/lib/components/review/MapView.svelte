@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { visible } from '../../chat/visible';
   import '../../i18n/parts/review.use';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -150,8 +151,8 @@
                   style:height="{c.h}px"
                   style:background={heat(v)}
                   style:color={heatInk(v)}
-                  title={`${regionName(c.w0)}/${c.path} · ${t(`map.ind.${ind}` as Key)} ${pct(v)}`}
-                  aria-label={`${c.path}, ${t(`map.ind.${ind}` as Key)} ${pct(v)}`}
+                  title={`${regionName(c.w0)}/${visible(c.path)} · ${t(`map.ind.${ind}` as Key)} ${pct(v)}`}
+                  aria-label={`${visible(c.path)}, ${t(`map.ind.${ind}` as Key)} ${pct(v)}`}
                   onpointerenter={() => (hover = c.id)}
                   onpointerleave={() => (hover = null)}
                   onclick={() => (current = c.id)}
@@ -178,7 +179,7 @@
                 {/if}
               {/each}
             </svg>
-            {#if hov}<span class="readout mono" aria-hidden="true">{regionName(hov.w)}/{hov.file.path} · {t(`map.ind.${ind}` as Key)} {pct(hov.score[ind])}</span>{/if}
+            {#if hov}<span class="readout mono" aria-hidden="true">{regionName(hov.w)}/{visible(hov.file.path)} · {t(`map.ind.${ind}` as Key)} {pct(hov.score[ind])}</span>{/if}
           {/if}
         </div>
       </div>
@@ -192,7 +193,7 @@
               <li>
                 <button class:on={current === s.id} data-pick={s.id} onpointerenter={() => (hover = s.id)} onpointerleave={() => (hover = null)} onclick={() => (current = s.id)} ondblclick={() => open(s)}>
                   <span class="n">{i + 1}</span>
-                  <span class="p"><b class="mono">{label(s)}</b><span class="faint mono">{regionName(s.w)}/{s.file.path}</span></span>
+                  <span class="p"><b class="mono">{label(s)}</b><span class="faint mono">{regionName(s.w)}/{visible(s.file.path)}</span></span>
                   <span class="bar"><i style:width="{Math.max(2, pct(v))}%" style:background={heat(Math.max(v, 0.01))}></i></span>
                   <span class="v mono">{pct(v)}</span>
                 </button>
@@ -204,7 +205,7 @@
           <div class="sec detail" aria-live="polite">
             <span class="eyebrow">{regionName(sel.w)}</span>
             <div class="ftitle mono">{label(sel)}</div>
-            <div class="fsub mono faint">{sel.file.path}</div>
+            <div class="fsub mono faint">{visible(sel.file.path)}</div>
             <div class="sigs">
               {#each INDICATORS as k (k)}
                 <div class="sig" class:on={k === ind}><span>{t(`map.ind.${k}` as Key)}</span><span class="bar"><i style:width="{Math.max(1.5, pct(sel.score[k]))}%" style:background={heat(Math.max(sel.score[k], 0.01))}></i></span><span class="v mono">{pct(sel.score[k])}</span></div>
@@ -220,7 +221,7 @@
                   {@const other = x.out ? x.l.to : x.l.from}
                   <button onclick={() => byId.has(endId(other)) && (current = endId(other))} onpointerenter={() => (hover = endId(other))} onpointerleave={() => (hover = null)}>
                     <i class:dash={x.l.cross} style:border-color={linkColor(x.l, x.out)}></i>
-                    <span class="mono">{regionName(other.w)}/{other.path}</span>
+                    <span class="mono">{regionName(other.w)}/{visible(other.path)}</span>
                     <small>{x.out ? t('map.uses') : t('map.usedBy')}{x.l.probable ? ` · ${t('map.probable')}` : ''}</small>
                   </button>
                 {/each}

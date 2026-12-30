@@ -23,9 +23,19 @@ export function pathRanges(line: CellLine): PathRange[] {
   return findPaths(text).map((m) => ({ path: m.path, x0: cols[m.start], x1: cols[m.end - 1] }));
 }
 
+const OPENS = new Set(['http:', 'https:', 'mailto:']);
+
+function scheme(url: string): string {
+  try {
+    return new URL(url, 'https://app.invalid').protocol;
+  } catch {
+    return '';
+  }
+}
+
 type Opener = Pick<Window, 'open' | 'addEventListener' | 'removeEventListener'>;
 
-export function routeTermUrls(w: Opener, route: (url: string, termId: string, shift: boolean) => boolean, now: () => number = Date.now): () => void {
+export function routeTermUrls(w: Opener, route: (url: string, termId: string, shift: boolean) => boolean, now: () => number = Date.now, refused: (url: string) => void = () => {}): () => void {
   let from: { termId: string; at: number; shift: boolean } | null = null;
   const open = w.open;
   const down = (e: Event) => {
@@ -38,6 +48,11 @@ export function routeTermUrls(w: Opener, route: (url: string, termId: string, sh
     const src = from;
     if (src && now() - src.at < 1500 && /^https?:\/\//i.test(u) && route(u, src.termId, src.shift)) {
       from = null;
+      return null;
+    }
+    if (src && now() - src.at < 1500 && !OPENS.has(scheme(u))) {
+      from = null;
+      refused(u);
       return null;
     }
     return open.call(w, url, target, features);

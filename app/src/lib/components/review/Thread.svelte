@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { visible } from '../../chat/visible';
   import '../../i18n/parts/review.use';
   import CircleCheck from '@lucide/svelte/icons/circle-check';
   import { untrack } from 'svelte';
@@ -64,7 +65,7 @@
     {#if showCode || thread.outdated || thread.changed}
       <div class="orig">
         <div class="olabel faint">{t('review.originalCode')} · L{thread.originalLine}{thread.originalEndLine !== thread.originalLine ? `–${thread.originalEndLine}` : ''}</div>
-        <pre class="mono">{thread.code}</pre>
+        <pre class="mono">{visible(thread.code)}</pre>
       </div>
     {/if}
     {#each thread.comments as c (c.id)}

@@ -72,9 +72,9 @@ export function upsert(threads: Thread[], t: Thread): Thread[] {
   return next;
 }
 
-export function countByFile(threads: Thread[]): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const t of threads) if (isOpen(t)) out[t.path] = (out[t.path] ?? 0) + 1;
+export function countByFile(threads: Thread[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const t of threads) if (isOpen(t)) out.set(t.path, (out.get(t.path) ?? 0) + 1);
   return out;
 }
 

@@ -1057,7 +1057,8 @@ output, so after a reconnect, an app restart or a second window attaching, an im
 that window (a very large image, or several images followed by a lot of text) is gone and its rows come
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
-least recently drawn images first. Copying a selection turns image cells into blanks.
+least recently drawn images first. Output that draws an unreasonable number of images at once gets the
+first ones, and the program is told the others did not fit. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -2121,6 +2122,7 @@ Stopped: no live agent process, resumable); the toggle is at the top of the side
   handling `http` in the XDG data dirs, Flatpak and Snap on Linux). **Ask every time** shows the
   picker for each link. Cmd/Ctrl+click opens a link in the default browser and Shift+click shows
   the picker (in a terminal, where Cmd/Ctrl+click opens links, use Cmd/Ctrl+Shift+click).
+  A terminal opens only `http`, `https` and `mailto` links; a click on any other address says so.
   Right-click a link (long-press on Android) for Open in Overseer, Open in the default
   browser, Open in each installed browser, and Copy link. The phone offers Overseer or the
   system browser only. Buttons that say "system browser" always use the OS default.
@@ -2240,7 +2242,10 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   review from the old commit. When the submodule is on a branch the agent created, its changed
   files are listed under that entry too; a submodule left on a detached commit or the default
   branch only shows the entry, and one with only uncommitted changes is skipped. File tree, unified or split diff, syntax highlighting, unchanged lines folded
-  (click to expand), a Viewed box per file (unticked again when the file changes). J and K walk
+  (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
+  million characters in one file the rest is shown without colours. Characters that do not show, or
+  that reorder the text around them, appear as their code (`\u202e`) with a red outline, in the code
+  and in file names. J and K walk
   the files after a click anywhere in the review pane, its toolbar included, except on a text field. The view
   follows the agent's edits live: the daemon watches the worktree (file system events, polling as a fallback) and sends
   `review.changed`.

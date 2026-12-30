@@ -73,6 +73,27 @@ describe('terminal URL routing', () => {
     expect(open).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ['https://a.dev/', true],
+    ['mailto:a@b.dev', true],
+    ['file:///etc/hosts', false],
+    ['vscode://file/x', false],
+    ['VSCODE:x', false],
+    [' javascript:alert(1)', false],
+    ['http://[bad', false],
+  ])('opens %s from a terminal: %s', (url, opens) => {
+    const { w, open, press } = fakeWindow();
+    const refused = vi.fn();
+    routeTermUrls(w, () => false, () => 0, refused);
+    press('t1');
+    w.open(url, '_blank');
+    expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
+    expect(refused).toHaveBeenCalledTimes(opens ? 0 : 1);
+    press(null);
+    w.open(url, '_blank');
+    expect(open).toHaveBeenCalledTimes(opens ? 2 : 1);
+  });
+
   it('passes Shift from the click so the link picker can open', () => {
     const { w, press } = fakeWindow();
     const route = vi.fn(() => true);

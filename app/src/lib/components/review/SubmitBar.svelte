@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { visible } from '../../chat/visible';
   import '../../i18n/parts/review.use';
   import Check from '@lucide/svelte/icons/check';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -44,7 +45,7 @@
     <textarea bind:value={body} rows="2" placeholder={t('review.summary')} spellcheck="true"></textarea>
   {/if}
   <div class="row">
-    <button class="pending" class:has={b.comments > 0} onclick={() => (expanded = !expanded)} title={b.files.map((f) => `${f.path} (${f.count})`).join('\n')}>
+    <button class="pending" class:has={b.comments > 0} onclick={() => (expanded = !expanded)} title={b.files.map((f) => `${visible(f.path)} (${f.count})`).join('\n')}>
       <MessageSquare size={13} />
       {b.comments ? t('review.pending', { n: b.comments }) : t('review.noPending')}
     </button>

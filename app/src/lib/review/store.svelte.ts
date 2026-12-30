@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import { app } from '../state.svelte';
 import type { DaemonEvent } from '../types';
 import { reviewApi, type ReviewApi } from './api';
@@ -39,9 +40,9 @@ export class ReviewStore {
   loading = $state(false);
   error = $state('');
   mode = $state<Mode>(loadMode());
-  collapsed = $state<Record<string, boolean>>({});
-  expanded = $state<Record<string, string[]>>({});
-  fileLines = $state.raw<Record<string, string[]>>({});
+  readonly collapsed = new SvelteMap<string, boolean>();
+  readonly expanded = new SvelteMap<string, string[]>();
+  readonly fileLines = new SvelteMap<string, string[]>();
   #draft = $state<D.Draft | null>(null);
   selected = $state<string | null>(null);
   delivery = $state.raw<Delivery | null>(null);
@@ -53,7 +54,7 @@ export class ReviewStore {
   missing = $state(false);
   base = $state<string | null>(null);
   related = $state.raw<Related | null>(null);
-  unfolded = $state<Record<string, number[]>>({});
+  readonly unfolded = new SvelteMap<string, number[]>();
   view = $state<'list' | 'map'>(savedView());
 
   private off: (() => void) | null = null;
@@ -159,7 +160,7 @@ export class ReviewStore {
       this.missing = false;
       this.live = true;
       reviewCounts.alias(this.target, diff.worktree);
-      for (const path of Object.keys(this.expanded)) if (this.expanded[path].length) this.fetchLines(path, true);
+      for (const path of this.expanded.keys()) this.fetchLines(path, true);
       this.loadScope();
     } catch (e) {
       if (seq === this.seq) this.diff = null;
@@ -208,8 +209,8 @@ export class ReviewStore {
       this.missing = false;
       this.stale = false;
       this.revision++;
-      const paths = changed ?? Object.keys(this.fileLines);
-      for (const p of paths) if (this.expanded[p]?.length) this.fetchLines(p, true);
+      const paths = changed ?? [...this.fileLines.keys()];
+      for (const p of paths) if (this.expanded.has(p)) this.fetchLines(p, true);
     } catch (e) {
       if (seq === this.seq) this.fail(e);
     }
@@ -289,8 +290,8 @@ export class ReviewStore {
   }
 
   unfold(path: string, hunk: number) {
-    const cur = this.unfolded[path] ?? [];
-    if (!cur.includes(hunk)) this.unfolded[path] = [...cur, hunk];
+    const cur = this.unfolded.get(path) ?? [];
+    if (!cur.includes(hunk)) this.unfolded.set(path, [...cur, hunk]);
   }
 
   setView(v: 'list' | 'map') {
@@ -305,10 +306,10 @@ export class ReviewStore {
 
   async fetchLines(path: string, force = false) {
     const wt = this.worktree;
-    if (!wt || (!force && this.fileLines[path])) return;
+    if (!wt || (!force && this.fileLines.has(path))) return;
     try {
       const f = await this.api.file(wt, path, this.target.branch ? (this.diff?.head ?? undefined) : undefined);
-      this.fileLines = { ...this.fileLines, [path]: f.lines };
+      this.fileLines.set(path, f.lines);
     } catch (e) {
       app.notify(errorText(e), 'error');
     }
@@ -316,8 +317,8 @@ export class ReviewStore {
 
   async expand(path: string, gap: string) {
     await this.fetchLines(path);
-    const cur = this.expanded[path] ?? [];
-    if (!cur.includes(gap)) this.expanded[path] = [...cur, gap];
+    const cur = this.expanded.get(path) ?? [];
+    if (!cur.includes(gap)) this.expanded.set(path, [...cur, gap]);
   }
 
   async toggleViewed(path: string) {
@@ -325,12 +326,12 @@ export class ReviewStore {
     const f = d?.files.find((x) => x.path === path);
     if (!d || !f) return;
     if (this.readOnly) {
-      this.collapsed[path] = !this.isCollapsed(path);
+      this.collapsed.set(path, !this.isCollapsed(path));
       return;
     }
     const viewed = !f.viewed;
     this.diff = { ...d, files: d.files.map((x) => (x.path === path ? { ...x, viewed } : x)) };
-    this.collapsed[path] = viewed;
+    this.collapsed.set(path, viewed);
     try {
       await this.api.viewed(d.worktree, path, f.hash, viewed);
     } catch (e) {
@@ -342,7 +343,7 @@ export class ReviewStore {
 
   isCollapsed(path: string): boolean {
     const f = this.diff?.files.find((x) => x.path === path);
-    return this.collapsed[path] ?? !!f?.viewed;
+    return this.collapsed.get(path) ?? !!f?.viewed;
   }
 
   private async run<T>(p: Promise<T>): Promise<T | null> {

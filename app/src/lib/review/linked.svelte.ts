@@ -1,3 +1,4 @@
+import { visible } from '../chat/visible';
 import { ReviewStore } from './store.svelte';
 import { batch, type Batch } from './threads';
 import type { ReviewDiff, ReviewFile, SubmitKind, SubmitResult } from './types';
@@ -55,7 +56,7 @@ export async function submitAll(primary: ReviewStore, linked: ReviewStore[], kin
 }
 
 export function fileLabel(f: ReviewFile): string {
-  return `${f.path} (+${f.additions} −${f.deletions})${f.viewed ? ' ✓' : ''}`;
+  return `${visible(f.path)} (+${f.additions} −${f.deletions})${f.viewed ? ' ✓' : ''}`;
 }
 
 export function pickerGroups(stores: ReviewStore[]): { worktree: string; label: string; options: { value: string; label: string }[] }[] {

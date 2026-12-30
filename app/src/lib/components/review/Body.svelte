@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { visible } from '../../chat/visible';
   import '../../i18n/parts/review.use';
   import { t } from '../../i18n.svelte';
   import { parseBody, previewSuggestion } from '../../review/threads';
@@ -23,7 +24,7 @@
         </div>
         <div class="mono lines">
           {#each previewSuggestion(codeLines, b.lines) as l, j (j)}
-            <div class="sl {l.kind}"><span class="sign">{l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}</span>{l.text}</div>
+            <div class="sl {l.kind}"><span class="sign">{l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}</span>{visible(l.text)}</div>
           {/each}
         </div>
       </div>
