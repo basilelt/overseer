@@ -683,3 +683,96 @@ fn an_agent_that_exits_while_a_helper_keeps_its_pipes_open_is_still_detected() {
     let s = until(&app, &id, "stopped");
     assert!(s["error"].as_str().unwrap().contains("code 4"), "{s}");
 }
+
+fn capped(tag: &str, cap: usize) -> App {
+    let envs = [
+        (
+            "OVERSEER_ACP_GOOSE".to_string(),
+            format!("{} acp-stub", bin()),
+        ),
+        ("OVERSEER_ACP_MAX_LIVE".to_string(), cap.to_string()),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    App::with_env(tag, json!({"autoConcurrency": 0}), &refs)
+}
+
+fn started(app: &App) -> String {
+    let id = start(app, "goose");
+    until(app, &id, "ready");
+    id
+}
+
+#[test]
+fn the_live_agent_cap_holds_on_start_resume_and_prompt() {
+    let app = capped("acp-cap", 3);
+    let ids: Vec<String> = (0..3).map(|_| started(&app)).collect();
+    let (code, body) = app.req(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": cwd(&app)}),
+    );
+    assert_eq!(code, 429, "{body}");
+    app.ok("POST", &path(&ids[0], "/stop"), Value::Null);
+    let extra = started(&app);
+    let (code, _) = app.req("POST", &path(&ids[0], "/resume"), Value::Null);
+    assert_eq!(code, 429);
+    let (code, _) = app.req("POST", &path(&ids[0], "/prompt"), json!({"text": "hi"}));
+    assert_eq!(code, 429);
+    assert_eq!(state(&app, &ids[0])["state"], "stopped");
+    app.ok("DELETE", &path(&extra, ""), Value::Null);
+    let (code, _) = app.req("POST", &path(&ids[0], "/prompt"), json!({"text": "hi"}));
+    assert_eq!(code, 202);
+    until(&app, &ids[0], "ready");
+}
+
+#[test]
+fn a_concurrent_resume_storm_never_exceeds_the_cap() {
+    let app = capped("acp-storm", 4);
+    let ids: Vec<String> = (0..4).map(|_| started(&app)).collect();
+    for id in &ids {
+        app.ok("POST", &path(id, "/stop"), Value::Null);
+    }
+    let more: Vec<String> = (0..2).map(|_| started(&app)).collect();
+    let codes: Vec<u16> = std::thread::scope(|sc| {
+        let hs: Vec<_> = ids
+            .iter()
+            .cycle()
+            .take(12)
+            .map(|id| sc.spawn(|| app.req("POST", &path(id, "/resume"), Value::Null).0))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let ok = codes.iter().filter(|c| **c == 202).count();
+    assert!(ok <= 2, "{codes:?}");
+    assert!(
+        codes.iter().all(|c| matches!(c, 202 | 409 | 429)),
+        "{codes:?}"
+    );
+    std::thread::sleep(Duration::from_millis(800));
+    let live = app
+        .ok("GET", "/v1/acp/sessions", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| matches!(r["state"].as_str(), Some("ready" | "busy" | "starting")))
+        .count();
+    assert!(live <= 4, "{live} live agents with a cap of 4");
+    for id in &more {
+        app.ok("POST", &path(id, "/stop"), Value::Null);
+    }
+}
+
+#[test]
+fn many_stopped_sessions_stay_listed_and_reload_from_disk_on_demand() {
+    let app = capped("acp-many", 4);
+    let mut ids = Vec::new();
+    for _ in 0..80 {
+        let id = start(&app, "goose");
+        app.ok("POST", &path(&id, "/stop"), Value::Null);
+        ids.push(id);
+    }
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    assert_eq!(list.as_array().unwrap().len(), 80);
+    let end = say(&app, &ids[0], "still here");
+    assert_eq!(end["text"], "echo: still here");
+}
