@@ -525,6 +525,7 @@ struct Proc {
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     last: Mutex<Instant>,
+    full_since: Mutex<Option<Instant>>,
     dead: AtomicBool,
     strikes: Mutex<u32>,
     born: Instant,
@@ -581,17 +582,18 @@ struct Slot {
 }
 
 impl Slot {
-    fn failed(&self, why: &str, wait: bool) {
+    /// The first failure is tried again at once, the next ones after 4 s, 8 s, up to 64 s.
+    fn failed(&self, why: &str) {
         let mut fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         fails.0 += 1;
-        fails.1 = wait.then(|| Instant::now() + Duration::from_secs(1u64 << fails.0.min(6)));
+        fails.1 =
+            (fails.0 > 1).then(|| Instant::now() + Duration::from_secs(1u64 << fails.0.min(6)));
         fails.2 = why.to_string();
     }
 
     fn ended(&self, crashed_early: bool) {
         if crashed_early {
-            let again = self.failures.lock().unwrap_or_else(|e| e.into_inner()).0 > 0;
-            self.failed("it stopped right after it started", again);
+            self.failed("it stopped right after it started");
         } else {
             *self.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         }
@@ -996,7 +998,6 @@ impl Proc {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         if let Err(e) =
             self.send_line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
         {
@@ -1006,6 +1007,7 @@ impl Proc {
                 .remove(&id);
             return Err(e);
         }
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let out = rx.recv_timeout(timeout);
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         match out {
@@ -1044,17 +1046,34 @@ impl Proc {
 
     fn notify(&self, method: &str, params: Value) {
         let sent = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut full = self.full_since.lock().unwrap_or_else(|e| e.into_inner());
         if sent.is_ok() {
-            *last = Instant::now();
-        } else if last.elapsed() >= call_timeout() && !self.dead.load(Ordering::SeqCst) {
-            drop(last);
+            *full = None;
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            return;
+        }
+        // A call in progress has its own time limit, and may keep the extension from reading its events.
+        if self.busy() {
+            *full = None;
+            return;
+        }
+        let since = *full.get_or_insert_with(Instant::now);
+        if since.elapsed() >= call_timeout() && !self.dead.load(Ordering::SeqCst) {
+            drop(full);
             crate::dlog::line(
                 "warn",
                 &format!("extension {} takes no more events; stopping it", self.id),
             );
             self.shutdown();
         }
+    }
+
+    fn busy(&self) -> bool {
+        !self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     fn crashed_early(&self) -> bool {
@@ -1282,12 +1301,7 @@ fn reaper(p: Arc<Proc>, base: Duration, state: PathBuf) {
                 .unwrap_or_else(|e| e.into_inner())
                 .idle(base)
         };
-        let busy = !p
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty();
-        if since >= idle && !busy {
+        if since >= idle && !p.busy() {
             drop(g);
             p.shutdown();
             return;
@@ -1303,7 +1317,7 @@ fn reaper(p: Arc<Proc>, base: Duration, state: PathBuf) {
             checked = Instant::now();
             every = data_check().max(began.elapsed() * 50);
         }
-        let wait = if busy { idle } else { idle - since };
+        let wait = if since >= idle { idle } else { idle - since };
         let wait = if limited {
             wait.min(every.saturating_sub(checked.elapsed()))
         } else {
@@ -1380,6 +1394,7 @@ fn start(
         next: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
         last: Mutex::new(Instant::now()),
+        full_since: Mutex::new(None),
         dead: AtomicBool::new(false),
         strikes: Mutex::new(0),
         born: Instant::now(),
@@ -1481,7 +1496,7 @@ fn with_proc(
                     }
                     Err(e) if e.0 == 507 => return Err(e),
                     Err(e) => {
-                        s.failed(&e.1, true);
+                        s.failed(&e.1);
                         return Err(e);
                     }
                 }
@@ -1498,8 +1513,11 @@ pub fn stop(id: &str) {
     };
     if let Some(s) = s {
         s.told.store(false, Ordering::SeqCst);
-        s.ended(false);
-        let p = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let p = {
+            let mut g = s.proc.lock().unwrap_or_else(|e| e.into_inner());
+            s.ended(false);
+            g.take()
+        };
         if let Some(p) = p {
             p.shutdown();
         }
@@ -1995,26 +2013,43 @@ fn frame_data(frame: &str) -> Option<Value> {
     Some(env["data"].clone())
 }
 
-fn ensure_worker(state: &Path, m: &Manifest) {
-    if m.events.is_empty() {
-        return;
+fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
+    let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = g.as_mut() {
+        if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
+            m.remove(id);
+        }
     }
+}
+
+fn ensure_worker(state: &Path, m: &Manifest) {
+    if !m.events.is_empty() {
+        watch(state, &m.id, Some((m.name.clone(), m.events.clone())));
+    }
+}
+
+const REREAD: Duration = Duration::from_secs(2);
+
+/// `known` is the name and the events of the extension, `None` while its manifest can't be read.
+fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
     let stop = Arc::new(AtomicBool::new(false));
     {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         let map = g.get_or_insert_with(HashMap::new);
-        if map.contains_key(&m.id) {
+        if map.contains_key(id) {
             return;
         }
-        map.insert(m.id.clone(), stop.clone());
+        map.insert(id.to_string(), stop.clone());
     }
     let (rx, _) = crate::board::subscribe(None);
-    let (id, name) = (m.id.clone(), m.name.clone());
-    let (patterns, state) = (m.events.clone(), state.to_path_buf());
+    let (owned, state) = (id.to_string(), state.to_path_buf());
     let spawned = std::thread::Builder::new()
         .name(format!("ext-events-{id}"))
         .spawn(move || {
+            let id = owned;
             let mut full_until: Option<Instant> = None;
+            let mut gone: Option<Instant> = None;
+            let mut read: Option<Instant> = None;
             while let Ok(frame) = rx.recv() {
                 if stop.load(Ordering::SeqCst) {
                     return;
@@ -2022,7 +2057,22 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                 let Some(kind) = frame_kind(&frame) else {
                     continue;
                 };
-                if kind.starts_with("extension") || !event_matches(&patterns, kind) {
+                if kind.starts_with("extension") {
+                    continue;
+                }
+                if known.is_none() && read.is_none_or(|t| t.elapsed() >= REREAD) {
+                    read = Some(Instant::now());
+                    match find_enabled(&state, &id) {
+                        Ok((m, _)) if m.events.is_empty() => break,
+                        Ok((m, _)) => known = Some((m.name, m.events)),
+                        Err((404, _)) => break,
+                        Err(_) => {}
+                    }
+                }
+                let Some((name, patterns)) = &known else {
+                    continue;
+                };
+                if !event_matches(patterns, kind) {
                     continue;
                 }
                 slot(&id)
@@ -2041,14 +2091,23 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                     Ok(Value::Null)
                 });
                 full_until = None;
+                // An update swaps the folder in a moment; one that stays away was deleted by hand.
+                if matches!(r, Err((404, _))) {
+                    if gone.get_or_insert_with(Instant::now).elapsed() >= call_timeout() {
+                        break;
+                    }
+                } else {
+                    gone = None;
+                }
                 if let Err((507, why)) = r {
-                    tell_over(&id, &name, &why);
+                    tell_over(&id, name, &why);
                     full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
                 }
             }
+            release_worker(&id, &stop);
         });
     if spawned.is_err() {
-        stop_worker(&m.id);
+        stop_worker(id);
     }
 }
 
@@ -2059,27 +2118,33 @@ pub fn resume_workers() {
     STOPPING.store(false, Ordering::SeqCst);
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(state) = state {
-        for (m, _) in enabled_manifests(&state) {
-            ensure_worker(&state, &m);
-        }
+        start_workers(&state);
     }
 }
 
 pub fn on_daemon_start(state: &Path) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
+    start_workers(state);
+}
+
+fn start_workers(state: &Path) {
     let on = read_enabled(state);
     if on.is_empty() {
         return;
     }
-    for m in discover().into_iter().filter_map(|f| f.manifest.ok()) {
-        match on.get(&m.id) {
-            Some(g) if *g == m.sorted_caps() => ensure_worker(state, &m),
-            Some(_) => crate::dlog::line(
-                "warn",
-                &format!("overseer daemon: {}", not_enabled(state, &m)),
-            ),
-            None => {}
+    let warn = |why: &str| crate::dlog::line("warn", &format!("overseer daemon: {why}"));
+    for f in discover() {
+        let Some(granted) = on.get(&f.name) else {
+            continue;
+        };
+        match f.manifest {
+            Ok(m) if *granted == m.sorted_caps() => ensure_worker(state, &m),
+            Ok(m) => warn(&not_enabled(state, &m)),
+            Err(e) => {
+                warn(&format!("extension {} is invalid: {e}", f.name));
+                watch(state, &f.name, None);
+            }
         }
     }
 }
@@ -2296,6 +2361,7 @@ mod tests {
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             last: Mutex::new(Instant::now()),
+            full_since: Mutex::new(None),
             dead: AtomicBool::new(false),
             strikes: Mutex::new(0),
             born: Instant::now(),

@@ -500,6 +500,99 @@ fn an_extension_that_takes_no_events_is_stopped_once_its_queue_is_full() {
 }
 
 #[test]
+fn a_long_call_is_not_cut_short_by_events_that_find_no_room() {
+    let app = App::with_env(
+        "ext-longcall",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_EXT_CALL_MS", "1000")],
+    );
+    let body = "while read l; do case \"$l\" in *'\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}';; *'\"tool/call\"'*) sleep 3; echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"text\":\"done\"}}';; esac; done\n";
+    script_ext(&app, body, |m| {
+        m["events"] = json!(["workspace.*"]);
+        m["tools"] =
+            json!([{"name": "work", "description": "Works", "inputSchema": {"type": "object"}}]);
+    });
+    let deep = (0..7).fold(app.fx.base.clone(), |d, _| d.join("n".repeat(200)));
+    std::thread::scope(|s| {
+        let call = s.spawn(|| app.req("POST", "/v1/extensions/script/tools/work", json!({})));
+        let mut i = 0;
+        while !call.is_finished() {
+            poke_workspace_in(&app, &format!("w{i}"), &deep);
+            i += 1;
+        }
+        let (code, v) = call.join().unwrap();
+        assert_eq!((code, &v["text"]), (200, &json!("done")), "{v}");
+        assert!(i > 130, "only {i} events, too few to fill the queue");
+    });
+}
+
+fn event_threads(app: &App) -> usize {
+    std::fs::read_dir(format!("/proc/{}/task", app.daemon_pid()))
+        .unwrap()
+        .flatten()
+        .filter(|t| {
+            std::fs::read_to_string(t.path().join("comm"))
+                .is_ok_and(|c| c.starts_with("ext-events"))
+        })
+        .count()
+}
+
+#[test]
+fn an_extension_deleted_by_hand_leaves_no_thread_behind() {
+    let app = App::with_env(
+        "ext-gone",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_EXT_CALL_MS", "500")],
+    );
+    named_ext(
+        &app,
+        "lost",
+        &format!("{INIT}exec cat\n"),
+        json!(["workspace.deleted"]),
+    );
+    assert_eq!(event_threads(&app), 1);
+    std::fs::remove_dir_all(app.fx.base.join("home/.overseer/extensions/lost")).unwrap();
+    wait(|| {
+        poke_workspace(&app, "x");
+        event_threads(&app) == 0
+    });
+}
+
+#[test]
+fn events_reach_an_extension_whose_manifest_was_unreadable_when_the_daemon_started() {
+    let mut app = App::new("ext-latemanifest", json!({"autoConcurrency": 0}));
+    named_ext(
+        &app,
+        "late",
+        &format!("{INIT}while read l; do echo e >> \"$OVERSEER_EXT_DATA/events\"; done\n"),
+        json!(["workspace.deleted"]),
+    );
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/late/overseer-extension.json");
+    let good = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    app.crash_and_restart();
+    poke_workspace(&app, "one");
+    std::fs::write(&path, &good).unwrap();
+    wait(|| {
+        poke_workspace(&app, "two");
+        lines(&app, "late", "events") > 0
+    });
+}
+
+#[test]
+fn an_extension_that_fails_once_while_starting_answers_the_next_call() {
+    let app = App::new("ext-failsonce", json!({"autoConcurrency": 0}));
+    let body = format!("[ -e \"$OVERSEER_EXT_DATA/once\" ] || {{ : > \"$OVERSEER_EXT_DATA/once\"; exit 1; }}\n{INIT}read l\necho '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\nread l\n");
+    named_ext(&app, "moody", &body, json!([]));
+    let (code, _) = app.req("POST", "/v1/extensions/moody/commands/go", json!({}));
+    assert!(code >= 500, "{code}");
+    app.ok("POST", "/v1/extensions/moody/commands/go", json!({}));
+}
+
+#[test]
 fn events_reach_an_extension_again_after_its_manifest_was_unreadable_for_a_moment() {
     let app = App::new("ext-badmanifest", json!({"autoConcurrency": 0}));
     named_ext(
