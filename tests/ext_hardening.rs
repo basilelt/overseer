@@ -445,7 +445,7 @@ fn poke_workspace(app: &App, name: &str) {
 }
 
 fn poke_workspace_in(app: &App, name: &str, dir: &std::path::Path) {
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
     let w = app.ok("POST", "/v1/workspaces", json!({"name": name, "path": dir}));
     let id = w["id"].as_str().unwrap().to_string();
     app.ok("DELETE", &format!("/v1/workspaces/{id}"), Value::Null);
