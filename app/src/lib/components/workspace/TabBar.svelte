@@ -296,7 +296,7 @@
         title={tab.item?.status && tab.item.status !== label(tab) ? tab.item.status : label(tab)}
         aria-selected={pane.active === key}
         onclick={(e) => click(e, key)}
-        onkeydown={(e) => e.key === 'Enter' && activate(key)}
+        onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && activate(key)}
         onauxclick={(e) => e.button === 1 && close(e, key)}
         oncontextmenu={(e) => tabMenu(e, tab)}
         onpointerdown={(e) => tabDown(e, key)}
