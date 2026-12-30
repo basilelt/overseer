@@ -10,6 +10,9 @@ pub struct Entry {
     pub uvx: &'static str,
     pub home: &'static str,
     pub agent: &'static str,
+    pub env: &'static [(&'static str, &'static str)],
+    pub needs: &'static str,
+    pub hint: &'static str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,10 +36,13 @@ pub static CATALOG: &[Entry] = &[
         name: "Amp",
         bin: "amp-acp",
         args: &[],
-        npx: "",
+        npx: "amp-acp",
         uvx: "",
         home: "https://github.com/tao12345666333/amp-acp",
         agent: "amp",
+        env: &[],
+        needs: "",
+        hint: "npm install -g amp-acp, plus the Amp CLI signed in with amp login",
     },
     Entry {
         id: "agy",
@@ -47,6 +53,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "agy",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "auggie",
@@ -57,16 +66,22 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/augmentcode/auggie",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "autohand",
         name: "Autohand Code",
         bin: "autohand",
         args: &["--acp"],
-        npx: "",
+        npx: "--package=autohand-cli autohand",
         uvx: "",
         home: "https://github.com/autohandai/code-cli",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "bob",
@@ -77,6 +92,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "claude",
@@ -87,6 +105,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/agentclientprotocol/claude-agent-acp",
         agent: "claude",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "cline",
@@ -97,6 +118,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/cline/cline",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "codebuddy-code",
@@ -107,6 +131,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "codex",
@@ -117,6 +144,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/agentclientprotocol/codex-acp",
         agent: "codex",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "cortex-code",
@@ -127,6 +157,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "corust-agent",
@@ -137,6 +170,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/Corust-ai/corust-agent-release",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "crow-cli",
@@ -144,9 +180,12 @@ pub static CATALOG: &[Entry] = &[
         bin: "crow-cli",
         args: &["acp"],
         npx: "",
-        uvx: "",
+        uvx: "crow-cli",
         home: "https://github.com/crow-cli/crow-cli",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "cursor",
@@ -157,6 +196,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "cursor",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "deepagents",
@@ -167,6 +209,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/langchain-ai/deepagentsjs",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "devin",
@@ -177,6 +222,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/CognitionAI/devin-cli",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "dimcode",
@@ -187,6 +235,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "dirac",
@@ -197,6 +248,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/dirac-run/dirac",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "droid",
@@ -207,6 +261,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "fast-agent",
@@ -217,6 +274,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "fast-agent-acp",
         home: "https://github.com/evalstate/fast-agent",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "gemini",
@@ -227,6 +287,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/google-gemini/gemini-cli",
         agent: "gemini",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "copilot",
@@ -237,6 +300,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/github/copilot-cli",
         agent: "copilot",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "gitlab-duo",
@@ -247,6 +313,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://gitlab.com/gitlab-org/editor-extensions/gitlab-lsp",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "glm-acp-agent",
@@ -257,6 +326,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/stefandevo/glm-acp-agent",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "goose",
@@ -267,6 +339,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/block/goose",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "grok",
@@ -277,6 +352,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "harn",
@@ -287,6 +365,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/burin-labs/harn",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "junie",
@@ -297,6 +378,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/JetBrains/junie-acp-release",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "curl -fsSL https://junie.jetbrains.com/install.sh | sh, or npm install -g @jetbrains/junie-cli and approve its install script",
     },
     Entry {
         id: "kilo",
@@ -307,6 +391,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/Kilo-Org/kilocode",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "kimchi",
@@ -317,6 +404,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/getkimchi/kimchi",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "kimi",
@@ -327,6 +417,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/MoonshotAI/kimi-cli",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "kimi-code",
@@ -337,6 +430,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/MoonshotAI/kimi-code",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "kiro",
@@ -347,6 +443,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/kirodotdev/Kiro",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "minimax-code",
@@ -357,6 +456,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "minion-code",
@@ -367,6 +469,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "--with agent-client-protocol<0.8 minion-code",
         home: "https://github.com/femto/minion-code",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "vibe",
@@ -377,6 +482,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/mistralai/mistral-vibe",
         agent: "vibe",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "muse-code",
@@ -387,6 +495,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "nova",
@@ -397,6 +508,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/Compass-Agentic-Platform/nova",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "opencode",
@@ -407,6 +521,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/anomalyco/opencode",
         agent: "opencode",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "pi-acp",
@@ -417,6 +534,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/svkozak/pi-acp",
         agent: "",
+        env: &[],
+        needs: "pi",
+        hint: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent pi-acp",
     },
     Entry {
         id: "poolside",
@@ -427,6 +547,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/poolsideai/pool",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "qoder",
@@ -437,6 +560,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "qwen",
@@ -447,6 +573,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/QwenLM/qwen-code",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "sigit",
@@ -457,6 +586,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/getsigit/sigit",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "stakpak",
@@ -467,6 +599,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/stakpak/agent",
         agent: "",
+        env: &[],
+        needs: "",
+        hint: "",
     },
     Entry {
         id: "vtcode",
@@ -477,6 +612,9 @@ pub static CATALOG: &[Entry] = &[
         uvx: "",
         home: "https://github.com/vinhnx/VTCode",
         agent: "",
+        env: &[("VT_ACP_ENABLED", "1")],
+        needs: "",
+        hint: "cargo install vtcode, or brew install vinhnx/tap/vtcode",
     },
 ];
 
@@ -521,6 +659,9 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
             args: parts.collect(),
             source: Source::Override,
         });
+    }
+    if !e.needs.is_empty() && find(e.needs, path).is_none() {
+        return None;
     }
     let args: Vec<String> = e.args.iter().map(|s| s.to_string()).collect();
     if let Some(p) = find(e.bin, path) {
@@ -571,7 +712,9 @@ fn pkg(spec: &str) -> &str {
 }
 
 pub fn install_hint(e: &Entry) -> String {
-    if !e.npx.is_empty() {
+    if !e.hint.is_empty() {
+        e.hint.to_string()
+    } else if !e.npx.is_empty() {
         format!("npm install -g {}", pkg(e.npx))
     } else if !e.uvx.is_empty() {
         let args: Vec<String> = e
@@ -677,6 +820,9 @@ mod tests {
             uvx: "",
             home: "",
             agent: "",
+            env: &[],
+            needs: "",
+            hint: "",
         };
         let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
         assert_eq!(l.source, Source::Npx);
@@ -755,5 +901,34 @@ mod tests {
         let v = list_json();
         assert_eq!(v.as_array().unwrap().len(), CATALOG.len());
         assert_eq!(v[0]["id"], "amp");
+    }
+
+    #[test]
+    fn third_party_adapters_launch_from_the_official_registries() {
+        let p = tmp("third", &["npx", "uvx"]);
+        let path = p.to_string_lossy();
+        let npx = |id| resolve_with(get(id).unwrap(), &path, None).unwrap();
+        assert_eq!(npx("amp").args, ["-y", "amp-acp"]);
+        assert_eq!(
+            npx("autohand").args,
+            ["-y", "--package=autohand-cli", "autohand", "--acp"]
+        );
+        assert_eq!(npx("crow-cli").args, ["crow-cli", "acp"]);
+        assert_eq!(npx("crow-cli").source, Source::Uvx);
+        assert!(resolve_with(get("vtcode").unwrap(), &path, None).is_none());
+    }
+
+    #[test]
+    fn entries_with_extra_requirements_say_so() {
+        assert_eq!(get("vtcode").unwrap().env, &[("VT_ACP_ENABLED", "1")]);
+        assert_eq!(get("pi-acp").unwrap().needs, "pi");
+        assert!(install_hint(get("pi-acp").unwrap()).contains("@earendil-works/pi-coding-agent"));
+        assert!(install_hint(get("amp").unwrap()).contains("amp login"));
+        let e = get("pi-acp").unwrap();
+        let without = tmp("needs-no", &["npx", "pi-acp"]);
+        assert!(resolve_with(e, &without.to_string_lossy(), None).is_none());
+        let with = tmp("needs-yes", &["pi", "pi-acp"]);
+        assert!(resolve_with(e, &with.to_string_lossy(), None).is_some());
+        assert!(resolve_with(e, &without.to_string_lossy(), Some("my-pi-acp")).is_some());
     }
 }

@@ -436,6 +436,7 @@ struct Inner {
     stopping: bool,
     replay: bool,
     seed: Option<String>,
+    late_auth: bool,
     idle_gen: u64,
     boot: u64,
     abandoned: Option<String>,
@@ -633,6 +634,9 @@ impl Session {
 
     fn set_proc(&self, g: &mut Inner, p: Proc, error: Option<String>) {
         g.proc = p;
+        if p != Proc::Auth {
+            g.late_auth = false;
+        }
         if matches!(p, Proc::Stopped | Proc::Failed) && g.permit {
             g.permit = false;
             release_permit();
@@ -1173,13 +1177,17 @@ impl Session {
                 acp_catalog::install_hint(self.entry)
             )
         })?;
+        let path = crate::shellenv::path();
         let mut c = Command::new(&launch.program);
         c.args(&launch.args)
             .current_dir(&self.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", crate::shellenv::path());
+            .env("PATH", path);
+        for (k, v) in self.entry.env {
+            c.env(k, v);
+        }
         spawn_group(&mut c);
         let mut child = c
             .spawn()
@@ -1620,9 +1628,10 @@ impl Session {
             .conn()
             .ok_or((409, "the agent is not running".to_string()))?;
         let epoch;
+        let resume_open;
         {
             let mut g = self.inner();
-            if g.proc != Proc::Auth {
+            if g.proc != Proc::Auth || g.busy {
                 return Err((409, "the session does not wait for authentication".into()));
             }
             let known = g
@@ -1635,6 +1644,7 @@ impl Session {
             }
             g.boot += 1;
             epoch = g.boot;
+            resume_open = g.late_auth && g.acp_id.is_some();
             self.set_proc(&mut g, Proc::Starting, None);
         }
         let r = conn.call(
@@ -1646,8 +1656,19 @@ impl Session {
             let mut g = self.inner();
             if g.proc == Proc::Starting && g.boot == epoch {
                 self.set_proc(&mut g, Proc::Auth, Some(e.text()));
+                g.late_auth = resume_open;
             }
             return Err((502, format!("authentication failed: {}", e.text())));
+        }
+        if resume_open {
+            let mut g = self.inner();
+            if g.proc == Proc::Starting && g.boot == epoch {
+                self.set_proc(&mut g, Proc::Ready, None);
+                drop(g);
+                self.arm_idle();
+            }
+            self.save();
+            return Ok(self.json());
         }
         self.open(&conn, epoch);
         Ok(self.json())
@@ -1697,6 +1718,7 @@ impl Session {
     }
 
     fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>, claimed: Option<u64>) {
+        let late = std::cell::Cell::new(None::<String>);
         let finish = |stop: &str, error: Option<String>| {
             let mut g = self.inner();
             if !g.busy {
@@ -1710,6 +1732,16 @@ impl Session {
                 ev["error"] = json!(e);
             }
             self.push(&mut g, ev);
+            let has_methods = g
+                .meta
+                .auth_methods
+                .as_array()
+                .is_some_and(|a| !a.is_empty());
+            if let (Some(m), true, Proc::Ready) = (late.take(), has_methods, g.proc) {
+                self.set_proc(&mut g, Proc::Auth, Some(m));
+                g.late_auth = true;
+                return;
+            }
             drop(g);
             self.arm_idle();
         };
@@ -1775,7 +1807,10 @@ impl Session {
                 if seed.is_some() {
                     self.inner().seed = seed;
                 }
-                finish("error", Some(e.text()))
+                if matches!(&e, CallError::Rpc(c, _, _) if *c == AUTH_REQUIRED) {
+                    late.set(Some(e.text()));
+                }
+                finish("error", Some(e.text()));
             }
         }
         self.save();
@@ -2019,6 +2054,7 @@ fn new_inner(
         stopping: false,
         replay: false,
         seed: None,
+        late_auth: false,
         idle_gen: 0,
         boot: 0,
         abandoned: None,
