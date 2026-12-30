@@ -333,7 +333,7 @@ fn a_checkout_in_use_keeps_its_agent_files_until_the_change_is_confirmed() {
     assert!(wt.join(".mcp.json").exists());
 }
 
-fn review(app: &App, n: u32, body: Value) -> (u16, Value) {
+fn review_with(app: &App, n: u32, body: Value) -> (u16, Value) {
     app.req("POST", &format!("{REVIEW}/{n}/review"), body)
 }
 
@@ -349,7 +349,7 @@ fn a_question_leaves_the_files_of_a_running_review_as_they_were() {
     let wt = std::path::PathBuf::from(v["worktree"].as_str().unwrap());
     common::wait(|| runs(&app).len() == 1);
     push(&app, 7, ".claude/settings.json", "{}\n");
-    let (code, v) = review(&app, 7, json!({"agent": "claude"}));
+    let (code, v) = review_with(&app, 7, json!({"agent": "claude"}));
     assert_eq!(
         (code, &v["files"]),
         (409, &json!([".claude/settings.json"])),
@@ -359,7 +359,7 @@ fn a_question_leaves_the_files_of_a_running_review_as_they_were() {
     app.crash_and_restart();
     assert!(!wt.join(".claude").exists());
     let body = json!({"agent": "claude", "acceptConfig": v["accept"]});
-    assert_eq!(review(&app, 7, body).0, 201);
+    assert_eq!(review_with(&app, 7, body).0, 201);
     assert!(wt.join(".claude/settings.json").exists());
 }
 
@@ -392,7 +392,7 @@ fn preparing_a_review_runs_no_hook_of_the_pull_request() {
         let bare = app.fx.base.join("gh/acme_api.git");
         git(&src, &["push", "-q", &bare.to_string_lossy(), "main"]);
         let body = json!({"agent": "claude", "baseRefName": "main"});
-        let (code, v) = review(&app, 8, body);
+        let (code, v) = review_with(&app, 8, body);
         assert_eq!(code, 409, "{v}");
         assert!(v["accept"].as_str().unwrap().ends_with(" main"), "{v}");
         assert!(!proof.exists());
@@ -422,7 +422,7 @@ fn a_question_sent_while_the_app_was_away_reaches_it() {
     let mut app = App::new("review-away", json!({"autoConcurrency": 0}));
     pulls(&app);
     write(&app.fx.base.join("gh/slow-clone"), "30");
-    let (code, v) = review(&app, 8, json!({"agent": "claude"}));
+    let (code, v) = review_with(&app, 8, json!({"agent": "claude"}));
     assert_eq!(code, 202, "{v}");
     app.crash_and_restart_after(|a| {
         std::fs::remove_file(a.fx.base.join("gh/slow-clone")).unwrap();
@@ -441,7 +441,7 @@ fn a_review_asks_even_when_edits_are_accepted_by_default() {
         &app.fx.base.join("home/.claude/settings.json"),
         r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
     );
-    assert_eq!(review(&app, 7, json!({"agent": "claude"})).0, 201);
+    assert_eq!(review_with(&app, 7, json!({"agent": "claude"})).0, 201);
     common::wait(|| runs(&app).len() == 1);
     assert!(runs(&app)[0].contains("--permission-mode default"));
 }
