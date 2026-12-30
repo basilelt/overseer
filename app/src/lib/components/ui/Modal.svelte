@@ -2,10 +2,11 @@
   import { holdPopup } from '../../popup.svelte';
   import type { Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
+  import { composing } from '../../focus';
   import { t } from '../../i18n.svelte';
   import { onBack } from '../../mobile/back';
 
-  let { title, onclose, width = 520, fill = false, children, footer }: { title: string; onclose: () => void; width?: number; fill?: boolean; children: Snippet; footer?: Snippet } = $props();
+  let { title, onclose, width = 520, fill = false, closeOnEscape = false, children, footer }: { title: string; onclose: () => void; width?: number; fill?: boolean; closeOnEscape?: boolean; children: Snippet; footer?: Snippet } = $props();
 
   $effect(() => onBack(() => onclose()));
   $effect(holdPopup);
@@ -28,7 +29,21 @@
     };
   });
 
+  const onTop = () => !document.querySelector('[role="menu"]') && [...document.querySelectorAll('[aria-modal="true"]')].at(-1) === modal;
+
+  // The focus can be outside the dialog: on the page once its control went away, or on a terminal that took it back.
+  function adopt(e: KeyboardEvent) {
+    if ((e.key !== 'Tab' && e.key !== 'Escape') || (e.target as Element).closest?.('[role="dialog"],[role="menu"]') || !onTop()) return;
+    if (e.key === 'Tab') modal.focus({ preventScroll: true });
+    else if (closeOnEscape) trap(e);
+  }
+
   function trap(e: KeyboardEvent) {
+    if (closeOnEscape && e.key === 'Escape' && !composing(e) && !e.defaultPrevented && onTop()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return onclose();
+    }
     if (e.key !== 'Tab') return;
     const items = [...modal.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
     if (!items.length) return e.preventDefault();
@@ -44,6 +59,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydowncapture={adopt} />
 
 <div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
   <div class="modal" class:fill role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={modal} onkeydown={trap} style:width="{width}px">

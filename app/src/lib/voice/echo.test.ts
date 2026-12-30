@@ -77,7 +77,6 @@ describe('stripEcho keeps what the user says over the reply', () => {
 
 describe('stripEcho does not rewrite what the user said', () => {
   const R1 = 'I updated the login handler so that it checks the token before it reads the session. Do you want me to run the tests now, yes or no? I can also stop here and let you review the change in the other file first.';
-  const R2 = 'Done. The build passes and the tests are green.';
 
   it.each([
     'Hold on, the token is in the session, do not change it.',

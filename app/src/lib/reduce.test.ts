@@ -89,6 +89,9 @@ describe('touchedKey', () => {
     expect(touchedKey(ev('line.state_changed', { line: { id: 'a' } }))).toBe('line:a');
     expect(touchedKey(ev('term.updated', { term }))).toBe('term:t1');
     expect(touchedKey(ev('term.exited', term))).toBe('term:t1');
+    expect(touchedKey(ev('workspace.updated', { workspace: { id: 'w' } }))).toBe('workspace:w');
+    expect(touchedKey(ev('folder.deleted', { id: 'f' }))).toBe('folder:f');
+    expect(touchedKey(ev('group.created', { group: { id: 'g' } }))).toBe('group:g');
     expect(touchedKey(ev('task.updated', { task: { id: 'k' } }))).toBe('task:k');
     expect(touchedKey(ev('task.deleted', { id: 'k' }))).toBe('task:k');
     expect(touchedKey(ev('task.deleted', { task: { id: 'k' } }))).toBe('task:k');

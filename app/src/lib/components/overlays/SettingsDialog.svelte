@@ -43,7 +43,6 @@
   import { replayTour } from '../../tour/replay';
   import { clampScrollback, MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES } from '../../terminal/scroll';
   import { browsers } from '../../browsers.svelte';
-  import { toHex6 } from '../../theme/color-hex';
   import { updater } from '../../updater.svelte';
   import { apk } from '../../mobile/apk-update.svelte';
   import { en } from '../../i18n/en';

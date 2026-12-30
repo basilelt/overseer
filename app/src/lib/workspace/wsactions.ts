@@ -193,7 +193,7 @@ export function folderMenu(f: Folder): MenuItem[] {
       run: () =>
         askName(t('ws.rename'), t('ws.name'), f.name, async (name) => {
           const next = await app.api.patchFolder(f.id, { name });
-          app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === next.id ? next : x)) };
+          app.ws = { ...app.ws, folders: app.edits.folders.over(app.ws.folders.map((x) => (x.id === next.id ? next : x))) };
         }),
     },
     ...(f.parentId ? [] : [{ label: t('ws.newSubfolder'), icon: FolderPlus, run: () => createFolder(f.id) }]),

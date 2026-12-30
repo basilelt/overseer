@@ -337,7 +337,7 @@
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    padding: var(--safe-top, env(safe-area-inset-top, 0px)) var(--safe-right, env(safe-area-inset-right, 0px)) 0 var(--safe-left, env(safe-area-inset-left, 0px));
   }
   header {
     display: flex;
@@ -376,7 +376,7 @@
     flex: 1;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 16px calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .intro,
   .empty {

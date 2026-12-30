@@ -2227,6 +2227,7 @@ shortcuts.
 | Split right | Cmd+D | Ctrl+Shift+E |
 | Split down | Cmd+Shift+D | Ctrl+Shift+D |
 | Focus the pane left / right / up / down | Cmd+Option+arrows | Ctrl+Alt+arrows |
+| Close a dialog | Esc | Esc |
 | Find in terminal (Enter: older match, Shift+Enter: newer, Esc closes) | Cmd+F | Ctrl+Shift+F (Ctrl+F outside a terminal) |
 | Copy the selection / paste | Cmd+C / Cmd+V | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Terminal font larger / smaller / default | Cmd+= / Cmd+- / Cmd+0 | Ctrl+= / Ctrl+- / Ctrl+0 |

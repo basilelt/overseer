@@ -151,6 +151,7 @@ function toRgba(raw: Uint8Array<ArrayBuffer>, width: number, height: number, dep
 export class KittyGraphics {
   readonly images = new Map<number, KittyImage>();
   readonly placements = new Map<number, KittyPlacement>();
+  placed = 0;
   private state = S.Normal;
   private parts: Uint8Array[] = [];
   private size = 0;
@@ -560,6 +561,7 @@ export class KittyGraphics {
     this.drawn += cols * rows;
     const key = (this.nextKey % 0xffffff) + 1;
     this.nextKey = key;
+    this.placed++;
     this.placements.delete(key);
     this.placements.set(key, { image: image.id, cols, rows, fw: Math.min(1, dw / (cols * cell.width)), fh: Math.min(1, dh / (rows * cell.height)), hidden: false });
     while (this.placements.size > this.limits.placements) this.placements.delete(this.placements.keys().next().value as number);

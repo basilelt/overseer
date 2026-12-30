@@ -2,24 +2,48 @@ import type { AgentInfo, Effort, Profile, ProfileAgent, ProfileChip, ProfilesSto
 
 export const NONE = 'none';
 export const TASK_TYPES: TaskType[] = ['fix', 'feature', 'engineering', 'refactor', 'triage'];
-export const PRICES_AS_OF = '2026-10-29';
+export const PRICES_AS_OF = '2026-11-11';
 
 export const PRICES: Record<string, [number, number]> = {
-  fable: [10, 50],
-  opus: [4, 20],
-  sonnet: [2, 10],
-  haiku: [0.1, 0.5],
+  'claude-fable-5-2': [8, 40],
+  'claude-mythos-5-2': [8, 40],
+  'claude-fable-': [10, 50],
+  'claude-mythos-': [10, 50],
+  'claude-opus-5-5': [4, 20],
+  'claude-opus-5': [5, 25],
+  'claude-opus-4-5': [5, 25],
+  'claude-opus-4-6': [5, 25],
+  'claude-opus-4-7': [5, 25],
+  'claude-opus-4-8': [5, 25],
+  'claude-opus-4': [15, 75],
+  'claude-sonnet-5-5': [2, 10],
+  'claude-sonnet-5': [2, 10],
+  'claude-sonnet-4': [3, 15],
+  'claude-3-7-sonnet': [3, 15],
+  'claude-haiku-5-5': [0.1, 0.5],
+  'claude-haiku-4': [1, 5],
+  'claude-3-5-haiku': [0.8, 4],
   'gpt-5.5': [5, 30],
-  'gpt-5.4': [2.5, 15],
   'gpt-5.4-mini': [0.75, 4.5],
+  'gpt-5.4': [2.5, 15],
   'gpt-5.3-codex': [1.75, 14],
   'gpt-5.2': [1.75, 14],
   'gpt-5-mini': [0.25, 2],
+  'gpt-5-nano': [0.05, 0.4],
+  'gpt-5': [1.25, 10],
+  'codex-mini': [1.5, 6],
+  'o4-mini': [1.1, 4.4],
+  o3: [2, 8],
+  'gpt-4.1': [2, 8],
   'gemini-3.1-pro': [2, 12],
+  'gemini-3-pro': [2, 12],
+  'gemini-3-flash': [0.5, 3],
   'gemini-2.5-pro': [1.25, 10],
-  'gemini-2.5-flash': [0.3, 2.5],
   'gemini-2.5-flash-lite': [0.1, 0.4],
+  'gemini-2.5-flash': [0.3, 2.5],
 };
+
+const ALIAS: Record<string, string> = { fable: 'claude-fable-5-2', opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5' };
 
 const CLI_DEFAULT: Record<string, string> = {
   claude: 'opus',
@@ -93,13 +117,13 @@ export function chipShort(chip: ProfileChip | undefined): string {
 
 export function priceOf(model: string | undefined): [number, number] | undefined {
   if (!model) return undefined;
-  const m = model.toLowerCase().replace(/^[a-z0-9-]+\//, '');
-  if (PRICES[m]) return PRICES[m];
-  for (const k of ['fable', 'opus', 'sonnet', 'haiku']) if (m.includes(k)) return PRICES[k];
+  const m = model.trim().toLowerCase().split('/').pop()!;
   const keys = Object.keys(PRICES)
-    .filter((k) => m.startsWith(k))
+    .filter((k) => m === k || m.startsWith(k.endsWith('-') ? k : `${k}-`))
     .sort((a, b) => b.length - a.length);
-  return keys.length ? PRICES[keys[0]] : undefined;
+  if (keys.length) return PRICES[keys[0]];
+  const family = Object.keys(ALIAS).find((k) => m.includes(k));
+  return family ? PRICES[ALIAS[family]] : undefined;
 }
 
 const blend = (p: [number, number]) => (3 * p[0] + p[1]) / 4;
@@ -111,7 +135,7 @@ export function sessionCost(agent: string, c: ProfileAgent, support: ProfileSupp
   const top = blend(main) * factor(c.effort);
   if (!support?.subagentModel && !support?.smallModel) return top;
   const sub = blend(priceOf(c.subagentModel) ?? main) * factor(c.subagentEffort || c.effort);
-  const small = blend(priceOf(c.smallModel) ?? (agent === 'claude' ? PRICES.haiku : main));
+  const small = blend(priceOf(c.smallModel) ?? (agent === 'claude' ? priceOf('haiku')! : main));
   return 0.65 * top + 0.3 * sub + 0.05 * small;
 }
 
