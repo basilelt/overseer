@@ -1867,9 +1867,11 @@ fn version_socket_path_and_detach_is_idempotent() {
     let mut live = serde_json::from_str::<Value>(&body).unwrap();
     assert_eq!(live["epoch"], 0);
     assert_eq!(live["pid"].to_string(), pid.trim());
+    assert_eq!(live["upgrading"], false);
     let o = live.as_object_mut().unwrap();
     o.remove("epoch");
     o.remove("pid");
+    o.remove("upgrading");
     assert_eq!(live, v);
 }
 
