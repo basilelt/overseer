@@ -169,7 +169,7 @@ export class MockScm {
     if (n) throw new DaemonError(409, `${n} uncommitted change(s): commit or stash them first`);
   }
 
-  private op_stage(wt: string, b: any): ScmResult {
+  op_stage(wt: string, b: any): ScmResult {
     const fs = this.files(b);
     const t = this.tree(wt);
     const take = (f: ScmFile) => fs === 'all' || fs.includes(f.path);
@@ -180,7 +180,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_unstage(wt: string, b: any): ScmResult {
+  op_unstage(wt: string, b: any): ScmResult {
     const fs = this.files(b);
     const t = this.tree(wt);
     const take = (f: ScmFile) => fs === 'all' || fs.includes(f.path);
@@ -190,7 +190,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_discard(wt: string, b: any): ScmResult {
+  op_discard(wt: string, b: any): ScmResult {
     const fs = this.files(b);
     const t = this.tree(wt);
     if (fs === 'all') {
@@ -205,7 +205,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_commit(wt: string, b: any): ScmResult {
+  op_commit(wt: string, b: any): ScmResult {
     const t = this.tree(wt);
     const message = typeof b.message === 'string' ? b.message.trim() : '';
     if (!message && !b.amend) throw new DaemonError(400, 'commit message required');
@@ -224,13 +224,13 @@ export class MockScm {
     return this.done(wt, commit);
   }
 
-  private op_fetch(wt: string): ScmResult {
+  op_fetch(wt: string): ScmResult {
     const t = this.tree(wt);
     if (!t.remote) throw new DaemonError(409, 'no remote configured');
     return this.done(wt);
   }
 
-  private op_pull(wt: string): ScmResult {
+  op_pull(wt: string): ScmResult {
     const t = this.tree(wt);
     if (!t.branch) throw new DaemonError(409, 'HEAD is detached');
     if (!t.upstream) throw new DaemonError(409, `${t.branch} has no upstream branch`);
@@ -238,7 +238,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_push(wt: string): ScmResult {
+  op_push(wt: string): ScmResult {
     const t = this.tree(wt);
     if (!t.branch) throw new DaemonError(409, 'HEAD is detached');
     if (!t.upstream && !t.remote) throw new DaemonError(409, 'no remote configured');
@@ -247,7 +247,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_switch(wt: string, b: any): ScmResult {
+  op_switch(wt: string, b: any): ScmResult {
     const t = this.tree(wt);
     const name = typeof b.branch === 'string' ? b.branch : '';
     if (!BRANCH.test(name)) throw new DaemonError(400, `invalid branch name ${name}`);
@@ -265,7 +265,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_merge(wt: string, b: any): ScmResult {
+  op_merge(wt: string, b: any): ScmResult {
     const t = this.tree(wt);
     const rev = typeof b.rev === 'string' ? b.rev : '';
     if (!rev || rev.startsWith('-')) throw new DaemonError(400, `invalid revision ${rev}`);
@@ -277,7 +277,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_stash(wt: string, b: any): ScmResult {
+  op_stash(wt: string, b: any): ScmResult {
     const t = this.tree(wt);
     if (b.pop) {
       const s = t.stashes.pop();
@@ -293,7 +293,7 @@ export class MockScm {
     return this.done(wt);
   }
 
-  private op_revert(wt: string, b: any): ScmResult {
+  op_revert(wt: string, b: any): ScmResult {
     const t = this.tree(wt);
     const s = typeof b.sha === 'string' ? b.sha : '';
     if (!/^[0-9a-f]{4,64}$/i.test(s)) throw new DaemonError(400, 'sha must be 4-64 hex digits');

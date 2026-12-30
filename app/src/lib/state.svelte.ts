@@ -35,6 +35,7 @@ import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
 import { extensions, reloadExtensions } from './extensions/extensions.svelte';
 import { errorText } from './error-text';
+import { undoPatch } from './undo-patch';
 import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
 export type View = 'agents' | 'kanban' | 'browser';
@@ -535,6 +536,15 @@ class AppState {
     this.ws = { ...this.ws, workspaces: upsert(this.ws.workspaces, w) };
   }
 
+  async copyText(text: string, done?: string) {
+    try {
+      await this.client?.copyText(text);
+      if (done) this.notify(done);
+    } catch (e) {
+      this.notify(errorText(e), 'error');
+    }
+  }
+
   async patchWorkspace(id: string, patch: Parameters<Api['patchWorkspace']>[1]) {
     const prev = this.ws.workspaces.find((w) => w.id === id);
     if (!prev) return;
@@ -543,7 +553,8 @@ class AppState {
     try {
       this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
     } catch (e) {
-      this.upsertWorkspace(prev);
+      const cur = this.ws.workspaces.find((w) => w.id === id);
+      if (cur) this.upsertWorkspace(undoPatch(cur, prev, patch as Partial<Workspace>));
       this.notify(errorText(e), 'error');
     }
   }

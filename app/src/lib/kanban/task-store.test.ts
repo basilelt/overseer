@@ -43,4 +43,24 @@ describe('task store', () => {
     expect(titles()).toEqual(['one', 'two']);
     expect(notify).toHaveBeenCalledWith('offline', 'error');
   });
+
+  it('keeps what an event changed while a failing change was under way', async () => {
+    let fail!: (e: Error) => void;
+    seed(() => new Promise((_, r) => (fail = r)));
+    const result = patchOptimistic(app.data.tasks[0], { title: 'draft' });
+    replaceTask({ ...app.data.tasks[0], status: 'in_testing' } as Task);
+    fail(new Error('offline'));
+    await result;
+    expect(app.data.tasks[0]).toMatchObject({ title: 'one', status: 'in_testing' });
+  });
+
+  it('does not bring back a task deleted meanwhile', async () => {
+    let fail!: (e: Error) => void;
+    seed(() => new Promise((_, r) => (fail = r)));
+    const result = patchOptimistic(app.data.tasks[0], { title: 'draft' });
+    app.data = { ...app.data, tasks: app.data.tasks.slice(1) };
+    fail(new Error('offline'));
+    await result;
+    expect(titles()).toEqual(['two']);
+  });
 });

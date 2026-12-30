@@ -79,7 +79,7 @@
   }
 </script>
 
-<Modal title={t('mobile.compose.title')} {onclose}>
+<Modal closeOnEscape title={t('mobile.compose.title')} {onclose}>
   <textarea use:focus bind:value={text} {onkeydown} {onpaste} rows="6" placeholder={t('mobile.compose.placeholder')} disabled={sending} spellcheck="true"></textarea>
   {#snippet footer()}
     <button class="btn" disabled={sending || !text.trim()} onclick={() => send('now')}>{t('mobile.compose.now')}</button>

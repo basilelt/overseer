@@ -5,7 +5,6 @@
   import { extensions, reloadExtensions } from '../../extensions/extensions.svelte';
   import type { ExtInfo } from '../../extensions/types';
   import { xt } from '../../extensions/strings';
-  import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { errorText } from '../../error-text';
 

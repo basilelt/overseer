@@ -18,7 +18,6 @@
   import X from '@lucide/svelte/icons/x';
   import { findHit, viewportFor, type Hit } from '../../terminal/termfind';
   import { type TermIO } from '../../daemon/client';
-  import { isTauri } from '../../platform';
   import { attachIme } from '../../terminal/ime';
   import { keepInputFocus } from '../../terminal/termfocus';
   import { keyToInput } from '../../commands/keys';
@@ -68,7 +67,7 @@
   let io: TermIO | null = null;
   let link: TermLink | null = null;
   let kitty: Promise<KittyTap> | null = null;
-  const replay = replayGuard();
+  const replay = replayGuard(undefined, undefined, () => app.conn.server?.running ?? app.conn.version);
   let refit: (() => void) | null = null;
   let pickFiles: ((files: File[]) => void) | null = null;
   let pastePath: ((path: string) => Promise<void>) | null = null;
@@ -435,7 +434,7 @@
           mine = { cols, rows };
           link?.reattach();
         });
-        await tapKitty();
+        await Promise.resolve(tapKitty()).catch((e) => app.notify(errorText(e), 'error'));
         if (disposed) return;
         await link.attach();
         ro = new ResizeObserver(([e]) => {
@@ -556,12 +555,7 @@
     copyAt = null;
     if (!term) return;
     const text = term.hasSelection() ? term.getSelection() : screenText(term);
-    try {
-      await app.client?.copyText(text);
-      app.notify(t('mobile.term.copied'));
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
+    await app.copyText(text, t('mobile.term.copied'));
   }
 
   async function pasteImage(): Promise<boolean> {
@@ -595,7 +589,7 @@
       '',
       termMenuItems({
         hasSelection: !!tm?.hasSelection(),
-        copy: () => void (tm && app.client?.copyText(tm.getSelection()).catch(() => {})),
+        copy: () => void (tm && app.copyText(tm.getSelection())),
         paste: () => void paste(),
         hint: keyHint,
       }),
@@ -661,7 +655,7 @@
         void paste();
       } else if (action === 'copy' && tm?.hasSelection()) {
         e.preventDefault();
-        app.client?.copyText(tm.getSelection()).catch(() => {});
+        void app.copyText(tm.getSelection());
       }
     };
     window.addEventListener('sb:term', onAction);

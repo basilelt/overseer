@@ -598,7 +598,7 @@
   </div>
   {#if sheetTask}
     {@const st = sheetTask}
-    <Modal title={t('mobile.tasks.moveTo', { n: st.number })} onclose={() => (sheetId = null)} width={420}>
+    <Modal closeOnEscape title={t('mobile.tasks.moveTo', { n: st.number })} onclose={() => (sheetId = null)} width={420}>
       <div class="sheet">
         <div class="stitle">#{st.number} {st.title}</div>
         {#if isRunning(st.status) || isTesting(st.status) || (isSession(st) && st.lineId)}
@@ -720,7 +720,7 @@
 
 {#if gate}
   {@const g = gate}
-  <Modal title={t('kanban.startBlockedTitle', { n: g.task.number })} onclose={() => (gate = null)} width={420}>
+  <Modal closeOnEscape title={t('kanban.startBlockedTitle', { n: g.task.number })} onclose={() => (gate = null)} width={420}>
     <p class="gate">{t('kanban.startBlockedBody', { n: g.task.number, list: blockers(g.task, ids).map((d) => `#${d.number}`).join(', ') })}</p>
     {#snippet footer()}
       <button class="btn ghost" onclick={() => (gate = null)}>{t('common.cancel')}</button>
@@ -969,7 +969,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    padding: 12px 12px calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .pempty {
     padding: 40px 0;
@@ -984,7 +984,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   .stitle {
     padding: 0 4px 8px;
@@ -1032,7 +1032,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 10px 12px calc(16px + env(safe-area-inset-bottom));
+    padding: 10px 12px calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     border-top: 1px solid var(--border);
   }
   .matrix {

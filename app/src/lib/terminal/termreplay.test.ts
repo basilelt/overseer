@@ -37,6 +37,20 @@ describe('replayGuard', () => {
     expect(g.strip('c')).toBe('c');
   });
 
+  it('lets the terminal answer what a daemon before 1.0 leaves unanswered', () => {
+    let version: string | undefined = '0.40.5';
+    const g = replayGuard(100, Date.now, () => version);
+    const all = '\x1b[?62;22c\x1b[>1;10;0c\x1b[0n';
+    expect(g.strip(all)).toBe('\x1b[>1;10;0c\x1b[0n');
+    g.begin();
+    expect(g.strip(all)).toBe('');
+    vi.advanceTimersByTime(100);
+    version = '1.0.0';
+    expect(g.strip(all)).toBe('');
+    version = undefined;
+    expect(g.strip(all)).toBe('');
+  });
+
   it('strips each report out of several answered at once and keeps the rest', () => {
     const g = replayGuard(100);
     const all = `\x1b[?62;22c\x1b[>1;10;0c\x1b[0n${CPR}`;

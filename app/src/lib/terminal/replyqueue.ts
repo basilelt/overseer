@@ -1,6 +1,6 @@
 export const SLOT_TIMEOUT_MS = 3000;
 
-type Entry = { data?: string; open: boolean };
+type Entry = { data?: string; open: boolean; until: number };
 
 export class ReplyQueue {
   private line: Entry[] = [];
@@ -13,11 +13,11 @@ export class ReplyQueue {
 
   send(data: string): void {
     if (!this.line.length) return this.emit(data);
-    this.line.push({ data, open: false });
+    this.line.push({ data, open: false, until: 0 });
   }
 
   slot(): (data?: string) => void {
-    const entry: Entry = { open: true };
+    const entry: Entry = { open: true, until: Date.now() + this.timeout };
     this.line.push(entry);
     this.arm();
     return (data) => {
@@ -40,6 +40,7 @@ export class ReplyQueue {
     this.timer = setTimeout(() => {
       this.timer = null;
       head.open = false;
+      for (const e of this.line) if (e.until <= Date.now()) e.open = false;
       this.drain();
     }, this.timeout);
   }

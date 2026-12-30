@@ -231,7 +231,6 @@ describe('isolation of the demo from real data', () => {
     rememberHost({ kind: 'direct', host: 'h1', label: 'Workstation' });
     rememberHost({ kind: 'ssh', host: 'gpu', label: 'gpu' });
     saveSettings({ theme: 'light', explicitlyDisconnected: true });
-    const { MockDaemon } = await import('./mock');
     const mock = quietMock();
     await mock.saveHost({ id: '', label: 'Lab', host: 'lab.example.com', port: 22, user: 'demo', auth: 'key', rememberPassword: false });
     expect(JSON.parse(globalThis.localStorage.getItem('overseer.settings')!).theme).toBe('light');

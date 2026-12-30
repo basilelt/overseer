@@ -19,7 +19,6 @@
   let query = $state('');
   let bases = $state.raw<Bases | null>(null);
   let failed = $state('');
-  let root: HTMLDivElement | undefined = $state();
   let input: HTMLInputElement | undefined = $state();
   let btn: HTMLButtonElement | undefined = $state();
   let at = $state({ top: 0, left: 0, width: 340 });
@@ -74,7 +73,7 @@
   </button>
 {/snippet}
 
-<div class="picker" bind:this={root} use:dismiss={{ active: open, onclose: () => (open = false) }}>
+<div class="picker" use:dismiss={{ active: open, onclose: () => (open = false) }}>
   <button class="cur mono" bind:this={btn} aria-haspopup="listbox" aria-expanded={open} title={source ? t(`review.source.${source}` as Key, { base: label }) : t('review.pickBase')} onclick={toggle}>
     <span class="lbl">{label}</span><ChevronDown size={12} />
   </button>

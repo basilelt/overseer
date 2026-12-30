@@ -5,7 +5,7 @@
   import { t } from '../../i18n.svelte';
   import { onBack } from '../../mobile/back';
 
-  let { title, onclose, width = 520, fill = false, children, footer }: { title: string; onclose: () => void; width?: number; fill?: boolean; children: Snippet; footer?: Snippet } = $props();
+  let { title, onclose, width = 520, fill = false, closeOnEscape = false, children, footer }: { title: string; onclose: () => void; width?: number; fill?: boolean; closeOnEscape?: boolean; children: Snippet; footer?: Snippet } = $props();
 
   $effect(() => onBack(() => onclose()));
   $effect(holdPopup);
@@ -29,6 +29,11 @@
   });
 
   function trap(e: KeyboardEvent) {
+    if (closeOnEscape && e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      return onclose();
+    }
     if (e.key !== 'Tab') return;
     const items = [...modal.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
     if (!items.length) return e.preventDefault();

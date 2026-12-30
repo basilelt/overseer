@@ -17,6 +17,7 @@
   import { allTabs, savedLayouts, workspace } from '../../workspace/workspace.svelte';
   import { createGroup, folderMenu, groupMenu, itemMenuAt, otherMenu, selectSession, startIn, workspaceMenu } from '../../workspace/wsactions';
   import type { Workspace } from '../../types';
+  import { errorText } from '../../error-text';
   import AttentionBanner from './AttentionBanner.svelte';
   import SpaceBlock from './SpaceBlock.svelte';
   import SpaceFolder from './SpaceFolder.svelte';
@@ -67,8 +68,14 @@
     if (q) return;
     const f = app.ws.folders.find((x) => x.id === id);
     if (!f) return;
-    app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === id ? { ...x, collapsed: !x.collapsed } : x)) };
-    await app.api.patchFolder(id, { collapsed: !f.collapsed }).catch(() => {});
+    const collapse = (collapsed: boolean) => (app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === id ? { ...x, collapsed } : x)) });
+    collapse(!f.collapsed);
+    try {
+      await app.api.patchFolder(id, { collapsed: !f.collapsed });
+    } catch (e) {
+      collapse(f.collapsed);
+      app.notify(errorText(e), 'error');
+    }
   }
 
   const kidsFor = (w: Workspace | null) =>

@@ -118,4 +118,20 @@ describe('ReplyQueue watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('holds what is typed for one timeout however many slots are stuck', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      for (let i = 0; i < 5; i++) q.slot();
+      q.send('typed');
+      vi.advanceTimersByTime(999);
+      expect(sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -40,7 +40,7 @@
   }
 </script>
 
-<Modal title={t('org.pickUp')} onclose={() => organizer.close()} width={640}>
+<Modal closeOnEscape title={t('org.pickUp')} onclose={() => organizer.close()} width={640}>
   {#if !shown.length}
     <p class="faint">{t('org.nothingPick')}</p>
   {/if}

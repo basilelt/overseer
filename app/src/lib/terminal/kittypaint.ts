@@ -26,6 +26,8 @@ type Proto = Record<string, unknown>;
 
 const PATCHED = Symbol.for('overseer.kittyImages');
 const sources = new WeakMap<object, KittyGraphics>();
+const empties = new WeakMap<object, { placed: number; viewportY: number; at: number; again: ReturnType<typeof setTimeout> | null }>();
+export const RESCAN_MS = 250;
 const overlays = new WeakMap<object, { el: HTMLCanvasElement; width: number; height: number; drawn: boolean }>();
 
 export function clearOverlay(renderer: object | null | undefined): void {
@@ -51,15 +53,36 @@ export function installKittyImages(mod: { CanvasRenderer?: { prototype: object }
     const out = render.call(this, buf, force, viewportY, provider, ...rest);
     const gfx = sources.get(this);
     if (gfx) {
-      try {
-        paintImages(this, gfx, buf, typeof viewportY === 'number' ? viewportY : 0, (provider ?? null) as Provider | null);
-      } catch (e) {
-        console.warn('kitty graphics: paint failed', e);
-      }
+      const paint = () => {
+        try {
+          if (sources.get(this) === gfx) paintUnlessEmpty(this, gfx, buf, typeof viewportY === 'number' ? viewportY : 0, (provider ?? null) as Provider | null, paint);
+        } catch (e) {
+          console.warn('kitty graphics: paint failed', e);
+        }
+      };
+      paint();
     }
     return out;
   };
   return true;
+}
+
+// Every image that ever was on a terminal leaves its placement behind, and finding the images reads
+// the whole screen, so a screen found without any is read again only now and then.
+function paintUnlessEmpty(r: Painter, gfx: KittyGraphics, buf: Buffer, viewportY: number, sb: Provider | null, again: () => void): void {
+  const last = empties.get(r);
+  const wait = last && last.placed === gfx.placed && last.viewportY === viewportY ? last.at + RESCAN_MS - Date.now() : 0;
+  if (last && wait > 0) {
+    last.again ??= setTimeout(() => {
+      last.again = null;
+      again();
+    }, wait);
+    return;
+  }
+  if (last?.again) clearTimeout(last.again);
+  paintImages(r, gfx, buf, viewportY, sb);
+  if (overlays.get(r)?.drawn || !gfx.hasPlacements()) empties.delete(r);
+  else empties.set(r, { placed: gfx.placed, viewportY, at: Date.now(), again: null });
 }
 
 function overlayFor(r: Painter, cols: number, rows: number): { el: HTMLCanvasElement; ctx: CanvasRenderingContext2D; dpr: number } | null {
