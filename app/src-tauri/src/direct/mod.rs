@@ -116,6 +116,34 @@ impl Store {
         Ok((vec![keys::from_pem(&pem)?], previous))
     }
 
+    /// The keys that can still be read when `load` fails, the current ones first.
+    fn salvage(&self) -> Vec<PrivateKey> {
+        let secrets = self.secrets();
+        let split = |prefix: &str| {
+            (0..keys::MAX_KEYS)
+                .map(|i| format!("{prefix}{i}"))
+                .collect()
+        };
+        let names: [Vec<String>; 3] = [
+            split(CURRENT_PREFIX),
+            split(PREVIOUS_PREFIX),
+            vec![DEVICE_KEY.into(), PREVIOUS_KEY.into()],
+        ];
+        let mut out: Vec<PrivateKey> = Vec::new();
+        for name in names.concat() {
+            let Ok(Some(pems)) = secrets.get(&name) else {
+                continue;
+            };
+            for key in keys::from_pems(&pems).unwrap_or_default() {
+                if !out.iter().any(|k| k.public_key() == key.public_key()) {
+                    out.push(key);
+                }
+            }
+        }
+        out.truncate(keys::MAX_KEYS);
+        out
+    }
+
     pub fn device_keys(&self) -> Result<(Vec<PrivateKey>, Vec<PrivateKey>), String> {
         let _guard = key_guard();
         let (current, previous) = self.load()?;
@@ -127,13 +155,13 @@ impl Store {
         Ok((set, Vec::new()))
     }
 
-    /// `replace` goes on when the key in place cannot be read, and gives that key up.
+    /// `replace` goes on when the key in place cannot be read, and gives up only what is unreadable.
     pub fn new_device_key(&self, kind: &str, replace: bool) -> Result<Vec<PrivateKey>, String> {
         let set = keys::generate_set(kind, &keys::comment())?;
         let _guard = key_guard();
         let current = match self.load() {
             Ok((current, _)) => current,
-            Err(_) if replace => Vec::new(),
+            Err(_) if replace => self.salvage(),
             Err(e) => return Err(e),
         };
         if !current.is_empty() {
@@ -874,6 +902,42 @@ mod tests {
         assert_eq!(lines(&current), lines(&new));
         assert_eq!(lines(&previous), lines(&old));
         let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn replacing_an_unreadable_key_keeps_every_key_that_can_be_read() {
+        let key = |kind: &str| keys::generate(kind, "k").unwrap();
+        let (a, b) = (key("ed25519"), key("ecdsa-p384"));
+        let current = [format!("{CURRENT_PREFIX}0"), format!("{CURRENT_PREFIX}1")];
+        let previous = format!("{PREVIOUS_PREFIX}0");
+        let cases = [
+            [&current[0], &current[1], &previous],
+            [
+                &PREVIOUS_KEY.to_string(),
+                &DEVICE_KEY.to_string(),
+                &previous,
+            ],
+        ];
+        for (i, [first, broken, second]) in cases.into_iter().enumerate() {
+            let (s, fake) = on_keystore(&format!("salvage-{i}"));
+            for (name, value) in [
+                (first, keys::to_pem(&a).unwrap()),
+                (broken, "not a key".into()),
+                (second, keys::to_pem(&b).unwrap()),
+            ] {
+                fake.values.lock().unwrap().insert(name.clone(), value);
+            }
+            assert!(s.device_keys().is_err());
+            let new = s.new_device_key("ed25519", true).unwrap();
+            let (now, kept) = s.device_keys().unwrap();
+            assert_eq!(lines(&now), lines(&new));
+            let mut kept = lines(&kept);
+            let mut readable = lines(&[a.clone(), b.clone()]);
+            kept.sort();
+            readable.sort();
+            assert_eq!(kept, readable);
+            let _ = std::fs::remove_dir_all(&s.dir);
+        }
     }
 
     #[test]

@@ -252,7 +252,10 @@ async fn mldsa44_ed25519_logs_in_on_openssh_10_6() {
     let q = sshd.sh("ssh -Q key");
     assert!(q.lines().any(|l| l == "ssh-mldsa44-ed25519"), "{q}");
     let phone = Phone::new("mldsa44");
-    let set = phone.store.new_device_key("mldsa44-ed25519").unwrap();
+    let set = phone
+        .store
+        .new_device_key("mldsa44-ed25519", false)
+        .unwrap();
     assert_eq!(kinds(&set), ["mldsa44-ed25519", "rsa-3072"]);
     sshd.seed("alice", &lines(&set[..1]));
     let id = phone.host(&sshd, "alice", true);
@@ -274,7 +277,10 @@ async fn stock_openssh_skips_the_mldsa_line_and_logs_in_with_the_rsa_compat_key(
     eprintln!("VERSION {}", sshd.version().trim());
     assert!(!sshd.sh("ssh -Q key").contains("mldsa"));
     let phone = Phone::new("stock-compat");
-    let set = phone.store.new_device_key("mldsa44-ed25519").unwrap();
+    let set = phone
+        .store
+        .new_device_key("mldsa44-ed25519", false)
+        .unwrap();
     let id = phone.host(&sshd, "alice", true);
     sshd.seed("alice", &lines(&set));
     let (ask, asked) = answering(other_password());
@@ -290,11 +296,14 @@ async fn stock_openssh_skips_the_mldsa_line_and_logs_in_with_the_rsa_compat_key(
 async fn full_flow(image: &str, user: &str, expect_accepted: &[&str]) {
     let sshd = Sshd::start(image);
     let phone = Phone::new(&format!("flow-{image}-{user}"));
-    let old_set = phone.store.new_device_key("ed25519").unwrap();
+    let old_set = phone.store.new_device_key("ed25519", false).unwrap();
     let old_line = lines(&old_set);
     sshd.seed(user, &old_line);
     let id = phone.host(&sshd, user, true);
-    let current = phone.store.new_device_key("mldsa44-ed25519").unwrap();
+    let current = phone
+        .store
+        .new_device_key("mldsa44-ed25519", false)
+        .unwrap();
 
     let d = send_key(&phone.dir, &id).await.unwrap();
     assert_eq!(d.hosts.len(), 1);
@@ -374,7 +383,7 @@ async fn refuses_an_unpaired_host_without_touching_the_server() {
     }
     let sshd = Sshd::start(STOCK);
     let phone = Phone::new("unpaired");
-    phone.store.new_device_key("ed25519").unwrap();
+    phone.store.new_device_key("ed25519", false).unwrap();
     let id = phone.host(&sshd, "alice", false);
     let err = send_key(&phone.dir, &id).await.unwrap_err();
     assert!(
@@ -388,9 +397,12 @@ async fn refuses_an_unpaired_host_without_touching_the_server() {
 async fn four_identities_without_an_installed_key(image: &str) {
     let sshd = Sshd::start(image);
     let phone = Phone::new(&format!("four-{image}"));
-    phone.store.new_device_key("ed25519").unwrap();
-    phone.store.new_device_key("ecdsa-p384").unwrap();
-    phone.store.new_device_key("mldsa44-ed25519").unwrap();
+    phone.store.new_device_key("ed25519", false).unwrap();
+    phone.store.new_device_key("ecdsa-p384", false).unwrap();
+    phone
+        .store
+        .new_device_key("mldsa44-ed25519", false)
+        .unwrap();
     let (current, previous) = phone.store.device_keys().unwrap();
     assert_eq!(current.len() + previous.len(), 3);
     let mut previous = previous;

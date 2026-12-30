@@ -870,9 +870,9 @@ fn rotated_store(
 ) -> Rotated {
     let dir = dir(name);
     let store = super::Store::new(&dir);
-    store.new_device_key("ed25519").unwrap();
+    store.new_device_key("ed25519", false).unwrap();
     let old = store.device_keys().unwrap().0.remove(0);
-    let current = store.new_device_key(kind).unwrap();
+    let current = store.new_device_key(kind, false).unwrap();
     let mut h = host(port, HostAuth::Key);
     h.id = String::new();
     h.jump = jump.map(|p| Endpoint {
@@ -1192,7 +1192,7 @@ async fn removes_the_old_key_only_once_the_new_one_logs_in() {
 async fn has_nothing_to_remove_without_a_previous_key() {
     let dir = dir("remove-none");
     let store = super::Store::new(&dir);
-    store.new_device_key("ecdsa-p384").unwrap();
+    store.new_device_key("ecdsa-p384", false).unwrap();
     let mut h = host(1, HostAuth::Key);
     h.id = String::new();
     let id = store.hosts().save(h).unwrap()[0].id.clone();
