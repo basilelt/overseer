@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const PNG: &str = "\\211PNG\\r\\n\\032\\n0000";
 
@@ -21,7 +22,7 @@ fn shooter(dir: &Path) -> PathBuf {
         dir,
         "shoot",
         &format!(
-            "for a in \"$@\"; do case $a in --screenshot=*) out=${{a#--screenshot=}};; esac; echo \"$a\" >> \"$0.args\"; done\nprintf '{PNG}' > \"$out\""
+            "for a in \"$@\"; do case $a in --screenshot=*) out=${{a#--screenshot=}};; --dump-dom) dom=1;; esac; echo \"$a\" >> \"$0.args\"; done\n[ -n \"$dom\" ] && exit 0\nprintf '{PNG}' > \"$out\""
         ),
     )
 }
@@ -341,6 +342,16 @@ fn app_with_gh(
     remote: bool,
     private: Option<&str>,
 ) -> (App, String, String, PathBuf) {
+    let extra: Vec<(&str, &str)> = private.map(|p| ("SB_GH_PRIVATE", p)).into_iter().collect();
+    app_with_env(tag, browser, remote, &extra)
+}
+
+fn app_with_env(
+    tag: &str,
+    browser: &Path,
+    remote: bool,
+    extra: &[(&str, &str)],
+) -> (App, String, String, PathBuf) {
     let d = tempfile_dir(&format!("{tag}-remote"));
     let bare = d.join("remote.git");
     std::fs::create_dir_all(&bare).unwrap();
@@ -349,9 +360,7 @@ fn app_with_gh(
         ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
         ("OVERSEER_PROOF_RAW_BASE", "https://raw.example/ov"),
     ];
-    if let Some(p) = private {
-        env.push(("SB_GH_PRIVATE", p));
-    }
+    env.extend_from_slice(extra);
     let app = App::with_env(tag, json!({"autoConcurrency": 0}), &env);
     let wt = app.fx.base.join("proj");
     std::fs::create_dir_all(&wt).unwrap();
@@ -603,7 +612,7 @@ fn a_garbled_browser_reply_falls_back_to_a_png_thumbnail() {
         &d,
         "mixed",
         &format!(
-            "for a in \"$@\"; do case $a in --dump-dom) echo 'nothing here'; exit 0;; --screenshot=*) out=${{a#--screenshot=}};; esac; done\nprintf '{png}' > \"$out\""
+            "for a in \"$@\"; do case $a in --dump-dom) echo 'nothing here'; exit 0;; --screenshot=*) out=${{a#--screenshot=}};; esac; last=$a; done\ncp \"${{last#file://}}\" \"$0.page\"\nprintf '{png}' > \"$out\""
         ),
     );
     let (app, _id, base) = app("proof-thumb-fallback", &b);
@@ -617,6 +626,26 @@ fn a_garbled_browser_reply_falls_back_to_a_png_thumbnail() {
         Value::Null,
     );
     assert_eq!(t["mime"], "image/png", "{t}");
+    let page = std::fs::read_to_string(d.join("mixed.page")).unwrap();
+    assert!(page.contains("<img src=\"file://"), "{page}");
+    assert!(!page.contains("canvas"), "{page}");
+}
+
+#[test]
+fn a_failing_browser_is_launched_once_and_leaves_no_thumbnail() {
+    let d = tempfile_dir("proof-thumb-once");
+    let b = script(&d, "boom", "echo x >> \"$0.count\"\nexit 1");
+    let (app, id, base) = app("proof-thumb-once", &b);
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
+    assert!(v.get("thumb").is_none(), "{v}");
+    let n = std::fs::read_to_string(d.join("boom.count")).unwrap();
+    assert_eq!(n.lines().count(), 1, "{n}");
+    let dir = app.fx.state.join("proofs").join(&id);
+    let pid = v["id"].as_str().unwrap();
+    assert!(!dir.join(format!("{pid}.thumb.jpg")).exists());
+    assert!(!dir.join(format!("{pid}.thumb.png")).exists());
 }
 
 #[test]
@@ -821,8 +850,8 @@ fn publish_with(tag: &str, private: Option<&str>, opted_in: bool) -> (Value, Val
     let f = d.join("a.png");
     std::fs::write(&f, b"x").unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
-    let plain = app.ok("GET", &base, Value::Null);
     let pr = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    let plain = app.ok("GET", &base, Value::Null);
     (plain, pr, bare)
 }
 
@@ -904,4 +933,137 @@ fn an_organizer_that_cannot_start_leaves_no_task_and_no_files_behind() {
         app.ok("GET", &base, Value::Null)["proofs"][0]["name"],
         "keep"
     );
+}
+
+#[test]
+fn listing_proofs_never_waits_for_gh_and_learns_the_answer_in_the_background() {
+    let d = tempfile_dir("proof-slow-gh");
+    let (app, _id, base, _bare) = app_with_env(
+        "proof-slow-gh",
+        &shooter(&d),
+        true,
+        &[("SB_GH_PRIVATE", "true"), ("SB_GH_SLOW", "2")],
+    );
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let t = std::time::Instant::now();
+    let first = app.ok("GET", &base, Value::Null);
+    assert!(
+        t.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(first.get("privateRepo").is_none(), "{first}");
+    let mut seen = false;
+    for _ in 0..60 {
+        if app.ok("GET", &base, Value::Null)["privateRepo"] == true {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(seen, "the answer never arrived");
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = !0u32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 == 1 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+    }
+    !c
+}
+
+fn noise_png(w: u32, h: u32) -> Vec<u8> {
+    let mut raw = Vec::new();
+    let mut x = 0x1234_5678u32;
+    for _ in 0..h {
+        raw.resize(raw.len() + 1, 0);
+        for _ in 0..w * 3 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            raw.push((x >> 8) as u8);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut chunks = raw.chunks(65535).peekable();
+    while let Some(c) = chunks.next() {
+        z.push(u8::from(chunks.peek().is_none()));
+        z.extend_from_slice(&(c.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &v in &raw {
+        a = (a + v as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], body: &[u8]| {
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        let mut t = kind.to_vec();
+        t.extend_from_slice(body);
+        out.extend_from_slice(&t);
+        out.extend_from_slice(&crc32(&t).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+#[test]
+fn a_real_browser_keeps_the_thumbnail_of_a_worst_case_image_under_60_kb() {
+    let Some(root) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache/ms-playwright")))
+        .filter(|p| p.is_dir())
+    else {
+        return;
+    };
+    if !std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("chromium-"))
+    {
+        return;
+    }
+    let app = App::with_env(
+        "proof-noise",
+        json!({"autoConcurrency": 0}),
+        &[("PLAYWRIGHT_BROWSERS_PATH", root.to_str().unwrap())],
+    );
+    let wt = app.fx.base.join("p");
+    std::fs::create_dir_all(&wt).unwrap();
+    let id = app.ok("POST", "/v1/tasks", json!({"title": "t", "project": wt}))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let f = app.fx.base.join("noise.png");
+    std::fs::write(&f, noise_png(480, 304)).unwrap();
+    let base = format!("/v1/tasks/{id}/proofs");
+    let v = app.ok("POST", &base, json!({"path": f, "name": "noise"}));
+    assert_eq!(v["thumb"], true, "{v}");
+    let t = app.ok(
+        "GET",
+        &format!("{base}/{}/thumb", v["id"].as_str().unwrap()),
+        Value::Null,
+    );
+    assert_eq!(t["mime"], "image/jpeg", "{t}");
+    let bytes = t["data"].as_str().unwrap().len() / 4 * 3;
+    assert!(bytes > 1000 && bytes < 60_000, "{bytes}");
 }

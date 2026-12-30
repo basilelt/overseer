@@ -19,6 +19,8 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 const THUMB_LIMIT: Duration = Duration::from_secs(10);
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 304;
+pub const THUMB_MAX: u64 = 60_000;
+const THUMB_DATA_URL_MAX: u64 = 79_000;
 const THUMB_MARK: &str = "OVERSEER-THUMB:data:image/jpeg;base64,";
 const THUMB_JPEG: &str = "thumb.jpg";
 const THUMB_PNG: &str = "thumb.png";
@@ -252,8 +254,16 @@ fn thumb_page(img: &Path) -> String {
 var i=new Image();i.onload=function(){{var W={THUMB_W},H={THUMB_H},c=document.createElement('canvas');c.width=W;c.height=H;\
 var x=c.getContext('2d'),s=Math.max(W/i.width,H/i.height),w=i.width*s,h=i.height*s;\
 x.fillStyle='#000';x.fillRect(0,0,W,H);x.drawImage(i,(W-w)/2,(H-h)/2,w,h);\
-document.getElementById('o').textContent='OVERSEER-THUMB:'+c.toDataURL('image/jpeg',0.7)}};\
+var u='',q=[0.7,0.5,0.35,0.2,0.1];for(var k=0;k<q.length;k++){{u=c.toDataURL('image/jpeg',q[k]);if(u.length<={THUMB_DATA_URL_MAX})break}}\
+document.getElementById('o').textContent='OVERSEER-THUMB:'+u}};\
 i.onerror=function(){{document.getElementById('o').textContent='ERR'}};i.src='{}'</script>",
+        file_url(img)
+    )
+}
+
+fn thumb_png_page(img: &Path) -> String {
+    format!(
+        "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"display:block;width:100vw;height:100vh;object-fit:cover\">",
         file_url(img)
     )
 }
@@ -283,21 +293,28 @@ pub fn thumb_from_dom(dom: &[u8]) -> Option<Vec<u8>> {
         .find(['<', '"', ' '])
         .map_or(text.len(), |n| start + n);
     let bytes = crate::chat::base64(&text[start..end])?;
-    (bytes.starts_with(&[0xFF, 0xD8]) && bytes.len() as u64 <= THUMB_INLINE_MAX).then_some(bytes)
+    (bytes.starts_with(&[0xFF, 0xD8]) && bytes.len() as u64 <= THUMB_MAX).then_some(bytes)
 }
 
-fn jpeg_thumb(bin: &Path, work: &Path, page: &Path) -> Option<Vec<u8>> {
+enum Jpeg {
+    Got(Vec<u8>),
+    Unreadable,
+    Failed,
+}
+
+fn jpeg_thumb(bin: &Path, work: &Path, page: &Path) -> Jpeg {
     let mut cmd = Command::new(bin);
     thumb_args(&mut cmd, work);
     cmd.arg("--allow-file-access-from-files")
         .arg("--virtual-time-budget=5000")
         .arg("--dump-dom")
         .arg(file_url(page));
-    let out = crate::exec::run_within(&mut cmd, THUMB_LIMIT).ok()?;
-    out.status
-        .success()
-        .then(|| thumb_from_dom(&out.stdout))
-        .flatten()
+    match crate::exec::run_within(&mut cmd, THUMB_LIMIT) {
+        Ok(out) if out.status.success() => {
+            thumb_from_dom(&out.stdout).map_or(Jpeg::Unreadable, Jpeg::Got)
+        }
+        _ => Jpeg::Failed,
+    }
 }
 
 fn png_thumb(bin: &Path, work: &Path, page: &Path, dest: &Path) -> bool {
@@ -320,10 +337,22 @@ fn make_thumb(src: &Path, dir: &Path, id: &str) -> bool {
         return false;
     }
     let page = work.join("thumb.html");
+    let png_page = work.join("thumb-png.html");
     let ok = std::fs::write(&page, thumb_page(src)).is_ok()
         && match jpeg_thumb(&bin, &work, &page) {
-            Some(bytes) => std::fs::write(dir.join(format!("{id}.{THUMB_JPEG}")), bytes).is_ok(),
-            None => png_thumb(&bin, &work, &page, &dir.join(format!("{id}.{THUMB_PNG}"))),
+            Jpeg::Got(bytes) => {
+                std::fs::write(dir.join(format!("{id}.{THUMB_JPEG}")), bytes).is_ok()
+            }
+            Jpeg::Unreadable => {
+                std::fs::write(&png_page, thumb_png_page(src)).is_ok()
+                    && png_thumb(
+                        &bin,
+                        &work,
+                        &png_page,
+                        &dir.join(format!("{id}.{THUMB_PNG}")),
+                    )
+            }
+            Jpeg::Failed => false,
         };
     let _ = std::fs::remove_dir_all(&work);
     ok
@@ -722,7 +751,7 @@ static PUBLISH: Mutex<()> = Mutex::new(());
 
 const PRIVATE_CODE: u16 = 423;
 const PRIVATE_TTL: Duration = Duration::from_secs(600);
-const UNKNOWN_TTL: Duration = Duration::from_secs(60);
+const UNKNOWN_TTL: Duration = Duration::from_secs(300);
 const PRIVATE_LIMIT: Duration = Duration::from_secs(15);
 
 type PrivacyCache = std::collections::HashMap<String, (Option<bool>, std::time::Instant)>;
@@ -756,34 +785,72 @@ fn ask_gh_private(repo: &str) -> Option<bool> {
         .flatten()
 }
 
-pub fn repo_private(repo: &str) -> Option<bool> {
-    let now = std::time::Instant::now();
-    {
-        let g = PRIVACY.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((v, at)) = g.as_ref().and_then(|m| m.get(repo)) {
-            let ttl = if v.is_some() {
-                PRIVATE_TTL
-            } else {
-                UNKNOWN_TTL
-            };
-            if now.duration_since(*at) < ttl {
-                return *v;
-            }
-        }
-    }
-    let v = ask_gh_private(repo);
+fn fresh_privacy(repo: &str) -> Option<Option<bool>> {
+    let g = PRIVACY.lock().unwrap_or_else(|e| e.into_inner());
+    let (v, at) = g.as_ref()?.get(repo)?;
+    let ttl = if v.is_some() {
+        PRIVATE_TTL
+    } else {
+        UNKNOWN_TTL
+    };
+    (std::time::Instant::now().duration_since(*at) < ttl).then_some(*v)
+}
+
+fn store_privacy(repo: &str, v: Option<bool>) {
     PRIVACY
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert(repo.to_string(), (v, now));
+        .insert(repo.to_string(), (v, std::time::Instant::now()));
+}
+
+static ASKING: Mutex<()> = Mutex::new(());
+
+pub fn repo_private(repo: &str) -> Option<bool> {
+    if let Some(v) = fresh_privacy(repo) {
+        return v;
+    }
+    let _g = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = fresh_privacy(repo) {
+        return v;
+    }
+    let v = ask_gh_private(repo);
+    store_privacy(repo, v);
     v
+}
+
+static REFRESHING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<bool> {
+    let repo = proof_repo(t);
+    if let Some(v) = fresh_privacy(&repo) {
+        return v;
+    }
+    {
+        let mut run = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
+        if run.contains(&repo) {
+            return None;
+        }
+        run.push(repo.clone());
+    }
+    let (t, station) = (t.clone(), station.to_string());
+    std::thread::spawn(move || {
+        let v = repo_private(&repo);
+        REFRESHING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| r != &repo);
+        if v == Some(true) {
+            crate::board::publish("task.updated", json!({"task": t.to_json(&station)}));
+        }
+    });
+    None
 }
 
 fn task_repo_private(ctx: &Ctx, task: &str) -> bool {
     task_exists(ctx, task)
         .ok()
-        .is_some_and(|t| repo_private(&proof_repo(&t)) == Some(true))
+        .is_some_and(|t| repo_private_soon(&t, &ctx.config.station_id) == Some(true))
 }
 
 pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
@@ -1023,6 +1090,11 @@ mod tests {
             "A".repeat(THUMB_INLINE_MAX as usize * 2)
         );
         assert_eq!(thumb_from_dom(huge.as_bytes()), None);
+        let over = format!(
+            "{THUMB_MARK}/9j/{}</pre>",
+            "A".repeat(THUMB_MAX as usize * 4 / 3 + 8)
+        );
+        assert_eq!(thumb_from_dom(over.as_bytes()), None);
     }
 
     #[test]
