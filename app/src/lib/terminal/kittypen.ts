@@ -2,6 +2,8 @@ const ESC = 0x1b;
 const OPEN = 0x5b;
 const SGR = 0x6d;
 const RIS = 0x63;
+const DECSC = 0x37;
+const DECRC = 0x38;
 const MAX_CSI = 64;
 const decoder = new TextDecoder();
 
@@ -9,9 +11,11 @@ export class Pen {
   private fg: string | null = null;
   private bg: string | null = null;
   private tail: Uint8Array | null = null;
+  private saved: [string | null, string | null] = [null, null];
 
   reset(): void {
     this.fg = this.bg = this.tail = null;
+    this.saved = [null, null];
   }
 
   restore(): string {
@@ -30,7 +34,11 @@ export class Pen {
     let i = data.indexOf(ESC);
     while (i >= 0) {
       if (i + 1 >= n) return void (this.tail = data.slice(i));
-      if (data[i + 1] === RIS) this.fg = this.bg = null;
+      if (data[i + 1] === RIS) {
+        this.fg = this.bg = null;
+        this.saved = [null, null];
+      } else if (data[i + 1] === DECSC) this.saved = [this.fg, this.bg];
+      else if (data[i + 1] === DECRC) [this.fg, this.bg] = this.saved;
       if (data[i + 1] !== OPEN) {
         i = data.indexOf(ESC, i + 1);
         continue;
