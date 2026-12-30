@@ -290,7 +290,8 @@
     "total",
     "last_ms",
     "closed",
-    "ring"
+    "ring",
+    "unsent"
   ],
   "lifecycleSavedKeys": [
     "id",
