@@ -1018,7 +1018,7 @@ fn assign_line(ctx: &Ctx, q: &str, b: &Value) -> Res<Value> {
             .and_then(crate::term::get);
         unassign_in_order(|| term.iter().for_each(|t| t.set_workspace(None)), mark)
     } else {
-        mark()
+        reg.keep_line(&id).and_then(|_| mark())
     }
     .map_err(|e| (500, e))?;
     Ok(json!({"lineId": id, "workspaceId": wid}))

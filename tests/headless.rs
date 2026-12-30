@@ -32,6 +32,22 @@ fn transcript(app: &App, sid: &str, entrypoints: &[Option<&str>]) {
     std::fs::write(transcript_path(app, sid), text).unwrap();
 }
 
+fn recent(app: &App, sid: &str, entrypoint: Option<&str>) {
+    let mut e: Value = serde_json::from_str(&entry(app, sid, entrypoint)).unwrap();
+    e["timestamp"] = json!(overseer::util::format_rfc3339(overseer::util::now_ms()));
+    std::fs::write(transcript_path(app, sid), format!("{e}\n")).unwrap();
+}
+
+fn drain(s: &mut std::os::unix::net::UnixStream, buf: &mut String, secs: u64) {
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut chunk = [0u8; 4096];
+    while Instant::now() < end {
+        if let Ok(n) = std::io::Read::read(s, &mut chunk) {
+            buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
+    }
+}
+
 fn run_claude(app: &App, sid: &str, args: &[&str], lazy: bool) -> Reap {
     run_claude_as(app, sid, args, lazy, None)
 }
@@ -185,13 +201,75 @@ fn a_headless_session_resumed_in_a_terminal_shows_before_its_first_new_message()
 #[test]
 fn a_terminal_session_that_inherited_an_sdk_entrypoint_stays_listed_after_it_ends() {
     let app = App::new("headless-inherited", json!({}));
-    let tui = run_claude_as(&app, "typed", &["--model", "opus"], false, Some("sdk-ts"));
+    let script =
+        "CLAUDE_CODE_ENTRYPOINT=sdk-ts SB_STUB_SESSION=typed claude --model opus; exec sleep 60";
+    app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": cwd(&app), "cmd": ["sh", "-c", script], "cols": 100, "rows": 30}),
+    );
     shows(&app, &["typed"]);
     let id = line_id(&app, "typed");
-    drop(tui);
+    let pid = lines(&app)[0]["local"]["pid"].as_i64().unwrap() as i32;
+    std::thread::sleep(Duration::from_secs(1));
+    unsafe { libc::kill(pid, libc::SIGTERM) };
     wait_until(|| lines(&app).iter().all(|l| l["local"]["pid"].is_null()));
     shows(&app, &["typed"]);
     assert_eq!(line_id(&app, "typed"), id);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_its_output_redirected_is_headless_without_a_print_flag() {
+    let app = App::new("headless-piped", json!({}));
+    transcript(&app, "typed", &[Some("cli")]);
+    let _run = run_claude_as(&app, "piped", &["go"], false, Some("sdk-cli"));
+    std::thread::sleep(Duration::from_secs(2));
+    shows(&app, &["typed"]);
+}
+
+#[test]
+fn a_headless_fork_leaves_the_forked_session_and_its_task_alone() {
+    let app = App::new("headless-fork", json!({}));
+    recent(&app, "typed", Some("cli"));
+    wait_until(|| task_lines(&app).len() == 1);
+    let task = app.ok("GET", "/v1/tasks", Value::Null)[0]["id"].clone();
+    let (mut s, mut buf) = app.events(Duration::from_secs(10));
+    let args = [
+        "-p",
+        "go",
+        "--resume",
+        "typed",
+        "--fork-session",
+        "--session-id",
+        "forked",
+    ];
+    let run = run_claude(&app, "forked", &args, false);
+    drain(&mut s, &mut buf, 4);
+    shows(&app, &["typed"]);
+    drop(run);
+    drain(&mut s, &mut buf, 3);
+    shows(&app, &["typed"]);
+    assert_eq!(app.ok("GET", "/v1/tasks", Value::Null)[0]["id"], task);
+    assert!(!buf.contains("task.deleted"), "{buf}");
+    assert!(!buf.contains("line.removed"), "{buf}");
+}
+
+#[test]
+fn a_leaked_row_whose_task_the_user_edited_stays() {
+    let app = App::new("headless-edited", json!({}));
+    recent(&app, "leaked", None);
+    wait_until(|| task_lines(&app).len() == 1);
+    let task = app.ok("GET", "/v1/tasks", Value::Null)[0]["id"].clone();
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{}", task.as_str().unwrap()),
+        json!({"description": "my own notes"}),
+    );
+    recent(&app, "leaked", Some("sdk-cli"));
+    std::thread::sleep(Duration::from_secs(3));
+    shows(&app, &["leaked"]);
+    assert_eq!(app.ok("GET", "/v1/tasks", Value::Null)[0]["id"], task);
 }
 
 #[test]
@@ -239,14 +317,8 @@ fn a_headless_run_overseer_started_stays_listed_after_its_terminal_ends() {
 #[test]
 fn rows_an_older_daemon_made_for_headless_runs_go_away_with_their_tasks() {
     let app = App::new("headless-leaked", json!({}));
-    let now = overseer::util::format_rfc3339(overseer::util::now_ms());
-    let fresh = |sid: &str, entrypoint: Option<&str>| {
-        let mut e: Value = serde_json::from_str(&entry(&app, sid, entrypoint)).unwrap();
-        e["timestamp"] = json!(now);
-        std::fs::write(transcript_path(&app, sid), format!("{e}\n")).unwrap();
-    };
-    fresh("leaked", None);
-    fresh("renamed", None);
+    recent(&app, "leaked", None);
+    recent(&app, "renamed", None);
     wait_until(|| task_lines(&app).len() == 2);
     let (leaked, renamed) = (line_id(&app, "leaked"), line_id(&app, "renamed"));
     app.ok(
@@ -254,8 +326,8 @@ fn rows_an_older_daemon_made_for_headless_runs_go_away_with_their_tasks() {
         &format!("/v1/lines/{renamed}/title"),
         json!({"title": "keep me"}),
     );
-    fresh("leaked", Some("sdk-cli"));
-    fresh("renamed", Some("sdk-cli"));
+    recent(&app, "leaked", Some("sdk-cli"));
+    recent(&app, "renamed", Some("sdk-cli"));
     shows(&app, &["renamed"]);
     wait_until(|| !task_lines(&app).contains(&leaked));
     assert_eq!(task_lines(&app), [renamed]);
@@ -280,17 +352,80 @@ fn headless_runs_still_count_in_usage_under_their_project() {
     assert!(got.to_string().contains("\"project\":\"board\""), "{got}");
 }
 
-fn rollout(app: &App, id: &str, source: &str) {
+fn rollout(app: &App, id: &str, source: &str) -> PathBuf {
     let dir = app.fx.base.join("home/.codex/sessions/2026/01/01");
     std::fs::create_dir_all(&dir).unwrap();
     let meta = json!({"type": "session_meta", "payload": {
         "id": id, "cwd": cwd(app), "timestamp": "2026-01-01T10:00:00.000Z", "source": source,
     }});
-    std::fs::write(
-        dir.join(format!("rollout-2026-01-01T10-00-00-{id}.jsonl")),
-        format!("{meta}\n"),
-    )
-    .unwrap();
+    let path = dir.join(format!("rollout-2026-01-01T10-00-00-{id}.jsonl"));
+    std::fs::write(&path, format!("{meta}\n")).unwrap();
+    path
+}
+
+const CODEX_TYPED: &str = "01a00000-0000-7000-8000-000000000001";
+const CODEX_OTHER: &str = "01a00000-0000-7000-8000-000000000002";
+const CODEX_EXEC: &str = "01a00000-0000-7000-8000-000000000003";
+
+#[test]
+fn an_open_codex_resume_does_not_adopt_an_exec_run() {
+    let app = App::new("headless-codex-resume", json!({}));
+    rollout(&app, CODEX_TYPED, "cli");
+    shows(&app, &[CODEX_TYPED]);
+    let mut c = Command::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stubs/codex"));
+    app.fx.env(&mut c);
+    c.arg("resume")
+        .current_dir(&app.fx.wt)
+        .env("CODEX_HOME", app.fx.base.join("home/.codex"))
+        .env("SB_STUB_LOG", app.fx.base.join("stub.log"))
+        .env("SB_BIN", env!("CARGO_BIN_EXE_overseer"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    die_with_parent(&mut c);
+    let tui = Reap::spawn(&mut c);
+    let owned = || lines(&app)[0]["local"]["pid"] == tui.0.id();
+    wait_until(owned);
+    std::thread::sleep(Duration::from_secs(3));
+    rollout(&app, CODEX_EXEC, "exec");
+    std::thread::sleep(Duration::from_secs(3));
+    shows(&app, &[CODEX_TYPED]);
+    assert!(owned());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_session_read_after_a_failed_open_is_not_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::new("headless-codex-open", json!({}));
+    let path = rollout(&app, CODEX_TYPED, "cli");
+    shows(&app, &[CODEX_TYPED]);
+    let (mut s, mut buf) = app.events(Duration::from_secs(10));
+    let mode = |m| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    rollout(&app, CODEX_OTHER, "cli");
+    drain(&mut s, &mut buf, 4);
+    mode(0o644);
+    shows(&app, &[CODEX_TYPED, CODEX_OTHER]);
+    assert!(!buf.contains("line.removed"), "{buf}");
+}
+
+#[test]
+fn a_line_missing_for_one_scan_is_sent_again() {
+    let app = App::new("headless-blink", json!({}));
+    transcript(&app, "kept", &[Some("cli")]);
+    shows(&app, &["kept"]);
+    let (mut s, mut buf) = app.events(Duration::from_secs(10));
+    let away = app.fx.base.join("away.jsonl");
+    std::fs::rename(transcript_path(&app, "kept"), &away).unwrap();
+    wait_until(|| sessions(&app).is_empty());
+    std::fs::rename(&away, transcript_path(&app, "kept")).unwrap();
+    let line = ["event: line.updated", "event: line.created"];
+    let end = Instant::now() + Duration::from_secs(10);
+    while !line.iter().any(|e| buf.contains(e)) {
+        assert!(Instant::now() < end, "{buf}");
+        drain(&mut s, &mut buf, 1);
+    }
 }
 
 #[test]
@@ -356,13 +491,7 @@ fn an_unreadable_folder_removes_no_row() {
     mode(0o000);
     let locked = std::fs::read_dir(&dir).is_err();
     shows(&app, if locked { &[] } else { &["kept"] });
-    let end = Instant::now() + Duration::from_secs(4);
-    let mut chunk = [0u8; 4096];
-    while Instant::now() < end {
-        if let Ok(n) = std::io::Read::read(&mut s, &mut chunk) {
-            buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
-        }
-    }
+    drain(&mut s, &mut buf, 4);
     assert!(!buf.contains("line.removed"), "{buf}");
     mode(0o755);
     if locked {

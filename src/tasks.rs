@@ -947,6 +947,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
             _ => {}
         }
     }
+    if let Some(line) = t.line_id.as_deref().filter(|_| t.from_session()) {
+        reg.keep_line(line).map_err(|e| (500, e))?;
+    }
     task_transition::enter(ctx, &reg, &mut t, &was, Origin::Patch)?;
     Ok(t)
 }

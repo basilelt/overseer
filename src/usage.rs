@@ -1623,14 +1623,18 @@ pub fn query(
             agents.entry(agent.clone()).or_default().add(model, a, last);
         }
         let line = lines.get(&(agent.clone(), session.clone()));
-        let project = line
-            .map(|l| repo_label(&l.repo))
-            .filter(|r| !r.is_empty())
-            .or_else(|| git.info(cwd).map(|i| repo_label(&i.repo)))
-            .unwrap_or_else(|| project_name(cwd));
+        let mut project = || {
+            line.map(|l| repo_label(&l.repo))
+                .filter(|r| !r.is_empty())
+                .or_else(|| git.info(cwd).map(|i| repo_label(&i.repo)))
+                .unwrap_or_else(|| project_name(cwd))
+        };
         let (key, meta) = match q.by {
             "model" => (model.clone(), json!({"model": model})),
-            "project" => (project.clone(), json!({"project": project})),
+            "project" => {
+                let p = project();
+                (p.clone(), json!({"project": p}))
+            }
             "session" => (
                 format!("{agent}:{session}"),
                 json!({
@@ -1638,7 +1642,7 @@ pub fn query(
                     "sessionId": session,
                     "lineId": line.map(|l| l.id.clone()),
                     "title": line.and_then(|l| l.title.clone()),
-                    "project": project,
+                    "project": project(),
                 }),
             ),
             _ => (agent.clone(), json!({"agent": agent})),

@@ -139,6 +139,18 @@ fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
 }
 
+#[cfg(target_os = "linux")]
+fn piped(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/fd/1")).is_ok_and(|out| {
+        !out.starts_with("/dev/pts") && !out.to_string_lossy().contains("/dev/tty")
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn piped(_: u32) -> bool {
+    false
+}
+
 // Claude keeps an sdk entrypoint inherited from the environment, so a TUI opened from a shell
 // that an SDK agent started carries it too: only a process without a terminal UI is headless.
 fn prints(flags: &[String]) -> bool {
@@ -426,8 +438,8 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
-        let headless =
-            v["entrypoint"].as_str().is_some_and(headless) && flags.as_deref().is_none_or(prints);
+        let headless = v["entrypoint"].as_str().is_some_and(headless)
+            && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,

@@ -316,12 +316,16 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
             }
         }
     }
+    let failed = std::cell::Cell::new(false);
     let parsed: Vec<Thread> = files
         .into_iter()
         .filter_map(|path| {
             let mut first = String::new();
             let file = std::fs::File::open(&path)
-                .map_err(|e| unreadable(crate::agents::CODEX, &e))
+                .inspect_err(|e| {
+                    failed.set(true);
+                    unreadable(crate::agents::CODEX, e)
+                })
                 .ok()?;
             BufReader::new(file).read_line(&mut first).ok()?;
             let v: Value = serde_json::from_str(&first).ok()?;
@@ -342,7 +346,9 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
             })
         })
         .collect();
-    *ROLLOUTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, parsed.clone()));
+    if !failed.get() {
+        *ROLLOUTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, parsed.clone()));
+    }
     parsed
 }
 

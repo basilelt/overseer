@@ -96,13 +96,14 @@ struct Seen {
     state: String,
     body: String,
     source: String,
+    absent: bool,
     missing: Option<Instant>,
 }
 
 fn carry_missing(
     prev: &mut HashMap<String, Seen>,
     seen: &mut HashMap<String, Seen>,
-    partial: &BTreeSet<&str>,
+    unsure: impl Fn(&str) -> bool,
     now: Instant,
 ) -> Vec<String> {
     let mut gone = vec![];
@@ -110,7 +111,8 @@ fn carry_missing(
         if seen.contains_key(&id) {
             continue;
         }
-        if partial.contains(old.source.as_str()) {
+        old.absent = true;
+        if unsure(&old.source) {
             old.missing = None;
         } else if now.duration_since(*old.missing.get_or_insert(now)) >= GONE_AFTER {
             gone.push(id);
@@ -267,7 +269,7 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
     let first = g.is_none();
     let (prev, prev_st, prev_partial) = g.get_or_insert_with(Default::default);
     let partial = take_partial();
-    // A reader of a partial scan was told the line does not exist: tell it again once it is read.
+    // A reader may have been told the line does not exist: tell it again once it is back.
     let healed: BTreeSet<&str> = prev_partial.difference(&partial).copied().collect();
     let mut seen = HashMap::new();
     for e in &entries {
@@ -292,7 +294,9 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
                         publish("line.hung_up", json!({"line": l}));
                     }
                 }
-                Some(Seen { body: b, .. }) if *b != body || healed.contains(source) => {
+                Some(Seen {
+                    body: b, absent, ..
+                }) if *b != body || *absent || healed.contains(source) => {
                     publish("line.updated", json!({"line": l, "local": local}))
                 }
                 _ => {}
@@ -305,6 +309,7 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
                 state,
                 body,
                 source,
+                absent: false,
                 missing: None,
             },
         );
@@ -325,7 +330,10 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
         }
         prev_st.insert(id, on);
     }
-    for id in carry_missing(prev, &mut seen, &partial, Instant::now()) {
+    // An empty process list is a failed probe: a session known only by its process may still run.
+    let blind = prev.keys().any(|id| !seen.contains_key(id)) && ctx.probe.list().is_empty();
+    let unsure = |source: &str| blind || partial.contains(source);
+    for id in carry_missing(prev, &mut seen, unsure, Instant::now()) {
         publish("line.removed", json!({"lineId": id}));
     }
     *prev = seen;
@@ -691,6 +699,7 @@ mod tests {
             state: "idle".into(),
             body: String::new(),
             source: source.into(),
+            absent: false,
             missing: None,
         };
         HashMap::from([("l1".to_string(), seen)])
@@ -698,7 +707,7 @@ mod tests {
 
     fn scan_without_it(prev: &mut HashMap<String, Seen>, partial: &[&str], at: Instant) -> usize {
         let mut next = HashMap::new();
-        let gone = carry_missing(prev, &mut next, &partial.iter().copied().collect(), at);
+        let gone = carry_missing(prev, &mut next, |s| partial.contains(&s), at);
         *prev = next;
         gone.len()
     }

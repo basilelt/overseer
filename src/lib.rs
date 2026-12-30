@@ -528,6 +528,10 @@ fn claude_found_from(
         .map(|l| l.session_id.clone())
         .collect();
     live.retain(|l| !(l.headless && l.alive.is_some() && typed.contains(&l.session_id)));
+    // A headless fork names the session it copies, but it is a session of its own.
+    for l in live.iter_mut().filter(|l| l.headless) {
+        l.launch_id = None;
+    }
     live.sort_by_key(|l| (l.launch_id.as_deref() != Some(l.session_id.as_str()), l.pid));
     let mut reported: HashMap<String, usize> = HashMap::new();
     for l in live.iter().filter(|l| l.alive.is_some()) {
@@ -753,7 +757,7 @@ fn codex_found(
         let cwd = t.cwd.as_deref().unwrap_or_default();
         for (j, (pid, argv, start)) in procs.iter().enumerate() {
             let other_kind = if codex::reopens(argv) {
-                t.headless && start.is_none_or(|s| t.activity_ms + CODEX_SLACK_MS < s)
+                t.headless && !argv.contains(&t.id)
             } else {
                 t.headless != exec[j]
             };

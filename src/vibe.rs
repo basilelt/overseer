@@ -88,8 +88,7 @@ fn str_of(v: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn meta(path: &Path) -> Option<Meta> {
-    let v = json(path, MAX_META)?;
+fn meta(v: &Value) -> Option<Meta> {
     let id = v["session_id"]
         .as_str()
         .filter(|i| valid_id(i))?
@@ -114,7 +113,8 @@ fn cached_meta(path: &Path, mtime: i64) -> Option<Meta> {
             return h.clone();
         }
     }
-    let h = meta(path);
+    let v = serde_json::from_slice(&read_capped(path, MAX_META)?).ok();
+    let h = v.and_then(|v| meta(&v));
     m.insert(path.to_path_buf(), (mtime, h.clone()));
     h
 }
@@ -288,7 +288,9 @@ pub fn usage(dir: &Path) -> Option<Usage> {
         cached: n("cachedInputTokens"),
         output: n("outputTokens"),
         at: s["updatedAt"].as_i64().unwrap_or(0),
-        model: meta(&dir.join("meta.json")).and_then(|m| m.model),
+        model: json(&dir.join("meta.json"), MAX_META)
+            .and_then(|v| meta(&v))
+            .and_then(|m| m.model),
     })
 }
 

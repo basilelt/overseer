@@ -46,5 +46,5 @@ export const MAX_KEYS = 200;
 export function mergeKnown(known: Set<string>, members: SidebarItem[], items: SidebarItem[]): Set<string> {
   const alive = new Set(items.flatMap((i) => (i.termId ? [i.key, `term:${i.termId}`] : [i.key])));
   const kept = [...known].filter((k) => alive.has(k) || k.startsWith('line:'));
-  return new Set([...new Set([...kept, ...members.map((m) => m.key)])].slice(-MAX_KEYS));
+  return new Set([...new Set([...kept, ...members.flatMap((m) => (m.lineId && m.termId ? [`term:${m.termId}`, m.key] : [m.key]))])].slice(-MAX_KEYS));
 }

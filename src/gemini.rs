@@ -33,21 +33,23 @@ fn field<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..rest.find('"')?])
 }
 
-fn head(path: &Path) -> Option<Head> {
+fn head(path: &Path) -> std::io::Result<Option<Head>> {
     let mut buf = vec![0u8; 4096];
     let n = std::fs::File::open(path)
         .and_then(|mut f| f.read(&mut buf))
-        .map_err(|e| unreadable(crate::agents::GEMINI, &e))
-        .ok()?;
-    let s = String::from_utf8_lossy(&buf[..n]);
-    let id = field(&s, "sessionId")?.to_string();
+        .inspect_err(|e| unreadable(crate::agents::GEMINI, e))?;
+    Ok(parse_head(&String::from_utf8_lossy(&buf[..n])))
+}
+
+fn parse_head(s: &str) -> Option<Head> {
+    let id = field(s, "sessionId")?.to_string();
     if !crate::util::safe_session_id(&id) {
         return None;
     }
     Some(Head {
         id,
-        started_ms: field(&s, "startTime").and_then(parse_rfc3339),
-        main: field(&s, "kind").is_none_or(|k| k == "main"),
+        started_ms: field(s, "startTime").and_then(parse_rfc3339),
+        main: field(s, "kind").is_none_or(|k| k == "main"),
     })
 }
 
@@ -59,7 +61,7 @@ fn cached_head(path: &Path, mtime: i64) -> Option<Head> {
             return h.clone();
         }
     }
-    let h = head(path);
+    let h = head(path).ok()?;
     m.insert(path.to_path_buf(), (mtime, h.clone()));
     h
 }

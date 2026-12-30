@@ -394,6 +394,17 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
+    pub fn keep_line(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO kept_sessions (agent, session_id)
+                 SELECT agent, session_id FROM lines WHERE id = ?1",
+                [id],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
         let mut st = self
             .conn
@@ -402,9 +413,11 @@ impl Registry {
                  SELECT agent, session_id FROM lines
                  WHERE IFNULL(pinned, 0) != 0 OR IFNULL(title_override, '') != ''
                    OR IFNULL(notes, '') NOT IN ('', '[]') OR ticket_override IS NOT NULL
+                   OR env_ref IS NOT NULL
                    OR (IFNULL(held_by_user, 0) != 0 AND closed_at IS NULL)
                    OR id IN (SELECT line_id FROM tasks WHERE line_id IS NOT NULL
                      AND (IFNULL(origin, '') != 'session' OR manual_status IS NOT NULL
+                       OR urgent IS NOT NULL OR important IS NOT NULL
                        OR IFNULL(title_source, '') = 'user'
                        OR IFNULL(depends_on, '') NOT IN ('', '[]')))",
             )
