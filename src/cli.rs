@@ -79,6 +79,8 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--no-mcp",
                 "--auth-on-prompt",
                 "--auth-on-prompt-no-methods",
+                "--busy-on-prompt",
+                "--grandchild",
                 "--need-vt-env",
                 "--future",
                 "--noise-first",
@@ -86,6 +88,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--hang-load",
                 "--trickle-load",
                 "--chatty-init",
+                "--silent-set-mode",
             ],
             max: 2,
             ..NONE
@@ -158,7 +161,8 @@ pub fn check(cmd: &str, rest: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const UNCHECKED: [&str; 11] = [
+    const UNCHECKED: [&str; 12] = [
+        "acp-guard",
         "login",
         "enroll",
         "sync",
