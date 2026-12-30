@@ -6,6 +6,7 @@
   import { xt } from '../../extensions/strings';
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -17,7 +18,6 @@
   let logOf = $state<string | null>(null);
   let logText = $state('');
 
-  const msg = (e: unknown) => String((e as Error)?.message ?? e);
   const api = () => extensionsApi(app.requireClient());
   const CAPS: Record<string, Parameters<typeof xt>[0]> = { notify: 'cap.notify', 'lines.read': 'cap.lines_read', net: 'cap.net' };
   const capLabel = (c: string) => (CAPS[c] ? xt(CAPS[c]) : c);
@@ -30,7 +30,7 @@
       await job();
       await reloadExtensions(app.requireClient());
     } catch (e) {
-      error = msg(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
@@ -65,7 +65,7 @@
       const text = (await api().log(id)).log;
       if (logOf === id) logText = text;
     } catch (e) {
-      if (logOf === id) logText = msg(e);
+      if (logOf === id) logText = errorText(e);
     }
   }
 </script>

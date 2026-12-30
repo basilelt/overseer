@@ -68,6 +68,7 @@
 
 <script lang="ts">
   import '../../i18n/parts/mobile.use';
+  import { errorText } from '../../error-text';
   const conn = $derived(app.conn);
   const phase = $derived(connLabel(conn));
   const hostDot = $derived(hostChipDot(conn.phase));
@@ -81,7 +82,7 @@
     try {
       await app.restartServer();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
     restarting = false;
   }

@@ -17,6 +17,8 @@
   import { openReview } from '../review/open';
   import type { Worktree, WorktreeList } from './types';
   import { cleanable, formatSize, listFor, needsReload, sortWorktrees, unused } from './view';
+  import { errorText } from '../error-text';
+  import { lineKey, termKey } from '../session/keys';
 
   let { projectPath }: { projectPath: string } = $props();
 
@@ -28,7 +30,6 @@
   const list = $derived(data ? sortWorktrees(data.worktrees) : []);
   const stale = $derived(list.filter(cleanable));
   const idle = $derived(list.filter(unused));
-  const err = (e: unknown) => String((e as Error)?.message ?? e);
 
   const load = coalesce(async () => {
     const client = app.client;
@@ -39,7 +40,7 @@
       if (path === projectPath && listFor(d.project, projectPath)) data = d;
       error = null;
     } catch (e) {
-      error = err(e);
+      error = errorText(e);
     }
   });
 
@@ -77,19 +78,19 @@
       if (ok) app.notify(ok);
       await load();
     } catch (e) {
-      app.notify(err(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = null;
     }
   }
 
   async function openTab(w: Worktree) {
-    if (w.termIds[0]) return app.select(`term:${w.termIds[0]}`);
-    if (w.lines[0]) return app.select(`line:${w.lines[0].id}`);
+    if (w.termIds[0]) return app.select(termKey(w.termIds[0]));
+    if (w.lines[0]) return app.select(lineKey(w.lines[0].id));
     try {
       await app.newSession('shell', { cwd: w.path, worktree: false });
     } catch (e) {
-      app.notify(err(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

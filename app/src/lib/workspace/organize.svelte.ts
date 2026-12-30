@@ -2,10 +2,9 @@ import { app } from '../state.svelte';
 import { t } from '../i18n.svelte';
 import { AGENT_WAIT_MS, organizeApi, type Proposal, type Result } from './organize';
 import { OneShot } from '../timer';
+import { errorText } from '../error-text';
 
 export type Phase = null | 'choice' | 'waiting' | 'review' | 'pickup';
-
-const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
 class Organizer {
   phase = $state<Phase>(null);
@@ -54,7 +53,7 @@ class Organizer {
     try {
       this.open(await this.api().deterministic());
     } catch (e) {
-      app.notify(t('org.failed', { error: msg(e) }), 'error');
+      app.notify(t('org.failed', { error: errorText(e) }), 'error');
     } finally {
       this.busy = false;
     }
@@ -71,7 +70,7 @@ class Organizer {
       this.phase = 'waiting';
       this.timer.set(() => (this.late = true), AGENT_WAIT_MS);
     } catch (e) {
-      app.notify(t('org.failed', { error: msg(e) }), 'error');
+      app.notify(t('org.failed', { error: errorText(e) }), 'error');
     } finally {
       this.busy = false;
     }
@@ -86,7 +85,7 @@ class Organizer {
       this.results = r.results;
       this.proposal = { ...p, status: 'applied', results: r.results };
     } catch (e) {
-      app.notify(t('org.failed', { error: msg(e) }), 'error');
+      app.notify(t('org.failed', { error: errorText(e) }), 'error');
     } finally {
       this.busy = false;
     }

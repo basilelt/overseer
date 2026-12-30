@@ -6,6 +6,7 @@
   import { api } from '../../daemon/api';
   import { fileKind, isMissingFile, mimeOf, saveFile } from '../../files';
   import { t } from '../../i18n.svelte';
+  import { errorText } from '../../error-text';
 
   let { file, onclose }: { file: FileArg; onclose: () => void } = $props();
 
@@ -62,7 +63,7 @@
     try {
       await saveFile(client, file, name).then((path) => app.notify(t('file.saved', { path })));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       saving = false;
     }

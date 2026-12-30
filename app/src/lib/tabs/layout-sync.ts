@@ -3,6 +3,7 @@ import { followTerm, tabInfo } from './tabs';
 import type { KnownTabs } from './known-tabs';
 import { allTabs, dropKey, layoutFromTabs, renameTab, setRatio, type Layout } from '../workspace/workspace.svelte';
 import { resolveTab } from '../workspace/workspaces';
+import { isLineKey, isTermKey, termIdOf } from '../session/keys';
 
 export function layoutShape(l: Layout): Layout | undefined {
   return l.split === 'none' || l.panes.length < 2 ? undefined : l;
@@ -58,13 +59,13 @@ export function reconcileLayout(layout: Layout, items: SidebarItem[], termOf: Ma
   let sel = selected;
   const forget: string[] = [];
   for (const k of allTabs(layout)) {
-    if (!k.startsWith('term:') && !k.startsWith('line:')) continue;
+    if (!isTermKey(k) && !isLineKey(k)) continue;
     const r = followTerm(k, items, termOf) ?? resolveTab(k, items);
     if (r && r !== k) {
       l = renameTab(l, k, r);
       forget.push(k);
       if (sel === k) sel = r;
-    } else if (!r && !tabInfo(k, items) && !(k.startsWith('term:') && pending.has(k.slice(5)))) {
+    } else if (!r && !tabInfo(k, items) && !(isTermKey(k) && pending.has(termIdOf(k)))) {
       l = dropKey(l, k);
       forget.push(k);
     }

@@ -2,6 +2,7 @@
   import Modal from '../ui/Modal.svelte';
   import { app } from '../../state.svelte';
   import { t } from '../../i18n.svelte';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -19,7 +20,7 @@
       await d.submit(trimmed);
       onclose();
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       busy = false;
     }

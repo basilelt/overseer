@@ -50,6 +50,7 @@
   import { phoneOrMobile } from '../../mobile/phone.svelte';
   import { clampFinite, commitNumber } from '../../clamp';
   import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../terminal/terminal-font';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
   const apkSettings = __SELF_UPDATE__ ? () => import('../mobile/ApkUpdateSettings.svelte') : null;
@@ -131,7 +132,7 @@
       app.followSession(await startInstall(app.api.createTerm, skill, agent, t('skills.done')));
       onclose();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       skillBusy = false;
     }
@@ -171,7 +172,7 @@
       statusline = await app.api.setStatusline(on);
       if (statusline.changed && statusline.backup) app.notify(t('settings.statuslineBackup', { path: statusline.backup }), 'info');
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       statuslineBusy = false;
     }
@@ -200,7 +201,7 @@
       await pushAutoConcurrency(app.api, v);
     } catch (e) {
       el.value = String(settings.autoConcurrency);
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
   async function setProofImages(el: HTMLInputElement) {
@@ -210,7 +211,7 @@
       saveSettings({ proofImagesInPr: r.value });
     } catch (e) {
       el.checked = !on;
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
   async function setAgentTasks(el: HTMLInputElement) {
@@ -220,7 +221,7 @@
       saveSettings({ agentTasks: r.enabled });
     } catch (e) {
       el.checked = !on;
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
   async function setAutoOrganize(el: HTMLInputElement) {
@@ -230,7 +231,7 @@
       saveSettings({ autoOrganize: r.enabled });
     } catch (e) {
       el.checked = !on;
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -252,7 +253,7 @@
         .catch((e) => {
           autoApprove = {};
           autoApproveLoaded = false;
-          app.notify(String((e as Error)?.message ?? e), 'error');
+          app.notify(errorText(e), 'error');
         }),
     );
   });
@@ -266,7 +267,7 @@
     } catch (e) {
       autoApprove[agent] = previous;
       el.checked = previous;
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       autoApproveBusy = null;
     }
@@ -279,7 +280,7 @@
       autoApprove = await setAll(app.api, autoApprove, autoApproveAgents.map((agent) => agent.id), el.checked);
     } catch (e) {
       autoApprove = (e as { autoApprove?: Record<string, boolean> }).autoApprove ?? autoApprove;
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       autoApproveBusy = null;
       el.checked = autoApproveAll === 'on';
@@ -689,7 +690,7 @@
               <select
                 class="ctl"
                 value={app.profiles.default || 'none'}
-                onchange={(e) => app.saveProfiles({ default: e.currentTarget.value === 'none' ? '' : e.currentTarget.value }).catch((err) => app.notify(String(err?.message ?? err), 'error'))}
+                onchange={(e) => app.saveProfiles({ default: e.currentTarget.value === 'none' ? '' : e.currentTarget.value }).catch((err) => app.notify(errorText(err), 'error'))}
               >
                 <option value="none">{t('profile.none')}</option>
                 {#each app.profiles.profiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
@@ -920,7 +921,7 @@
           {#if row('feedback', 'privacy')}
             <div class="row" class:hit={hit('feedback', 'privacy')}>
               <span>{ft('privacy')}<small>{ft('privacyHint')}</small></span>
-              <button class="btn" onclick={() => openExternal(PRIVACY_URL).catch((e) => app.notify(String(e?.message ?? e), 'error'))}>{ft('openLink')}</button>
+              <button class="btn" onclick={() => openExternal(PRIVACY_URL).catch((e) => app.notify(errorText(e), 'error'))}>{ft('openLink')}</button>
             </div>
           {/if}
         </section>

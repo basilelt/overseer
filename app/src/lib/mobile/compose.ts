@@ -1,4 +1,5 @@
 import type { BroadcastRequest, BroadcastResult } from '../types';
+import { isLineKey, isTermKey, lineIdOf, termIdOf } from '../session/keys';
 
 export type ComposeMode = 'queue' | 'now';
 
@@ -11,8 +12,8 @@ export const COMPOSE_MAX = 64 * 1024;
 
 export function composeTarget(selectedKey: string | null): ComposeTarget | null {
   if (!selectedKey) return null;
-  if (selectedKey.startsWith('line:')) return { lineId: selectedKey.slice(5) };
-  if (selectedKey.startsWith('term:')) return { termId: selectedKey.slice(5) };
+  if (isLineKey(selectedKey)) return { lineId: lineIdOf(selectedKey) };
+  if (isTermKey(selectedKey)) return { termId: termIdOf(selectedKey) };
   return null;
 }
 

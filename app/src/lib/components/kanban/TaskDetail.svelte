@@ -21,6 +21,8 @@
   import { editPatch } from '../../kanban/task-edit';
   import type { Effort, Task, TaskMessage, TaskType } from '../../types';
   import { isSubmitChord } from '../../chord';
+  import { errorText } from '../../error-text';
+  import { patchOptimistic } from '../../kanban/task-store';
 
   let { onclose, startEditing = false }: { onclose: () => void; startEditing?: boolean } = $props();
 
@@ -30,7 +32,6 @@
   const parent = $derived(task?.parentId ? app.data.tasks.find((x) => x.id === task.parentId) : undefined);
   const quad = $derived(task ? quadrant(task) : 'none');
   const live = $derived(!!task && hearsMessages(task, app.data.terms));
-  const errText = (e: unknown) => String((e as Error)?.message ?? e);
 
   let messages = $state<TaskMessage[]>([]);
   let loaded = $state(false);
@@ -77,7 +78,7 @@
       const got = await app.api.taskMessages(id);
       messages = got.reduce((acc, m) => mergeMessage(acc, m), messages);
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       loaded = true;
     }
@@ -98,22 +99,8 @@
     if (list) list.scrollTop = list.scrollHeight;
   });
 
-  function replace(next: Task) {
-    app.data = { ...app.data, tasks: app.data.tasks.map((x) => (x.id === next.id ? next : x)) };
-  }
-
   async function patch(change: Partial<Task>): Promise<boolean> {
-    if (!task) return false;
-    const prev = task;
-    replace({ ...prev, ...change });
-    try {
-      replace(await app.api.patchTask(prev.id, change));
-      return true;
-    } catch (e) {
-      replace(prev);
-      app.notify(errText(e), 'error');
-      return false;
-    }
+    return task ? patchOptimistic(task, change) : false;
   }
 
   function startEdit() {
@@ -177,7 +164,7 @@
       messages = mergeMessage(messages, m);
       draft = '';
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       sending = false;
     }

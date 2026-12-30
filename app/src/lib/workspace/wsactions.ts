@@ -31,10 +31,11 @@ import { isTargetMuted, toggleTargetMute } from '../notify/os-notify';
 import { canInstall, splitInstalled, isAgentId, isShellId } from '../agents';
 import { saveSettings, settings } from '../settings/settings.svelte';
 import { tabLazy } from '../state.svelte';
+import { errorText } from '../error-text';
 
 const muteItem = (target: string): MenuItem => ({ label: t('nb.mute'), icon: BellOff, checked: isTargetMuted(app, target), run: () => toggleTargetMute(app, target) });
 
-const fail = (e: unknown) => app.notify(String((e as Error)?.message ?? e), 'error');
+const fail = (e: unknown) => app.notify(errorText(e), 'error');
 
 export function askName(title: string, label: string, value: string, submit: (name: string) => Promise<unknown> | unknown) {
   app.nameDialog = { title, label, value, submit };
@@ -277,7 +278,7 @@ function runLineAction(a: LineAction, key: string, keys: string[]) {
 function pauseLine(lineId: string, kind: 'pause' | 'cancelPause') {
   return runSessionAction(app.api, lineId, kind)
     .then((r) => r.notice && app.notify(t(r.notice)))
-    .catch((e) => app.notify(t('chat.actionFailed', { reason: String((e as Error)?.message ?? e) }), 'error'));
+    .catch((e) => app.notify(t('chat.actionFailed', { reason: errorText(e) }), 'error'));
 }
 
 function lineMenu(key: string, keys: string[]): MenuItem[] {

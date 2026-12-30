@@ -27,6 +27,7 @@
   import { pages } from '../../session/session-pages.svelte';
   import { STATE_COLOR } from '../../workspace/ws-color';
   import { itemTarget } from '../../review/open';
+  import { errorText } from '../../error-text';
 
   const tabs = $derived(activeTabs(workspace.layout).map((k) => tabInfo(k, app.items)).filter((x): x is TabInfo => !!x));
   const canPanel = $derived(!!itemTarget(app.selected?.key));
@@ -45,7 +46,7 @@
       items.push({
         label: t(pinned ? 'action.unpin' : 'action.pin'),
         icon: pinned ? PinOff : Pin,
-        run: () => void app.api.pin(line.line.id, !pinned).catch((err) => app.notify(String((err as Error)?.message ?? err), 'error')),
+        run: () => void app.api.pin(line.line.id, !pinned).catch((err) => app.notify(errorText(err), 'error')),
       });
     }
     items.push({ label: t('common.close'), icon: X, run: () => (endsSession(tab.key, app.items, app.data.terms) ? app.open('closeTab', tab.key) : closeTabKey(tab.key, true, true)) });

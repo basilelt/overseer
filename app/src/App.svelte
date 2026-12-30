@@ -42,6 +42,7 @@
   import { isWebLink } from './lib/links';
   import { nativeMenu } from './lib/commands/native-menu';
   import Copy from '@lucide/svelte/icons/copy';
+  import { hidesSidePanel } from './lib/tabs/tabs';
 
   let sidebarW = $state(clampWidth(settings.sidebarWidth, SIDEBAR));
   let panelW = $state(clampWidth(settings.panelWidth, PANEL));
@@ -218,7 +219,7 @@
           {/if}
         </Boundary>
       </main>
-      {#if app.panelOpen && !live && app.view === 'agents' && !/^(graph|worktrees):/.test(app.selectedKey ?? '')}
+      {#if app.panelOpen && !live && app.view === 'agents' && !hidesSidePanel(app.selectedKey ?? '')}
         <Resizer width={panelW} bounds={PANEL} side="right" label={t('layout.resizePanel')} onchange={(w) => (panelW = w)} oncommit={(w) => saveSettings({ panelWidth: w })} />
         <Boundary name="panel" width="var(--panel-w, 340px)">{#await sidePanel() then { default: SidePanel }}<SidePanel />{/await}</Boundary>
       {/if}

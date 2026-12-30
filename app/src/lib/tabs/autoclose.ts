@@ -3,6 +3,7 @@ import type { Term } from '../types';
 import { reapEnded } from './tab-edits';
 import { activeKey, closeTabAt, workspace } from '../workspace/workspace.svelte';
 import { isShellId } from '../agents';
+import { termKey } from '../session/keys';
 
 export function cleanExits(prev: Term[], next: Term[]): string[] {
   const was = new Map(prev.map((t) => [t.id, t.exited]));
@@ -12,7 +13,7 @@ export function cleanExits(prev: Term[], next: Term[]): string[] {
 export function closeCleanExits(app: typeof appState, prev: Term[], next: Term[]) {
   reapEnded(app, next);
   for (const id of cleanExits(prev, next)) {
-    const key = `term:${id}`;
+    const key = termKey(id);
     const selected = app.selectedKey === key;
     for (let i = workspace.layout.panes.length - 1; i >= 0; i--) closeTabAt(i, key);
     if (selected) app.selectedKey = activeKey(workspace.layout);

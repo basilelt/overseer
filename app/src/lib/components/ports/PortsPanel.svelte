@@ -12,6 +12,7 @@
   import { openExternal, ports } from '../../ports/ports.svelte';
   import { stopProcess } from '../../ports/ports-kill';
   import { parseIgnore, parsePort, type PortRow } from '../../ports/ports';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -24,7 +25,6 @@
   const remote = $derived(ports.state.remote);
   const rows = $derived(ports.rows);
   const invalidIgnore = $derived(parseIgnore(ignoreText).invalid);
-  const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
   async function forward(remotePort?: number, localPort: number | null = null) {
     error = '';
@@ -41,7 +41,7 @@
       await app.requireClient().forwardPort(remotePort, localPort);
       remoteInput = localInput = '';
     } catch (e) {
-      error = msg(e);
+      error = errorText(e);
     } finally {
       busy = false;
     }
@@ -51,7 +51,7 @@
     try {
       await app.requireClient().unforwardPort(row.port);
     } catch (e) {
-      app.notify(msg(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -65,7 +65,7 @@
       await navigator.clipboard.writeText(url);
       app.notify(t('ports.copied', { url }));
     } catch (e) {
-      app.notify(msg(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -127,7 +127,7 @@
               {#if row.url}
                 {@const url = row.url}
                 <button class="icon-btn" title={t('ports.openBrowser')} aria-label={t('ports.openBrowser')} onclick={() => browse(url, row.termId)}><Globe size={14} /></button>
-                <button class="icon-btn" title={t('ports.openExternal')} aria-label={t('ports.openExternal')} onclick={() => openExternal(url).catch((e) => app.notify(msg(e), 'error'))}><ExternalLink size={14} /></button>
+                <button class="icon-btn" title={t('ports.openExternal')} aria-label={t('ports.openExternal')} onclick={() => openExternal(url).catch((e) => app.notify(errorText(e), 'error'))}><ExternalLink size={14} /></button>
                 <button class="icon-btn" title={t('ports.copyUrl')} aria-label={t('ports.copyUrl')} onclick={() => copy(url)}><Copy size={14} /></button>
               {/if}
               {#if row.detected && row.pid}

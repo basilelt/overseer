@@ -8,6 +8,7 @@ import { isReviewKey, parseReviewKey, reviewKey, titleOf, worktreeOf } from './k
 import type { ScopeOption } from './scope';
 import type { ReviewTarget } from './types';
 import { isTesting } from '../kanban/task-status';
+import { isLineKey, isTermKey } from '../session/keys';
 
 export function reviewTitle(key: string): string | null {
   const t = parseReviewKey(key);
@@ -39,7 +40,7 @@ export function openReview(target: ReviewTarget): string {
 }
 
 export function itemTarget(key: string | null | undefined): ReviewTarget | null {
-  if (!key || !(key.startsWith('line:') || key.startsWith('term:'))) return null;
+  if (!key || !(isLineKey(key) || isTermKey(key))) return null;
   const item = app.items.find((i) => i.key === key);
   if (item?.lineId) return { lineId: item.lineId };
   const term = item?.termId ? app.data.terms.find((x) => x.id === item.termId) : undefined;

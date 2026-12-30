@@ -9,6 +9,8 @@
   import { openReview } from '../../review/open';
   import { projectName, app } from '../../state.svelte';
   import { t, type Key } from '../../i18n.svelte';
+  import { errorText } from '../../error-text';
+  import { replaceTask } from '../../kanban/task-store';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -27,11 +29,11 @@
     busy = action;
     try {
       const updated = await app.api.reviewTask(task.id, action, undefined, action === 'approve' ? { approvePr, merge } : {});
-      app.data = { ...app.data, tasks: app.data.tasks.map((x) => (x.id === updated.id ? updated : x)) };
+      replaceTask(updated);
       app.notify(t('action.done', { action: t(`review.${action}` as Key) }));
       onclose();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = null;
     }

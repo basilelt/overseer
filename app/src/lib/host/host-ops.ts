@@ -13,6 +13,8 @@ import type { DaemonEvent, HostTarget, LocalLine } from '../types';
 import { hostKey, isMainWindow, openWindow } from '../window';
 import { localStore } from '../storage';
 import { LOCAL_TARGET } from '../conn';
+import { errorText } from '../error-text';
+import { lineKey } from '../session/keys';
 
 type App = typeof AppState;
 
@@ -49,7 +51,7 @@ export async function addHost(app: App, target: HostTarget, activate: boolean): 
         if (link !== app.link && app.others.includes(link)) watch(link);
       },
       (err) => {
-        if (link.conn.phase !== 'error') link.conn = { phase: 'error', target, error: String((err as Error)?.message ?? err) };
+        if (link.conn.phase !== 'error') link.conn = { phase: 'error', target, error: errorText(err) };
       },
     );
     saveHosts(app);
@@ -185,7 +187,7 @@ export function pushHost(app: App, gates: Map<string, Gate>, l: HostLink, prev: 
   }
   const at = e?.at || e?.id || String(Date.now());
   const { itemWs } = itemsOf(l);
-  const place = (line: LocalLine) => l.ws.workspaces.find((w) => w.id === itemWs.get(`line:${line.line.id}`))?.name || folderName(line);
+  const place = (line: LocalLine) => l.ws.workspaces.find((w) => w.id === itemWs.get(lineKey(line.line.id)))?.name || folderName(line);
   for (const n of notificationsFor(prev, next, prefsOf(settings), place)) g.push(n, at);
 }
 

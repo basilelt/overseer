@@ -28,6 +28,7 @@
   import { exitDemo, isDemo, startDemo } from '../../daemon/demo';
   import { connectHint, describeHost, emptyForm, formFromHost, hostFromForm, type FormError, type HostForm } from '../../mobile/hosts';
   import type { ConnPhase, HostTarget, SavedHost } from '../../types';
+  import { errorText } from '../../error-text';
 
   let { onclose, initial = null }: { onclose: () => void; initial?: string | null } = $props();
 
@@ -53,7 +54,7 @@
     try {
       hosts = (await app.client?.savedHosts()) ?? [];
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -122,7 +123,7 @@
       if (andConnect && saved) connect(saved);
       else screen = 'list';
     } catch (e) {
-      saveError = String((e as Error)?.message ?? e);
+      saveError = errorText(e);
     } finally {
       saving = false;
     }
@@ -138,7 +139,7 @@
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
       screen = 'list';
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -149,7 +150,7 @@
       await app.client?.forgetHostKey(h.id);
       app.notify(t('mobile.connect.forgotKey', { name: h.label }));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

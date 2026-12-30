@@ -12,6 +12,8 @@ import { openWindow } from '../window';
 import { activeKey, activeTabs, closeTabAt, focusPane, openInFocused, paneInDirection, takeClosed, update, workspace, type Direction } from '../workspace/workspace.svelte';
 import { createFolder, rescanFolders } from '../workspace/wsactions';
 import { lineActions, resolveTab } from '../workspace/workspaces';
+import { errorText } from '../error-text';
+import { isLineKey, isTermKey, termIdOf } from '../session/keys';
 
 export type CommandIcon = Component<{ size?: number }>;
 
@@ -30,7 +32,7 @@ export interface Command {
 export type CommandDef = Omit<Command, 'available'> & Partial<Pick<Command, 'available'>>;
 
 export function selectTabKey(key: string) {
-  if (key.startsWith('line:') || key.startsWith('term:')) app.select(key);
+  if (isLineKey(key) || isTermKey(key)) app.select(key);
   else app.selectedKey = key;
 }
 
@@ -62,17 +64,17 @@ export function closeActive() {
 
 function reopenClosed() {
   const key = takeClosed((k) => {
-    if (k.startsWith('term:') && app.connected && closedShells.has(k) && !app.data.terms.some((t: { id: string }) => t.id === k.slice(5))) return k;
+    if (isTermKey(k) && app.connected && closedShells.has(k) && !app.data.terms.some((t: { id: string }) => t.id === termIdOf(k))) return k;
     const r = resolveTab(k, app.items);
     if (!r || !tabInfo(r, app.items)) return null;
-    if (r.startsWith('term:') && !app.data.terms.some((t: { id: string }) => t.id === r.slice(5))) return null;
+    if (isTermKey(r) && !app.data.terms.some((t: { id: string }) => t.id === termIdOf(r))) return null;
     return r;
   });
   if (!key) return;
   const cwd = closedShells.get(key);
-  if (cwd !== undefined && !app.data.terms.some((t: { id: string }) => t.id === key.slice(5))) {
+  if (cwd !== undefined && !app.data.terms.some((t: { id: string }) => t.id === termIdOf(key))) {
     closedShells.delete(key);
-    app.newSession('shell', { cwd }).catch((e: unknown) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    app.newSession('shell', { cwd }).catch((e: unknown) => app.notify(errorText(e), 'error'));
     return;
   }
   update((l) => openInFocused(l, key));
@@ -80,7 +82,7 @@ function reopenClosed() {
   const item = app.items.find((i) => i.key === key);
   if (!item?.lineId || item.termId) return;
   if (!lineActions(item, app.data.lines.find((l) => l.line.id === item.lineId)).includes('attach')) return;
-  app.openTerm(item).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+  app.openTerm(item).catch((e) => app.notify(errorText(e), 'error'));
 }
 
 function focusDir(dir: Direction) {
@@ -93,7 +95,7 @@ function focusDir(dir: Direction) {
 
 function newTab() {
   if (settings.newTabShell && app.connected) {
-    app.newSession('shell').catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    app.newSession('shell').catch((e) => app.notify(errorText(e), 'error'));
     return;
   }
   window.dispatchEvent(new CustomEvent('sb:newtab'));
@@ -120,7 +122,7 @@ export async function newWindow() {
   try {
     await openWindow();
   } catch (e) {
-    app.notify(String((e as Error)?.message ?? e), 'error');
+    app.notify(errorText(e), 'error');
   }
 }
 

@@ -7,6 +7,7 @@
   import { app } from '../../state.svelte';
   import { WebKeyModel } from '../../web/web-key.svelte';
   import { shortKey } from '../../mobile/device-key.svelte';
+  import { errorText } from '../../error-text';
 
   let {
     model = new WebKeyModel(
@@ -22,7 +23,7 @@
       await app.client?.copyText(text);
       app.notify(t('mobile.key.copied'));
     } catch (e) {
-      app.notify(t('mobile.key.copyFailed', { error: String((e as Error)?.message ?? e) }), 'error');
+      app.notify(t('mobile.key.copyFailed', { error: errorText(e) }), 'error');
     }
   }
 </script>

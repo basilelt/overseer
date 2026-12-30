@@ -10,6 +10,7 @@
   import type { ReviewStore } from '../../review/store.svelte';
   import type { BaseRef, Bases } from '../../review/types';
   import { age } from '../../time';
+  import { errorText } from '../../error-text';
 
   let { store }: { store: ReviewStore } = $props();
 
@@ -49,7 +50,7 @@
       bases = await store.api.bases(target);
       failed = '';
     } catch (e) {
-      failed = String((e as Error)?.message ?? e);
+      failed = errorText(e);
     }
   }
 

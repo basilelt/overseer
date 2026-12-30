@@ -6,6 +6,7 @@
   import { t } from '../../i18n.svelte';
   import { fillFrom, filterItems, sourcesApi } from '../../kanban/task-sources';
   import type { SourceItems, TaskSourceKind } from '../../types';
+  import { errorText } from '../../error-text';
 
   const NAMES: Record<TaskSourceKind, string> = { github: 'GitHub', gitlab: 'GitLab', jira: 'Jira' };
 
@@ -33,7 +34,7 @@
       const got = await api.items(p);
       if (n === seq) data = got;
     } catch (e) {
-      if (n === seq) error = String((e as Error)?.message ?? e);
+      if (n === seq) error = errorText(e);
     } finally {
       if (n === seq) loading = false;
     }
@@ -53,7 +54,7 @@
       target = '';
       await load(project);
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       adding = false;
     }
@@ -64,7 +65,7 @@
       await api.remove(id);
       await load(project);
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     }
   }
 </script>

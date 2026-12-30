@@ -13,6 +13,7 @@
   import { releaseCapturedPointer } from '../../pointer-drag';
   import { arrangePanes, layoutLoaded, layoutShape, reconcileLayout, restoreLayout, savedActive, staleAfterReset } from '../../tabs/layout-sync';
   import PaneView from './PaneView.svelte';
+  import { isGroupKey, groupIdOf } from '../../session/keys';
 
   let root: HTMLDivElement;
   let dragging = $state(false);
@@ -20,7 +21,7 @@
 
   const layoutKey = $derived(app.sidebarMode === 'status' ? '#status' : app.workspaceId === NO_WORKSPACE ? '#other' : app.workspaceId);
   const members = $derived(
-    app.sidebarMode === 'status' ? [] : app.workspaceId.startsWith('group:') ? app.groupItems(app.workspaceId.slice(6)) : app.membersOf(app.workspaceId),
+    app.sidebarMode === 'status' ? [] : isGroupKey(app.workspaceId) ? app.groupItems(groupIdOf(app.workspaceId)) : app.membersOf(app.workspaceId),
   );
   const loaded = $derived(layoutLoaded(app));
   let current = '#status';
@@ -33,7 +34,7 @@
   let pending: { id: string; tabs: string[] } | null = null;
 
   const host = () => hostKey(app.conn.target);
-  const localOnly = (key: string) => key === '#status' || key === '#other' || key.startsWith('group:');
+  const localOnly = (key: string) => key === '#status' || key === '#other' || isGroupKey(key);
   const savedTabs = (key: string, ws: Workspace | null) => (localOnly(key) ? (loadKnown(host(), key)?.tabs ?? []) : (ws?.tabs ?? []));
 
   const signature = (key: string, tabs: string[], active: string | null | undefined, shape = '') => `${localOnly(key) ? tabs.join('\n') : ''}\0${active ?? ''}\0${shape}`;

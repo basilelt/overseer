@@ -8,6 +8,7 @@
   import { app } from '../../state.svelte';
   import { enterAction } from '../../chat/composer';
   import { parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
+  import { errorText } from '../../error-text';
 
   let { lineId, agent, waiting, probe = 0, onterminal }: { lineId: string; agent: string; waiting: boolean; probe?: number; onterminal: () => void } = $props();
 
@@ -108,7 +109,7 @@
     try {
       await fn();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       sending = false;
     }

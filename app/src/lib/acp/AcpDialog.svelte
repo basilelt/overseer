@@ -6,7 +6,8 @@
   import { t, type Key } from '../i18n.svelte';
   import { app } from '../state.svelte';
   import { armedConfirm } from '../armed-confirm.svelte';
-  import { acpTitles, forgetAcpFeed, message, titleOf } from './acp.svelte';
+  import { acpTitles, forgetAcpFeed, titleOf } from './acp.svelte';
+  import { daemonErrorText } from '../error-text';
   import { openAcpTab } from './open';
   import { defaultCwd, filterAgents, sortSessions } from './pick';
   import type { AcpAgent, AcpSession } from './types';
@@ -37,12 +38,12 @@
           agents = l;
           chosen = filterAgents(l, '')[0]?.id ?? '';
         })
-        .catch((e) => (error = message(e)));
+        .catch((e) => (error = daemonErrorText(e)));
     } else {
       acpApi()!
         .acpSessions()
         .then((l) => (sessions = sortSessions(l)))
-        .catch((e) => (error = t('acp.open.failed', { reason: message(e) })));
+        .catch((e) => (error = t('acp.open.failed', { reason: daemonErrorText(e) })));
     }
   });
 
@@ -57,7 +58,7 @@
       openAcpTab(s.id);
       onclose();
     } catch (e) {
-      error = t('acp.new.failed', { reason: message(e) });
+      error = t('acp.new.failed', { reason: daemonErrorText(e) });
     } finally {
       busy = false;
     }
@@ -81,7 +82,7 @@
       acpTitles.delete(s.id);
       sessions = sessions?.filter((x) => x.id !== s.id) ?? null;
     } catch (e) {
-      error = message(e);
+      error = daemonErrorText(e);
     } finally {
       confirm.reset();
       removing = null;

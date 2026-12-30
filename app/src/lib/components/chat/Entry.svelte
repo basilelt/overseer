@@ -6,28 +6,19 @@
   import ImageIcon from '@lucide/svelte/icons/image';
   import { hhmm } from '../../chat/time';
   import { t } from '../../i18n.svelte';
-  import { app } from '../../state.svelte';
-  import { COPIED_FLASH_MS } from '../../timing';
   import type { ChatEntry } from '../../types';
   import Markdown from './Markdown.svelte';
   import ToolStep from './ToolStep.svelte';
   import SubagentCard from './SubagentCard.svelte';
   import ChatImage from './ChatImage.svelte';
+  import { copyFlash } from '../../chat/copy-flash';
 
   let { entry, showModel = false, lineId }: { entry: ChatEntry; showModel?: boolean; lineId?: string } = $props();
 
   const time = $derived(entry.at ? hhmm(entry.at) : '');
   let copied = $state(false);
 
-  async function copy() {
-    try {
-      await app.client?.copyText(entry.text ?? '');
-      copied = true;
-      setTimeout(() => (copied = false), COPIED_FLASH_MS);
-    } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
-    }
-  }
+  const copy = () => copyFlash(entry.text ?? '', (v) => (copied = v));
 </script>
 
 {#snippet meta(label: string)}

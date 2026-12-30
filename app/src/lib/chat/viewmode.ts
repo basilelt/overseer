@@ -1,3 +1,5 @@
+import { lineKey } from '../session/keys';
+
 export type ViewMode = 'chat' | 'terminal';
 export type LayoutKind = 'phone' | 'desktop';
 
@@ -17,7 +19,7 @@ export function defaultMode(layout: LayoutKind, item: ModeItem | undefined): Vie
 }
 
 export function modeKey(layout: LayoutKind, item: ModeItem & { key?: string }): string {
-  return `${layout}:${item.lineId ? `line:${item.lineId}` : (item.key ?? '')}`;
+  return `${layout}:${item.lineId ? lineKey(item.lineId) : (item.key ?? '')}`;
 }
 
 export function tabMode(saved: Record<string, ViewMode>, layout: LayoutKind, item: (ModeItem & { key?: string }) | undefined): ViewMode {

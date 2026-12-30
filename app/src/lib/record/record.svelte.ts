@@ -3,6 +3,7 @@ import { type Sub, t } from '../i18n.svelte';
 import { describe, isField, isRefusal, LOG, MAX_EVENTS, MAX_MS, pickMime, requestDisplay, shortcut, VIDEO_BPS, type EventKind, type RecEvent, type Recording } from './record';
 
 import { rec, setupRecording, tap, type Phase } from './record-state.svelte';
+import { errorText } from '../error-text';
 
 export type { Phase };
 
@@ -121,7 +122,7 @@ class Recorder {
       if (e.target !== this.typedIn) this.typedIn = null;
     };
     const onError = (e: ErrorEvent) => this.note('error', e.message || String(e.error));
-    const onReject = (e: PromiseRejectionEvent) => this.note('error', String((e.reason as Error)?.message ?? e.reason));
+    const onReject = (e: PromiseRejectionEvent) => this.note('error', errorText(e.reason));
     window.addEventListener('click', onClick, true);
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('focusin', onFocus, true);
