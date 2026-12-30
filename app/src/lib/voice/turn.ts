@@ -58,7 +58,7 @@ export type Effect =
   | { kind: 'stopWaiting' }
   | { kind: 'dropKept' }
   | ({ kind: 'send' } & Said)
-  | ({ kind: 'draft' } & Said)
+  | ({ kind: 'draft'; echo?: boolean } & Said)
   | { kind: 'speak'; text: string }
   | { kind: 'stopSpeech' };
 
@@ -104,7 +104,7 @@ const KEEPING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-unsupported
 const because = (s: TurnState, error: VoiceError): TurnState => ({ ...s, error, why: KEEPING.includes(error) ? error : s.why });
 
 /** Words taken for the reply that nobody sent: they may have been the user's. */
-const spill = (s: TurnState): Effect[] => (s.ignored && !silly(s.ignored.text) ? [{ kind: 'draft', ...s.ignored }] : []);
+const spill = (s: TurnState): Effect[] => (s.ignored && !silly(s.ignored.text) ? [{ kind: 'draft', ...s.ignored, echo: true }] : []);
 
 function said(s: TurnState, e: Said & { draft?: boolean }): Step {
   const text = e.text.trim();

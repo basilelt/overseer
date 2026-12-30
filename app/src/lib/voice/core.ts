@@ -29,6 +29,8 @@ interface Job {
   draft?: boolean;
   /** Tells the words of the user from the reply that played when it was recorded. */
   judge?: (text: string) => Judged;
+  /** Sounded like the reply: the user decides whether to send it. */
+  echo?: boolean;
   /** Its session was closed: only the user can say where it goes. */
   gone?: boolean;
 }
@@ -240,7 +242,7 @@ export class VoiceSession {
       case 'send':
         return void this.send(f.text, f.to);
       case 'draft':
-        return this.draft(f.text, f.to, true);
+        return void this.draft(f.text, f.to, true, f.echo);
       case 'speak': {
         const c = this.d.config();
         if (!c.speak || !this.d.speaker.supported) return queueMicrotask(() => this.dispatch({ type: 'speakEnd' }));
@@ -390,6 +392,7 @@ export class VoiceSession {
         const to = job.to ?? this.d.target();
         if (job.text !== undefined) {
           if (!to) (left.push(job), (failure = 'no-session'));
+          else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
           else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked, send: asked });
           continue;
         }
@@ -432,9 +435,9 @@ export class VoiceSession {
     }
   }
 
-  private draft(text: string, to: string | null, tell: boolean): boolean {
+  private draft(text: string, to: string | null, tell: boolean, echo?: boolean): boolean {
     if (to && this.put(text, to, tell)) return true;
-    this.keep({ to: null, text, draft: true, gone: !!to });
+    this.keep({ to: null, text, draft: true, echo, gone: !!to });
     this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
     return false;
   }

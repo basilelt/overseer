@@ -906,6 +906,26 @@ describe('VoiceSession', () => {
       expect(again.deps.send).toHaveBeenLastCalledWith('No, stop.', 'l1', expect.any(AbortSignal));
     });
 
+    it.each([true, false])('never sends an echo to another session when its own is closed (voice on: %s)', async (on) => {
+      const r = await failedEcho();
+      r.deps.draft = vi.fn((_text: string, to: string) => to !== 'l1');
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
+      r.sess.finish.mockResolvedValueOnce('I edit.');
+      r.v.retry();
+      await settle();
+      await settle();
+      r.v.dispatch({ type: 'disable' });
+      expect(r.v.state).toMatchObject({ kept: 1, error: 'not-sent' });
+      if (on) await r.start();
+      r.v.retry();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.v.state).toMatchObject({ kept: 0, pending: 0 });
+      if (on) expect(r.v.state.ignored).toEqual({ text: 'I edit.', to: 'l2' });
+      else expect(r.deps.draft).toHaveBeenLastCalledWith('I edit.', 'l2', true);
+    });
+
     it('leaves an echo in the message box on Retry once voice is off', async () => {
       const r = await failedEcho();
       r.v.dispatch({ type: 'disable' });

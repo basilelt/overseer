@@ -30,6 +30,8 @@ const HALLUCINATION = [
 ];
 export const silly = (text: string) => HALLUCINATION.reduce((t, re) => t.replace(re, ' '), text.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ')).trim() === '';
 
+const ADDED_HALLUCINATION = new RegExp(`(?:[\\s.,!?]+(?:${HALLUCINATION.map((re) => re.source).join('|')}))+[\\s.,!?]*$`, 'i');
+
 const norm = (w: string) =>
   w
     .toLowerCase()
@@ -127,7 +129,7 @@ export class EchoGuard {
     const early = elapsed * 1000 < ONSET_MS;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => r === w || (soundsAs(w, r) && !keys.includes(r))))) return false;
-    if (!silly(text) && adds(keys, reply)) return false;
+    if (!silly(text) && adds(split(text.replace(ADDED_HALLUCINATION, '')).map(norm), reply)) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
@@ -166,6 +168,9 @@ const SOUNDS: [RegExp, string][] = [
 ];
 const onset = (w: string) => SOUNDS.find(([re]) => re.test(w))?.[1] ?? w[0];
 
+const POINTER = ['it', 'this', 'that', 'them'];
+const NUMBER = /^\d/;
+
 /** Whether a word follows words of the reply and is not the next one misheard: those keep how they start. */
 function adds(keys: string[], reply: string[]): boolean {
   let best = 0;
@@ -174,13 +179,16 @@ function adds(keys: string[], reply: string[]): boolean {
     let at = i - 1;
     let hits = 0;
     let own = false;
-    for (const k of keys) {
+    for (const [n, k] of keys.entries()) {
       const next = hits ? reply.slice(at + 1, at + 4) : reply.slice(i, i + 1);
       const j = next.findIndex((r) => close(k, r));
       if (j >= 0) {
         at += j + 1;
         hits++;
-      } else if (hits && next.length) own ||= !REFUSAL.includes(k) && (INTERJECTION.has(k) ? k[0] !== next[0][0] : hits > 1 && !FUNCTION.has(k) && onset(k) !== onset(next[0]));
+      } else if (hits && POINTER.includes(keys[n + 1]) && !FUNCTION.has(k) && !REFUSAL.includes(k) && !reply.slice(at + 1, at + 7).includes(keys[n + 1])) own = true;
+      // A number is written in digits or in words, whatever was said.
+      else if (hits && next.length && (NUMBER.test(k) || (NUMBER.test(next[0]) && !INTERJECTION.has(k)))) continue;
+      else if (hits && next.length) own ||= !REFUSAL.includes(k) && (INTERJECTION.has(k) ? k[0] !== next[0][0] : hits > 1 && !FUNCTION.has(k) && onset(k) !== onset(next[0]));
       else own ||= hits > 1;
     }
     if (hits > best || (hits === best && !own)) found = own;

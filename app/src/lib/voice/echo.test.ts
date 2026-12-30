@@ -192,8 +192,24 @@ describe('the reply heard back through the microphone', () => {
     ['The pull request merge it', 1000],
     ['checks are staging', 3000],
     ['the checks are yes', 2500],
+    ['The pull request approve it', 1000],
+    ['Done merge it', 900],
   ])('sends an answer or a new word caught after the words of the reply: %j', (heard, at) => {
     for (const after of [100, 300]) expect(hear(PR, heard, { at, after }).text).toBe(heard);
+  });
+
+  it.each([
+    ['I fixed 3 bugs in the login module and pushed the branch.', 'I fixed three bugs', 1000],
+    ['I fixed three bugs in the login module and pushed the branch.', 'I fixed 3 bugs', 1000],
+    ['There are two failing tests in the login module.', 'There are 2 failing', 900],
+    ['The build took 23 minutes on the new runner.', 'The build took twenty three minutes', 1200],
+    ["J'ai corrigé 3 bugs dans le module.", "J'ai corrigé trois bugs", 900],
+    ['Ich habe 3 Fehler im Modul behoben.', 'Ich habe drei Fehler', 900],
+    ['Everything is fine now. I fixed 3 bugs in the module.', 'I fixed three bugs', 2300],
+    [PR, 'The pull request. Thank you.', 1000],
+    [PR, 'Done the pull request. Thanks for watching!', 1000],
+  ])('holds the echo of %j heard as %j', (reply, heard, at) => {
+    for (const after of [100, 300]) expect(hear(reply, heard, { at, after }).ignored).toBe(heard);
   });
 
   it('judges a sound against the reply it was heard over, even once another one plays', () => {
