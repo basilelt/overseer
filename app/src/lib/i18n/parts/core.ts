@@ -496,6 +496,8 @@ export const core = {
   'proof.copied': 'Visual proof copied',
   'proof.open': 'Open {name}',
   'proof.delete': 'Delete',
+  'proof.loading': 'Loading…',
+  'proof.failedMark': '!',
   'proof.deleted': 'Proof deleted',
   'proof.loadFailed': 'Could not load this proof',
   'proof.at': 'at {commit}',

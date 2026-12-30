@@ -307,3 +307,59 @@ fn tempfile_dir(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&p).unwrap();
     p
 }
+
+#[test]
+fn a_real_browser_captures_the_page_when_one_is_installed() {
+    let Some(root) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache/ms-playwright")))
+        .filter(|p| p.is_dir())
+    else {
+        return;
+    };
+    let found = std::fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("chromium-"));
+    if !found {
+        return;
+    }
+    let app = App::with_env(
+        "proof-real",
+        json!({"autoConcurrency": 0}),
+        &[("PLAYWRIGHT_BROWSERS_PATH", root.to_str().unwrap())],
+    );
+    let wt = app.fx.base.join("p");
+    std::fs::create_dir_all(&wt).unwrap();
+    let id = app.ok("POST", "/v1/tasks", json!({"title": "t", "project": wt}))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_l, url) = dev_server();
+    let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = {
+        let _ = url;
+        let port = l2.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for s in l2.incoming().flatten().take(8) {
+                let mut s = s;
+                let mut b = [0u8; 1024];
+                let _ = s.read(&mut b);
+                let body = "<html><body><h1>proof</h1></body></html>";
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}/")
+    };
+    let v = app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/proofs/capture"),
+        json!({"url": url, "width": 400, "height": 300}),
+    );
+    assert!(v["size"].as_u64().unwrap() > 200, "{v}");
+}

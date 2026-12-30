@@ -329,7 +329,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 }
             }
             for k in ["width", "height", "waitMs"] {
-                if a[k].is_u64() {
+                if !a[k].is_null() {
                     body[k] = a[k].clone();
                 }
             }

@@ -246,7 +246,34 @@ pub fn browser() -> Option<PathBuf> {
             }
         }
     }
-    MAC_BROWSERS.iter().map(PathBuf::from).find(|p| p.is_file())
+    MAC_BROWSERS
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .or_else(playwright_browser)
+}
+
+fn playwright_browser() -> Option<PathBuf> {
+    let root = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::home().join(".cache/ms-playwright"));
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("chromium-"))
+        })
+        .collect();
+    dirs.sort();
+    dirs.iter().rev().find_map(|d| {
+        ["chrome-linux64/chrome", "chrome-linux/chrome"]
+            .iter()
+            .map(|r| d.join(r))
+            .find(|p| p.is_file())
+    })
 }
 
 pub fn loopback_target(url: &str) -> Res<(String, u16)> {
@@ -275,6 +302,12 @@ pub fn loopback_target(url: &str) -> Res<(String, u16)> {
         Some(p) => p.parse::<u16>().map_err(|_| bad("invalid port in url"))?,
         None => port_default,
     };
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(bad("invalid host in url"));
+    }
     let local = host == "localhost"
         || host.ends_with(".localhost")
         || host == "::1"
@@ -352,7 +385,10 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
         work.join("profile").display()
     ))
     .arg(format!("--screenshot={}", shot.display()))
-    .arg(url);
+    .arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1], EXCLUDE *.localhost")
+    .arg("--disable-dev-shm-usage")
+    .arg(url)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
     let limit = std::env::var("OVERSEER_PROOF_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -371,7 +407,8 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
             let first = err
                 .lines()
                 .map(str::trim)
-                .find(|l| !l.is_empty())
+                .rfind(|l| l.contains("Page load failed"))
+                .or_else(|| err.lines().map(str::trim).rfind(|l| !l.is_empty()))
                 .unwrap_or("it produced no screenshot");
             Err((
                 502,
@@ -532,6 +569,7 @@ mod tests {
             "http://u:p@localhost/",
             "http://localhost:99999",
             "http://127.0.0.1.evil.com",
+            "http://evil.com\\.localhost:8080/",
             "file:///etc/passwd",
         ] {
             assert!(loopback_target(u).is_err(), "{u}");

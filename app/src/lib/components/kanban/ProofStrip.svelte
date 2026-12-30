@@ -6,6 +6,7 @@
   import { onDestroy } from 'svelte';
   import { app } from '../../state.svelte';
   import { holdPopup } from '../../popup.svelte';
+  import { onBack } from '../../mobile/back';
   import { t } from '../../i18n.svelte';
   import { relTime } from '../../kanban/kanban';
   import { dataUrl, seen } from '../../proof/proof';
@@ -31,23 +32,37 @@
       markdown = got.markdown;
       if (open && !got.proofs.some((p) => p.id === open?.id)) open = null;
     } catch (e) {
-      if (mine === epoch) app.notify(errText(e), 'error');
+      if (mine === epoch && (e as { status?: number })?.status !== 404) app.notify(errText(e), 'error');
     }
   }
 
-  async function fetchFile(p: Proof) {
-    if (files[p.id]) return;
-    try {
-      files[p.id] = await app.api.proofFile(taskId, p.id);
-    } catch {
-      files[p.id] = 'failed';
-    }
+  const pending = new Map<string, Promise<void>>();
+
+  function fetchFile(p: Proof, retry = false): Promise<void> {
+    if (retry && files[p.id] === 'failed') delete files[p.id];
+    if (files[p.id]) return Promise.resolve();
+    const running = pending.get(p.id);
+    if (running) return running;
+    const mine = epoch;
+    const job = (async () => {
+      let got: ProofFile | 'failed';
+      try {
+        got = await app.api.proofFile(taskId, p.id);
+      } catch {
+        got = 'failed';
+      }
+      if (mine === epoch) files[p.id] = got;
+    })().finally(() => pending.delete(p.id));
+    pending.set(p.id, job);
+    return job;
   }
 
   $effect(() => {
     taskId;
     proofs = [];
     files = {};
+    open = null;
+    pending.clear();
     void load();
   });
 
@@ -82,7 +97,7 @@
 
   function show(p: Proof) {
     open = p;
-    void fetchFile(p);
+    void fetchFile(p, true);
   }
 
   function onKey(e: KeyboardEvent) {
@@ -98,6 +113,7 @@
   }
 
   $effect(() => (open ? holdPopup() : undefined));
+  $effect(() => (open ? onBack(() => (open = null)) : undefined));
 
   const cur = $derived(open ? files[open.id] : undefined);
 </script>
@@ -119,7 +135,7 @@
           {:else if f && f !== 'failed'}
             <img src={dataUrl(f)} alt={p.name} decoding="async" />
           {:else if f === 'failed'}
-            <span class="faint">!</span>
+            <span class="faint">{t('proof.failedMark')}</span>
           {/if}
           <span class="cap">{p.name}</span>
         </button>
@@ -141,7 +157,9 @@
         <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
       </header>
       <div class="media">
-        {#if cur === 'failed'}
+        {#if cur === undefined}
+          <span class="faint">{t('proof.loading')}</span>
+        {:else if cur === 'failed'}
           <span class="faint">{t('proof.loadFailed')}</span>
         {:else if cur && cur.kind === 'video'}
           <!-- svelte-ignore a11y_media_has_caption -->
@@ -230,7 +248,7 @@
   .veil {
     position: fixed;
     inset: 0;
-    z-index: 70;
+    z-index: var(--z-picker);
     display: flex;
     align-items: center;
     justify-content: center;
