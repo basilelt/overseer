@@ -2216,18 +2216,32 @@ They show as thumbnails above the diff in the review dialog (hidden when there a
 for the full size, with its note, age and commit, and **Delete**. **Copy as markdown** puts a
 "Visual proof" section on the clipboard. When you approve with **Approve the PR** or **Merge the
 PR**, an agent whose task has proof is told to paste that section into the pull request description
-(GitHub cannot take images from the command line, so the pull request carries the captions and
-commits, and the pictures stay in the review).
+(GitHub cannot take images from the command line, so by default the pull request carries the
+captions and commits, and the pictures stay in the review).
+
+To put the pictures in the pull request too, turn on **Show visual proof images in pull requests**
+in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
+to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
+one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
+can read the repository can see them, and on a public repository that is everyone. Only GitHub
+remotes are supported; if the push fails the agent still gets the text-only markdown, with the
+reason.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
-64 MB in all, the oldest removed first; it is deleted with the task, and proof of a task that no
-longer exists or untouched for 30 days is swept. Errors tell the agent what to do: no browser found,
+64 MB in all, the oldest removed first. Each image also gets a small thumbnail (made once, with the
+same headless browser) so the strip loads a few kilobytes per proof; the full file is only read when
+you open it. Proof is deleted with its task however the task goes, and proof of a task that no
+longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
+still exists is never swept). Errors tell the agent what to do: no browser found,
 nothing listening on that port (start the dev server first), the page did not finish loading, the
 file is too big.
 
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
-`/v1/tasks/<id>/proofs/<proof id>` (the file as base64).
+`/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
+as base64, 404 when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
+embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+(`{value}`).
 
 ### 14.8a PR reviews (GitHub)
 
