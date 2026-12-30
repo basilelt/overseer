@@ -14,18 +14,20 @@ export class HostKeys {
 
   /** What the same address presented through another relay, by relay. */
   async elsewhere(id: string): Promise<(KnownHost & { relay: string })[]> {
-    const split = (k: string) => [k.slice(0, k.lastIndexOf('/') + 1), k.slice(k.lastIndexOf('/') + 1)];
-    const address = split(id)[1];
-    const others = (await this.kv.keys('known')).filter((k) => k !== id && split(k)[1] === address);
-    const found = await Promise.all(others.map(async (k) => ({ relay: split(k)[0].slice(0, -1), known: await this.get(k) })));
+    const found = await Promise.all((await this.addresses(id)).map(async (k) => ({ relay: k.slice(0, Math.max(0, k.lastIndexOf('/'))), known: await this.get(k) })));
     return found.flatMap(({ relay, known }) => (known ? [{ ...known, relay }] : []));
+  }
+
+  private async addresses(id: string): Promise<string[]> {
+    const address = (k: string) => k.slice(k.lastIndexOf('/') + 1);
+    return (await this.kv.keys('known')).filter((k) => k !== id && address(k) === address(id));
   }
 
   put(id: string, k: KnownHost): Promise<void> {
     return this.kv.put('known', id, k);
   }
 
-  forget(id: string): Promise<void> {
-    return this.kv.del('known', id);
+  async forget(id: string): Promise<void> {
+    await Promise.all([id, ...(await this.addresses(id))].map((k) => this.kv.del('known', k)));
   }
 }

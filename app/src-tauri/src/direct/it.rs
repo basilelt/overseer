@@ -436,6 +436,40 @@ async fn gives_up_on_a_silent_server_but_not_on_a_slow_answer() {
 }
 
 #[tokio::test]
+async fn closes_the_connection_of_an_exchange_it_gave_up() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let device = key_of("ed25519");
+    let d = dir("stall");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let stalls = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let h = host(stalls.local_addr().unwrap().port(), HostAuth::Key);
+    let (ask, _) = asker(&[]);
+    let mut s = session(&device, &known, ask);
+    for given_up_by_the_caller in [false, true] {
+        s.kex_timeout = Duration::from_millis(if given_up_by_the_caller { 60_000 } else { 300 });
+        let server = async {
+            let (mut socket, _) = stalls.accept().await.unwrap();
+            socket.write_all(b"SSH-2.0-stalls\r\n").await.unwrap();
+            let mut sent = Vec::new();
+            tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut sent))
+                .await
+                .expect("the connection stayed open")
+                .unwrap();
+        };
+        let client = async {
+            let r = tokio::time::timeout(
+                Duration::from_millis(1500),
+                client::open(&h, &s, &client::Login::Any),
+            )
+            .await;
+            assert_eq!(r.is_err(), given_up_by_the_caller);
+        };
+        tokio::join!(server, client);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
 async fn keeps_only_the_end_of_a_long_answer() {
     let device = key_of("ed25519");
     let srv = serve(device.public_key().clone(), None, true).await;

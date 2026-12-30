@@ -27,6 +27,11 @@
   <p class="intro">{t('mobile.key.intro')}</p>
   {#if m.error && !m.key}
     <p class="error" role="alert">{m.error}</p>
+    <p class="note">{t('mobile.key.unreadable')}</p>
+    <div class="actions">
+      <button class="btn primary" onclick={() => m.load()}>{t('common.retry')}</button>
+      <button class="btn" onclick={() => m.generate()}>{m.armed ? t('mobile.key.generateConfirm', { type: kindLabel(m.kind) }) : t('mobile.key.newButton')}</button>
+    </div>
   {:else if !m.key}
     <p class="faint">{t('mobile.key.loading')}</p>
   {:else}
@@ -212,6 +217,9 @@
   }
   .actions .btn {
     min-height: 44px;
+    height: auto;
+    padding-block: 8px;
+    white-space: normal;
     justify-content: center;
     gap: 8px;
   }

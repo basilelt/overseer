@@ -53,6 +53,8 @@ describe('DeviceKey', () => {
     const out = html((m) => (m.error = 'keystore locked'));
     expect(out).toContain('keystore locked');
     expect(out).toContain('role="alert"');
+    expect(out).toContain('Retry');
+    expect(out).toContain('Create a new key');
   });
 
   it('shows the key type, public key and fingerprint without a warning on a strong key', () => {

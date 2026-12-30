@@ -1095,6 +1095,10 @@ server. A server that is not paired yet shows an error asking you to connect to 
 When every server is done, tap **Forget old key on this phone** twice; the second tap names the
 servers still not done. Only one set of previous keys is kept: generating again replaces it.
 
+When the phone cannot read its key, the screen says why and offers **Retry**. The app never replaces
+the key by itself: **Create a new key**, tapped twice, does, and servers that only know the
+unreadable key must then accept the new one.
+
 ### 14.0a Demo mode
 
 **Try the demo** lets you use the whole app without a server, for example to look around before

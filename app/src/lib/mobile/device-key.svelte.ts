@@ -52,6 +52,8 @@ export class DeviceKeyModel {
   constructor(private readonly client: () => DaemonClient | null) {}
 
   async load(): Promise<void> {
+    this.error = null;
+    this.armed = false;
     try {
       this.key = (await this.client()?.deviceKey()) ?? null;
     } catch (e) {
@@ -151,7 +153,7 @@ export class DeviceKeyModel {
     this.busy = true;
     this.error = null;
     try {
-      const next = await this.client()?.newDeviceKey(this.kind);
+      const next = await this.client()?.newDeviceKey(this.kind, !this.key);
       if (next) this.key = next;
       this.open = false;
       this.hostErrors = {};

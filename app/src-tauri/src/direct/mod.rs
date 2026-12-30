@@ -42,11 +42,17 @@ fn state_guard() -> std::sync::MutexGuard<'static, ()> {
 
 pub struct Store {
     pub dir: PathBuf,
+    #[cfg(test)]
+    keystore: Option<Arc<dyn secrets::Keystore>>,
 }
 
 impl Store {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            #[cfg(test)]
+            keystore: None,
+        }
     }
 
     pub fn hosts(&self) -> Hosts {
@@ -58,6 +64,10 @@ impl Store {
     }
 
     pub fn secrets(&self) -> Secrets {
+        #[cfg(test)]
+        if let Some(k) = &self.keystore {
+            return Secrets::with_keystore(&self.dir, k.clone());
+        }
         Secrets::new(&self.dir)
     }
 
@@ -66,19 +76,21 @@ impl Store {
         let mut out = Vec::new();
         for i in 0..keys::MAX_KEYS {
             match secrets.get(&format!("{prefix}{i}"))? {
-                Some(pem) => out.push(keys::from_pem(&pem)?),
+                Some(pems) => out.extend(keys::from_pems(&pems)?),
                 None => break,
             }
         }
         Ok(out)
     }
 
+    /// One entry for the whole set, so a keystore that refuses leaves the old set as it was.
     fn write_set(&self, prefix: &str, set: &[PrivateKey]) -> Result<(), String> {
         let secrets = self.secrets();
-        for (i, key) in set.iter().enumerate() {
-            secrets.set(&format!("{prefix}{i}"), &keys::to_pem(key)?)?;
+        if !set.is_empty() {
+            let pems: Vec<_> = set.iter().map(keys::to_pem).collect::<Result<_, _>>()?;
+            secrets.set(&format!("{prefix}0"), &pems.concat())?;
         }
-        for i in set.len()..keys::MAX_KEYS {
+        for i in usize::from(!set.is_empty())..keys::MAX_KEYS {
             secrets.delete(&format!("{prefix}{i}"));
         }
         Ok(())
@@ -115,10 +127,15 @@ impl Store {
         Ok((set, Vec::new()))
     }
 
-    pub fn new_device_key(&self, kind: &str) -> Result<Vec<PrivateKey>, String> {
+    /// `replace` goes on when the key in place cannot be read, and gives that key up.
+    pub fn new_device_key(&self, kind: &str, replace: bool) -> Result<Vec<PrivateKey>, String> {
         let set = keys::generate_set(kind, &keys::comment())?;
         let _guard = key_guard();
-        let (current, _) = self.load()?;
+        let current = match self.load() {
+            Ok((current, _)) => current,
+            Err(_) if replace => Vec::new(),
+            Err(e) => return Err(e),
+        };
         if !current.is_empty() {
             self.write_set(PREVIOUS_PREFIX, &current)?;
         }
@@ -601,10 +618,11 @@ pub async fn direct_device_key(app: AppHandle) -> Result<keys::DeviceKey, String
 pub async fn direct_device_key_new(
     app: AppHandle,
     kind: String,
+    replace: bool,
 ) -> Result<keys::DeviceKey, String> {
     let s = store(&app)?;
     tokio::task::spawn_blocking(move || {
-        s.new_device_key(&kind)?;
+        s.new_device_key(&kind, replace)?;
         s.describe_device_key()
     })
     .await
@@ -782,6 +800,82 @@ mod tests {
         assert_eq!(cache.known("u@refused:22").as_deref(), Some("pw"));
     }
 
+    fn on_keystore(name: &str) -> (Store, Arc<secrets::tests::Fake>) {
+        let fake = Arc::new(secrets::tests::Fake::default());
+        let store = Store {
+            keystore: Some(fake.clone()),
+            ..Store::new(tmp(name))
+        };
+        (store, fake)
+    }
+
+    #[test]
+    fn a_refused_rotation_keeps_the_key_in_use_however_often_it_is_retried() {
+        let (s, fake) = on_keystore("refused-rotation");
+        let used = s.new_device_key("mldsa44-ed25519", false).unwrap();
+        fake.refuse(Some("device-key-current-0"));
+        for _ in 0..3 {
+            assert_eq!(s.new_device_key("ed25519", false).unwrap_err(), "refused");
+            assert_eq!(lines(&s.device_keys().unwrap().0), lines(&used));
+        }
+        fake.refuse(None);
+        let new = s.new_device_key("ed25519", false).unwrap();
+        let (current, previous) = s.device_keys().unwrap();
+        assert_eq!(lines(&current), lines(&new));
+        assert_eq!(lines(&previous), lines(&used));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_first_key_set_is_saved_whole_or_not_at_all() {
+        let (s, fake) = on_keystore("first-set");
+        fake.refuse(Some("device-key-current-0"));
+        assert_eq!(s.device_keys().unwrap_err(), "refused");
+        assert!(fake.values.lock().unwrap().is_empty());
+        fake.refuse(None);
+        assert_eq!(s.device_keys().unwrap().0.len(), 2);
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_set_saved_one_key_per_entry_is_still_read() {
+        let (s, _) = on_keystore("split-set");
+        let set = [
+            keys::generate("ed25519", "a").unwrap(),
+            keys::generate("ecdsa-p384", "b").unwrap(),
+        ];
+        for (i, k) in set.iter().enumerate() {
+            let pem = keys::to_pem(k).unwrap();
+            s.secrets()
+                .set(&format!("{CURRENT_PREFIX}{i}"), &pem)
+                .unwrap();
+        }
+        assert_eq!(lines(&s.device_keys().unwrap().0), lines(&set));
+        s.new_device_key("ed25519", false).unwrap();
+        let (current, previous) = s.device_keys().unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(lines(&previous), lines(&set));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn an_unreadable_key_is_only_replaced_when_asked() {
+        let (s, fake) = on_keystore("unreadable");
+        let old = s.new_device_key("ed25519", false).unwrap();
+        s.new_device_key("ed25519", false).unwrap();
+        let broken = "not a key".to_string();
+        let name = format!("{CURRENT_PREFIX}0");
+        fake.values.lock().unwrap().insert(name.clone(), broken);
+        assert!(s.device_keys().is_err());
+        assert!(s.new_device_key("ed25519", false).is_err());
+        assert_eq!(fake.values.lock().unwrap()[&name], "not a key");
+        let new = s.new_device_key("ed25519", true).unwrap();
+        let (current, previous) = s.device_keys().unwrap();
+        assert_eq!(lines(&current), lines(&new));
+        assert_eq!(lines(&previous), lines(&old));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
     #[test]
     fn a_new_install_gets_an_mldsa_key_with_an_rsa_3072_compat_key() {
         let dir = tmp("fresh");
@@ -818,7 +912,7 @@ mod tests {
         );
         assert!(!dir.join("secrets/device-key-current-0").exists());
 
-        Store::new(&dir).new_device_key("rsa-3072").unwrap();
+        Store::new(&dir).new_device_key("rsa-3072", false).unwrap();
         let (cur, prev) = Store::new(&dir).device_keys().unwrap();
         assert_eq!(kinds(&cur), ["rsa-3072"]);
         assert_eq!(lines(&prev), lines(std::slice::from_ref(&old)));
@@ -831,10 +925,10 @@ mod tests {
     fn a_new_key_moves_the_current_ones_to_previous_and_survives_a_restart() {
         let dir = tmp("rotate");
         let s = Store::new(&dir);
-        s.new_device_key("ed25519").unwrap();
+        s.new_device_key("ed25519", false).unwrap();
         let first = s.device_keys().unwrap().0;
         assert!(s.describe_device_key().unwrap().previous.is_empty());
-        let second = s.new_device_key("mldsa44-ed25519").unwrap();
+        let second = s.new_device_key("mldsa44-ed25519", false).unwrap();
         let d = Store::new(&dir).describe_device_key().unwrap();
         assert_eq!(d.kind, "mldsa44-ed25519");
         assert_eq!(d.keys.len(), 2);
@@ -846,7 +940,7 @@ mod tests {
             ),
             ("ed25519", lines(&first)[0].clone())
         );
-        let third = s.new_device_key("ed25519").unwrap();
+        let third = s.new_device_key("ed25519", false).unwrap();
         let (cur, prev) = Store::new(&dir).device_keys().unwrap();
         assert_eq!(lines(&cur), lines(&third));
         assert_eq!(lines(&prev), lines(&second));
@@ -859,9 +953,9 @@ mod tests {
     fn an_unknown_kind_changes_nothing() {
         let dir = tmp("unknown");
         let s = Store::new(&dir);
-        let a = s.new_device_key("ed25519").unwrap();
+        let a = s.new_device_key("ed25519", false).unwrap();
         assert_eq!(
-            s.new_device_key("dsa").unwrap_err(),
+            s.new_device_key("dsa", false).unwrap_err(),
             "unknown key type: dsa"
         );
         let (cur, prev) = s.device_keys().unwrap();
@@ -874,8 +968,8 @@ mod tests {
     fn forgetting_the_previous_keys_keeps_the_current_ones() {
         let dir = tmp("forget");
         let s = Store::new(&dir);
-        s.new_device_key("ed25519").unwrap();
-        let b = s.new_device_key("mldsa44-ed25519").unwrap();
+        s.new_device_key("ed25519", false).unwrap();
+        let b = s.new_device_key("mldsa44-ed25519", false).unwrap();
         assert_eq!(s.describe_device_key().unwrap().previous.len(), 1);
         s.forget_previous_device_key();
         s.forget_previous_device_key();
@@ -954,7 +1048,7 @@ mod tests {
                 old_removed: true
             }]
         );
-        s.new_device_key("ed25519").unwrap();
+        s.new_device_key("ed25519", false).unwrap();
         assert!(s.describe_device_key().unwrap().hosts.is_empty());
         s.update_host_state(&id, |st| st.sent = true).unwrap();
         s.update_host_state("other", |st| st.sent = true).unwrap();

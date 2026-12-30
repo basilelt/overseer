@@ -8,9 +8,10 @@ use russh::{kex, ChannelMsg, MethodKind};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::BufReader;
-use tokio::sync::watch;
+use tokio::io::{AsyncRead, AsyncWrite, BufReader, ReadBuf};
+use tokio::sync::{oneshot, watch};
 
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 const TCP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -76,7 +77,10 @@ impl client::Handler for Checker {
                 let fingerprint = super::keys::fingerprint(&pk);
                 let host = super::known::pattern(&self.host, self.port);
                 self.asking.send_replace(true);
-                let answer = (self.ask)(Ask::HostKey { host, fingerprint }).await;
+                let answer = tokio::select! {
+                    a = (self.ask)(Ask::HostKey { host, fingerprint }) => a,
+                    _ = self.asking.closed() => None,
+                };
                 self.asking.send_replace(false);
                 match answer.as_deref() {
                     Some("yes") => self
@@ -146,18 +150,102 @@ async fn within<F: Future>(
     }
 }
 
+enum Hold {
+    Pending(oneshot::Receiver<()>),
+    Kept,
+    Cut,
+}
+
+/// russh runs the key exchange in a task of its own that outlives the future waiting for it: the
+/// connection reads an error once the sender of `hold` is gone without a word.
+struct Held<S> {
+    stream: S,
+    hold: Hold,
+}
+
+fn cut() -> std::io::Error {
+    std::io::ErrorKind::ConnectionAborted.into()
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Held<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if let Hold::Pending(rx) = &mut self.hold {
+            match Pin::new(rx).poll(cx) {
+                Poll::Ready(Ok(())) => self.hold = Hold::Kept,
+                Poll::Ready(Err(_)) => self.hold = Hold::Cut,
+                Poll::Pending => {}
+            }
+        }
+        if matches!(self.hold, Hold::Cut) {
+            return Poll::Ready(Err(cut()));
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Held<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if matches!(self.hold, Hold::Cut) {
+            return Poll::Ready(Err(cut()));
+        }
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// None when the server did not finish the key exchange in time.
+async fn exchange<S>(
+    stream: S,
+    checker: Checker,
+    limit: Duration,
+) -> Option<Result<Handle<Checker>, russh::Error>>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let asking = checker.asking.clone();
+    let (keep, hold) = oneshot::channel();
+    let held = Held {
+        stream,
+        hold: Hold::Pending(hold),
+    };
+    let r = within(
+        client::connect_stream(config(), held, checker),
+        limit,
+        &asking,
+    )
+    .await;
+    if matches!(r, Some(Ok(_))) {
+        let _ = keep.send(());
+    }
+    r
+}
+
 async fn handshake<S>(
     e: &Endpoint,
     s: &Session,
     stream: Option<S>,
 ) -> Result<Handle<Checker>, String>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let rejection = Arc::new(Mutex::new(None));
-    let asking = Arc::new(watch::channel(false).0);
     let checker = Checker {
-        asking: asking.clone(),
+        asking: Arc::new(watch::channel(false).0),
         host: e.host.clone(),
         port: e.port,
         known: s.known.clone(),
@@ -165,14 +253,7 @@ where
         rejection: rejection.clone(),
     };
     let kex = match stream {
-        Some(st) => {
-            within(
-                client::connect_stream(config(), st, checker),
-                s.kex_timeout,
-                &asking,
-            )
-            .await
-        }
+        Some(st) => exchange(st, checker, s.kex_timeout).await,
         None => {
             let tcp = match tokio::time::timeout(
                 TCP_TIMEOUT,
@@ -195,12 +276,7 @@ where
                 }
             };
             let _ = tcp.set_nodelay(true);
-            within(
-                client::connect_stream(config(), tcp, checker),
-                s.kex_timeout,
-                &asking,
-            )
-            .await
+            exchange(tcp, checker, s.kex_timeout).await
         }
     };
     let Some(res) = kex else {

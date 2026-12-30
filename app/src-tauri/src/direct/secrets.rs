@@ -45,14 +45,16 @@ impl Secrets {
 
     /// An unreadable keystore is an error, not a missing secret: the caller would replace a device
     /// key that still works. Files are what earlier versions wrote when the keystore refused, and
-    /// leave the disk once the keystore holds the same value.
+    /// leave the disk once the keystore holds the same value; one that differs may be a key in use.
     pub fn get(&self, name: &str) -> Result<Option<String>, String> {
         let Some(k) = &self.keystore else {
             return self.read_file(name);
         };
         match k.get(name) {
             Ok(Some(v)) => {
-                let _ = std::fs::remove_file(self.file(name));
+                if self.read_file(name).is_ok_and(|f| f.as_ref() == Some(&v)) {
+                    let _ = std::fs::remove_file(self.file(name));
+                }
                 Ok(Some(v))
             }
             Ok(None) => {
@@ -206,11 +208,17 @@ pub mod tests {
     pub struct Fake {
         pub values: Mutex<HashMap<String, String>>,
         pub broken: std::sync::atomic::AtomicBool,
+        refused: Mutex<Option<String>>,
     }
 
     impl Fake {
         pub fn fail(&self, on: bool) {
             self.broken.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        /// Refuses to write this entry only.
+        pub fn refuse(&self, name: Option<&str>) {
+            *self.refused.lock().unwrap() = name.map(String::from);
         }
 
         fn check(&self) -> Result<(), String> {
@@ -229,6 +237,9 @@ pub mod tests {
 
         fn set(&self, name: &str, value: &str) -> Result<(), String> {
             self.check()?;
+            if self.refused.lock().unwrap().as_deref() == Some(name) {
+                return Err("refused".into());
+            }
             self.values
                 .lock()
                 .unwrap()
@@ -273,6 +284,9 @@ pub mod tests {
         assert_eq!(s.get("device-key").unwrap().as_deref(), Some("pem"));
         assert!(!file.exists());
         assert_eq!(s.get("device-key").unwrap().as_deref(), Some("pem"));
+        std::fs::write(&file, "another key").unwrap();
+        assert_eq!(s.get("device-key").unwrap().as_deref(), Some("pem"));
+        assert!(file.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

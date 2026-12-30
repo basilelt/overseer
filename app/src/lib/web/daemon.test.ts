@@ -207,6 +207,28 @@ describe('a setup that stalls', () => {
   });
 });
 
+describe('a slow answer to the host key prompt', () => {
+  it('leaves the rest of the setup its full time', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const r = rig(base);
+    const ssh = r.deps.ssh;
+    r.deps.ssh = async (t, o) => {
+      const s = await ssh(t, o);
+      await new Promise((ok) => setTimeout(ok, SETUP_MS / 2));
+      return s;
+    };
+    await r.d.saveHost(HOST);
+    await r.d.deviceKey();
+    let id = 0;
+    const p = r.d.connect(T, (s) => s.prompt && (id = s.prompt.id)).then(() => 'connected', (e: Error) => e.message);
+    await vi.advanceTimersByTimeAsync(SETUP_MS - 100);
+    await r.d.answerPrompt(id, 'yes');
+    await vi.advanceTimersByTimeAsync(SETUP_MS / 2 + 100);
+    expect(await p).toBe('connected');
+    await r.d.disconnect();
+  });
+});
+
 describe('describeSshError', () => {
   it('marks authentication and host key failures as final and others as retryable', () => {
     expect(describeSshError(HOST, new SshError('auth', 'publickey'))).toMatchObject({ fatal: true });
