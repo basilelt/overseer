@@ -259,12 +259,14 @@ export function parsePrompt(screen: string, agent: string, rows = 0): PromptCard
 
 const COUNTER = /\d+(?:\.\d+)?(?=\s*(?:ms|s|m|h|k?\s*tokens)\b)/g;
 
-/** What the card shows, without the counters of the running line that may stand above it. */
+/** What the card shows, without the counters of a running line above the paragraph that asks. */
 export function cardKey(card: PromptCard | null): string {
   if (!card) return '';
-  if (!card.open || !LIVE.test(card.question)) return JSON.stringify(card);
-  const [line, ...rest] = card.question.split('\n');
-  return JSON.stringify({ ...card, question: [line.replace(LIVE, '').replace(COUNTER, '0'), ...rest].join('\n') });
+  const lines = card.question.split('\n');
+  const asked = lines.map((l) => !l.trim()).lastIndexOf(true);
+  if (!card.open || asked < 0) return JSON.stringify(card);
+  const question = lines.map((l, i) => (i < asked && LIVE.test(l) ? l.replace(LIVE, '').replace(COUNTER, '0') : l)).join('\n');
+  return JSON.stringify({ ...card, question });
 }
 
 export const PICKER_PROBES_MS = [400, 800, 1300];

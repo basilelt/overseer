@@ -118,7 +118,7 @@ export function askDetails(asked: AcpToolCall | undefined, known: AcpToolCall | 
   const text = plan ? '' : textOf(call);
   const named = raw.command !== undefined && raw.command !== null ? 'command' : 'cmd';
   const target = Object.entries(raw).find(([k, v]) => PATHS.has(k) && typeof v === 'string')?.[1];
-  const edited = target === undefined ? files : files.filter((f) => f.path === target);
+  const edited = target === undefined || files.length === 1 ? files : files.filter((f) => f.path === target);
   const shown = (k: string, v: unknown): boolean => {
     if (v === null || v === undefined || k === cwdKey || (command && k === named)) return true;
     if (typeof v !== 'string') return false;

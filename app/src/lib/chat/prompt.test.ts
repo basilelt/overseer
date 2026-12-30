@@ -320,6 +320,8 @@ describe('request text that looks like something else', () => {
     expect(key(1)).not.toBe(key(2));
     const open = (n: number) => cardKey(parsePrompt(`Run\n⠿ make ${n}s\n❯ Yes\n  No`, 'opencode', 24));
     expect(open(1)).not.toBe(open(2));
+    const inline = (n: number) => cardKey(parsePrompt(`log\n\n⠿ Keep files newer than ${n} h? [y/N]`, 'aider', 24));
+    expect(inline(1)).not.toBe(inline(9));
   });
 
   it('spells out characters that would not show', () => {
@@ -333,7 +335,7 @@ describe('request text that looks like something else', () => {
   });
 
   it('compares cards without the counters of a running line, and nothing else', () => {
-    const at = (line: string, q = 'Run make 3?') => cardKey(parsePrompt(`${line}\n${q}\n❯ Yes\n  No`, 'opencode', 24));
+    const at = (line: string, q = 'Run make 3?') => cardKey(parsePrompt(`My session\n${line}\n\n${q}\n❯ Yes\n  No`, 'opencode', 24));
     expect(at('⠋ Thinking 3s')).toBe(at('⠙ Thinking 4s'));
     expect(at('⠋ Thinking 3s')).not.toBe(at('⠋ Reading 3s'));
     expect(at('⠋ Thinking 3s')).not.toBe(at('⠋ Thinking 3s', 'Run make 4?'));
