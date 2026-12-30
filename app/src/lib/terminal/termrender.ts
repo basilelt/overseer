@@ -1,6 +1,8 @@
 import { busy } from '../diag/busy';
 import { onPresence, presence, type Presence } from '../presence';
 
+export const tapKitty = (tm: never, host: never) => import('./kittyfeed').then((m) => m.attachKitty(tm, host));
+
 export const BLINK_MS = 600;
 export const BACKGROUND_FRAME_MS = 1000 / 30;
 export const INACTIVE_FRAME_MS = 1000 / 15;

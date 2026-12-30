@@ -105,6 +105,7 @@ export interface GhosttyRuntime {
   mod: GhosttyModule;
   ghostty: Ghostty;
   scheduler: FrameScheduler;
+  tapKitty: typeof import('./termrender').tapKitty;
 }
 
 let loading: Promise<GhosttyRuntime> | null = null;
@@ -119,7 +120,7 @@ export function loadGhostty(): Promise<GhosttyRuntime> {
     const gl = webglMode();
     installWebglRenderer(mod, (r) => attachOverlay(r, gl === 'force'), () => gl !== 'off' || settings.gpuTerminal);
     installDeferredRender(mod);
-    return { mod, ghostty: await mod.Ghostty.load(wasmUrl), scheduler: render.scheduler };
+    return { mod, ghostty: await mod.Ghostty.load(wasmUrl), scheduler: render.scheduler, tapKitty: render.tapKitty };
   });
   return loading;
 }
