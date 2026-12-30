@@ -20,7 +20,7 @@
   import NotificationBell from './titlebar/NotificationBell.svelte';
   import { startable } from '../kanban/kanban-core';
   import { preload } from '../idle';
-  import { coarsePointer } from '../tabs/tabs';
+  import { coarsePointer } from '../focus';
 
   const views: { id: View; label: () => string }[] = [
     { id: 'agents', label: () => t('title.agents') },

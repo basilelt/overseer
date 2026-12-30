@@ -17,7 +17,8 @@
   import Megaphone from '@lucide/svelte/icons/megaphone';
   import { settings } from '../../settings/settings.svelte';
   import { tabLabel } from '../../tabs/tab-label';
-  import { coarsePointer, endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
+  import { coarsePointer } from '../../focus';
+  import { endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
   import { broadcastTo, newSessionItems } from '../../workspace/wsactions';
   import { wsDropTarget } from '../../workspace/workspaces';
   import { t, type Key } from '../../i18n.svelte';

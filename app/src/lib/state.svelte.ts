@@ -1,3 +1,4 @@
+import { commitField } from './focus';
 import { tick } from 'svelte';
 import { activityDelay, plainSnippet } from './activity';
 import { busy } from './diag/busy';
@@ -1004,6 +1005,7 @@ class AppState {
   }
 
   open(overlay: Overlay, arg: string | FileArg | null = null) {
+    if (this.overlay) commitField();
     this.overlay = overlay;
     this.overlayArg = typeof arg === 'string' ? arg : null;
     this.fileArg = arg && typeof arg === 'object' ? arg : null;

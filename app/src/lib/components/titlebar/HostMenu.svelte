@@ -52,7 +52,7 @@
     <button role="menuitem" onclick={() => pick(h)}><Server size={13} />{h.label}</button>
   {/each}
   <hr />
-  <button role="menuitem" onclick={() => app.open('connect')}>{t('host.connect')}</button>
+  <button role="menuitem" onclick={() => (onclose(), app.open('connect'))}>{t('host.connect')}</button>
   {#if conn.phase === 'connected' && conn.target.kind !== 'local'}
     <button role="menuitem" onclick={disconnect}>{t('host.disconnect')}</button>
   {/if}
