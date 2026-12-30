@@ -16,12 +16,12 @@ describe('askApproval', () => {
     askApproval(app, 'local');
     expect(app.notify).toHaveBeenCalledTimes(1);
     const [text, , action] = app.notify.mock.calls[0];
-    expect(text).toBe('Off until you approve the access they ask for: ONE');
+    expect(text).toBe('Extensions off until you approve their access: ONE');
     action.run();
     expect(app.open).toHaveBeenCalledWith('extensions');
     extensions.list = [ext('one', true), ext('two', true)];
     askApproval(app, 'local');
-    expect(app.notify.mock.calls[1][0]).toBe('Off until you approve the access they ask for: TWO');
+    expect(app.notify.mock.calls[1][0]).toBe('Extensions off until you approve their access: TWO');
     askApproval(app, 'box');
     expect(app.notify.mock.calls[2][0]).toContain('ONE, TWO');
   });

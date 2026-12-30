@@ -11,7 +11,7 @@ export const extEn = {
   'ext.grant': 'Allow {name} to:',
   'ext.listens': 'receive these events as they happen:',
   'ext.newAccess': 'It is off until you approve what it now also asks for:',
-  'ext.approvalNeeded': 'Off until you approve the access they ask for: {name}',
+  'ext.approvalNeeded': 'Extensions off until you approve their access: {name}',
   'ext.keepOff': 'Keep off',
   'ext.review': 'Review',
   'ext.noCaps': 'It asks for no special access.',
