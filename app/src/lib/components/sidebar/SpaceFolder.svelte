@@ -89,7 +89,7 @@
   }
   .section {
     padding: 8px 6px 2px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -120,7 +120,7 @@
   .row {
     height: 28px;
     padding: 0 6px;
-    border-radius: 6px;
+    border-radius: var(--radius);
     color: var(--text-2);
   }
   .row:hover {
@@ -154,12 +154,12 @@
   :global(:root.phone) .section {
     min-height: 40px;
     padding: 12px 10px 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .row {
     height: var(--touch);
     padding: 0 10px;
     gap: 8px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
 </style>

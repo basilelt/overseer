@@ -25,7 +25,7 @@
 <style>
   .body {
     margin: 0;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     overflow-wrap: anywhere;
   }
 </style>

@@ -325,7 +325,7 @@
     margin-bottom: 10px;
   }
   .wts .sub {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     margin-bottom: 2px;
   }
   .wt {
@@ -337,7 +337,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     text-align: left;
     min-width: 0;
   }
@@ -371,8 +371,8 @@
     justify-content: center;
     gap: 4px;
     height: 24px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
     white-space: nowrap;
@@ -387,8 +387,8 @@
   }
   :global(:root.phone) .tabs button {
     height: 40px;
-    border-radius: 8px;
-    font-size: 14px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-lg);
   }
   .panel {
     width: var(--panel-w, 340px);
@@ -409,7 +409,7 @@
   }
   h3 {
     margin: 0;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -417,7 +417,7 @@
   }
   .goal {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .link {
     padding: 0;
@@ -427,7 +427,7 @@
   }
   .profile {
     margin: 4px 0 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -437,7 +437,7 @@
     align-items: center;
     gap: 8px;
     margin: 6px 0 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     min-width: 0;
   }
   .meta .agent {
@@ -456,8 +456,8 @@
     align-items: center;
     gap: 6px;
     margin-top: 8px;
-    font-size: 12px;
-    color: var(--st-input);
+    font-size: var(--fs-sm);
+    color: var(--st-input-ink);
   }
   .badge::before {
     content: '';
@@ -483,7 +483,7 @@
   }
   .msg {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     white-space: pre-wrap;
     user-select: text;
@@ -494,7 +494,7 @@
     text-align: center;
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0 0 6px;
   }
 </style>

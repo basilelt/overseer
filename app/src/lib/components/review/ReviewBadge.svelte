@@ -23,10 +23,10 @@
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     font-weight: 600;
     flex: none;
   }

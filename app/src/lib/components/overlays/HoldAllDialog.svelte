@@ -108,7 +108,7 @@
 <style>
   .intro {
     margin: 0 0 10px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .rows {
     list-style: none;
@@ -124,7 +124,7 @@
     align-items: center;
     gap: 8px;
     padding: 4px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
   }
   .off {
     color: var(--text-3);
@@ -137,7 +137,7 @@
     white-space: nowrap;
   }
   .st {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     max-width: 55%;
     text-align: right;
@@ -150,6 +150,6 @@
   }
   .none {
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

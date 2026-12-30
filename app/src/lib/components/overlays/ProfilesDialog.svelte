@@ -415,12 +415,12 @@
     padding-left: 22px;
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .ctl {
     width: 240px;
@@ -478,13 +478,13 @@
   }
   .head h3 {
     margin: 0;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     display: flex;
     align-items: center;
     gap: 8px;
   }
   .name {
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     width: 220px;
   }
@@ -492,16 +492,16 @@
     flex: 1;
   }
   .badge {
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     font-weight: 500;
     padding: 1px 6px;
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: var(--text-3);
   }
   .hint {
     margin: 0 0 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .agent {
     border: 1px solid var(--border);
@@ -525,7 +525,7 @@
   }
   .sum {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -550,7 +550,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .sctl {
     display: flex;
@@ -586,12 +586,12 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     word-break: break-all;
   }
   code {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .del {
     color: var(--st-failed);
@@ -601,18 +601,18 @@
   }
   .small {
     margin: 2px 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     word-break: break-all;
   }
   .errs {
     margin: 8px 0;
     padding-left: 18px;
     color: var(--st-failed);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .note {
     margin: 10px 0 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   :global(.phone) .body {
     flex-direction: column;

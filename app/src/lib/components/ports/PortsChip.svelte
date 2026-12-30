@@ -24,9 +24,9 @@
     height: 26px;
     padding: 0 8px;
     border: 1px solid var(--border);
-    border-radius: 13px;
+    border-radius: var(--radius-xl);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     transition: background var(--ease);
   }
   .chip:hover {

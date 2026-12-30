@@ -117,11 +117,11 @@
     display: grid;
     gap: 4px;
     margin-top: 10px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   code {
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text);
     padding: 6px 8px;
     border: 1px solid var(--border);
@@ -133,7 +133,7 @@
   }
   details {
     margin-top: 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   summary {
@@ -142,7 +142,7 @@
   pre {
     margin: 6px 0 0;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--text-2);

@@ -25,7 +25,7 @@
     align-items: center;
     gap: 6px;
     padding: 3px 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     min-width: 0;
   }
@@ -34,7 +34,7 @@
     flex: none;
   }
   .dir {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

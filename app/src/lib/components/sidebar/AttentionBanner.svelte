@@ -28,13 +28,13 @@
     gap: 3px;
     margin: 6px 6px 0;
     padding: 6px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: var(--surface-2);
   }
   .head {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
-    color: var(--state-attention);
+    color: var(--attention-ink);
   }
   .item {
     display: flex;
@@ -44,7 +44,7 @@
     min-height: 26px;
     padding: 0 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: none;
     text-align: left;
     min-width: 0;
@@ -70,7 +70,7 @@
   .detail {
     flex: 1;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -79,7 +79,7 @@
   .path {
     flex-basis: 100%;
     padding: 0 0 4px 16px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -87,19 +87,19 @@
   }
   :global(:root.phone) .banner {
     padding: 8px;
-    border-radius: 12px;
+    border-radius: var(--radius-xl);
   }
   :global(:root.phone) .head {
     padding: 0 4px 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .item {
     min-height: var(--touch);
     padding: 4px 8px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .path {
     padding-bottom: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

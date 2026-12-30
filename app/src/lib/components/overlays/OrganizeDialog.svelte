@@ -59,7 +59,7 @@
   .intro,
   .small {
     margin: 0 0 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .strong {
     font-weight: 600;
@@ -90,7 +90,7 @@
     display: block;
     margin-top: 2px;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.4;
   }
   .wait {

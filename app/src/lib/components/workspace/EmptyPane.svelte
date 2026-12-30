@@ -93,7 +93,7 @@
     place-items: center;
     width: 48px;
     height: 48px;
-    border-radius: 12px;
+    border-radius: var(--radius-xl);
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-2);
@@ -104,14 +104,14 @@
   }
   h2 {
     margin: 0;
-    font-size: 18px;
+    font-size: var(--fs-2xl);
     font-weight: 600;
     color: var(--text);
     overflow-wrap: anywhere;
   }
   .path {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -142,7 +142,7 @@
     flex-wrap: wrap;
     justify-content: center;
     gap: 6px 16px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .keys {
     display: none;
@@ -154,9 +154,9 @@
   }
   kbd {
     font-family: var(--mono, monospace);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border);
     color: var(--text-2);
   }

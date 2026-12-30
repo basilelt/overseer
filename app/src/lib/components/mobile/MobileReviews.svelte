@@ -68,7 +68,7 @@
   }
   h3 {
     margin: 12px 16px 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -106,7 +106,7 @@
     white-space: nowrap;
   }
   .sub {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .empty {
     display: flex;

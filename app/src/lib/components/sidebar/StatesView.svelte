@@ -77,14 +77,14 @@
     align-items: center;
     gap: 6px;
     margin: 6px 12px 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-2);
   }
   .n {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
@@ -97,7 +97,7 @@
     margin: 0 6px;
     padding: 0 6px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: none;
     text-align: left;
     font-weight: 600;
@@ -117,12 +117,12 @@
     text-align: center;
   }
   :global(:root.phone) .head {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .bucket {
     flex: none;
     height: var(--touch);
     padding: 0 10px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
 </style>
