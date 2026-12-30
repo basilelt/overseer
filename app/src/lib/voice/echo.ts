@@ -12,7 +12,7 @@ const INTERJECTION = new Set([
   ...(
     'yes please okay ok yeah yep nope sure thanks now again go do continue right correct exactly ' +
     'oui daccord merci continue encore vasy vas stp ' +
-    'ja doch weiter bitte genau danke mach los ' +
+    'ja doch weiter bitte genau danke mach ' +
     'si vale claro sigue gracias adelante ' +
     'certo grazie vai sim obrigado tak evet'
   ).split(' '),
@@ -139,6 +139,9 @@ export class EchoGuard {
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
+    // Word for word what was just played: "you can go ahead" is no approval then.
+    const said = keys.length >= 3 && (!this.spoken.includes('?') || keys.some((k) => SPEAKER.includes(k)));
+    if (said && followed(keys, reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + keys.length))) return true;
     if (keys.length > 4 && !this.spoken.includes('?') && followed(keys.slice(-3), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
     const echoed = keys.filter((k) => near([k], around));
@@ -164,6 +167,9 @@ export class EchoGuard {
     return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
 }
+
+/** Who asks, in a question of the reply; its answer rarely repeats them. */
+const SPEAKER = ['i', 'you', 'we'];
 
 const POLITE = 'please thanks stp merci bitte danke gracias grazie obrigado tak'.split(' ');
 const COMMAND = new Set(
@@ -203,7 +209,7 @@ function answers(keys: string[], reply: string[]): boolean {
         continue;
       }
       if (!solid) continue;
-      if (INTERJECTION.has(k)) own ||= after && k !== keys[n - 1] && !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0]));
+      if (INTERJECTION.has(k)) own ||= after && k !== keys[n - 1] && !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0])) && !(k.length > 3 && next.some((r) => r.includes(k)));
       else if (n === keys.length - 2 && COMMAND.has(k) && POINTER.includes(keys[n + 1]) && !reply.slice(at, at + 6).includes(keys[n + 1])) own = true;
       after = false;
     }
