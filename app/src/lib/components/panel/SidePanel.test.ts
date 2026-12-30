@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 async function rendered(lastAssistantText: string, extra: { line?: object; activity?: object; git?: boolean; selected?: object | null; terms?: object[]; usage?: object; tasks?: object[]; acp?: object[] } = {}) {
   vi.resetModules();
   if (extra.usage) (await import('../../usage/store.svelte')).chipFeed.data = extra.usage as never;
-  if (extra.acp) (await import('../../acp/children.svelte')).acpKids.list = extra.acp as never;
+  if (extra.acp) await (await import('../../acp/children.svelte')).refreshAcpKids(() => ({ acpSessions: async () => extra.acp as never }));
   const activity = { l1: { workLog: [], todos: [], editedFiles: [], needsInput: false, lastAssistantText, ...extra.activity } };
   const { app } = await import('../../state.svelte');
   app.data.activity = activity as never;

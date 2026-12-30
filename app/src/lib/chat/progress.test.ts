@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEntry, SubagentSummary } from '../types';
-import { agentElapsed, deriveProgress, NO_PROGRESS, runElapsed, segments, visible } from './progress';
+import { agentElapsed, deriveProgress, NO_PROGRESS, runElapsed, segments, visible, withDelegated } from './progress';
 
 let n = 0;
 const sub = (o: Partial<SubagentSummary> = {}): SubagentSummary => ({
@@ -122,5 +122,34 @@ describe('elapsed', () => {
     expect(runElapsed(p, Date.parse('2026-10-30T10:01:05Z'))).toBe(65_000);
     expect(runElapsed(NO_PROGRESS, 5)).toBe(0);
     expect(agentElapsed(p.agents[0], Date.parse('2026-10-30T10:00:10Z'))).toBe(10_000);
+  });
+});
+
+describe('delegated children in the strip', () => {
+  const task = (id: string, status: string, over: Record<string, unknown> = {}) =>
+    ({ task: { id, title: `t-${id}`, agent: 'codex', status, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:05:00Z', model: '', ...over }, depth: 1 }) as unknown as import('../panel/delegations').Delegation;
+  const acp = (id: string, state: string, over: Record<string, unknown> = {}) =>
+    ({ acp: { id, agent: 'goose', name: 'goose', title: null, state, needsInput: false, createdAt: 1767225600000, updatedAt: 1767225900000, ...over }, depth: 1 }) as unknown as import('../panel/delegations').Delegation;
+
+  it('maps task and ACP children to sub-agent rows with their state', () => {
+    const p = deriveProgress([], null, [task('a', 'in_progress'), task('b', 'in_testing'), task('c', 'completed', { error: 'boom' }), task('d', 'completed', { error: 'cancelled' }), acp('s', 'busy'), acp('n', 'ready', { needsInput: true }), acp('f', 'failed'), acp('r', 'ready', { title: 'done work' })]);
+    expect(p.agents.map((a) => [a.id, a.state])).toEqual([['task:a', 'running'], ['task:b', 'done'], ['task:c', 'failed'], ['task:d', 'done'], ['acp:s', 'running'], ['acp:n', 'running'], ['acp:f', 'failed'], ['acp:r', 'done']]);
+    expect(p.running).toBe(3);
+    expect(p.failed).toBe(2);
+    expect(p.agents[7].description).toBe('done work');
+    expect(p.agents[5].activity).toBe('needs input');
+    expect(p.startedAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(visible(p, false)).toBe(true);
+  });
+
+  it('adds nothing without children and does not duplicate a row', () => {
+    expect(deriveProgress([], null, [])).toEqual(NO_PROGRESS);
+    const once = deriveProgress([], null, [task('a', 'auto')]);
+    expect(withDelegated(once, [task('a', 'auto')]).agents).toHaveLength(1);
+  });
+
+  it('tolerates unparseable dates', () => {
+    const p = deriveProgress([], null, [task('a', 'auto', { createdAt: 'nope' })]);
+    expect(p.agents[0].startedAt).toBeNull();
   });
 });

@@ -1,5 +1,7 @@
 import type { ChatEntry, Todo, SubagentSummary } from '../types';
 import { elapsedMs } from './agents';
+import type { Delegation } from '../panel/delegations';
+import { acpDelegationState } from '../panel/delegations';
 
 export type StepState = Todo['state'];
 
@@ -47,7 +49,7 @@ export const NO_PROGRESS: RunProgress = {
   startedAt: null,
 };
 
-export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null): RunProgress {
+export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null, delegated: readonly Delegation[] = []): RunProgress {
   let plan: Todo[] | undefined;
   let activity: string | null = null;
   const agents: ProgressAgent[] = [];
@@ -90,7 +92,7 @@ export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null)
     if (steps[i].state === 'completed') done++;
     else if (steps[i].state === 'in_progress' && current < 0) current = i;
   }
-  return { steps, done, current, activity, agents, running, failed, startedAt };
+  return withDelegated({ steps, done, current, activity, agents, running, failed, startedAt }, delegated);
 }
 
 export function visible(p: RunProgress, busy: boolean, live = true): boolean {
@@ -123,4 +125,60 @@ export function runElapsed(p: RunProgress, now: number): number {
 
 export function agentElapsed(a: ProgressAgent, now: number): number {
   return elapsedMs({ ...a, agentId: null, type: null, lastActivity: null }, now);
+}
+
+const iso = (v: string | number | null | undefined): string | null => {
+  if (v == null || v === '') return null;
+  const ms = typeof v === 'number' ? v : Date.parse(v);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+};
+
+export function delegatedAgents(list: readonly Delegation[]): ProgressAgent[] {
+  return list.map((d) => {
+    if (d.task) {
+      const t = d.task;
+      const state: SubagentSummary['state'] =
+        t.status === 'auto' || t.status === 'in_progress' ? 'running' : t.error && t.error !== 'cancelled' ? 'failed' : 'done';
+      return {
+        id: `task:${t.id}`,
+        name: t.agent,
+        description: t.title,
+        state,
+        background: true,
+        startedAt: iso(t.createdAt),
+        endedAt: state === 'running' ? null : iso(t.updatedAt),
+        tokens: 0,
+        toolCount: 0,
+        activity: null,
+        model: t.model || undefined,
+      };
+    }
+    const s = d.acp;
+    const st = acpDelegationState(s);
+    const state: SubagentSummary['state'] = st === 'running' || st === 'input' ? 'running' : st === 'failed' ? 'failed' : 'done';
+    return {
+      id: `acp:${s.id}`,
+      name: s.agent,
+      description: s.title || s.name || s.agent,
+      state,
+      background: true,
+      startedAt: iso(s.createdAt),
+      endedAt: state === 'running' ? null : iso(s.updatedAt),
+      tokens: 0,
+      toolCount: 0,
+      activity: st === 'input' ? 'needs input' : null,
+    };
+  });
+}
+
+export function withDelegated(p: RunProgress, delegated: readonly Delegation[]): RunProgress {
+  if (!delegated.length) return p;
+  const rows = delegatedAgents(delegated);
+  const have = new Set(p.agents.map((a) => a.id));
+  const extra = rows.filter((a) => !have.has(a.id));
+  const running = p.running + extra.filter((a) => a.state === 'running').length;
+  const failed = p.failed + extra.filter((a) => a.state === 'failed').length;
+  let startedAt = p.startedAt;
+  for (const a of extra) if (a.state === 'running' && a.startedAt && (!startedAt || a.startedAt < startedAt)) startedAt = a.startedAt;
+  return { ...p, agents: [...p.agents, ...extra], running, failed, startedAt };
 }

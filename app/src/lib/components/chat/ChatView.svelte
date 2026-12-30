@@ -15,6 +15,8 @@
   import { anchorOf, chats, type Anchor } from '../../chat/cache';
   import { hostKey } from '../../window';
   import { setMode } from '../../chat/viewmode.svelte';
+  import { acpKids } from '../../acp/children.svelte';
+  import { delegations } from '../../panel/delegations';
   import { deriveProgress, visible as progressVisible } from '../../chat/progress';
   import RunProgress from './RunProgress.svelte';
   import { clock } from '../../chat/clock.svelte';
@@ -65,7 +67,8 @@
   const visibleEntries = $derived(chat.entries.slice(Math.max(0, chat.entries.length - shown)));
   const hiddenLocal = $derived(chat.entries.length - visibleEntries.length);
   const model = $derived(chat.model);
-  const progress = $derived(deriveProgress(chat.entries, chat.plan));
+  const ownTask = $derived(app.data.tasks.find((x) => x.lineId === lineId));
+  const progress = $derived(deriveProgress(chat.entries, chat.plan, delegations(app.data.tasks, ownTask, acpKids.list)));
   const showProgress = $derived(progressVisible(progress, !!local?.busy, view?.state === 'running' || view?.state === 'attention'));
 
   setContext('chat-line', () => lineId);

@@ -85,3 +85,12 @@ describe('acpProgress', () => {
     expect(acpProgress(v).activity).toBeNull();
   });
 });
+
+describe('acpProgress with delegated children', () => {
+  it('lists delegated sessions as sub-agent rows', () => {
+    const d = [{ acp: { id: 's1', agent: 'goose', name: 'goose', title: 'dig', state: 'busy', needsInput: false, createdAt: 1767225600000, updatedAt: 1767225600000 }, depth: 1 }] as unknown as Parameters<typeof acpProgress>[2];
+    const p = acpProgress(EMPTY_VIEW, null, d);
+    expect(p.agents.map((a) => [a.id, a.state, a.description])).toEqual([['acp:s1', 'running', 'dig']]);
+    expect(p.running).toBe(1);
+  });
+});

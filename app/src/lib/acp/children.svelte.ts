@@ -1,7 +1,13 @@
 import type { AcpApi } from './routes';
 import type { AcpSession } from './types';
 
-export const acpKids = $state.raw<{ list: AcpSession[] }>({ list: [] });
+let kids = $state.raw<AcpSession[]>([]);
+
+export const acpKids = {
+  get list(): AcpSession[] {
+    return kids;
+  },
+};
 
 export const KIDS_COOLDOWN_MS = 3_000;
 
@@ -16,14 +22,14 @@ export function refreshAcpKids(api: (() => Pick<AcpApi, 'acpSessions'> | null) |
   return a
     .acpSessions()
     .then((list) => {
-      acpKids.list = list.filter((s) => s.parent);
+      kids = list.filter((s) => s.parent);
     })
     .catch(() => {})
     .finally(() => (loading = false));
 }
 
 export function resetAcpKids() {
-  acpKids.list = [];
+  kids = [];
   loading = false;
   at = -Infinity;
 }

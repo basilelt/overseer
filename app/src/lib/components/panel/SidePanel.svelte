@@ -2,7 +2,7 @@
   import '../../i18n/parts/dialogs.use';
   import '../../i18n/parts/review.use';
   import { onMount, untrack } from 'svelte';
-  import { onPresence, presence } from '../../presence';
+  import { visibleClock } from '../../visible-clock';
   import { plainSnippet } from '../../activity';
   import { t, type Key } from '../../i18n.svelte';
   import '../../i18n/parts/delegation.use';
@@ -130,14 +130,7 @@
     if (!id || !app.client) return;
     untrack(() => void refreshAcpKids(acpApi));
     if (!busy) return;
-    const tick = setInterval(() => {
-      if (presence().visible) void refreshAcpKids(acpApi);
-    }, KIDS_POLL_MS);
-    const off = onPresence((p) => p.visible && void refreshAcpKids(acpApi));
-    return () => {
-      clearInterval(tick);
-      off();
-    };
+    return visibleClock(() => void refreshAcpKids(acpApi), KIDS_POLL_MS);
   });
 
   onMount(() => {
