@@ -1,4 +1,5 @@
 use crate::agents::Transcript;
+use crate::plan::TaskPlan;
 use crate::usage::{Meter, Tokens};
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Value};
@@ -49,6 +50,7 @@ struct State {
     last_prompt: Option<String>,
     model: Option<String>,
     todos: Vec<Value>,
+    tasks: TaskPlan,
     edited: Vec<String>,
     edited_set: HashSet<String>,
     dirs: Vec<String>,
@@ -822,11 +824,17 @@ impl State {
                 }
                 for c in content.as_array().into_iter().flatten() {
                     match c["type"].as_str() {
-                        Some("tool_result") => self.finish(
-                            c["tool_use_id"].as_str().unwrap_or(""),
-                            c["is_error"] == true,
-                            ts,
-                        ),
+                        Some("tool_result") => {
+                            let call = c["tool_use_id"].as_str().unwrap_or("");
+                            let failed = c["is_error"] == true;
+                            if self.tasks.awaits(call) {
+                                let out = crate::chat::output_text(&c["content"]);
+                                if self.tasks.result(call, failed, &out) {
+                                    self.todos = self.tasks.items();
+                                }
+                            }
+                            self.finish(call, failed, ts)
+                        }
                         Some("text") => self.prompt(c["text"].as_str().unwrap_or("")),
                         _ => {}
                     }
@@ -843,6 +851,12 @@ impl State {
         let (kind, label, path) = match name {
             "TodoWrite" => {
                 self.todos = todos(&input["todos"], "content");
+                return;
+            }
+            "TaskCreate" | "TaskUpdate" => {
+                self.tasks
+                    .apply(c["id"].as_str().unwrap_or(""), name, input);
+                self.todos = self.tasks.items();
                 return;
             }
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
@@ -1021,6 +1035,44 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn claude_task_tools_fill_todos() {
+        let d = tmp_dir("tasks");
+        let p = d.join("t.jsonl");
+        let call = |id: &str, name: &str, input: Value| {
+            json!({"type": "assistant", "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string() + "\n"
+        };
+        let res = |id: &str, text: &str, err: bool| {
+            json!({"type": "user", "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": err}]}}).to_string() + "\n"
+        };
+        let mut s = call(
+            "c1",
+            "TaskCreate",
+            json!({"subject": "Explore", "description": "d"}),
+        );
+        s += &res("c1", "Task #4 created successfully: Explore", false);
+        s += &call("c2", "TaskCreate", json!({"subject": "Wrap up"}));
+        s += &res("c2", "Task #5 created successfully: Wrap up", false);
+        s += &call("c3", "TaskCreate", json!({"subject": "Denied"}));
+        s += &res("c3", "denied", true);
+        s += &call(
+            "u1",
+            "TaskUpdate",
+            json!({"taskId": "4", "status": "in_progress"}),
+        );
+        s += &call(
+            "u2",
+            "TaskUpdate",
+            json!({"taskId": "9", "status": "completed"}),
+        );
+        std::fs::write(&p, s).unwrap();
+        let v = activity("claude", &p, None).unwrap();
+        assert_eq!(
+            v["todos"],
+            json!([{"text": "Explore", "state": "in_progress"}, {"text": "Wrap up", "state": "pending"}])
+        );
     }
 
     #[test]

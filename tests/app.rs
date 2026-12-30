@@ -1996,6 +1996,31 @@ fn transcript_growth_emits_line_activity() {
         .any(|e| e["kind"] == "todos"));
     assert_eq!(paged["plan"][0]["text"], "Wire it");
     assert_eq!(paged["plan"][1]["state"], "pending");
+    for (id, name, input) in [
+        (
+            "toolu_tc1",
+            "TaskCreate",
+            json!({"subject": "Draft", "description": "d"}),
+        ),
+        ("toolu_tc2", "TaskCreate", json!({"subject": "Ship"})),
+        (
+            "toolu_tu1",
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"}),
+        ),
+    ] {
+        let e = json!({"type": "assistant", "sessionId": sid, "timestamp": ts, "message": {"content": [
+            {"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        writeln!(f, "{e}").unwrap();
+    }
+    let todos = wait_for(|| {
+        let a = app.ok("GET", &format!("/v1/lines/{line}/activity"), Value::Null);
+        (a["todos"][0]["text"] == "Draft").then(|| a["todos"].clone())
+    });
+    assert_eq!(
+        todos,
+        json!([{"text": "Draft", "state": "in_progress"}, {"text": "Ship", "state": "pending"}])
+    );
     assert_eq!(added["tool"]["kind"], "edit");
     assert_eq!(added["tool"]["state"], "running");
     let (code, _) = app.req(

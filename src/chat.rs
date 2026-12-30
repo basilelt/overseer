@@ -1,5 +1,6 @@
 use crate::activity::{codex_failed, command_label};
 use crate::agents::Transcript;
+use crate::plan::TaskPlan;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Map, Value};
@@ -121,13 +122,6 @@ impl Sub {
     }
 }
 
-struct PlanItem {
-    call: String,
-    id: String,
-    text: String,
-    state: String,
-}
-
 struct Chat {
     agent: String,
     kind: Option<Transcript>,
@@ -146,8 +140,7 @@ struct Chat {
     rev: u64,
     model: Option<String>,
     plan: Option<Value>,
-    items: Vec<PlanItem>,
-    created: u64,
+    tasks: TaskPlan,
     used_ms: i64,
     last_msg: Option<(String, String)>,
     live: Option<bool>,
@@ -189,8 +182,7 @@ impl Chat {
             rev: base,
             model: None,
             plan: None,
-            items: vec![],
-            created: 0,
+            tasks: TaskPlan::default(),
             used_ms: now_ms(),
             last_msg: None,
             live: None,
@@ -317,8 +309,6 @@ impl Chat {
     }
 }
 
-const MAX_PLAN: usize = 200;
-
 fn cap(s: &str, n: usize) -> (String, bool) {
     if s.len() <= n {
         return (s.to_string(), false);
@@ -404,7 +394,7 @@ fn user_text(s: &str) -> UserText {
     UserText::Prompt(capped(t, USER_CAP))
 }
 
-fn output_text(v: &Value) -> String {
+pub(crate) fn output_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(a) => a
@@ -611,77 +601,18 @@ impl Chat {
     }
 
     fn task_plan(&mut self, call: &str, name: &str, input: &Value) {
-        if name == "TaskCreate" {
-            let Some(text) = input["subject"].as_str() else {
-                return;
-            };
-            self.created += 1;
-            self.items.push(PlanItem {
-                call: call.to_string(),
-                id: self.created.to_string(),
-                text: text.to_string(),
-                state: "pending".to_string(),
-            });
-            if self.items.len() > MAX_PLAN {
-                let i = self
-                    .items
-                    .iter()
-                    .position(|x| x.state == "completed")
-                    .unwrap_or(0);
-                self.items.remove(i);
-            }
-        } else {
-            let id = input["taskId"]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| input["taskId"].as_u64().map(|n| n.to_string()));
-            let Some(i) = id.and_then(|id| self.items.iter().position(|x| x.id == id)) else {
-                return;
-            };
-            match input["status"].as_str() {
-                Some("deleted") => {
-                    self.items.remove(i);
-                }
-                st => {
-                    if let Some(st @ ("pending" | "in_progress" | "completed")) = st {
-                        self.items[i].state = st.to_string();
-                    }
-                    if let Some(t) = input["subject"].as_str() {
-                        self.items[i].text = t.to_string();
-                    }
-                }
-            }
-        }
+        self.tasks.apply(call, name, input);
         self.sync_plan();
     }
 
     fn task_result(&mut self, call: &str, failed: bool, out: &str) {
-        let Some(i) = self.items.iter().position(|x| x.call == call) else {
-            return;
-        };
-        if failed {
-            self.items.remove(i);
-        } else if let Some(n) = out
-            .split_once('#')
-            .map(|(_, r)| {
-                r.chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-            })
-            .filter(|n| !n.is_empty())
-        {
-            self.items[i].id = n;
+        if self.tasks.result(call, failed, out) {
+            self.sync_plan();
         }
-        self.sync_plan();
     }
 
     fn sync_plan(&mut self) {
-        self.plan = Some(Value::Array(
-            self.items
-                .iter()
-                .map(|x| json!({"text": x.text, "state": x.state}))
-                .collect(),
-        ));
+        self.plan = Some(Value::Array(self.tasks.items()));
     }
 
     fn push_todos(&mut self, id: &str, at: Option<i64>, list: Value) {
