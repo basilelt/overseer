@@ -607,8 +607,8 @@ fn claude_found_from(
         f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);
         f.activity_ms = f.activity_ms.max(l.updated_ms);
         f.alive = Some((l.pid, args));
-        f.busy = l.busy;
-        f.busy_known = true;
+        f.busy = l.busy == Some(true);
+        f.busy_known = l.busy.is_some();
         f.tmux = l.tmux;
         status_ms.insert(key, l.status_ms);
     }
