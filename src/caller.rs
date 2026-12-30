@@ -330,7 +330,12 @@ pub fn admit(me: &str, r: &mut Request) -> Res<()> {
             }
             sign(r, "parentId", me, Some(CREATE_KEYS))
         }
-        ("PATCH", ["v1", "tasks", _]) => sign(r, "from", me, Some(PATCH_KEYS)),
+        ("PATCH", ["v1", "tasks", _]) => {
+            if body(r)?["status"] == crate::status::AUTO {
+                return Err(owner_only(r));
+            }
+            sign(r, "from", me, Some(PATCH_KEYS))
+        }
         ("POST", ["v1", "tasks", _, "messages" | "cancel" | "votes"])
         | ("POST", ["v1", "lines", _, "agent-message"])
         | ("PATCH", ["v1", "review", "comments", _]) => sign(r, "from", me, None),
@@ -513,6 +518,13 @@ mod tests {
         let agent = r#"{"agent":"vibe"}"#;
         assert_eq!(
             admit("ME", &mut req("PATCH", "/v1/tasks/ME", agent))
+                .unwrap_err()
+                .0,
+            403
+        );
+        let queue = r#"{"status":"auto"}"#;
+        assert_eq!(
+            admit("ME", &mut req("PATCH", "/v1/tasks/T2", queue))
                 .unwrap_err()
                 .0,
             403

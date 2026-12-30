@@ -1,22 +1,12 @@
 #![cfg(unix)]
 mod common;
 
-use common::{bin, read_until, send, wait, wait_for, App};
+use common::{bin, read_until, send, version, wait, wait_for, App};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-
-fn version(sock: &Path) -> Option<Value> {
-    let mut s = UnixStream::connect(sock).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    s.write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-        .ok()?;
-    let mut out = String::new();
-    s.read_to_string(&mut out).ok()?;
-    serde_json::from_str(out.split_once("\r\n\r\n")?.1).ok()
-}
 
 #[test]
 fn hot_upgrade_keeps_terms_alive() {

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{bin, read_until, send, wait, wait_for, App};
+use common::{bin, read_until, send, version, wait, wait_for, App};
 use serde_json::{json, Value};
 
 struct Agent<'a> {
@@ -210,10 +210,7 @@ fn a_running_agent_keeps_its_tools_and_its_limits_across_a_hot_upgrade() {
     let app = App::new("caller-up", json!({"autoConcurrency": 0}));
     let a = agent(&app, "Mine");
     app.ok("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
-    wait_for(|| {
-        let (code, v) = app.req("GET", "/v1/version", Value::Null);
-        (code == 200 && v["epoch"] == 1).then_some(())
-    });
+    wait_for(|| version(&app.fx.sock).filter(|v| v["epoch"] == 1));
     is_refused(
         a.sends("PUT", "/v1/tasks/agent-tasks", json!({"enabled": false})),
         "after the upgrade",
