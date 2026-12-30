@@ -390,9 +390,7 @@ async fn falls_back_to_the_rsa_key_when_the_server_refuses_the_mldsa_one() {
     let srv = serve(rsa.public_key().clone(), None, true).await;
     let d = dir("fallback");
     let known = KnownHosts::new(d.join("known_hosts"));
-    known
-        .trust("127.0.0.1", srv.port, &srv.host_key)
-        .unwrap();
+    known.trust("127.0.0.1", srv.port, &srv.host_key).unwrap();
     let (ask, asked) = asker(&[]);
     let mut s = session(&mldsa, &known, ask);
     s.keys = vec![Arc::new(mldsa.clone()), Arc::new(rsa.clone())];
