@@ -36,7 +36,7 @@ export class WebError extends Error {
   }
 }
 
-export const FATAL_CODES: readonly WebErrorCode[] = ['noRelay', 'notInstalled', 'hostKeyChanged', 'hostKeyDeclined', 'deviceKey', 'noAnswer', 'noDaemon', 'badAnswer'];
+export const FATAL_CODES: readonly WebErrorCode[] = ['noRelay', 'notInstalled', 'hostKeyChanged', 'hostKeyDeclined', 'deviceKey'];
 
 export function errorCode(e: unknown): WebErrorCode | undefined {
   return e instanceof WebError ? e.code : undefined;

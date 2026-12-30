@@ -12,7 +12,7 @@ export function relayError(base: string): WebError {
   return new WebError('relayUnreachable', { url: base });
 }
 
-export function connectRelay(url: string, WS: typeof WebSocket = WebSocket): Promise<RawTransport> {
+export function connectRelay(url: string, signal?: AbortSignal, WS: typeof WebSocket = WebSocket): Promise<RawTransport> {
   return new Promise((resolve, reject) => {
     let ws: WebSocket;
     try {
@@ -22,6 +22,12 @@ export function connectRelay(url: string, WS: typeof WebSocket = WebSocket): Pro
     }
     ws.binaryType = 'arraybuffer';
     let up = false;
+    // Chromium queues every later socket to this address behind one that is still connecting.
+    signal?.addEventListener('abort', () => {
+      if (up) return;
+      ws.close();
+      reject(new WebError('cancelled'));
+    });
     const t: RawTransport = {
       onData: null,
       onClose: null,
