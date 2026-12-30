@@ -10,11 +10,15 @@ class ReviewCounts {
   any = $derived(Object.keys(this.byWorktree).length > 0);
   resolved = $state.raw<Record<string, string>>({});
   private client: unknown = null;
+  private here: (() => boolean) | null = null;
   private off: (() => void) | null = null;
 
   ensure() {
-    if (!app.connected || !app.client || this.client === app.client) return;
+    const same = this.here?.() ?? false;
+    if (!app.connected || !app.client || (same && this.client === app.client)) return;
+    if (this.here && !same) this.threads = new Map();
     this.client = app.client;
+    const here = (this.here = app.here());
     this.off?.();
     this.off = app.onChange((_p, _n, e) => {
       if (e.type === 'review.thread' && e.data?.thread?.id) this.put(e.data.thread);
@@ -22,9 +26,11 @@ class ReviewCounts {
     });
     reviewApi(app.client)
       .threads()
-      .then((ts) => (this.threads = new Map(ts.map((t) => [t.id, { worktree: t.worktree, status: t.status }]))))
+      .then((ts) => {
+        if (here()) this.threads = new Map(ts.map((t) => [t.id, { worktree: t.worktree, status: t.status }]));
+      })
       .catch(() => {
-        if (this.client === app.client) this.client = null;
+        if (this.here === here) this.here = null;
       });
   }
 

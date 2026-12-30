@@ -1,5 +1,5 @@
 import '../i18n/parts/settings.use';
-import { hostId } from '../hooks';
+import { loadStatus } from '../host/status';
 import { t } from '../i18n.svelte';
 import { app } from '../state.svelte';
 import type { LidPower } from '../types';
@@ -13,14 +13,7 @@ export function lidAvailable(): boolean {
 
 export async function loadLid(force = false) {
   if (!lidAvailable()) return;
-  const host = hostId(app.conn);
-  if (!force && lid.host === host && lid.status) return;
-  lid.host = host;
-  try {
-    lid.status = await app.api.lidPower();
-  } catch {
-    lid.status = null;
-  }
+  await loadStatus(lid, (a) => a.lidPower(), force);
 }
 
 export async function setLid(el: HTMLInputElement) {
@@ -30,12 +23,14 @@ export async function setLid(el: HTMLInputElement) {
     return;
   }
   lid.busy = true;
+  const here = app.here();
   try {
-    lid.status = await app.api.setLidPower(on);
+    const status = await app.api.setLidPower(on);
+    if (here()) lid.status = status;
   } catch (e) {
     el.checked = !on;
     const error = errorText(e);
-    if (lid.status) lid.status = { ...lid.status, error };
+    if (here() && lid.status) lid.status = { ...lid.status, error };
     app.notify(t('settings.lidClosedFailed', { error }), 'error');
   } finally {
     lid.busy = false;
