@@ -20,7 +20,14 @@
   const plan = $derived.by(() => {
     const c = ask.toolCall;
     if (c?.kind !== 'switch_mode') return '';
-    const text = (c.content ?? []).map((x) => (x.type === 'content' ? (x.content.text ?? '') : '')).join('\n').trim();
+    const parts: unknown[] = Array.isArray(c.content) ? c.content : [];
+    const text = parts
+      .map((x) => {
+        const p = x as { type?: unknown; content?: { text?: unknown } } | null;
+        return p && p.type === 'content' && typeof p.content?.text === 'string' ? p.content.text : '';
+      })
+      .join('\n')
+      .trim();
     if (text) return text;
     const raw = (c.rawInput as { plan?: unknown } | null | undefined)?.plan;
     return typeof raw === 'string' ? raw.trim() : '';

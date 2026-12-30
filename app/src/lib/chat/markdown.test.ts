@@ -32,7 +32,9 @@ describe('chat markdown', () => {
     expect(inline('**bold `a` and `b` end**')).toBe('<strong>bold <code>a</code> and <code>b</code> end</strong>');
     expect(inline('_see `x`_')).toBe('<em>see <code>x</code></em>');
     expect(inline('`**not bold**`')).toBe('<code>**not bold**</code>');
-    expect(inline('\u0001 `a`')).toBe('\u0001 <code>a</code>');
+    expect(inline('\u00010\u0001 and `a`')).toBe('0 and <code>a</code>');
+    expect(inline('[x](https://a/`b`)')).not.toContain('href="https://a/<');
+    expect(inline('https://h.io/o/`R.md` here')).not.toContain('href="https://h.io/o/<');
   });
 
   it('only links http(s) and mailto urls', () => {

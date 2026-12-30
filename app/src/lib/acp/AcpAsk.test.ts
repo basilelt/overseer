@@ -43,6 +43,12 @@ describe('permission card', () => {
     expect(html(ask())).not.toContain('data-plan');
   });
 
+  it('survives malformed tool call content', () => {
+    for (const content of [[{ type: 'content' }], [null], 'str', { a: 1 }]) {
+      expect(() => html({ ...ask(), toolCall: { toolCallId: 'c', kind: 'switch_mode', content } as never })).not.toThrow();
+    }
+  });
+
   it('disables the buttons while an answer is in flight', () => {
     expect(html(ask(), true)).toMatch(/disabled[^>]*data-option="allow"/);
   });
