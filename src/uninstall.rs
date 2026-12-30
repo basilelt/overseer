@@ -384,7 +384,12 @@ struct Cleaned {
     branches: Vec<(PathBuf, String)>,
 }
 
-fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> (Option<Vec<PathBuf>>, Cleaned) {
+fn worktree_dirs(
+    ctx: &Ctx,
+    rep: &mut Report,
+    held: &Held,
+    apply: bool,
+) -> (Option<Vec<PathBuf>>, Cleaned) {
     let mut kept_roots = Some(vec![]);
     let mut cleaned = Cleaned::default();
     for store in stores(ctx) {
@@ -395,6 +400,12 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> (Option<Vec<PathBu
                 }
                 let id = wt.to_string_lossy().into_owned();
                 let root = worktrees::project(&id).map(|(r, _)| PathBuf::from(r));
+                let holds = |r: &PathBuf| held.iter().find(|(c, _)| same(c, r));
+                if let Some((_, why)) = root.as_ref().ok().and_then(holds) {
+                    rep.kept("worktree", &wt, format!("its repository {why}"));
+                    keep_root(&mut kept_roots, &id);
+                    continue;
+                }
                 match worktrees::cleanup_where(ctx, &id, !apply, Some(&id), &owned_branch) {
                     Err((_, why)) => {
                         rep.kept("worktree", &wt, why);
@@ -486,16 +497,13 @@ fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
         .to_vec();
     let gone = cleaned.branches.iter().filter(|(r, _)| same(r, clone));
     args.extend(gone.map(|(_, b)| format!("--exclude=refs/heads/{b}")));
-    args.push("--all".into());
+    args.extend(["--all".into(), "--reflog".into()]);
     let heads = left.iter().filter_map(|e| e.head.clone());
-    let heads: Vec<_> = heads.filter(|h| h.bytes().any(|b| b != b'0')).collect();
-    if !heads.is_empty() {
-        let Ok(visited) = git_out(&dir, &["log", "-g", "--format=%H", "HEAD", "--"]) else {
-            return unknown;
-        };
-        args.extend(visited.lines().map(String::from));
-    }
-    args.extend(heads);
+    args.extend(heads.filter(|h| h.bytes().any(|b| b != b'0')));
+    let Ok(tags) = own_tags(&dir) else {
+        return unknown;
+    };
+    args.extend(tags);
     args.extend(["--not".into(), "--remotes".into()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git_out(&dir, &args).map(|n| n.trim().parse::<u64>()) {
@@ -505,25 +513,41 @@ fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
     }
 }
 
-fn clone_with_work(reviews: &Path, cleaned: &Cleaned) -> Option<(PathBuf, &'static str)> {
+// Tags come with a fetch too: only those the user made count as work.
+fn own_tags(dir: &str) -> Result<Vec<String>, String> {
+    let me = crate::git::git(dir, &["config", "user.email"]).unwrap_or_default();
+    let format = "--format=%(objectname) %(taggeremail)%(committeremail)%(*committeremail)";
+    let all = git_out(dir, &["for-each-ref", format, "refs/tags"])?;
+    let mine = format!("<{}>", me.trim());
+    Ok(all
+        .lines()
+        .filter(|l| l.contains(&mine))
+        .filter_map(|l| l.split(' ').next().map(String::from))
+        .collect())
+}
+
+type Held = Vec<(PathBuf, &'static str)>;
+
+fn clones_with_work(reviews: &Path, cleaned: &Cleaned) -> Held {
     subdirs(reviews)
         .iter()
         .flat_map(|owner| subdirs(owner))
         .filter(|c| c.join(".git").exists() && c.extension().is_none_or(|e| e != "partial"))
-        .find_map(|c| holds_work(&c, cleaned).map(|why| (c, why)))
+        .filter_map(|c| holds_work(&c, cleaned).map(|why| (c, why)))
+        .collect()
 }
 
-fn home_dirs(rep: &mut Report, kept_roots: Option<&[PathBuf]>, cleaned: &Cleaned, apply: bool) {
+fn home_dirs(rep: &mut Report, kept_roots: Option<&[PathBuf]>, held: &Held, apply: bool) {
     let base = crate::paths::overseer_home();
     for d in crate::paths::HOME_DIRS {
         let p = base.join(d);
-        if d == crate::paths::REVIEWS_DIR && keeps_reviews(kept_roots, &p) {
-            rep.kept("dir", &p, "holds the repository of a kept worktree");
-            continue;
-        }
         if d == crate::paths::REVIEWS_DIR {
-            if let Some((clone, why)) = clone_with_work(&p, cleaned) {
+            if let Some((clone, why)) = held.first() {
                 rep.kept("dir", &p, format!("{} {why}", clone.display()));
+                continue;
+            }
+            if keeps_reviews(kept_roots, &p) {
+                rep.kept("dir", &p, "holds the repository of a kept worktree");
                 continue;
             }
         }
@@ -635,8 +659,11 @@ pub fn run(ctx: &Ctx, apply: bool) -> Report {
     statusline_hook(&mut rep, state_dir, apply);
     config_backups(ctx, &mut rep, apply);
     owned_dirs(&mut rep, apply);
-    let (kept_roots, cleaned) = worktree_dirs(ctx, &mut rep, apply);
-    home_dirs(&mut rep, kept_roots.as_deref(), &cleaned, apply);
+    // A worktree takes its reflog with it, so the clones are read before any is removed.
+    let (_, cleaned) = worktree_dirs(ctx, &mut Report::default(), &vec![], false);
+    let held = clones_with_work(&crate::paths::reviews_dir(), &cleaned);
+    let (kept_roots, _) = worktree_dirs(ctx, &mut rep, &held, apply);
+    home_dirs(&mut rep, kept_roots.as_deref(), &held, apply);
     empty_stores(ctx, &mut rep, apply);
     app_data(&mut rep, apply);
     if exists(state_dir) {

@@ -377,8 +377,8 @@ fn worktree_line(ctx: &Ctx, id: &str, fresh: bool) -> Result<Line, (u16, String)
     .map_err(|e| (500, e))?;
     let mut l = find_line(&lines, id).map_err(|e| (404, e))?.clone();
     let Some(top) = crate::review::line_dir(&l)
-        .and_then(|d| crate::git::git(d, &["rev-parse", "--show-toplevel"]))
-        .filter(|t| !t.is_empty())
+        .map(crate::review::top)
+        .transpose()?
     else {
         return Err((
             409,

@@ -293,20 +293,25 @@ fn autostash(dir: &str) -> Option<String> {
 
 fn left_behind(dir: &str, operation: &str, before: Option<&[String]>) -> Option<String> {
     let left = match crate::git::operation(dir) {
-        Ok(Some(op)) => {
-            return Some(format!(
-                "a {op} is now unfinished in this worktree: finish or abort it"
-            ))
-        }
-        Err(e) => return Some(format!("could not check what is left in the worktree: {e}")),
+        Ok(Some(op)) => Some(format!(
+            "a {op} is now unfinished in this worktree: finish or abort it"
+        )),
+        Err(e) => Some(format!("could not check what is left in the worktree: {e}")),
         Ok(None) if operation != "merge" && staged(dir) == Some(true) => {
             Some(format!("the changes of the {operation} are still staged"))
         }
         Ok(None) => changed_since(dir, before),
     };
+    let lock = git_dir(dir).ok().map(|d| d.join("index.lock"));
+    let lock = lock.filter(|l| l.exists()).map(|l| {
+        format!(
+            "{} exists: delete it when no git command is running there",
+            l.display()
+        )
+    });
     let kept = autostash(dir)
         .map(|sha| format!("your uncommitted changes are kept: git stash apply {sha}"));
-    let all: Vec<String> = left.into_iter().chain(kept).collect();
+    let all: Vec<String> = [left, lock, kept].into_iter().flatten().collect();
     (!all.is_empty()).then(|| all.join("; "))
 }
 
@@ -355,7 +360,11 @@ pub fn all_or_nothing(
 ) -> Result<(), String> {
     no_operation(dir)?;
     let operation = args[0];
-    let revs: Vec<String> = commits.iter().map(|c| format!("{c}^{{commit}}")).collect();
+    // Merging an annotated tag records the tag, not its commit.
+    let revs: Vec<String> = commits
+        .iter()
+        .flat_map(|c| [c.to_string(), format!("{c}^{{commit}}")])
+        .collect();
     let mut resolve = vec!["rev-parse"];
     resolve.extend(revs.iter().map(String::as_str));
     let commits: Vec<String> = git_out(dir, &resolve)?.lines().map(String::from).collect();
@@ -364,6 +373,7 @@ pub fn all_or_nothing(
         git_env(
             command("git", dir, args)
                 .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
+                .args(["-c", "rerere.autoupdate=false"])
                 .args(args),
         ),
         limit_for(args),

@@ -923,6 +923,11 @@ pub fn refusal(w: &Value) -> Option<String> {
             "created outside Overseer: it is listed, never touched".into()
         }
         _ if w["locked"] == true => "the worktree is locked (git worktree unlock)".into(),
+        _ if w["state"] == "missing"
+            && w["path"].as_str().is_some_and(|p| Path::new(p).exists()) =>
+        {
+            "git no longer reads it as a worktree, and its files are still there".into()
+        }
         _ if w["state"] == "in_use" => {
             let what = if w["lines"].as_array().is_some_and(|a| !a.is_empty()) {
                 "an agent session"
@@ -1031,6 +1036,11 @@ pub fn cleanup_where(
     if w["state"] == "missing" {
         prune_one(&root, &path).map_err(conflict)?;
     } else {
+        if git(&path, &["rev-parse", "HEAD"])
+            .is_some_and(|h| Some(h.as_str()) != w["head"].as_str())
+        {
+            return Err(conflict("a commit was made there in the meantime"));
+        }
         git_out(&root, &["worktree", "remove", &path]).map_err(conflict)?;
     }
     let mut remove = vec![];
@@ -1083,7 +1093,11 @@ fn usable(ctx: &Ctx, id: &str) -> Res<(String, Value)> {
 pub fn merge_base(ctx: &Ctx, id: &str) -> Res<Value> {
     let (root, w) = usable(ctx, id)?;
     let path = w["path"].as_str().unwrap_or(id).to_string();
-    let base = start_point(&root, &default_branch(&root));
+    let name = default_branch(&root);
+    let base = start_point(&root, &name);
+    if base == "HEAD" {
+        return Err(conflict(format!("cannot find the branch {name}")));
+    }
     all_or_nothing(&path, &["merge", "--no-edit", &base], &[&base], "merge").map_err(conflict)?;
     publish("worktree.updated", json!({"project": root}));
     describe(ctx, &root, &path)

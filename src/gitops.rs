@@ -184,7 +184,13 @@ fn target_q(ctx: &Ctx, r: &Request) -> Res<String> {
 
 fn target_b(ctx: &Ctx, b: &Value) -> Res<String> {
     let s = |k: &str| b[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    target(ctx, s("worktree"), s("lineId"))
+    let wt = s("worktree");
+    let top = target(ctx, wt.clone(), s("lineId"))?;
+    let real = |p: &str| Path::new(p).canonicalize().ok();
+    match wt.filter(|w| real(w) != real(&top)) {
+        Some(w) => Err(conflict(format!("{w} is not the top of a git worktree"))),
+        None => Ok(top),
+    }
 }
 
 fn run(wt: &str, args: &[&str]) -> Res<String> {
@@ -566,7 +572,10 @@ fn fetch_upstream(wt: &str, b: &str, config: &dyn Fn(&[&str]) -> Option<String>)
     let remote = config(&["--get", &format!("branch.{b}.remote")]).unwrap_or_default();
     let refspecs = config(&["--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
     // Git refuses a refspec that writes to a branch that is checked out.
-    if !refspecs.lines().any(|l| l.contains(":refs/heads/")) {
+    if !refspecs
+        .lines()
+        .any(|l| l.contains(":refs/heads/") || l.contains(":refs/*"))
+    {
         return run(wt, &["fetch", "-q"]).map(|_| ());
     }
     let wanted = config(&["--get-all", &format!("branch.{b}.merge")]).unwrap_or_default();
@@ -581,6 +590,11 @@ pub fn pull(wt: &str) -> Res<Value> {
     no_operation(wt)?;
     let config = |args: &[&str]| git(wt, &[&["config"], args].concat());
     fetch_upstream(wt, &b, &config)?;
+    if crate::git::current_branch(wt).as_deref() != Some(b.as_str()) {
+        return Err(conflict(format!(
+            "{b} was left while the pull was fetching"
+        )));
+    }
     let heads = crate::git::fetched_heads(wt).map_err(conflict)?;
     if heads.is_empty() {
         return Err(conflict(format!(
@@ -589,7 +603,8 @@ pub fn pull(wt: &str) -> Res<Value> {
     }
     let mut args = vec!["merge", "--no-edit", "-q"];
     if config(&["--get", "pull.ff"]).as_deref() == Some("only") {
-        args.push("--ff-only");
+        // As in `git pull --no-rebase`, which merges whatever this setting says.
+        args.push("--ff");
     } else {
         match config(&["--type=bool", "--get", "pull.ff"]).as_deref() {
             Some("true") => args.push("--ff"),

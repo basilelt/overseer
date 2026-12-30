@@ -340,16 +340,41 @@ fn missing(path: &str) -> (u16, String) {
     (410, format!("the worktree folder {path} no longer exists"))
 }
 
-fn top(path: &str) -> Res<String> {
+pub fn top(path: &str) -> Res<String> {
     if !Path::new(path).is_absolute() {
         return Err(bad(format!("{path} is not an absolute path")));
     }
     if !Path::new(path).is_dir() {
         return Err(missing(path));
     }
-    crate::git::git(path, &["rev-parse", "--show-toplevel"])
+    let found = crate::git::git(path, &["rev-parse", "--show-toplevel"])
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad(format!("{path} is not in a git worktree")))
+        .ok_or_else(|| bad(format!("{path} is not in a git worktree")))?;
+    match unread(Path::new(path), Path::new(&found)) {
+        Some(e) => Err((409, e)),
+        None => Ok(found),
+    }
+}
+
+// Git answers for the enclosing repository when it cannot read the one it is started in.
+fn unread(path: &Path, top: &Path) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (path, top) = (real(path), real(top));
+    let inside = |d: &Path| path.starts_with(d) && !top.starts_with(d);
+    if let Some(d) = path
+        .ancestors()
+        .take_while(|d| *d != top)
+        .find(|d| d.join(".git").symlink_metadata().is_ok())
+    {
+        return Some(format!("git cannot read the repository in {}", d.display()));
+    }
+    let own = [
+        crate::paths::default_worktrees_dir(),
+        crate::paths::reviews_dir(),
+    ];
+    own.iter()
+        .any(|d| inside(&real(d)))
+        .then(|| format!("{} is no longer a git worktree", path.display()))
 }
 
 pub fn resolve(
@@ -746,7 +771,7 @@ pub fn bases(t: &Target) -> Res<Value> {
 pub struct Summary {
     pub files: usize,
     pub dirty: usize,
-    pub ahead: usize,
+    pub ahead: Option<usize>,
     pub base: Option<String>,
 }
 
@@ -774,8 +799,8 @@ pub fn summary(path: &str, defaults: &diff::Defaults) -> Summary {
     let ahead = mb
         .as_deref()
         .and_then(|m| crate::git::git(path, &["rev-list", "--count", &format!("{m}..HEAD"), "--"]))
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0);
+        .and_then(|n| n.trim().parse().ok());
+    let ahead = if base.is_none() { Some(0) } else { ahead };
     let from = mb.as_deref().unwrap_or("HEAD");
     let tracked = crate::git::git(
         path,
@@ -841,7 +866,7 @@ pub fn related(current: &str, lines: &[Line]) -> Value {
             base,
         } = summary(&path, &defaults);
         let agents = live.iter().filter(|d| **d == path).count();
-        if !is_current && (agents == 0 || (files == 0 && ahead == 0)) {
+        if !is_current && (agents == 0 || (files == 0 && ahead == Some(0))) {
             continue;
         }
         let at = recency(&path);
@@ -2009,7 +2034,7 @@ mod tests {
         let s = summary(busy.to_str().unwrap(), &diff::Defaults::of(&root));
         let full = diff::assemble(busy.to_str().unwrap(), None).unwrap();
         assert_eq!(s.files, full.files.len());
-        assert_eq!((s.files, s.dirty, s.ahead), (3, 2, 1));
+        assert_eq!((s.files, s.dirty, s.ahead), (3, 2, Some(1)));
         assert_eq!(list[1]["base"], "main");
         assert_eq!(list[2]["current"], true);
         assert_eq!(list[2]["main"], true);

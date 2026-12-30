@@ -466,3 +466,50 @@ fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
     common::out(&fx.sb(&["uninstall", "--apply"]));
     assert!(!clone.exists());
 }
+
+#[test]
+fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
+    let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
+    for how in ["detached", "reset", "tag"] {
+        let fx = Fx::new(&format!("uninstall-{how}"), 0);
+        let clone = clone_in(&fx);
+        let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        let at = wt.to_str().unwrap();
+        git(&clone, &["worktree", "add", "-q", "-b", "review/5", at]);
+        if how != "reset" {
+            git(&wt, &["checkout", "-q", "--detach"]);
+        }
+        let commit = ["commit", "-q", "--allow-empty", "-m", "mine"];
+        git(&wt, &[&ident[..], &commit[..]].concat());
+        if how == "tag" {
+            git(&wt, &["tag", "mine"]);
+        }
+        match how {
+            "reset" => git(&wt, &["reset", "-q", "--hard", "HEAD~1"]),
+            _ => git(&wt, &["checkout", "-q", "review/5"]),
+        };
+        if how == "tag" {
+            git(&wt, &["reflog", "expire", "--expire=all", "--all"]);
+        }
+        let dry = common::out(&fx.sb(&["uninstall"]));
+        assert!(dry.contains("on no remote"), "{how}: {dry}");
+        common::out(&fx.sb(&["uninstall", "--apply"]));
+        assert!(clone.join(".git").exists() && wt.exists(), "{how}");
+    }
+}
+
+#[test]
+fn uninstall_does_not_count_tags_that_came_from_the_remote() {
+    let fx = Fx::new("uninstall-release-tag", 0);
+    let clone = clone_in(&fx);
+    let ident = ["-c", "user.name=O", "-c", "user.email=other@example.com"];
+    git(&fx.wt, &["checkout", "-q", "--detach"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "release"];
+    git(&fx.wt, &[&ident[..], &commit[..]].concat());
+    git(&fx.wt, &["tag", "v1"]);
+    git(&fx.wt, &["checkout", "-q", "-"]);
+    git(&clone, &["fetch", "-q", "--tags"]);
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}
