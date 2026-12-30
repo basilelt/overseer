@@ -1,6 +1,6 @@
 import { deepEqual as same } from './reduce';
 
-type Row = { id: string; updatedAt?: string };
+type Row = { id: string; updatedMs?: number };
 type Edit<T> = { change: Partial<T>; order: number; from: T };
 type Open<T> = { saved: T; shown: T; edits: Edit<T>[]; answered: Edit<T>[] };
 
@@ -46,7 +46,7 @@ export class Optimistic<T extends Row> {
     this.show(id, o);
     const accept = (saved: T) => {
       this.current(id);
-      if (saved.updatedAt && o.saved.updatedAt && saved.updatedAt < o.saved.updatedAt) return;
+      if ((saved.updatedMs ?? 0) < (o.saved.updatedMs ?? 0)) return;
       const later = o.answered.filter((e) => e.order > edit.order);
       o.answered.push(edit);
       if (!later.length) return void (o.saved = saved);

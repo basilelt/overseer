@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Optimistic } from './optimistic';
 
-type Row = { id: string; name: string; pinned?: boolean; state?: string; updatedAt?: string };
+type Row = { id: string; name: string; pinned?: boolean; state?: string; updatedMs?: number };
 
 function rig(first: Row = { id: 'a', name: 'saved', pinned: false }) {
   let rows: Row[] = [first, { id: 'b', name: 'other' }];
@@ -95,8 +95,8 @@ describe('Optimistic', () => {
   it('ignores an answer older than what an event brought meanwhile', async () => {
     const r = rig();
     const e = r.change({ name: 'mine' });
-    r.event([row({ name: 'theirs', updatedAt: '2026-01-01T00:00:02Z' })]);
-    await e.accept(row({ name: 'mine', updatedAt: '2026-01-01T00:00:01Z' }));
+    r.event([row({ name: 'theirs', updatedMs: 2 })]);
+    await e.accept(row({ name: 'mine', updatedMs: 1 }));
     expect(r.row()!.name).toBe('theirs');
   });
 

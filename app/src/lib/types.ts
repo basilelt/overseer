@@ -250,6 +250,7 @@ export interface Task {
   votes?: TaskVotes | null;
   createdAt: string;
   updatedAt: string;
+  updatedMs?: number;
 }
 
 export interface TaskMessage {
@@ -799,6 +800,7 @@ export interface Workspace {
   missing?: boolean;
   createdAt: string;
   updatedAt: string;
+  updatedMs?: number;
 }
 
 export interface Folder {
@@ -809,6 +811,7 @@ export interface Folder {
   collapsed: boolean;
   createdAt: string;
   updatedAt: string;
+  updatedMs?: number;
 }
 
 export interface Group {
@@ -819,6 +822,7 @@ export interface Group {
   notifyIdle: boolean;
   createdAt: string;
   updatedAt: string;
+  updatedMs?: number;
 }
 
 export interface BroadcastRequest {
