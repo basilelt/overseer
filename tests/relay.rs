@@ -298,6 +298,39 @@ fn a_refusal_reaches_a_client_that_is_still_sending() {
 }
 
 #[test]
+fn refusals_stay_whole_while_other_refused_clients_linger() {
+    let e = echo();
+    let r = relay(&["--allow", &e, "--max-conns", "1"]);
+    let held = open(&r, "/ssh");
+    for _ in 0..200 {
+        let idle = TcpStream::connect(&r.addr).unwrap();
+        let resp = raw(&r.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(
+            resp.ends_with(r#"{"error":"too many connections"}"#),
+            "{resp:?}"
+        );
+        drop(idle);
+    }
+    drop(held);
+}
+
+#[test]
+fn a_client_that_never_finishes_its_head_gets_a_408() {
+    let e = echo();
+    let r = relay(&["--allow", &e]);
+    std::thread::scope(|sc| {
+        for head in ["", "GET /healthz HTTP/1.1\r\nX: "] {
+            let addr = &r.addr;
+            sc.spawn(move || {
+                let resp = raw(addr, head);
+                assert!(resp.starts_with("HTTP/1.1 408 "), "{head:?}: {resp:?}");
+                assert!(resp.ends_with(r#"{"error":"request timeout"}"#), "{resp:?}");
+            });
+        }
+    });
+}
+
+#[test]
 fn a_reply_closes_the_connection_without_waiting_for_the_head_deadline() {
     let e = echo();
     let r = relay(&["--allow", &e]);

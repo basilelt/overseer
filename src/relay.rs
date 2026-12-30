@@ -213,16 +213,17 @@ fn admit(
     s: &mut TcpStream,
     r: &mut BufReader<TcpStream>,
     ready: Sender<()>,
+    deadline: Instant,
     cfg: &Config,
 ) -> Option<(TcpStream, String)> {
     let head = read_head(r);
     drop(ready);
+    if Instant::now() >= deadline {
+        return refuse(s, 408, "request timeout");
+    }
     let req = match head {
         Ok(h) => h.req,
         Err(HeadErr::TooLarge(c)) => return refuse(s, c, "request too large"),
-        Err(HeadErr::Io(ErrorKind::WouldBlock | ErrorKind::TimedOut)) => {
-            return refuse(s, 408, "request timeout")
-        }
         Err(HeadErr::Io(ErrorKind::InvalidData)) => return refuse(s, 400, "bad request"),
         Err(HeadErr::Io(_)) => return None,
     };
@@ -260,18 +261,19 @@ fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
     let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
     let _ = s.set_write_timeout(Some(HEAD_TIMEOUT));
     let Ok(clone) = s.try_clone() else { return };
+    let deadline = Instant::now() + HEAD_TIMEOUT;
     let (ready, waiting) = mpsc::channel::<()>();
     if let Ok(dog) = s.try_clone() {
         let _ = std::thread::Builder::new()
             .stack_size(STACK)
             .spawn(move || {
                 if waiting.recv_timeout(HEAD_TIMEOUT) == Err(RecvTimeoutError::Timeout) {
-                    let _ = dog.shutdown(Shutdown::Both);
+                    let _ = dog.shutdown(Shutdown::Read);
                 }
             });
     }
     let mut r = BufReader::with_capacity(8 << 10, clone);
-    let Some((up, accept)) = admit(&mut s, &mut r, ready, cfg) else {
+    let Some((up, accept)) = admit(&mut s, &mut r, ready, deadline, cfg) else {
         return finish(&s);
     };
     keepalive(&up);
