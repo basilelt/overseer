@@ -1357,3 +1357,52 @@ fn a_stale_pidfile_never_kills_an_unrelated_group_in_the_project() {
     let _ = child.wait();
     assert!(survived, "an unrelated process was killed by the reap");
 }
+
+fn terminal_grandchild(app: &App, id: &str, on_started: impl FnOnce(u32)) {
+    let pidfile = app.fx.wt.join("term-pid");
+    let _ = std::fs::remove_file(&pidfile);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                app.req(
+                    "POST",
+                    &path(id, "/prompt?wait=true&timeout=20000"),
+                    json!({"text": "term sleep 301 & echo $! > term-pid; sleep 300"}),
+                )
+            }));
+        });
+        let end = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Some(p) = std::fs::read_to_string(&pidfile)
+                .ok()
+                .and_then(|t| t.trim().parse().ok())
+            {
+                break p;
+            }
+            assert!(Instant::now() < end, "the terminal never started");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(alive(pid));
+        on_started(pid);
+    });
+}
+
+#[test]
+fn kill_9_of_the_daemon_leaves_no_terminal_grandchild() {
+    let app = app("acp-term-kill9", &[]);
+    let id = ready(&app);
+    terminal_grandchild(&app, &id, |pid| {
+        unsafe { libc::kill(app.daemon_pid() as i32, libc::SIGKILL) };
+        assert!(gone(&[pid]), "a terminal's child outlived the daemon");
+    });
+}
+
+#[test]
+fn releasing_a_terminal_kills_its_whole_process_tree() {
+    let app = app("acp-term-stop", &[]);
+    let id = ready(&app);
+    terminal_grandchild(&app, &id, |pid| {
+        app.ok("POST", &path(&id, "/stop"), Value::Null);
+        assert!(gone(&[pid]), "a terminal's child outlived the session");
+    });
+}

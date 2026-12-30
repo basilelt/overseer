@@ -320,12 +320,14 @@ impl Conn {
     }
 }
 
+const GUARDED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
 fn kill_agent(pid: u32) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     unsafe {
         libc::kill(pid as i32, libc::SIGTERM);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     kill_pid(pid);
 }
 
@@ -353,13 +355,14 @@ fn spawn_group(c: &mut Command) {
     let _ = c;
 }
 
-fn spawn_tied(c: Command) -> std::io::Result<std::process::Child> {
+fn spawn_tied(c: Command, sig: i32) -> std::io::Result<std::process::Child> {
     #[cfg(target_os = "linux")]
     {
-        crate::extensions::spawn_child_sig(c, 9)
+        crate::extensions::spawn_child_sig(c, sig)
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = sig;
         let mut c = c;
         c.spawn()
     }
@@ -379,6 +382,38 @@ extern "C" fn guard_kill(_: libc::c_int) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn watch_parent(parent: libc::pid_t) {
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return;
+    }
+    let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
+    ev.ident = parent as libc::uintptr_t;
+    ev.filter = libc::EVFILT_PROC;
+    ev.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    ev.fflags = libc::NOTE_EXIT;
+    let r = unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    if r < 0 || unsafe { libc::getppid() } != parent {
+        guard_kill(0);
+    }
+    let _ = std::thread::Builder::new()
+        .name("acp-guard-parent".into())
+        .spawn(move || {
+            let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+            loop {
+                let n =
+                    unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut out, 1, std::ptr::null()) };
+                if n > 0
+                    || (n < 0
+                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR))
+                {
+                    guard_kill(0);
+                }
+            }
+        });
+}
+
 pub fn guard(args: &[String]) -> i32 {
     let Some((program, rest)) = args.split_first() else {
         return 2;
@@ -391,6 +426,8 @@ pub fn guard(args: &[String]) -> i32 {
             libc::signal(sig, guard_kill as *const () as libc::sighandler_t);
         }
     }
+    #[cfg(target_os = "macos")]
+    watch_parent(parent);
     let mut cmd = Command::new(program);
     cmd.args(rest);
     spawn_group(&mut cmd);
@@ -438,27 +475,33 @@ pub fn on_daemon_start(state: &Path) {
     crate::extensions::reap_orphans_in(&state.join("acp-pids"));
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn guard_command(program: &str, args: &[String], c: &Command) -> std::io::Result<Command> {
+    let mut g = Command::new(std::env::current_exe()?);
+    g.arg("acp-guard").arg(program).args(args);
+    g.current_dir(c.get_current_dir().unwrap_or(Path::new("/")));
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => g.env(k, v),
+            None => g.env_remove(k),
+        };
+    }
+    Ok(g)
+}
+
 fn spawn_guarded(
     program: &str,
     args: &[String],
     c: Command,
     stdin: Stdio,
 ) -> std::io::Result<std::process::Child> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let mut g = Command::new(std::env::current_exe()?);
-        g.arg("acp-guard").arg(program).args(args);
-        g.current_dir(c.get_current_dir().unwrap_or(Path::new("/")));
-        for (k, v) in c.get_envs() {
-            match v {
-                Some(v) => g.env(k, v),
-                None => g.env_remove(k),
-            };
-        }
+        let mut g = guard_command(program, args, &c)?;
         g.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::extensions::spawn_child_sig(g, libc::SIGTERM)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (program, args, stdin);
         let mut c = c;
@@ -554,6 +597,7 @@ struct Perm {
 
 struct Term {
     pid: u32,
+    guarded: bool,
     out: Arc<Mutex<(Vec<u8>, bool)>>,
     exit: Arc<(Mutex<Option<ExitStatus>>, Condvar)>,
 }
@@ -561,7 +605,11 @@ struct Term {
 impl Term {
     fn kill(&self) {
         if lock(&self.exit.0).is_none() {
-            kill_pid(self.pid);
+            if self.guarded {
+                kill_agent(self.pid);
+            } else {
+                kill_pid(self.pid);
+            }
         }
     }
 }
@@ -1154,7 +1202,22 @@ impl Session {
                 return Err((INTERNAL, "too many terminals".into()));
             }
         }
-        let mut child = spawn_tied(c).map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
+        let spawned = if GUARDED {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                guard_command(cmd, &targs, &c).and_then(|mut g| {
+                    g.stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
+                    spawn_tied(g, libc::SIGTERM)
+                })
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            spawn_tied(c, 9)
+        } else {
+            spawn_tied(c, 9)
+        };
+        let mut child = spawned.map_err(|e| (INTERNAL, format!("cannot run {cmd}: {e}")))?;
         let pid = child.id();
         let out = Arc::new(Mutex::new((Vec::new(), false)));
         let exit = Arc::new((Mutex::new(None), Condvar::new()));
@@ -1169,7 +1232,11 @@ impl Session {
             let mut g = self.inner();
             if g.terms.len() >= MAX_TERMS || matches!(g.proc, Proc::Stopped | Proc::Failed) {
                 drop(g);
-                kill_pid(pid);
+                if GUARDED {
+                    kill_agent(pid);
+                } else {
+                    kill_pid(pid);
+                }
                 let _ = child.wait();
                 return Err((INTERNAL, "too many terminals".into()));
             }
@@ -1179,6 +1246,7 @@ impl Session {
                 id.clone(),
                 Term {
                     pid,
+                    guarded: GUARDED,
                     out,
                     exit: exit.clone(),
                 },
@@ -1395,7 +1463,7 @@ impl Session {
             dead: AtomicBool::new(false),
             born: std::time::Instant::now(),
             activity: AtomicU64::new(0),
-            guarded: cfg!(target_os = "linux"),
+            guarded: GUARDED,
             pid,
         });
         let gen = {
@@ -1488,7 +1556,7 @@ impl Session {
                         .unwrap_or_else(|| "killed by a signal".into()),
                     Err(e) => e.to_string(),
                 };
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 kill_pid(pid);
                 crate::extensions::remove_pidfile(&pidfile, pid);
                 cn.reaped.store(true, Ordering::SeqCst);
@@ -3173,6 +3241,7 @@ mod tests {
                 format!("t{i}"),
                 Term {
                     pid: 0,
+                    guarded: false,
                     out: Arc::new(Mutex::new((Vec::new(), false))),
                     exit: Arc::new((Mutex::new(Some((Some(0), None))), Condvar::new())),
                 },
