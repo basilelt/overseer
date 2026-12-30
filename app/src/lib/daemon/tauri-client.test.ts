@@ -9,7 +9,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { EVENT_BATCH_MS } from './event-batch';
-import { fromBase64, joinPieces, TauriDaemon } from './tauri-client';
+import { fromBase64, joinPieces, TauriDaemon, WRITE_WAIT_MS } from './tauri-client';
 
 afterEach(() => invoke.mockReset());
 
@@ -234,7 +234,27 @@ describe('TauriDaemon terminal input', () => {
     await vi.waitFor(() => expect(writes()).toEqual(['a', 'bc', 'd']));
     io.write('e');
     io.close();
-    expect(writes()).toEqual(['a', 'bc', 'd', 'e']);
-    expect(invoke.mock.lastCall?.[0]).toBe('term_detach');
+    expect(invoke.mock.lastCall?.[0]).toBe('term_write');
+    answers[2](true);
+    await vi.waitFor(() => expect(writes()).toEqual(['a', 'bc', 'd', 'e']));
+    answers[3](true);
+    await vi.waitFor(() => expect(invoke.mock.lastCall?.[0]).toBe('term_detach'));
+  });
+
+  it('goes on after a while when a command never answers, and still closes', async () => {
+    vi.useFakeTimers();
+    try {
+      invoke.mockImplementation((cmd: string) => (cmd === 'term_write' ? new Promise(() => {}) : Promise.resolve(3)));
+      const io = await new TauriDaemon().attachTerm('t1', () => {});
+      for (const c of 'abc') io.write(c);
+      vi.advanceTimersByTime(WRITE_WAIT_MS);
+      expect(writes()).toEqual(['a', 'bc']);
+      io.close();
+      vi.advanceTimersByTime(WRITE_WAIT_MS);
+      expect(invoke.mock.lastCall?.[0]).toBe('term_detach');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
