@@ -124,6 +124,7 @@ export const mobileEn = {
   'mobile.key.notRecommended': 'not recommended',
   'mobile.key.weakTitle': 'This key type is considered weak',
   'mobile.key.weakBody': 'Since the NSA advisory of December 2026, {type} keys are considered weak. Create a new ML-DSA key and send it to your servers.',
+  'mobile.key.unreadable': 'Overseer could not read the device key of this phone. Restart the phone and try again first. If it still fails, create a new key: servers that only know the old one must then accept the new one.',
   'mobile.key.newTitle': 'New key',
   'mobile.key.newButton': 'Create a new key',
   'mobile.key.newIntro': 'Pick the type of the new key. Overseer keeps the current key as the previous key, so your servers keep working until the new one is on them.',

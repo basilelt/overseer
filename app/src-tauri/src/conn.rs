@@ -96,6 +96,11 @@ pub struct ConnState {
     pub resolved: Option<String>,
     #[serde(rename = "agentForward", skip_serializing_if = "Option::is_none")]
     pub agent_forward: Option<bool>,
+    #[serde(
+        rename = "passwordNotSaved",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub password_not_saved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,6 +153,7 @@ impl Reporter {
         }
         if s.target == last.target {
             s.agent_forward = s.agent_forward.or(last.agent_forward);
+            s.password_not_saved |= last.password_not_saved;
         }
         let changed = describe_change(&last, &s);
         *last = s.clone();
@@ -181,6 +187,10 @@ impl Reporter {
 
     fn remember_agent_forward(&self, on: Option<bool>) {
         self.last.lock().unwrap().agent_forward = on;
+    }
+
+    pub fn remember_unsaved_password(&self, unsaved: bool) {
+        self.last.lock().unwrap().password_not_saved = unsaved;
     }
 
     pub fn prompt(&self, p: Option<Prompt>) {
