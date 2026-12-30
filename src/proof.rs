@@ -6,8 +6,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_COUNT: usize = 20;
@@ -83,12 +83,14 @@ fn is_of_type(ext: &str, head: &[u8]) -> bool {
     }
 }
 
-fn attachable(t: &crate::tasks::Task, path: &Path) -> Res<PathBuf> {
+fn attachable(ctx: &Ctx, t: &crate::tasks::Task, path: &Path) -> Res<PathBuf> {
     let missing = |e: std::io::Error| bad(format!("{}: {e}", path.display()));
     let real = path.canonicalize().map_err(missing)?;
-    let home = t.worktree_path.as_deref().unwrap_or(&t.project);
+    let home = crate::quorum::reviewer_cwd(&crate::registry::db(ctx)?, t)
+        .or_else(|| t.worktree_path.clone())
+        .unwrap_or_else(|| t.project.clone());
     let inside = [
-        PathBuf::from(home),
+        PathBuf::from(&home),
         std::env::temp_dir(),
         PathBuf::from("/tmp"),
     ]
@@ -147,7 +149,12 @@ pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
         .map(|r| pr_images(&r))
         .unwrap_or(false);
     let images = on && proofs.iter().any(|p| p["kind"] == "image");
-    let private = images && task_repo_private(ctx, task);
+    let known = if images {
+        task_repo_private(ctx, task)
+    } else {
+        Some(None)
+    };
+    let private = known == Some(Some(true));
     if private {
         out["privateRepo"] = json!(true);
     }
@@ -164,7 +171,10 @@ pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
             .iter()
             .any(|p| p["kind"] == "image" && p["rawUrl"].is_null())
     {
-        out["imageError"] = json!(UNPUBLISHED_TEXT);
+        out["imageError"] = json!(match known {
+            Some(_) => UNPUBLISHED_TEXT,
+            None => CHECKING_TEXT,
+        });
     }
     out["markdown"] = json!(markdown(&proofs));
     out["proofs"] = json!(proofs);
@@ -181,7 +191,14 @@ pub fn publish_approved(ctx: &Ctx, task: &str) -> Option<String> {
     if !on || !images() {
         return None;
     }
-    let (_, e) = publish_images(ctx, task).err()?;
+    let until = Instant::now() + PUBLISH_LIMIT;
+    let (_, e) = publish_images(ctx, task, until).err()?;
+    if left(until).is_none() {
+        return Some(format!(
+            "publishing them took longer than {} s and was stopped",
+            PUBLISH_LIMIT.as_secs()
+        ));
+    }
     Some(e.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
@@ -236,21 +253,26 @@ struct New<'a> {
     url: Option<String>,
 }
 
+fn too_big() -> (u16, String) {
+    (413, "a proof file may not exceed 8 MB".into())
+}
+
 fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
     let (mime, kind) = mime_of(n.ext).ok_or_else(|| bad("unsupported file type"))?;
-    let size = std::fs::metadata(from)
-        .map_err(|e| (400, format!("{}: {e}", from.display())))?
-        .len();
+    let unreadable = |e: std::io::Error| (400, format!("{}: {e}", from.display()));
+    let mut input = std::fs::File::open(from).map_err(unreadable)?;
+    let size = input.metadata().map_err(unreadable)?.len();
     if size == 0 {
         return Err(bad("the file is empty"));
     }
     if size > MAX_FILE {
-        return Err((413, "a proof file may not exceed 8 MB".into()));
+        return Err(too_big());
     }
     let mut head = Vec::new();
-    std::fs::File::open(from)
-        .and_then(|f| f.take(16).read_to_end(&mut head))
-        .map_err(|e| (400, format!("{}: {e}", from.display())))?;
+    (&mut input)
+        .take(16)
+        .read_to_end(&mut head)
+        .map_err(unreadable)?;
     if !is_of_type(n.ext, &head) {
         return Err(bad(format!(
             "the content of the file is not {}: save it as a real png, jpg, gif, webp, webm or mp4 file with the matching extension",
@@ -262,7 +284,16 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
     let id = ulid(now_ms());
     let file = format!("{id}.{}", n.ext);
     let dest = dir.join(&file);
-    std::fs::copy(from, &dest).map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+    let size = std::fs::File::create(&dest)
+        .and_then(|mut out| {
+            let mut all = head.as_slice().chain(input).take(MAX_FILE + 1);
+            std::io::copy(&mut all, &mut out)
+        })
+        .map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+    if size > MAX_FILE {
+        let _ = std::fs::remove_file(&dest);
+        return Err(too_big());
+    }
     let thumb = kind == "image" && make_thumb(&dest, &dir, &id);
     let at = now_ms();
     let mut v = json!({
@@ -452,7 +483,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
     if !path.is_file() {
         return Err(bad(format!("{raw}: no such file")));
     }
-    let real = attachable(&t, path)?;
+    let real = attachable(ctx, &t, path)?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -746,7 +777,48 @@ pub fn purge(ctx: &Ctx, task: &str) {
 
 const PR_IMAGES_KEY: &str = "proofImagesInPr";
 pub const PROOF_BRANCH: &str = "overseer-proofs";
-const GIT_LIMIT: Duration = Duration::from_secs(120);
+const PUBLISH_LIMIT: Duration = Duration::from_secs(15);
+const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
+
+fn left(until: Instant) -> Option<Duration> {
+    until
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+}
+
+fn lock_until(m: &'static Mutex<()>, until: Instant) -> Option<MutexGuard<'static, ()>> {
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(left(until)?.min(Duration::from_millis(50)))
+            }
+        }
+    }
+}
+
+static APPROVING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub struct Approving(String);
+
+pub fn approving(task: &str) -> Res<Approving> {
+    let mut g = APPROVING.lock().unwrap_or_else(|e| e.into_inner());
+    if g.iter().any(|t| t == task) {
+        return Err((409, "an approval of this task is already running".into()));
+    }
+    g.push(task.to_string());
+    Ok(Approving(task.to_string()))
+}
+
+impl Drop for Approving {
+    fn drop(&mut self) {
+        APPROVING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|t| t != &self.0);
+    }
+}
 
 pub fn pr_images(reg: &crate::registry::Registry) -> bool {
     matches!(reg.get(PR_IMAGES_KEY), Ok(Some(v)) if v == "true")
@@ -785,10 +857,10 @@ pub fn raw_base(remote: &str) -> Option<String> {
         .then(|| format!("https://raw.githubusercontent.com/{owner}/{repo}/{PROOF_BRANCH}"))
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_in(dir: &Path, args: &[&str], until: Instant) -> Result<String, String> {
     let mut c = Command::new("git");
     crate::git::git_env(c.arg("-C").arg(dir).args(args));
-    let out = crate::exec::output_within(&mut c, GIT_LIMIT)?;
+    let out = crate::exec::output_within(&mut c, left(until).ok_or("no time left")?)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -810,11 +882,13 @@ static PUBLISH: Mutex<()> = Mutex::new(());
 
 const PRIVATE_TEXT: &str = "the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only";
 const UNPUBLISHED_TEXT: &str = "some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR";
+const CHECKING_TEXT: &str = "Overseer is still checking whether the repository is private, which decides if the proof images can be published: list the proofs again in a few seconds";
 const PRIVATE_TTL: Duration = Duration::from_secs(600);
 const UNKNOWN_TTL: Duration = Duration::from_secs(300);
-const PRIVATE_LIMIT: Duration = Duration::from_secs(15);
+const CHECK_LIMIT: Duration = Duration::from_secs(60);
+const PRIVATE_LIMIT: Duration = Duration::from_secs(5);
 
-type PrivacyCache = std::collections::HashMap<String, (Option<bool>, std::time::Instant)>;
+type PrivacyCache = std::collections::HashMap<String, (Option<bool>, Instant)>;
 
 static PRIVACY: Mutex<Option<PrivacyCache>> = Mutex::new(None);
 
@@ -834,11 +908,11 @@ pub fn parse_is_private(out: &str) -> Option<bool> {
     }
 }
 
-fn ask_gh_private(repo: &str) -> Option<bool> {
+fn ask_gh_private(repo: &str, limit: Duration) -> Option<bool> {
     let mut cmd = Command::new("gh");
     crate::git::gh_env(cmd.args(["repo", "view", "--json", "isPrivate", "-q", ".isPrivate"]))
         .current_dir(repo);
-    let out = crate::exec::run_within(&mut cmd, PRIVATE_LIMIT).ok()?;
+    let out = crate::exec::run_within(&mut cmd, limit).ok()?;
     out.status
         .success()
         .then(|| parse_is_private(&String::from_utf8_lossy(&out.stdout)))
@@ -853,7 +927,7 @@ fn fresh_privacy(repo: &str) -> Option<Option<bool>> {
     } else {
         UNKNOWN_TTL
     };
-    (std::time::Instant::now().duration_since(*at) < ttl).then_some(*v)
+    (Instant::now().duration_since(*at) < ttl).then_some(*v)
 }
 
 fn store_privacy(repo: &str, v: Option<bool>) {
@@ -861,30 +935,33 @@ fn store_privacy(repo: &str, v: Option<bool>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert(repo.to_string(), (v, std::time::Instant::now()));
+        .insert(repo.to_string(), (v, Instant::now()));
 }
 
 static ASKING: Mutex<()> = Mutex::new(());
 
-pub fn repo_private(repo: &str) -> Option<bool> {
+fn repo_private(repo: &str, until: Instant) -> Option<bool> {
     if let Some(v) = fresh_privacy(repo) {
         return v;
     }
-    let _g = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock_until(&ASKING, until)?;
     if let Some(v) = fresh_privacy(repo) {
         return v;
     }
-    let v = ask_gh_private(repo);
-    store_privacy(repo, v);
+    let v = ask_gh_private(repo, left(until)?.min(PRIVATE_LIMIT));
+    if v.is_some() || left(until).is_some() {
+        store_privacy(repo, v);
+    }
     v
 }
 
 static REFRESHING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<bool> {
+fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<Option<bool>> {
     let repo = proof_repo(t);
-    if let Some(v) = fresh_privacy(&repo) {
-        return v;
+    let known = fresh_privacy(&repo);
+    if known.is_some() {
+        return known;
     }
     {
         let mut run = REFRESHING.lock().unwrap_or_else(|e| e.into_inner());
@@ -895,7 +972,7 @@ fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<bool> {
     }
     let (t, station) = (t.clone(), station.to_string());
     std::thread::spawn(move || {
-        let v = repo_private(&repo);
+        let v = repo_private(&repo, Instant::now() + CHECK_LIMIT);
         REFRESHING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -907,16 +984,15 @@ fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<bool> {
     None
 }
 
-fn task_repo_private(ctx: &Ctx, task: &str) -> bool {
-    task_exists(ctx, task)
-        .ok()
-        .is_some_and(|t| repo_private_soon(&t, &ctx.config.station_id) == Some(true))
+fn task_repo_private(ctx: &Ctx, task: &str) -> Option<Option<bool>> {
+    let t = task_exists(ctx, task).ok()?;
+    repo_private_soon(&t, &ctx.config.station_id)
 }
 
-fn publish_images(ctx: &Ctx, task: &str) -> Res<()> {
+fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
     let t = task_exists(ctx, task)?;
     let repo = proof_repo(&t);
-    let remote = git_in(Path::new(&repo), &["remote", "get-url", "origin"])
+    let remote = git_in(Path::new(&repo), &["remote", "get-url", "origin"], until)
         .map(|s| s.trim().to_string())
         .map_err(|_| {
             (
@@ -930,11 +1006,12 @@ fn publish_images(ctx: &Ctx, task: &str) -> Res<()> {
             "proof images can only be published to a github.com remote".to_string(),
         )
     })?;
-    if repo_private(&repo) == Some(true) {
+    if repo_private(&repo, until) == Some(true) {
         return Err((423, PRIVATE_TEXT.to_string()));
     }
     let dir = task_dir(ctx, task);
-    let _g = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock_until(&PUBLISH, until)
+        .ok_or_else(|| (504, "other proof images are being published".to_string()))?;
     let mut proofs = meta_files(&dir);
     let fresh: Vec<usize> = (0..proofs.len())
         .filter(|&i| proofs[i]["kind"] == "image" && proofs[i]["published"] != true)
@@ -942,7 +1019,7 @@ fn publish_images(ctx: &Ctx, task: &str) -> Res<()> {
     if !fresh.is_empty() {
         let work = root(&ctx.state_dir).join(format!(".publish-{}", ulid(now_ms())));
         crate::mkdir_private(&work).map_err(|e| (500, format!("{}: {e}", work.display())))?;
-        let result = push_images(Path::new(&repo), &work, &dir, task, &proofs, &fresh);
+        let result = push_images(Path::new(&repo), &work, &dir, task, &proofs, &fresh, until);
         let _ = std::fs::remove_dir_all(&work);
         result.map_err(|e| (502, format!("could not publish the proof images: {e}")))?;
         for i in fresh {
@@ -961,7 +1038,7 @@ fn publish_images(ctx: &Ctx, task: &str) -> Res<()> {
     Ok(())
 }
 
-fn git_env_in(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String> {
+fn git_env_in(repo: &Path, index: &Path, args: &[&str], until: Instant) -> Result<String, String> {
     let mut c = Command::new("git");
     crate::git::git_env(c.arg("-C").arg(repo).args(args))
         .env("GIT_INDEX_FILE", index)
@@ -969,7 +1046,7 @@ fn git_env_in(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String
         .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
         .env("GIT_COMMITTER_NAME", "Overseer")
         .env("GIT_COMMITTER_EMAIL", "overseer@localhost");
-    let out = crate::exec::output_within(&mut c, GIT_LIMIT)?;
+    let out = crate::exec::output_within(&mut c, left(until).ok_or("no time left")?)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -989,74 +1066,53 @@ fn push_images(
     task: &str,
     proofs: &[Value],
     fresh: &[usize],
+    until: Instant,
 ) -> Result<(), String> {
     let index = work.join("index");
     let tmp_ref = format!("refs/overseer/proofs-{}", ulid(now_ms()));
-    let mut last = String::new();
-    for _ in 0..2 {
+    let files = fresh
+        .iter()
+        .map(|&i| proofs[i]["file"].as_str().filter(|f| plain_name(f)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a proof has no file")?;
+    let push = || {
+        let git = |args: &[&str]| git_env_in(repo, &index, args, until);
         let spec = format!("+refs/heads/{PROOF_BRANCH}:{tmp_ref}");
-        let parent = git_env_in(repo, &index, &["fetch", "-q", "--no-tags", "origin", &spec])
-            .ok()
-            .and_then(|_| git_env_in(repo, &index, &["rev-parse", "--verify", &tmp_ref]).ok());
+        let parent = git(&["fetch", "-q", "--no-tags", "origin", &spec])
+            .and_then(|_| git(&["rev-parse", "--verify", &tmp_ref]))
+            .ok();
         let _ = std::fs::remove_file(&index);
         if let Some(p) = &parent {
-            git_env_in(repo, &index, &["read-tree", p])?;
+            git(&["read-tree", p])?;
         }
-        for &i in fresh {
-            let f = proofs[i]["file"]
-                .as_str()
-                .filter(|f| plain_name(f))
-                .ok_or("a proof has no file")?;
-            let path = dir.join(f);
-            let sha = git_env_in(
-                repo,
-                &index,
-                &["hash-object", "-w", "--", &path.to_string_lossy()],
-            )?;
-            git_env_in(
-                repo,
-                &index,
-                &[
-                    "update-index",
-                    "--add",
-                    "--cacheinfo",
-                    &format!("100644,{sha},{task}/{f}"),
-                ],
-            )?;
+        for f in &files {
+            let sha = git(&["hash-object", "-w", "--", &dir.join(f).to_string_lossy()])?;
+            let entry = format!("100644,{sha},{task}/{f}");
+            git(&["update-index", "--add", "--cacheinfo", &entry])?;
         }
-        let tree = git_env_in(repo, &index, &["write-tree"])?;
-        let unchanged = match &parent {
-            Some(p) => git_env_in(repo, &index, &["rev-parse", &format!("{p}^{{tree}}")])? == tree,
-            None => false,
-        };
-        let pushed = if unchanged {
-            Ok(())
-        } else {
-            let msg = format!("proof images of task {task}");
-            let mut args = vec!["commit-tree", "--no-gpg-sign", &tree, "-m", &msg];
-            if let Some(p) = &parent {
-                args.extend(["-p", p]);
+        let tree = git(&["write-tree"])?;
+        if let Some(p) = &parent {
+            if git(&["rev-parse", &format!("{p}^{{tree}}")])? == tree {
+                return Ok(());
             }
-            let commit = git_env_in(repo, &index, &args)?;
-            git_env_in(
-                repo,
-                &index,
-                &[
-                    "push",
-                    "-q",
-                    "origin",
-                    &format!("{commit}:refs/heads/{PROOF_BRANCH}"),
-                ],
-            )
-            .map(|_| ())
-        };
-        let _ = git_env_in(repo, &index, &["update-ref", "-d", &tmp_ref]);
-        match pushed {
-            Ok(()) => return Ok(()),
-            Err(e) => last = e,
         }
-    }
-    Err(last)
+        let msg = format!("proof images of task {task}");
+        let mut args = vec!["commit-tree", "--no-gpg-sign", &tree, "-m", &msg];
+        if let Some(p) = &parent {
+            args.extend(["-p", p]);
+        }
+        let commit = git(&args)?;
+        let to = format!("{commit}:refs/heads/{PROOF_BRANCH}");
+        git(&["push", "-q", "origin", &to]).map(|_| ())
+    };
+    let pushed = push().or_else(|_| push());
+    let _ = git_env_in(
+        repo,
+        &index,
+        &["update-ref", "-d", &tmp_ref],
+        Instant::now() + CLEANUP_LIMIT,
+    );
+    pushed
 }
 
 pub fn markdown(proofs: &[Value]) -> String {

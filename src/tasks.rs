@@ -1400,6 +1400,9 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
+    let _busy = (action == "approve")
+        .then(|| crate::proof::approving(id))
+        .transpose()?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
     let mut was = t.status.clone();

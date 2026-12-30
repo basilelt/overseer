@@ -502,6 +502,12 @@ fn listing_proofs_publishes_nothing_and_approving_the_pr_does() {
         );
         out[0]["result"]["structuredContent"].clone()
     };
+    let checking = |v: &Value| {
+        v["imageError"]
+            .as_str()
+            .is_some_and(|e| e.contains("still checking"))
+    };
+    common::wait(|| !checking(&list()));
     let v = list();
     assert!(!v["markdown"].as_str().unwrap().contains("!["), "{v}");
     assert!(
@@ -534,6 +540,63 @@ fn listing_proofs_publishes_nothing_and_approving_the_pr_does() {
         git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
         "1"
     );
+}
+
+#[test]
+fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile() {
+    let d = tempfile_dir("proof-slow-git");
+    script(
+        &d.join("bin"),
+        "git",
+        "case \" $* \" in\n*\" fetch \"*overseer-proofs*) echo $$ >> \"$0.pids\"; exec sleep 6;;\n*\" push \"*) echo $$ >> \"$0.pids\"; exec sleep 300;;\nesac\nexec /usr/bin/git \"$@\"",
+    );
+    let path = format!(
+        "{}:{}/tests/stubs:/usr/bin:/bin",
+        d.join("bin").display(),
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (app, id, base, bare) = app_with_env(
+        "proof-slow-git",
+        &shooter(&d),
+        true,
+        &[("PATH", &path), ("SB_GH_PRIVATE", "false")],
+    );
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, media("png", 16)).unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let term = start_in_place(&app, &id);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    let pids = || std::fs::read_to_string(d.join("bin/git.pids")).unwrap_or_default();
+    let t = std::time::Instant::now();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| approve(&app, &id));
+        common::wait(|| !pids().is_empty());
+        let (code, v) = app.req(
+            "POST",
+            &format!("/v1/tasks/{id}/review"),
+            json!({"action": "approve", "approvePr": true, "merge": false}),
+        );
+        assert_eq!(
+            (code, v["error"].as_str().unwrap()),
+            (409, "an approval of this task is already running")
+        );
+        first.join().unwrap();
+    });
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    read_until(&mut ws, "longer than 15 s");
+    let pids = pids();
+    assert_eq!(pids.lines().count(), 2, "{pids}");
+    for p in pids.lines() {
+        assert!(!Path::new("/proc").join(p).exists(), "{p} still runs");
+    }
+    assert_eq!(branches(&bare), "");
+    let refs = git(
+        &app.fx.base.join("proj"),
+        &["for-each-ref", "refs/overseer"],
+    );
+    assert_eq!(refs, "");
 }
 
 #[test]
@@ -665,11 +728,21 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
     );
 
     app.ok("POST", &base, json!({"path": f, "name": "next"}));
-    std::thread::scope(|s| {
-        for _ in 0..2 {
-            s.spawn(|| approve(&app, &id));
-        }
+    let codes = std::thread::scope(|s| {
+        let ask = || {
+            app.req(
+                "POST",
+                &format!("/v1/tasks/{id}/review"),
+                json!({"action": "approve", "approvePr": true, "merge": false}),
+            )
+            .0
+        };
+        [s.spawn(ask), s.spawn(ask)].map(|h| h.join().unwrap())
     });
+    assert!(
+        codes.contains(&200) && codes.iter().all(|c| [200, 409].contains(c)),
+        "{codes:?}"
+    );
     let v = app.ok("GET", &url, Value::Null);
     assert!(v.get("imageError").is_none(), "{v}");
     assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
@@ -1138,6 +1211,13 @@ fn listing_proofs_never_waits_for_gh_and_learns_the_answer_in_the_background() {
         t.elapsed()
     );
     assert!(first.get("privateRepo").is_none(), "{first}");
+    let pr = format!("{base}?pr=1");
+    let waiting = app.ok("GET", &pr, Value::Null);
+    let said = waiting["imageError"].as_str().unwrap();
+    assert!(
+        said.contains("still checking") && !said.contains("approves"),
+        "{said}"
+    );
     let mut seen = false;
     for _ in 0..60 {
         if app.ok("GET", &base, Value::Null)["privateRepo"] == true {
@@ -1147,6 +1227,11 @@ fn listing_proofs_never_waits_for_gh_and_learns_the_answer_in_the_background() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(seen, "the answer never arrived");
+    let after = app.ok("GET", &pr, Value::Null);
+    assert!(
+        after["imageError"].as_str().unwrap().contains("private,"),
+        "{after}"
+    );
 }
 
 fn crc32(data: &[u8]) -> u32 {

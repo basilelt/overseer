@@ -2329,9 +2329,10 @@ lists its proof. The images stay on that branch when you later delete the proof 
 remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
 the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
 repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
-pushes nothing and shows a warning above the proof strip while the setting is on. If the push
-fails, or the repository is private, the instruction the agent gets says why and the markdown is
-text only.
+pushes nothing and shows a warning above the proof strip while the setting is on. Publishing gets 15
+seconds: past that it is stopped and the approval goes through without the images. If the push
+fails or is stopped, or the repository is private, the instruction the agent gets says why and the
+markdown is text only. Approving a task again while its approval is still running is refused.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
 64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
@@ -2618,8 +2619,8 @@ chat tab.
   is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
   agents first, then those that can run through `npx` or `uvx`, then the others with their install
   command. An agent started through `npx` is the exact version this release of Overseer names, and
-  `npx` runs in an empty private directory under the state directory, so the project's npm settings
-  and packages are not used; the session itself works in the folder you picked. To run another
+  `npx` looks it up in an empty private directory under the state directory, so the project's npm
+  settings and packages are not used; the agent then starts in the folder you picked. To run another
   version, install it yourself: an installed agent is used first. Pick the folder (it defaults to the selected session's folder or the current workspace)
   and an optional first message.
 - **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them

@@ -1324,7 +1324,7 @@ paths:
                   commit: { type: string }
         "400": { description: Invalid }
         "404": { description: Unknown task }
-        "409": { description: "No worktree, nothing to commit, term not running" }
+        "409": { description: "No worktree, nothing to commit, term not running, or an approval of this task is already running" }
   /projects:
     get:
       summary: Git repositories known from lines, config roots/repos, tasks, added and discovered projects
