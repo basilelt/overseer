@@ -9,6 +9,7 @@
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { isMac } from '../../platform';
+  import { isWebBuild } from '../../daemon/client';
   import Modal from '../ui/Modal.svelte';
   import AgentPicker from '../ui/AgentPicker.svelte';
   import ModelField from '../ui/ModelField.svelte';
@@ -680,7 +681,9 @@
               <input type="number" min="400" max="3000" step="100" value={settings.voiceSilenceMs ?? 900} onchange={(e) => commitNumber(e.currentTarget, (v) => clampFinite(v, 400, 3000), (voiceSilenceMs) => saveSettings({ voiceSilenceMs }))} />
             </label>
           {/if}
-          {#if row('voice', 'voiceStt')}
+          {#if row('voice', 'voiceStt') && isWebBuild()}
+            <p class="faint hint" class:hit={hit('voice', 'voiceStt')}>{t('settings.voiceSttWeb')}</p>
+          {:else if row('voice', 'voiceStt')}
             <label class="row" class:hit={hit('voice', 'voiceStt')}>
               <span>{t('settings.voiceStt')}</span>
               <select class="ctl" value={settings.voiceStt ?? 'auto'} onchange={(e) => saveSettings({ voiceStt: e.currentTarget.value as 'auto' | 'browser' | 'endpoint' })}>
