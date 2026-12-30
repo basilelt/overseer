@@ -220,6 +220,12 @@ fn is_rule(l: &[Cell]) -> bool {
 }
 
 fn prompt_input(screen: &str) -> Result<String, &'static str> {
+    typed_text(screen, false)
+}
+
+// Codex draws no line under its input box: with `skip_footer`, the lines after the last blank
+// one are its footer and not typed text.
+fn typed_text(screen: &str, skip_footer: bool) -> Result<String, &'static str> {
     let lines = cells(screen);
     let last = lines.iter().rposition(|l| !trim_box(l).is_empty());
     let Some(last) = last else {
@@ -245,7 +251,14 @@ fn prompt_input(screen: &str) -> Result<String, &'static str> {
         return Err("prompt not found on screen");
     };
     let mut rest: Vec<Cell> = trim_box(&lines[p])[1..].to_vec();
-    for l in &lines[p + 1..=last] {
+    let end = match skip_footer && trim_box(&lines[p])[0].c == '›' {
+        true => (p + 1..=last)
+            .rev()
+            .find(|&i| trim_box(&lines[i]).is_empty())
+            .map_or(last, |i| i - 1),
+        false => last,
+    };
+    for l in &lines[p + 1..=end] {
         if is_rule(l) {
             break;
         }
@@ -261,7 +274,7 @@ fn prompt_input(screen: &str) -> Result<String, &'static str> {
 }
 
 pub fn input_text(screen: &str) -> Option<String> {
-    prompt_input(screen).ok()
+    typed_text(screen, true).ok()
 }
 
 pub fn plain_text(screen: &str) -> String {
@@ -283,7 +296,12 @@ pub fn menu_open(screen: &str) -> bool {
     };
     lines[last.saturating_sub(20)..=last].iter().any(|l| {
         let t: String = trim_box(l).iter().map(|c| c.c).collect();
-        t.strip_prefix(['❯', '›', '●'])
+        let framed = l
+            .iter()
+            .find(|c| !c.c.is_whitespace())
+            .is_some_and(|c| BOX.contains(&c.c));
+        t.strip_prefix(['❯', '›'])
+            .or_else(|| t.strip_prefix('●').filter(|_| framed))
             .is_some_and(|rest| numbered(rest.trim_start()))
     })
 }
@@ -354,6 +372,7 @@ mod tests {
         assert!(menu_open("Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n"));
         assert!(!menu_open("> 1. quoted item\n> "));
         assert!(!menu_open("● Done\n❯ fix 1. first\n"));
+        assert!(!menu_open("● 1. The first point of an answer\n  2. The second\n"));
         assert!(!menu_open(""));
         let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
         assert!(!menu_open(&old));
@@ -456,6 +475,15 @@ mod tests {
             )))
             .ok
         );
+    }
+
+    #[test]
+    fn the_codex_footer_is_not_typed_text() {
+        let read = |s: &str| input_text(s).unwrap();
+        assert_eq!(read("output\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[35mgpt-5\x1b[0m · 97% left"), "");
+        assert_eq!(read("output\n› fix\n  it\n\n  now\n\n  gpt-5 · 97% left"), "fixitnow");
+        assert_eq!(read("output\n› typed"), "typed");
+        assert_eq!(read(&format!("❯ typed\n\nmore\n{RULE}\n  footer")), "typedmore");
     }
 
     #[test]

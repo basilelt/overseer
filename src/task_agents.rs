@@ -174,7 +174,9 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
     let reg = db(ctx)?;
     if let Some(f) = &from {
         let sender = tasks::get(&reg, f).map_err(|_| bad(format!("from {f} is not a task")))?;
-        allow_agent_message(&sender, &tasks::get(&reg, id)?)?;
+        let target = tasks::get(&reg, id)?;
+        allow_agent_message(&sender, &target)?;
+        crate::delegation::allow_task_message(ctx, &reg, &sender, &target)?;
     }
     post(&reg, id, from, body)
 }
@@ -289,12 +291,12 @@ pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
     }
     let dir = state_dir.to_path_buf();
     std::thread::spawn(move || {
+        let _running = crate::util::Running(&FLUSHING);
         if let Ok(reg) = Registry::open(&dir) {
             for (id, term) in todo {
                 let _ = hand_over(&reg, &id, &term, None);
             }
         }
-        FLUSHING.store(false, Ordering::SeqCst);
     });
 }
 

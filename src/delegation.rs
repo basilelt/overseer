@@ -640,28 +640,65 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
 
 const MAX_BODY: usize = 8000;
 
-fn allow_level(ctx: &Ctx, reg: &Registry, sender: &Task, l: &crate::Line) -> Res<()> {
-    let most = match child_cap(ctx, reg, sender)? {
+fn allow_level(
+    ctx: &Ctx,
+    reg: &Registry,
+    sender: &Task,
+    line: Option<&crate::Line>,
+    target: Option<&Task>,
+) -> Res<()> {
+    let sent_by = child_cap(ctx, reg, sender)?;
+    let most = match sent_by {
         Cap::None => return Ok(()),
         Cap::Ask => crate::agents::Level::Ask,
         Cap::ReadOnly => crate::agents::Level::ReadOnly,
     };
     let all = tasks::all(reg)?;
-    let starter = all
-        .iter()
-        .any(|t| t.line_id.as_deref() == Some(l.id.as_str()) && is_ancestor(&all, &t.id, sender));
-    let level =
-        crate::approval_cfg::effective(l.agent, &l.launch_args, std::path::Path::new(&l.cwd));
-    if starter || level.is_some_and(|x| x <= most) {
+    let known = all.iter().filter(|t| match target {
+        Some(x) => t.id == x.id,
+        None => t.line_id.is_some() && t.line_id.as_deref() == line.map(|l| l.id.as_str()),
+    });
+    for t in known {
+        let started_sender = is_ancestor(&all, &t.id, sender);
+        let limited =
+            applies(t) && cap(ctx, reg, t).map_err(|e| (500, e))?.rank() >= sent_by.rank();
+        if started_sender || limited {
+            return Ok(());
+        }
+    }
+    let allowed = match (line, target) {
+        (Some(l), _) => {
+            crate::approval_cfg::effective(l.agent, &l.launch_args, std::path::Path::new(&l.cwd))
+                .is_some_and(|x| x <= most)
+        }
+        (None, Some(t)) => child_cap(ctx, reg, t)?.rank() >= sent_by.rank(),
+        (None, None) => false,
+    };
+    if allowed {
         return Ok(());
     }
+    let name = match (target, line) {
+        (Some(t), _) => format!("task #{}", t.number),
+        (None, Some(l)) => format!("session {}", l.id),
+        (None, None) => "it".into(),
+    };
     Err((
         409,
         format!(
-            "session {} acts with fewer approvals than you: ask the user to pass the message on. Do not retry.",
-            l.id
+            "{name} acts with fewer approvals than you: ask the user to pass the message on. Do not retry."
         ),
     ))
+}
+
+pub fn allow_task_message(ctx: &Ctx, reg: &Registry, sender: &Task, target: &Task) -> Res<()> {
+    let lines = match target.live_term() {
+        Some(_) => crate::daemon::cached_lines(ctx, None).map_err(|e| (500, e))?,
+        None => vec![],
+    };
+    let line = lines
+        .iter()
+        .find(|l| l.alive() && target.line_id.as_deref() == Some(l.id.as_str()));
+    allow_level(ctx, reg, sender, line, Some(target))
 }
 
 pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
@@ -699,25 +736,9 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     if !l.alive() {
         return Err((409, format!("session {}: {}", l.id, crate::deliver::GONE)));
     }
-    allow_level(ctx, &reg, &sender, l)?;
+    allow_level(ctx, &reg, &sender, Some(l), None)?;
     let ch = crate::deliver::channel(l)
         .ok_or_else(|| (409, format!("line {} has no live terminal", l.id)))?;
-    if l.needs_input
-        || crate::deliver::not_idle(
-            Some(l),
-            &ch,
-            ctx.tmux.as_ref(),
-            crate::deliver::Rules::default(),
-        ) == Some(crate::deliver::NotIdle::NeedsInput)
-    {
-        return Err((
-            409,
-            format!(
-                "session {} is waiting for the user to answer a prompt: try later",
-                l.id
-            ),
-        ));
-    }
     let reply = sender
         .line_id
         .as_deref()

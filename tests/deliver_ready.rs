@@ -178,7 +178,11 @@ fn messages_sent_one_right_after_the_other_all_arrive() {
         );
         assert_eq!(m["delivered"], true, "{m}");
     }
-    read_until(&mut ws, "got: [Overseer] Message from the user: part 4");
+    let out = read_until(&mut ws, "got: [Overseer] Message from the user: part 4");
+    for i in 0..5 {
+        let line = format!("got: [Overseer] Message from the user: part {i}");
+        assert_eq!(out.matches(&line).count(), 1, "{out}");
+    }
 }
 
 fn agent_message(app: &App, from: &Value, to: &Value) -> (u16, Value) {
@@ -220,6 +224,66 @@ fn an_agent_that_must_ask_cannot_message_a_session_that_does_not() {
     assert!(v["error"].as_str().unwrap().contains("approvals"), "{v}");
     let (code, v) = agent_message(&app, &strict, &peer);
     assert_eq!(code, 200, "{v}");
+    let to_task = |to: &Value| {
+        app.req(
+            "POST",
+            &format!("/v1/tasks/{}/messages", text(&to["id"])),
+            json!({"from": strict["id"], "body": "ping"}),
+        )
+    };
+    let (code, v) = to_task(&loose);
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("approvals"), "{v}");
+    let (code, v) = to_task(&peer);
+    assert_eq!((code, &v["delivered"]), (201, &json!(true)), "{v}");
+}
+
+#[test]
+fn agents_that_delegate_and_their_delegates_can_always_message_each_other() {
+    let app = App::new("ready-kin", json!({"autoConcurrency": 4}));
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    let root = started(&app, "root");
+    let kids: Vec<Value> = ["one", "two"]
+        .iter()
+        .map(|title| {
+            let d = app.ok(
+                "POST",
+                &format!("/v1/tasks/{}/delegate", text(&root["id"])),
+                json!({"agent": "claude", "title": title}),
+            );
+            let id = text(&d["id"]);
+            wait(|| app.task(&id)["termId"].is_string());
+            app.task(&id)
+        })
+        .collect();
+    for (from, to) in [(&root, &kids[0]), (&kids[0], &root), (&kids[0], &kids[1])] {
+        let (code, v) = app.req(
+            "POST",
+            &format!("/v1/tasks/{}/messages", text(&to["id"])),
+            json!({"from": from["id"], "body": "ping"}),
+        );
+        assert_eq!(code, 201, "{v}");
+    }
+}
+
+#[test]
+fn a_question_that_is_no_longer_on_screen_does_not_hold_messages() {
+    let app = App::new("ready-stale", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    send(&mut ws, "ask\r");
+    wait(|| line(&app, t["lineId"].as_str().unwrap())["local"]["needsInput"] == true);
+    let m = app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/messages", text(&t["id"])),
+        json!({"body": "hello", "from": null}),
+    );
+    assert_eq!(m["delivered"], true, "{m}");
+    read_until(&mut ws, "got: [Overseer] Message from the user: hello");
 }
 
 #[test]

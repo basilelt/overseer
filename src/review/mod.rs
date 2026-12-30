@@ -19,6 +19,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const SCHEMA: &str = "
@@ -104,6 +105,7 @@ columns!(
 static LINES: Mutex<Vec<Line>> = Mutex::new(vec![]);
 static DELIVER: Mutex<()> = Mutex::new(());
 static QUEUE: crate::deliver::Queue = crate::deliver::Queue::new();
+static SENDING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
@@ -1305,7 +1307,17 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             id,
         });
     }
-    QUEUE.drain(|j| attempt(ctx, &reg, &j.id, lines));
+    if QUEUE.snapshot().is_empty() || SENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let lines = lines.to_vec();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&SENDING);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        if let Ok(reg) = open(&ctx) {
+            QUEUE.drain(|j| attempt(&ctx, &reg, &j.id, &lines));
+        }
+    });
 }
 
 pub fn open_worktrees(ctx: &Ctx) -> Vec<String> {
