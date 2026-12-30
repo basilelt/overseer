@@ -1,11 +1,9 @@
 <script lang="ts" module>
   import { Drafts } from '../drafts';
   import { KEY_DRAFTS_ACP } from '../storage';
-  import type { AcpFeed } from './acp.svelte';
   import { daemonErrorText } from '../error-text';
 
   const drafts = new Drafts(KEY_DRAFTS_ACP);
-  const told = new WeakMap<AcpFeed, Set<string>>();
 
   export const STEP = 120;
 </script>
@@ -34,6 +32,7 @@
   import AcpAsk from './AcpAsk.svelte';
   import { acpFeed, titleOf } from './acp.svelte';
   import { acpApi } from './api';
+  import { openDelegated } from './open';
   import { entryOf, settled } from './entries';
   import { acpProgress } from './progress';
   import { acpKids, refreshAcpKids } from './children.svelte';
@@ -65,9 +64,9 @@
   const name = $derived(session ? (session.name ?? session.agent) : '');
   const title = $derived(session ? titleOf({ title: view.title ?? session.title, name: session.name, agent: session.agent }) : t('tabs.acp'));
   const live = $derived(phaseOf === 'ready' || phaseOf === 'busy');
-  const asks = $derived(live ? pendingAsks(view) : []);
+  const asks = $derived(phaseOf !== 'stopped' && phaseOf !== 'failed' ? pendingAsks(view) : []);
   const busy = $derived(phaseOf === 'busy' || (live && view.busy));
-  const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
+  const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped' || phaseOf === 'failed');
   const delegated = $derived(delegations(app.data.tasks, session ? { id: session.id } : undefined, acpKids.list));
   const kidsSig = $derived(app.data.tasks.reduce((n, x) => (x.parentId === session?.id ? n + x.id + x.status : n), ''));
   const progress = $derived(acpProgress(view, session, delegated));
@@ -76,14 +75,15 @@
   const mode = $derived(view.mode ?? session?.modes?.currentModeId ?? '');
   const visible = $derived(view.blocks.slice(Math.max(0, view.blocks.length - shown)));
   const hidden = $derived(view.blocks.length - visible.length);
-  const dot = $derived(asks.length ? 'input' : phaseOf === 'busy' ? 'busy' : phaseOf === 'ready' ? 'idle' : phaseOf === 'failed' ? 'failed' : phaseOf === 'starting' ? 'paused' : 'ended');
+  const dot = $derived(asks.length || phaseOf === 'auth_required' ? 'input' : phaseOf === 'busy' ? 'busy' : phaseOf === 'ready' ? 'idle' : phaseOf === 'failed' ? 'failed' : phaseOf === 'starting' ? 'paused' : 'ended');
 
   $effect(() => feed.attach());
 
   const KIDS_POLL_MS = 5000;
+  const kidsLive = $derived(liveDelegations(delegated) > 0);
   $effect(() => {
     const sid = session?.id;
-    const active = liveDelegations(delegated) > 0;
+    const active = kidsLive;
     void kidsSig;
     if (!sid || !app.client) return;
     untrack(() => void refreshAcpKids(acpApi));
@@ -109,6 +109,12 @@
   $effect(() => {
     drafts.set(id, text);
   });
+  $effect(() => {
+    const back = feed.returned;
+    if (!back) return;
+    feed.returned = null;
+    text = untrack(() => before(back, text));
+  });
 
   let phase = app.conn.phase;
   $effect(() => {
@@ -129,22 +135,24 @@
   };
   const askTitle = (a: Extract<Block, { kind: 'permission' }>): string => a.toolCall?.title || askCall(a)?.title || '';
 
+  const row = $derived(app.data.acp?.find((r) => r.id === id));
   $effect(() => {
-    const f = feed;
-    const list = asks;
-    const seen = told.get(f) ?? new Set<string>();
-    told.set(f, seen);
-    for (const a of list) {
-      if (seen.has(a.reqId)) continue;
-      seen.add(a.reqId);
-      untrack(() => app.notice({ kind: 'needsInput', title: t('acp.perm.notify', { agent: name || t('tabs.acp') }), body: askTitle(a), source: title, action: { kind: 'line', key: tabKey }, target: tabKey }));
-    }
+    if (row && session && (row.state !== session.state || !!row.needsInput !== !!session.needsInput)) untrack(() => feed.wake());
   });
 
   $effect(() => {
     view.cursor;
     silentSecs;
     if (untrack(() => following)) void stick();
+  });
+
+  $effect(() => {
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (following) void stick();
+    });
+    ro.observe(scroller);
+    return () => ro.disconnect();
   });
 
   async function stick() {
@@ -158,6 +166,7 @@
   }
 
   async function reveal(blockId: string) {
+    if (openDelegated(blockId)) return;
     const find = () => scroller?.querySelector<HTMLElement>(`#agent-${CSS.escape(blockId)}`);
     if (!find()) {
       shown = view.blocks.length;
@@ -206,6 +215,16 @@
     }
   }
 
+  async function cancel() {
+    const [f, at] = [feed, id];
+    await f.cancel();
+    if (!f.returned || f.attached) return;
+    drafts.set(at, before(f.returned, drafts.get(at) ?? ''));
+    f.returned = null;
+  }
+
+  const before = (back: string, typed: string) => (typed.trim() ? `${back}\n${typed}` : back);
+
   async function answer(reqId: string, optionId: string | null) {
     answering = true;
     try {
@@ -220,7 +239,7 @@
   function onkeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && busy) {
       e.preventDefault();
-      void run(() => feed.cancel());
+      void run(cancel);
       return;
     }
     if (enterAction(e, phone) === 'send') {
@@ -260,6 +279,7 @@
   });
 
   const endText = (b: Extract<Block, { kind: 'end' }>): string => {
+    if (b.stopReason === 'interrupted' || b.stopReason === 'taken_back') return t(`acp.end.${b.stopReason}`);
     if (b.error) return t('acp.end.error', { error: b.error });
     const key = `acp.end.${b.stopReason}` as Key;
     return key === 'acp.end.cancelled' || key === 'acp.end.refusal' || key === 'acp.end.max_tokens' || key === 'acp.end.max_turn_requests' ? t(key) : b.stopReason;
@@ -267,20 +287,22 @@
 </script>
 
 <div class="chat acp" class:phone data-acp={id}>
-  <header class="head">
-    <span class="state {dot}" title={t(`acp.state.${phaseOf}` as Key)}></span>
-    <span class="status">{asks.length ? t('acp.state.needsInput') : t(`acp.state.${phaseOf}` as Key)}</span>
-    {#if session}<span class="name faint" title={session.cwd}>{title}</span>{/if}
-    <span class="grow"></span>
-    {#if modes.length > 1}
-      <select class="mode" aria-label={t('acp.mode')} value={mode} disabled={acting || phaseOf !== 'ready'} onchange={(e) => run(() => feed.setMode((e.currentTarget as HTMLSelectElement).value))}>
-        {#each modes as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
-      </select>
-    {/if}
-    {#if session && phaseOf !== 'stopped' && phaseOf !== 'failed'}
-      <button class="icon-btn" title={t('acp.stopAgent')} aria-label={t('acp.stopAgent')} disabled={acting} onclick={() => run(() => feed.stop())}><OctagonX size={14} /></button>
-    {/if}
-  </header>
+  {#if !feed.gone}
+    <header class="head">
+      <span class="state {dot}" title={t(`acp.state.${phaseOf}` as Key)}></span>
+      <span class="status">{asks.length ? t('acp.state.needsInput') : t(`acp.state.${phaseOf}` as Key)}</span>
+      {#if session}<span class="name faint" title={session.cwd}>{title}</span>{/if}
+      <span class="grow"></span>
+      {#if modes.length > 1}
+        <select class="mode" aria-label={t('acp.mode')} value={mode} disabled={acting || phaseOf !== 'ready'} onchange={(e) => run(() => feed.setMode((e.currentTarget as HTMLSelectElement).value))}>
+          {#each modes as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
+        </select>
+      {/if}
+      {#if session && phaseOf !== 'stopped' && phaseOf !== 'failed'}
+        <button class="icon-btn" title={t('acp.stopAgent')} aria-label={t('acp.stopAgent')} disabled={acting} onclick={() => run(() => feed.stop())}><OctagonX size={14} /></button>
+      {/if}
+    </header>
+  {/if}
 
   {#if feed.gone}
     <div class="empty"><p class="muted">{t('acp.gone')}</p></div>
@@ -336,6 +358,7 @@
       </div>
     {:else if session?.state === 'stopped'}
       <div class="banner">
+        {#if session.error && session.error !== session.turnError}<p class="why">{t('acp.stoppedError', { error: session.error })}</p>{/if}
         <p>{t('acp.stopped')}</p>
         <button class="btn primary" disabled={acting} onclick={() => run(() => feed.resume())}><Play size={13} />{t('acp.resume')}</button>
       </div>
@@ -350,11 +373,18 @@
       </div>
     {/if}
 
+    {#if session?.unsent && !busy && phaseOf !== 'starting'}
+      <div class="banner" role="status">
+        <p>{session.state === 'ready' && session.turnError ? t('acp.unsentWhy', { error: session.turnError }) : t('acp.unsent')}</p>
+        <button class="btn" disabled={acting} onclick={() => run(cancel)}>{t('acp.unsent.edit')}</button>
+      </div>
+    {/if}
+
     <div class="composer" bind:this={root}>
       <div class="box">
-        <textarea bind:this={box} bind:value={text} rows="1" placeholder={t('acp.placeholder')} {onkeydown} disabled={!canSend} spellcheck="true"></textarea>
+        <textarea bind:this={box} bind:value={text} rows="1" placeholder={t('acp.placeholder')} {onkeydown} spellcheck="true"></textarea>
         {#if busy}
-          <button class="send stop" title={t('acp.cancel')} aria-label={t('acp.cancel')} disabled={acting} onpointerdown={(e) => e.preventDefault()} onclick={() => run(() => feed.cancel())}><Square size={14} /></button>
+          <button class="send stop" title={t('acp.cancel')} aria-label={t('acp.cancel')} disabled={acting} onpointerdown={(e) => e.preventDefault()} onclick={() => run(cancel)}><Square size={14} /></button>
         {:else}
           <button class="send" title={t('acp.send')} aria-label={t('acp.send')} disabled={!canSend || sending || !text.trim()} onpointerdown={(e) => e.preventDefault()} onclick={submit}><SendHorizontal size={16} /></button>
         {/if}
@@ -443,7 +473,7 @@
   .list {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    overflow: hidden auto;
     overscroll-behavior: contain;
     user-select: text;
     -webkit-user-select: text;
@@ -546,7 +576,8 @@
   .banner p {
     margin: 0;
   }
-  .banner.bad p {
+  .banner.bad p,
+  .banner .why {
     color: var(--st-failed);
   }
   .banner pre {

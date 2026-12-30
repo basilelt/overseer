@@ -5,7 +5,7 @@ import { settings } from '../settings/settings.svelte';
 import type { app as App } from '../state.svelte';
 import { osId, routeOf } from './os-send';
 import type { Snapshot } from '../reduce';
-import type { DaemonEvent, LocalLine, Task, Term } from '../types';
+import type { AcpRow, DaemonEvent, LocalLine, Task, Term } from '../types';
 import { stateOfGroup } from '../../test/fixtures';
 
 const onAction = vi.hoisted(() => vi.fn());
@@ -48,6 +48,133 @@ describe('agent notifications', () => {
     const prev = snap([line('a', 'copilot', { needsInput: false })]);
     const next = snap([line('a', 'copilot', { needsInput: true })]);
     expect(notificationsFor(prev, next, all, () => 'web')).toMatchObject([{ kind: 'needsInput', key: 'line:a', title: 'Copilot CLI needs your input', body: 'T a · web' }]);
+  });
+});
+
+describe('ACP session notifications', () => {
+  const row = (state: string, over: Partial<AcpRow> = {}): AcpRow => ({ id: 's1', agent: 'qwen', name: 'Qwen Code', cwd: '/home/u/webshop', state, needsInput: false, ...over });
+  const with_ = (acp?: AcpRow[]): Snapshot => ({ ...snap([]), acp });
+  const from = (a: AcpRow | null, b: AcpRow, prefs = all) => notificationsFor(with_(a ? [a] : []), with_([b]), prefs);
+
+  it('says once that the agent waits, for a permission or a sign-in', () => {
+    const asks = row('busy', { needsInput: true, ask: 7 });
+    expect(from(row('busy'), asks)).toEqual([{ kind: 'needsInput', key: 'acp:s1', title: 'Qwen Code needs your input', body: 'webshop', ask: 7 }]);
+    expect(from(row('starting'), row('auth_required'))).toMatchObject([{ kind: 'needsInput' }]);
+    expect(from(asks, { ...asks, title: 'New title' })).toEqual([]);
+    expect(from(row('busy'), asks, { ...all, notifyNeedsInput: false })).toEqual([]);
+  });
+
+  it('notifies each question once, however fast they follow, and none again after a restart', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: number[] = [];
+      const gate = notifyGate((n) => sent.push(n.ask!), () => true, undefined);
+      let last: AcpRow | null = null;
+      let at = 0;
+      const show = (r: AcpRow | null) => {
+        if (r) for (const n of from(last, r)) gate.push(n, `t${++at}`);
+        last = r;
+        vi.advanceTimersByTime(2000);
+      };
+      const signIn = row('auth_required', { ask: 1 });
+      show(signIn);
+      for (const r of [row('stopped'), signIn, null, signIn, row('starting'), signIn]) show(r);
+      expect(sent).toEqual([1]);
+      show(row('busy', { needsInput: true, ask: 2 }));
+      show(row('busy'));
+      show(row('busy', { needsInput: true, ask: 3 }));
+      show(row('busy', { needsInput: true, ask: 4 }));
+      expect(sent).toEqual([1, 2, 3, 4]);
+      gate.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('notifies a question that was put aside by a restart once the agent asks it again', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: number[] = [];
+      let now = row('busy');
+      const gate = notifyGate((n) => sent.push(n.ask!), (n) => stillDue(with_([now]), n), undefined);
+      const signIn = row('auth_required', { ask: 5 });
+      for (const [r, ms] of [[signIn, 10], [row('stopped'), 20], [row('starting'), 3000], [signIn, 3000], [row('starting'), 10], [signIn, 3000]] as const) {
+        for (const n of from(now, r)) gate.push(n, String(Date.now()));
+        now = r;
+        vi.advanceTimersByTime(ms);
+      }
+      expect(sent).toEqual([5]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not notify a question again that the gate of another host sent meanwhile', () => {
+    vi.useFakeTimers();
+    try {
+      const m = new Map<string, string>();
+      const kv: KV = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) };
+      const sent: string[] = [];
+      const open = () => notifyGate((n) => sent.push(n.key!), () => true, kv);
+      const ask: Notice = { kind: 'needsInput', key: 'acp:a', title: '', body: '', ask: 5 };
+      const [main, background] = [open(), open()];
+      background.push(ask, '');
+      vi.advanceTimersByTime(2000);
+      main.push(ask, '');
+      vi.advanceTimersByTime(2000);
+      expect(sent).toEqual(['acp:a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps what the gate of another host remembered', () => {
+    vi.useFakeTimers();
+    try {
+      const m = new Map<string, string>();
+      const kv: KV = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v) };
+      const sent: string[] = [];
+      const open = () => notifyGate((n) => sent.push(n.key!), () => true, kv);
+      const ask = (key: string): Notice => ({ kind: 'needsInput', key, title: '', body: '', ask: 5 });
+      const [a, b] = [open(), open()];
+      a.push(ask('acp:a'), '');
+      vi.advanceTimersByTime(2000);
+      b.push(ask('acp:b'), '');
+      vi.advanceTimersByTime(2000);
+      open().push(ask('acp:a'), '');
+      vi.advanceTimersByTime(2000);
+      expect(sent).toEqual(['acp:a', 'acp:b']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells a finished turn from a failed, an interrupted and a stopped one', () => {
+    expect(from(row('busy'), row('ready'))).toMatchObject([{ kind: 'finished', title: 'Qwen Code finished in webshop' }]);
+    expect(from(row('busy'), row('ready', { turnError: 'overloaded' }))).toMatchObject([{ kind: 'failed', body: 'overloaded' }]);
+    expect(from(row('busy'), row('stopped', { turnError: 'Overseer restarted' }))).toMatchObject([{ kind: 'failed', body: 'Overseer restarted' }]);
+    expect(from(row('starting'), row('failed', { error: 'not found' }))).toMatchObject([{ kind: 'failed', body: 'not found' }]);
+    expect(from(row('busy'), row('stopped'))).toEqual([]);
+    expect(from(row('starting'), row('ready'))).toEqual([]);
+  });
+
+  it('leaves the results of a delegated session to its parent, but not its questions', () => {
+    const parent = { parent: 'tk_1' };
+    expect(from(row('busy', parent), row('ready', parent))).toEqual([]);
+    expect(from(row('busy', parent), row('busy', { ...parent, needsInput: true }))).toHaveLength(1);
+  });
+
+  it('says nothing about sessions it sees for the first time when the app opens, but counts them', () => {
+    const now = with_([row('busy', { needsInput: true }), row('auth_required', { id: 's2' }), row('ready', { id: 's3' })]);
+    expect(notificationsFor(with_(undefined), now, all)).toEqual([]);
+    expect(needsInputCount(now)).toBe(2);
+  });
+
+  it('is no longer due once it was answered on another device', () => {
+    const n: Notice = { kind: 'needsInput', key: 'acp:s1', title: '', body: '' };
+    expect(stillDue(with_([row('busy', { needsInput: true })]), n)).toBe(true);
+    expect(stillDue(with_([row('busy')]), n)).toBe(false);
+    expect(stillDue(with_([]), n)).toBe(false);
   });
 });
 
@@ -111,12 +238,12 @@ describe('incremental notifications', () => {
 });
 
 describe('notification clicks', () => {
-  const sent = new Map([[3, 'line:b']]);
+  const sent = new Map([[3, { key: 'line:b', host: 'ssh:prod' }]]);
 
   it('routes a tap to the tab of the notification', () => {
-    expect(routeOf({ actionId: 'tap', notification: { id: 9, extra: { key: 'line:a' } } }, sent)).toBe('line:a');
-    expect(routeOf({ actionId: 'tap', notification: { id: 3, extra: {} } }, sent)).toBe('line:b');
-    expect(routeOf({ notification: { id: 3 } }, sent)).toBe('line:b');
+    expect(routeOf({ actionId: 'tap', notification: { id: 9, extra: { key: 'line:a', host: 'local' } } }, sent)).toEqual({ key: 'line:a', host: 'local' });
+    expect(routeOf({ actionId: 'tap', notification: { id: 3, extra: {} } }, sent)).toEqual({ key: 'line:b', host: 'ssh:prod' });
+    expect(routeOf({ notification: { id: 3, extra: { key: 'line:c' } } }, sent)).toEqual({ key: 'line:c' });
   });
 
   it('ignores other actions and unknown notifications', () => {
@@ -343,6 +470,18 @@ describe('startNotifications', () => {
     vi.useRealTimers();
   });
 
+  it('badges what already waits when the data is first loaded', async () => {
+    const { app, emit } = fakeApp();
+    const stop = startNotifications(app as unknown as typeof App);
+    const loaded: Snapshot = { ...snap([line('a', 'claude', { needsInput: true })]), acp: [{ id: 's1', agent: 'qwen', cwd: '/w', state: 'busy', needsInput: true }] };
+    app.data = loaded;
+    emit(loaded, { type: 'sync' });
+    await vi.waitFor(() => expect(doc.title).toBe('(2) '));
+    vi.advanceTimersByTime(5000);
+    expect(app.notice).not.toHaveBeenCalled();
+    stop();
+  });
+
   it('notifies a line that starts waiting once it settles and badges the title', async () => {
     const { app, emit } = fakeApp();
     const stop = startNotifications(app as unknown as typeof App);
@@ -355,12 +494,79 @@ describe('startNotifications', () => {
       kind: 'needsInput',
       title: 'Claude Code needs your input',
       body: 'T a · Web',
-      action: { kind: 'line', key: 'line:a' },
+      action: { kind: 'line', key: 'line:a', host: 'local' },
       target: 'line:a',
+      host: 'local',
     });
     emit(snap([line('a', 'claude', { needsInput: false })]), { id: 'ev-2' });
     await vi.waitFor(() => expect(doc.title).toBe(''));
     stop();
+  });
+
+  describe('a question whose system notification is held back', () => {
+    const asks = (ask: number | null): Snapshot => ({ ...snap([]), acp: [{ id: 's1', agent: 'qwen', cwd: '/w', state: 'busy', needsInput: ask !== null, ask }] });
+    const sent = (app: ReturnType<typeof fakeApp>['app']) => (app.notice.mock.calls[0][0] as { due: () => boolean }).due;
+
+    it('is due until it is answered, also when its host went to the background', () => {
+      const { app, emit } = fakeApp();
+      const stop = startNotifications(app as unknown as typeof App);
+      emit(asks(null));
+      emit(asks(1));
+      vi.advanceTimersByTime(1500);
+      const due = sent(app);
+      expect(due()).toBe(true);
+      const link = { key: 'local', target: { kind: 'local', label: '' }, data: app.data, ws: { workspaces: [] }, itemWs: new Map() };
+      app.conn = { target: { kind: 'ssh', host: 'prod', label: 'prod' } as never };
+      app.data = snap([]);
+      app.others.push(link);
+      expect(due()).toBe(true);
+      link.data = asks(2);
+      expect(due()).toBe(false);
+      link.data = asks(null);
+      expect(due()).toBe(false);
+      stop();
+    });
+
+    it('is sent when its host went to the background, or came to the front, before it settled', async () => {
+      const { app, emit, emitOther } = fakeApp();
+      const stop = startNotifications(app as unknown as typeof App);
+      emit(asks(null));
+      emitOther('prod', { ...asks(null), acp: [{ ...asks(null).acp![0], id: 's2' }] });
+      emitOther('prod', { ...asks(2), acp: [{ ...asks(2).acp![0], id: 's2' }] });
+      await vi.dynamicImportSettled();
+      emit(asks(1));
+      const [prod] = app.others;
+      const front = { data: app.data, ws: app.ws, target: app.conn.target };
+      app.others = [{ key: 'local', target: { kind: 'local', label: '' }, data: front.data, ws: { workspaces: [] }, itemWs: new Map() }];
+      app.conn = { target: prod.target as never };
+      app.data = prod.data;
+      vi.advanceTimersByTime(1500);
+      expect(app.notice.mock.calls.map(([n]) => [n.target, n.host]).sort()).toEqual([
+        ['acp:s1', 'local'],
+        ['acp:s2', 'ssh:prod'],
+      ]);
+      stop();
+    });
+
+    it('follows a background host that became the active one', async () => {
+      const { app, emitOther } = fakeApp();
+      const stop = startNotifications(app as unknown as typeof App);
+      emitOther('prod', asks(null));
+      emitOther('prod', asks(1));
+      await vi.waitFor(() => {
+        vi.advanceTimersByTime(1500);
+        expect(app.notice).toHaveBeenCalled();
+      });
+      const due = sent(app);
+      expect(due()).toBe(true);
+      app.conn = { target: app.others[0].target as never };
+      app.others = [];
+      app.data = asks(1);
+      expect(due()).toBe(true);
+      app.data = asks(null);
+      expect(due()).toBe(false);
+      stop();
+    });
   });
 
   it('notifies a session waiting on a background host of the window, named after its host', async () => {
@@ -468,8 +674,8 @@ describe('startNotifications', () => {
     vi.advanceTimersByTime(1500);
     const idle = app.notice.mock.calls.map(([n]) => n).filter((n) => n.kind === 'allIdle');
     expect(idle).toEqual([
-      { id: 'allIdle|All agents in Web are idle|ev-2', kind: 'allIdle', title: 'All agents in Web are idle', body: undefined, action: undefined, target: 'w:w1' },
-      { id: 'allIdle|All agents in Ops are idle|ev-2', kind: 'allIdle', title: 'All agents in Ops are idle', body: undefined, action: undefined, target: 'g:g1' },
+      { id: 'allIdle|All agents in Web are idle|ev-2', kind: 'allIdle', title: 'All agents in Web are idle', body: undefined, action: undefined, target: 'w:w1', host: 'local' },
+      { id: 'allIdle|All agents in Ops are idle|ev-2', kind: 'allIdle', title: 'All agents in Ops are idle', body: undefined, action: undefined, target: 'g:g1', host: 'local' },
     ]);
   });
 

@@ -507,7 +507,9 @@ whose daemon is older than the server it ships, it installs the new server and a
 daemon to hot-upgrade (`POST /v1/upgrade`, ADR 0034): the daemon checks the new binary, then
 re-executes it in place with the same pid, so terminals, their scrollback and the programs in
 them keep running; the app only sees its connections drop and come back. `GET /v1/version` then
-reports `epoch` 1 and `upgradedFrom`. By hand:
+reports `epoch` 1 and `upgradedFrom` (`upgrading` is true while an upgrade is under way or waits). ACP agents (14.12) cannot be carried over, so while one works
+or waits for you the upgrade waits too: the daemon answers 202 with the number of agents it waits
+for, and the app says so in a banner. By hand:
 
 ```
 curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9.0"}' http://unix/v1/upgrade
@@ -516,7 +518,7 @@ curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9
 Daemons from before this feature, Windows, or a new binary that fails the check fall back to a
 restart: `overseer daemon --detach --replace` stops a running daemon of another version (pid
 from `daemon.pid`) and starts this one, which closes its terminals. The app does that by itself
-when no terminal is open and otherwise shows a banner with a Restart button. A failed hot upgrade
+when no terminal is open and no ACP agent works, and otherwise shows a banner with a Restart button. A failed hot upgrade
 is logged in `<state>/daemon.log` and leaves the old daemon serving.
 
 ### `hooks install|uninstall`
@@ -1624,8 +1626,9 @@ prompt), work log (edits, commands, reads, searches with running/done/failed), t
 list, edited files and the last assistant text. A line with no transcript (a stub agent, a
 session being closed) answers 200 with empty lists and `"transcript": false`. `GET /v1/lines/<id>/diff` gives the worktree diff.
 The SSE stream `GET /v1/events` adds `term.created|updated|exited`, `task.created|updated|deleted`
-`line.activity` (the transcript grew; at most one per line every 500 ms), `git.changed` and
-`worktree.created|updated|removed` (14.9, 14.10).
+`line.activity` (the transcript grew; at most one per line every 500 ms), `acp.updated|removed` (the
+state of an ACP session changed, 14.12), `daemon.upgraded|upgrade_failed`, `git.changed` and `worktree.created|updated|removed` (14.9,
+14.10).
 
 ### 14.4 Server mode
 
@@ -1834,7 +1837,8 @@ uploads, errors):
   lock screen does not show session names or questions), **Only when Overseer is not focused**
   (while you use the app, events stay in the center), **Don't notify for the session I'm looking
   at**, and **Minimum gap per session** (0 to 120 s, 20 s by default) between two system
-  notifications of the same session.
+  notifications of the same session. When an ACP agent asks a new question within that gap, its system
+  notification comes when the gap ends, if the question still waits for you.
 - **Quiet hours**: a start, an end (it can span midnight) and days; during them system
   notifications become in-app only.
 - **Workspaces and groups**: turn one off to mute it, and mute a single session from its context
@@ -2705,17 +2709,38 @@ chat tab.
   runs (Esc in the box does the same), and a permission card above the box whenever the agent
   asks: what the agent says it wants to do, then the full command, its folder, every file with its
   change and the other arguments (they scroll inside the card), and one button per option it offers
-  plus **Cancel**. A request also lands in the notification
-  center while the window is in the background.
+  plus **Cancel**.
+- **When the agent needs you** (a permission or a sign-in), it is treated like an agent waiting in a
+  terminal: a row under **Needs input** in the sidebar, the count on its workspace, a dot on its tab and
+  a notification, whatever you are looking at. They go away as soon as the request is answered, on any
+  device. Finished and failed turns notify like those of the terminal agents, except for sessions that
+  another agent started: that agent gets the result.
+- **Messages are not lost**: when the agent cannot start or asks for a sign-in, your message is kept
+  (**not sent** above the box) and goes out once, as soon as the agent is ready. **Edit message** takes
+  it back into the box instead. When the agent refuses it and offers no way to sign in from Overseer,
+  the tab says why: sign in with the agent's own command, then edit and send the message.
+- **Restarts and updates**: an update of the server waits until no ACP agent is working or waiting for
+  you, and the banner says so; idle agents are stopped and come back with your next message, and an agent
+  that waited for a sign-in asks for it again after the update. When a turn
+  is cut anyway (the computer or the daemon stopped), the tab says that it was cut short and offers
+  **Resume**; Overseer never sends your message again by itself.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
   per method the agent offers; some agents, such as Junie and Amp, only ask once you send a message, then the tab switches to sign-in and returns to ready after you sign in). Pi runs through the `pi-acp` adapter and needs the `pi` command on the PATH too; VT Code is started with its ACP switch on.
 - **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
-  poll answered when something happens); a stopped, failed or hidden session makes no request.
+  poll answered when something happens); a stopped, failed or hidden session makes no request. An agent
+  that has done nothing for 15 minutes is stopped, unless a command it started is still running. When the
+  16 agents that may run at once are all taken, one that only waits for a sign-in makes room.
+- **History**: a session keeps its last 4000 events, up to 4 MiB; when the log on disk is shortened, the
+  previous one stays next to it as `events.old.jsonl` (without that copy it is not shortened). Damaged lines are skipped and left in the file. The
+  folders of sessions started by a task that no longer exists are removed after 7 days.
 - **Silent agents**: when an agent says nothing for 30 s in the middle of a turn, a quiet note under the conversation reads "No response from the agent for 30 s" (then 60, 120 and 300 s). It goes away as soon as the agent speaks, is hidden with the window, and does not appear while the agent waits for your permission. Reloading a saved session (`session/load`, `session/resume`) waits as long as the agent keeps sending messages; only a silence of `OVERSEER_ACP_LOAD_TIMEOUT_MS` (120 s) gives up. A stopped session shows the plan and title it had when it stopped, even after a crash.
-- **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
+- **API**: `GET/POST /v1/acp/sessions` (`?live=1` for the short rows that the SSE events `acp.updated`
+  and `acp.removed` keep up to date), `GET/DELETE /v1/acp/sessions/{id}`,
   `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
-  `resume`, `authenticate`, `config` and `permissions/{reqId}`.
+  `resume`, `authenticate`, `config` and `permissions/{reqId}`. `cancel` answers with `unsent` when it takes
+  back a message that had not reached the agent. `POST /v1/upgrade` answers `202` with `waiting` (the number
+  of working agents) when it waits for them.
 
 ## 15. Web app and `overseer relay`
 

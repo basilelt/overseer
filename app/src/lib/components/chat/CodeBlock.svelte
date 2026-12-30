@@ -6,11 +6,15 @@
   import { watchNear } from '../../review/window';
   import { copyFlash } from '../../chat/copy-flash';
 
+  // A block that is still being written would be read again from its start at every new line.
+  const SETTLE_MS = 300;
+
   let { code, lang = '' }: { code: string; lang?: string } = $props();
 
   let html = $state<string | null>(null);
   let copied = $state(false);
   let el = $state<HTMLDivElement>();
+  let shown = '';
 
   $effect(() => {
     const c = code;
@@ -20,13 +24,19 @@
     html = l ? cachedHighlight(c, l) : null;
     if (!node || html !== null || !l || c.length >= 60_000) return;
     let started = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = shown && c.startsWith(shown) ? SETTLE_MS : 0;
+    shown = c;
     const stop = watchNear(node, (near) => {
       if (!near || started) return;
       started = true;
-      highlightCode(c, l).then((h) => live && (html = h));
+      const paint = () => void highlightCode(c, l).then((h) => live && (html = h));
+      if (wait) timer = setTimeout(paint, wait);
+      else paint();
     });
     return () => {
       live = false;
+      clearTimeout(timer);
       stop();
     };
   });

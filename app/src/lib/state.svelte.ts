@@ -7,7 +7,9 @@ import { parentOverlay } from './overlay-route';
 import { onPresence, presence } from './presence';
 import { api, type Api } from './daemon/api';
 import { DaemonError, getClient, isMockClient, type DaemonClient } from './daemon/client';
+import { withAcp, withAcpWs } from './session/acp-rows';
 import { groupItems, sidebarItems, stableItems, type SidebarItem } from './session/grouping';
+import { connAfter, connNow } from './daemon/server';
 import { applyEvent, EMPTY_SNAPSHOT, deepEqual, mergeFetched, touchedKey, type Snapshot, type Touched } from './reduce';
 import { connectOptions, rememberHost, rememberWorkspace, saveSettings, settings, workspaceFor } from './settings/settings.svelte';
 import { hostKey, isMainWindow } from './window';
@@ -113,6 +115,9 @@ class AppState {
 
   private lastItems: SidebarItem[] = [];
   items = $derived.by(() => (this.lastItems = stableItems(this.lastItems, sidebarItems(this.data.lines, this.data.terms, this.data.tasks, briefs(this.data.activity)))));
+  private lastListed: SidebarItem[] = [];
+  /** The sessions the sidebar lists: the items plus the ACP sessions that wait for the user. */
+  listed = $derived.by(() => (this.lastListed = stableItems(this.lastListed, withAcp(this.items, this.data.acp))));
   groups = $derived(groupItems(this.items));
   selected = $derived(this.items.find((i) => i.key === this.selectedKey) ?? null);
   allProjects = $derived(withColors(this.projects, settings.projectColors));
@@ -138,6 +143,7 @@ class AppState {
     if (!sameMap(this.lastItemWs, next)) this.lastItemWs = next;
     return this.lastItemWs;
   });
+  listedWs = $derived(withAcpWs(this.itemWs, this.data.acp, this.ws.workspaces));
   currentWorkspace = $derived<Workspace | null>(this.ws.workspaces.find((w) => w.id === this.workspaceId) ?? null);
   aggregates = $derived(aggregatesOf(this.items, this.itemWs));
 
@@ -375,13 +381,14 @@ class AppState {
     let failed = false;
     const keep = <T>(e: unknown, v: T) => ((failed ||= !(e instanceof DaemonError && e.status === 404)), v);
     const stale = <T>(e: unknown, v: T) => ((complete = false), keep(e, v));
-    const [lines, terms, tasks, projects, agents, fetchedWs] = await Promise.all([
+    const [lines, terms, tasks, fetchedProjects, agents, fetchedWs, acp] = await Promise.all([
       a.lines().catch((e) => stale(e, null)),
       a.terms().catch((e) => stale(e, null)),
       a.tasks().catch((e) => keep(e, null)),
       a.projects().catch((e) => keep(e, null)),
       a.agents().catch((e) => keep(e, e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
       this.loadWs(a),
+      a.acpLive().catch((e) => keep(e, null)),
     ]);
     const fresh = here();
     if (fresh) {
@@ -392,11 +399,23 @@ class AppState {
         lines: mergeFetched(lines ?? cur.lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
         terms: withAdded(mergeFetched(terms ?? cur.terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
         tasks: this.edits.tasks.over(mergeFetched(tasks ?? cur.tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),
+        ...(acp ? { acp: mergeFetched(acp, cur.acp ?? [], 'acp', (r) => r.id, this.touched, since) } : {}),
       };
+      const next = this.data;
+      const sync: DaemonEvent = { id: '', type: 'sync', at: new Date().toISOString(), data: null };
+      for (const l of this.listeners) {
+        try {
+          l({ ...next, acp: cur.acp }, next, sync);
+        } catch (err) {
+          console.error(err);
+        }
+      }
     }
     const ws = fetchedWs && mergeFetchedWs(fetchedWs, this.ws, this.touched, since);
+    const projects = fetchedProjects && mergeFetched(fetchedProjects, this.projects, 'project', (p) => p.path, this.touched, since);
     this.fetched();
     if (!fresh) return;
+    void this.settleUpdate(a);
     if (failed) this.retryRefresh();
     else this.refreshAttempt = 0;
     this.settleFollow();
@@ -737,6 +756,14 @@ class AppState {
     done();
   }
 
+  private async settleUpdate(a: Api) {
+    const conn = this.conn;
+    const now = await connNow(conn, a.version, this.data.terms);
+    if (now === conn || this.conn !== conn) return;
+    this.conn = now;
+    if (this.link) this.link.conn = now;
+  }
+
   private touch(e: DaemonEvent) {
     const k = this.refreshing ? touchedKey(e) : null;
     if (k) this.touched.set(k, ++this.eventSeq);
@@ -745,6 +772,12 @@ class AppState {
   private reduceEvent(prev: Snapshot, e: DaemonEvent, after: (() => void)[]): Snapshot | null {
     if (e.type === 'profiles.changed') {
       this.loadProfiles();
+      return null;
+    }
+    if (e.type === 'daemon.upgraded' || e.type === 'daemon.upgrade_failed') {
+      this.conn = connAfter(this.conn, e, prev.terms);
+      if (this.link) this.link.conn = this.conn;
+      if (e.type === 'daemon.upgraded') after.push(() => void this.refresh().catch(() => {}));
       return null;
     }
     if (e.type === 'extensions.changed') {
@@ -757,11 +790,9 @@ class AppState {
       return null;
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {
+      this.touch(e);
       if (e.data?.project) this.addProject(e.data.project);
-      else {
-        this.touch(e);
-        this.ws = this.withEdits(applyWsEvent(this.ws, e));
-      }
+      else this.ws = this.withEdits(applyWsEvent(this.ws, e));
       return null;
     }
     if (e.type === 'broadcast.delivered') {

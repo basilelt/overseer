@@ -203,13 +203,28 @@ describe('acp reducer', () => {
     expect(v.plan).toEqual([{ content: 'keep', status: 'pending' }]);
   });
 
-  it('marks tools still open at a normal end of turn as completed, and clears a stale busy on ready', () => {
+  it('marks tools still open at a normal end of turn as completed', () => {
     seq = 0;
     const ended = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'turn_end', turn: 1, stopReason: 'end_turn' })]);
     expect((ended.blocks[1] as { call: { status?: string } }).call.status).toBe('completed');
-    const stale = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'state', state: 'starting' }), ev({ t: 'state', state: 'ready' })]);
-    expect(stale.busy).toBe(false);
-    expect((stale.blocks[1] as { call: { status?: string } }).call.status).toBe('failed');
+  });
+
+  it('stays busy while the agent starts for a message that was already accepted', () => {
+    seq = 0;
+    const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'hi' }] }), ev({ t: 'state', state: 'starting' }), ev({ t: 'state', state: 'ready' })]);
+    expect(v.busy).toBe(true);
+  });
+
+  it('shows an unsent message once, and works on it when it is sent later', () => {
+    seq = 0;
+    const kept = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'hi' }] }), ev({ t: 'turn_end', turn: 1, stopReason: 'error', error: 'sign in', unsent: true })]);
+    expect(kept.busy).toBe(false);
+    expect(kept.blocks.map((b) => b.kind)).toEqual(['user']);
+    const sent = reduce(kept, [ev({ t: 'sent', turn: 1 })]);
+    expect(sent.busy).toBe(true);
+    expect(sent.blocks).toHaveLength(1);
+    const back = reduce(kept, [ev({ t: 'taken_back', turn: 1 })]);
+    expect(back.blocks.at(-1)).toMatchObject({ kind: 'end', stopReason: 'taken_back' });
   });
 });
 

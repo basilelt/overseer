@@ -872,7 +872,7 @@ export class MockDaemon implements DaemonClient {
   private subs = new Set<(e: DaemonEvent) => void>();
   ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
-  acp = new MockAcp();
+  acp = new MockAcp(undefined, undefined, (t, d) => this.emit(t, d));
   private seq = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private live: boolean;
@@ -966,7 +966,7 @@ export class MockDaemon implements DaemonClient {
       this.statusline.installed = on;
       return { ...this.statusline, changed, backup: changed ? '~/.claude/settings.json.bak-202610300000' : null };
     }
-    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1 };
+    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1, upgrading: false };
     if (method === 'GET' && path === '/v1/status') return { stationId: 'atlas', version: '0.2.0', activeCount: 7, idleCount: 3, heldCount: 2 };
     if (method === 'GET' && path === '/v1/lines') return structuredClone(this.lines);
     if (method === 'GET' && path === '/v1/terms') return structuredClone(this.terms);

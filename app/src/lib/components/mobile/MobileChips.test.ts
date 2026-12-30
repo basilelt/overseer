@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import { MockDaemon } from '../../daemon/mock';
 import { app } from '../../state.svelte';
+import { EMPTY_LAYOUT, openInFocused, workspace } from '../../workspace/workspace.svelte';
 import MobileChips from './MobileChips.svelte';
 
 const before = { data: app.data, key: app.selectedKey };
@@ -28,5 +29,19 @@ describe('MobileChips side panel button', () => {
 
   it('is disabled with nothing selected', () => {
     expect(panelButton(null)).toContain('disabled');
+  });
+});
+
+describe('MobileChips ACP sessions', () => {
+  it('marks the chip of a session that waits for the user', () => {
+    const layout = workspace.layout;
+    workspace.layout = openInFocused(EMPTY_LAYOUT, 'acp:s1');
+    const chips = (needsInput: boolean) => {
+      app.data = { lines: [], terms: [], tasks: [], activity: {}, acp: [{ id: 's1', agent: 'qwen', cwd: '/w', state: 'busy', needsInput }] };
+      return render(MobileChips).body;
+    };
+    expect(chips(true)).toContain('--state-attention');
+    expect(chips(false)).not.toContain('--state-attention');
+    workspace.layout = layout;
   });
 });
