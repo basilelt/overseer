@@ -125,8 +125,12 @@ def shows(pg, name, there=True, timeout=30):
     return False
 
 
-def steady(pg, link, what):
+def steady(pg, link, what, close=0):
+    """`close`: how long the browser may take to give up on a socket whose other end is silent."""
     pg.wait_for_timeout(1500)
+    end = time.time() + close
+    while len(link.live) > 1 and time.time() < end:
+        pg.wait_for_timeout(200)
     check("Reconnecting" not in text(pg) and "Retry" not in text(pg), f"{what}: connected, no click")
     check(len(link.live) == 1, f"{what}: one live connection ({len(link.live)})")
 
@@ -221,7 +225,7 @@ def main():
         show(pg, True)
         pg.evaluate("window.dispatchEvent(new Event('online'))")
         check(shows(pg, "while-asleep"), f"O13 sleep and wake: the board is current after {time.time() - frozen:.0f} s")
-        steady(pg, link, "O13 sleep and wake")
+        steady(pg, link, "O13 sleep and wake", close=10)
 
         link.mode = "refuse"
         link.cut()
