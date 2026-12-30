@@ -87,8 +87,8 @@ export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boole
       ...opts,
     })
     .catch((e) => {
-      const body = e instanceof DaemonError ? (e.body as object | undefined) : undefined;
-      if (askConfig({ ...body, repo: pr.repo, number: pr.number })) return null;
+      if (!(e instanceof DaemonError) || !e.status) throw e;
+      if (askConfig({ ...(e.body as object | undefined), repo: pr.repo, number: pr.number })) return null;
       asked.delete(id);
       throw e;
     });

@@ -200,6 +200,13 @@ describe('opening PR reviews', () => {
     vi.resetModules();
   });
 
+  it('still asks when the connection drops before the daemon answers', async () => {
+    request.mockRejectedValue(new DaemonError(0, 'Failed to fetch'));
+    await expect(startReview(pr)).rejects.toThrow('Failed to fetch');
+    expect(askConfig({ ...config, repo: pr.repo, number: pr.number })).toBe(true);
+    prReview.ask = null;
+  });
+
   it('passes other failures on', async () => {
     request.mockRejectedValue(new DaemonError(502, 'no network', { error: 'no network', code: 'failed' }));
     await expect(startReview(pr)).rejects.toThrow('no network');
