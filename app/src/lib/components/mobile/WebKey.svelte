@@ -101,7 +101,7 @@
   }
   .label {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   code {
@@ -111,7 +111,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     color: var(--text);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     word-break: break-all;
     user-select: text;
     -webkit-user-select: text;
@@ -136,7 +136,7 @@
   }
   h3 {
     margin: 18px 0 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     font-weight: 600;
   }
   ol {
@@ -156,7 +156,8 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     color: var(--text);
-    font: 12px var(--font-mono, monospace);
+    font-family: var(--font-mono, monospace);
+    font-size: var(--fs-sm);
   }
   .error {
     margin: 0;
