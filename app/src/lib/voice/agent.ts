@@ -24,10 +24,10 @@ const time = (e: ChatEntry | undefined) => (e?.at && Date.parse(e.at)) || 0;
 export async function sendTo(port: AgentPort, text: string, lineId: string, signal?: AbortSignal): Promise<Ticket> {
   const st = port.state(lineId);
   if (!st) throw new NoSession('session is gone');
-  const { cursor, last } = await port.chat(lineId, { limit: 1 }).then(
-    (p) => ({ cursor: p.cursor, last: time(p.entries.at(-1)) }),
+  const { cursor, last, lastId } = await port.chat(lineId, { limit: 1 }).then(
+    (p) => ({ cursor: p.cursor, last: time(p.entries.at(-1)), lastId: p.entries.at(-1)?.id }),
     (e) => {
-      if (noTranscript(e)) return { cursor: 0, last: 0 };
+      if (noTranscript(e)) return { cursor: 0, last: 0, lastId: undefined };
       throw e;
     },
   );
@@ -37,7 +37,7 @@ export async function sendTo(port: AgentPort, text: string, lineId: string, sign
   signal?.throwIfAborted();
   const out = sendResult((await port.broadcast(req)).results);
   if (out.kind === 'busy' || out.kind === 'failed') throw new Error(out.reason);
-  return { lineId, cursor, last, text: req.text, queued: st.busy || out.kind === 'queued' };
+  return { lineId, cursor, last, lastId, text: req.text, queued: st.busy || out.kind === 'queued' };
 }
 
 interface Turn {
@@ -59,7 +59,7 @@ function find(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): numb
   const claimed = claims.get(t.lineId)!.taken;
   const taken = new Set([...claimed].filter(([who]) => who !== me).map(([, id]) => id));
   const pick = (is: (said: string) => boolean) => {
-    const hits = entries.map((e) => e.kind === 'user' && !taken.has(e.id) && is(plain(e.text)));
+    const hits = entries.map((e) => e.kind === 'user' && e.id !== t.lastId && !taken.has(e.id) && is(plain(e.text)));
     // Times are whole seconds: one dated like the last entry before the message is only taken without a later one.
     const first = hits.findIndex((hit, i) => hit && (!whole || (!!t.last && time(entries[i]) !== t.last)));
     return first >= 0 ? first : hits.lastIndexOf(true);
@@ -124,7 +124,6 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
       }
       try {
         const page = await port.chat(t.lineId, { after: cursor });
-        fails = 0;
         if (page.reset) {
           seen.clear();
           whole = true;
@@ -143,6 +142,7 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
             for (const e of older.entries) seen.set(e.id, e);
           }
         }
+        fails = 0;
         if (whole && t.last) for (const e of [...seen.values()]) if (e.at && time(e) < t.last) seen.delete(e.id);
       } catch (e) {
         if (!noTranscript(e)) return fails < MAX_RETRIES ? bump(RETRY_MS * 2 ** fails++) : undefined;

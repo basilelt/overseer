@@ -174,6 +174,22 @@ describe('awaitReply', () => {
       expect((await r)?.text).toBe('done');
     });
 
+    it('tries less and less often, then waits, when only the older pages fail', async () => {
+      const serve = served(all).getMockImplementation()!;
+      const chat = vi.fn(async (id: string, q: { before?: number }) => (q.before === undefined ? serve(id, q) : Promise.reject(new Error('down'))));
+      const ctl = new AbortController();
+      const r = awaitReply(port({ chat }), { lineId: 'l1', cursor: 5, text: 'continue', last: 2000, queued: true }, ctl.signal);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(chat.mock.calls.length).toBeLessThan(20);
+      ctl.abort();
+      expect(await r).toBeNull();
+    });
+
+    it('does not take the very last entry before the message for it', async () => {
+      const list = [at(1, 'assistant', 'hi'), at(2, 'user', 'continue')];
+      expect((await wait([...list, at(3, 'assistant', 'old')], { text: 'continue', last: 2000, lastId: 'e2', queued: true })).reply).toBeUndefined();
+    });
+
     it('finds a message dated the same second as the entry before it, and prefers a later one', async () => {
       expect((await wait(all, { text: 'continue', last: 3000, queued: true })).reply).toBe('done');
       const same = [at(1, 'user', 'go'), at(2, 'assistant', 'old'), at(3, 'user', 'go'), at(4, 'assistant', 'new')];

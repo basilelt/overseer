@@ -278,7 +278,7 @@ describe('Vad', () => {
     it('is not made deaf by a cough or a short word during a reply', () => {
       const v = after((x) => (feed(x, 0.003, 2000), feed(x, 0.12, 100), feed(x, 0.003, 3000)));
       v.setStrict(true);
-      feed(v, 0.003, 1600);
+      feed(v, 0.003, 300);
       expect(feed(v, 0.12, 400)).toEqual(['start']);
     });
 

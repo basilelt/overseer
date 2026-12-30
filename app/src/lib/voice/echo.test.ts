@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIEF_MS, ECHO_TAIL_MS, EchoGuard, LEAD_MS, ONSET_MS } from './echo';
+import { BRIEF_MS, cutsIn, ECHO_TAIL_MS, EchoGuard, LEAD_MS, ONSET_MS } from './echo';
 
 const LOGIN = 'I added the regression test in the login test file. It fails on the old code and passes with the fix. Do you want me to open a pull request for this change?';
 const CI = 'Sure. The slowest step is the dependency install, which takes about four minutes because the cache key changes on every commit. I will pin the lock file hash so the cache is reused.';
@@ -86,6 +86,11 @@ describe('a person who answers with the words of the reply', () => {
         expect(j.text || j.ignored).toBe(said);
       }
   });
+});
+
+it('knows the words people cut in with', () => {
+  expect(['Stop.', 'No, wait', 'Arrête !'].map(cutsIn)).toEqual([true, true, true]);
+  expect(['Good night.', 'I edit.', ''].map(cutsIn)).toEqual([false, false, false]);
 });
 
 describe('the reply heard back through the microphone', () => {

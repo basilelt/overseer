@@ -1,4 +1,4 @@
-import { EchoGuard, OPENING_MS, silly } from './echo';
+import { cutsIn, EchoGuard, OPENING_MS, silly } from './echo';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttError, SttSession, Utterance } from './stt';
@@ -12,6 +12,7 @@ export interface Ticket {
   cursor: number;
   /** When the last entry before the message was written, on the clock of the transcript. */
   last?: number;
+  lastId?: string;
   text?: string;
   queued?: boolean;
 }
@@ -325,7 +326,7 @@ export class VoiceSession {
         const { text } = await got;
         if (this.kept.length) await this.deliverKept(false);
         const { text: own, ignored } = this.echo.judge(text, heard);
-        if (heard.after > OPENING_MS && own) this.vad.wasUser();
+        if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
         const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });

@@ -75,6 +75,9 @@ function opens(keys: string[], reply: string[]): boolean {
   return hits >= 2 && hits >= keys.length * 0.6;
 }
 
+/** Whether it starts with a word people use to cut in or answer. */
+export const cutsIn = (text: string) => INTERJECTION.has(norm(split(text)[0] ?? ''));
+
 export interface Heard {
   /** When the sound started, not when the recording did. */
   from: number;

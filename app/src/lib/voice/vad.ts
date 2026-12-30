@@ -4,6 +4,8 @@ export const LOW_FRAMES = 100;
 export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 2.5;
+/** Speakers sound through most of a reply; a cough or a word over headphones does not. */
+export const LOUD_SHARE = 0.2;
 export const ECHO_ONSET = 75;
 export const ECHO_TAIL = 30;
 
@@ -56,6 +58,7 @@ export class Vad {
   private known = 0;
   private before: [boolean, number] | null = null;
   private peak = 0;
+  private loud = 0;
   private smooth = 0;
   private low = Infinity;
   private lowBefore = Infinity;
@@ -103,6 +106,7 @@ export class Vad {
     this.strict = true;
     this.echo = 0;
     this.peak = 0;
+    this.loud = 0;
     this.base = this.floor;
     this.lagged = [];
     this.age = 0;
@@ -112,7 +116,7 @@ export class Vad {
 
   private leave() {
     this.tail = 0;
-    if (this.strict && !this.on && this.age >= ECHO_GRACE) this.silent = this.peak < this.o.minRms;
+    if (this.strict && !this.on && this.age >= ECHO_GRACE) this.silent = this.loud < this.age * LOUD_SHARE;
     if (this.strict && this.age) this.known = this.peak;
     this.strict = false;
     this.echo = 0;
@@ -182,6 +186,7 @@ export class Vad {
     } else if (this.strict && !this.on) {
       this.lagged.push(rms);
       this.peak = Math.max(this.peak, rms);
+      if (rms >= this.o.minRms) this.loud++;
       this.age++;
       this.echo *= this.o.echoDecay;
       if (this.lagged.length > ECHO_LAG) {
