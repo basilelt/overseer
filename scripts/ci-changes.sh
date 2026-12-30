@@ -34,6 +34,9 @@ else
       app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
     esac
     case $f in
+      app/src-tauri/*) windows=true ;;
+    esac
+    case $f in
       src/procs.rs | src/ports.rs | src/review/watch.rs | Cargo.toml) macos_procs=true ;;
     esac
     case $f in
