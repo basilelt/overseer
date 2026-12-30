@@ -1008,7 +1008,7 @@
   }
   .cat em {
     font-style: normal;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--accent);
   }
   .body {
@@ -1083,7 +1083,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .colors input {
     flex: none;
@@ -1105,7 +1105,7 @@
   }
   .hint {
     margin: 0 0 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   h3.with-action {
     display: flex;
@@ -1113,14 +1113,14 @@
     justify-content: space-between;
   }
   h3 .icon-btn {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     width: 22px;
     height: 22px;
   }
   h3 {
     margin: 0 0 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -1156,11 +1156,11 @@
   }
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   code {
     font-family: var(--mono);
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
   }
   input[type='number'] {
     width: 72px;
@@ -1212,7 +1212,7 @@
   }
   .editor .warn {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-paused);
   }
   .preview {
@@ -1223,7 +1223,7 @@
     padding: 10px 12px;
     border: 1px solid;
     border-radius: var(--radius-lg);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .preview .card {
     display: flex;
@@ -1245,7 +1245,7 @@
   }
   .seg button {
     padding: 3px 10px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     transition:
       background var(--ease),

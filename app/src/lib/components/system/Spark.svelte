@@ -44,7 +44,7 @@
     --c: var(--text-2);
   }
   .spark.warn {
-    --c: var(--sys-warn, #d97706);
+    --c: var(--warn);
   }
   .spark.crit {
     --c: var(--st-failed);

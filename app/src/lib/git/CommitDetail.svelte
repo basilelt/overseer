@@ -187,7 +187,7 @@
     border-bottom: 1px solid var(--border);
   }
   .sha {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .spacer {
@@ -202,13 +202,13 @@
   }
   h3 {
     margin: 0 0 6px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
     line-height: 1.35;
   }
   h4 {
     margin: 18px 0 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-3);
     text-transform: uppercase;
@@ -229,9 +229,9 @@
   .chip {
     height: 18px;
     padding: 0 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border-strong);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .body {
@@ -245,11 +245,11 @@
     gap: 6px;
     align-items: center;
     margin: 0 0 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .link {
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .link:hover {
     color: var(--accent);
@@ -285,7 +285,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .files {
     list-style: none;
@@ -297,12 +297,12 @@
     gap: 8px;
     align-items: center;
     height: 22px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .status {
     width: 14px;
     text-align: center;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .status.add {
@@ -320,11 +320,11 @@
   }
   .add {
     color: var(--diff-add);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .del {
     color: var(--diff-del);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .err {
     color: var(--st-failed);

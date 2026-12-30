@@ -25,7 +25,7 @@
 <style>
   .bar {
     height: 3px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-2);
     overflow: hidden;
     margin: 2px 0 8px;
@@ -45,7 +45,7 @@
     align-items: flex-start;
     gap: 8px;
     padding: 3px 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   li :global(svg) {

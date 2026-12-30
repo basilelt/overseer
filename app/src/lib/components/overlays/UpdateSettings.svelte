@@ -52,7 +52,7 @@
   }
   h3 {
     margin: 0 0 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -72,7 +72,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   small.error {
     color: var(--st-failed);

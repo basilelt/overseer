@@ -88,18 +88,18 @@
   }
   label > span,
   .field > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
     overflow-wrap: anywhere;
   }
   small {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   input[aria-invalid='true'] {
     border-color: var(--st-failed);
@@ -114,7 +114,7 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    color: #fff;
+    color: var(--white);
     transition: transform var(--ease);
   }
   .swatches button[aria-checked='true'] {

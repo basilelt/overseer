@@ -1,0 +1,431 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T00:04:17Z",
+  "title": "Design System: Overseer",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Signal Blue",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#172554",
+          "#1e3a8a",
+          "#1d4ed8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#93c5fd",
+          "#dbeafe"
+        ]
+      },
+      "accent-dark": {
+        "role": "primary",
+        "displayName": "Signal Blue (dark)",
+        "canonical": "#3b82f6",
+        "tonalRamp": [
+          "#172554",
+          "#1e3a8a",
+          "#1d4ed8",
+          "#2563eb",
+          "#3b82f6",
+          "#60a5fa",
+          "#93c5fd",
+          "#dbeafe"
+        ]
+      },
+      "bg": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "bg-dark": {
+        "role": "neutral",
+        "displayName": "Control-Room Black",
+        "canonical": "#0b0b0c",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Raised Slate",
+        "canonical": "#141416",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#18181b",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#18181b",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#d4d4d8",
+          "#ededef"
+        ]
+      },
+      "text-dark": {
+        "role": "neutral",
+        "displayName": "Ink (dark)",
+        "canonical": "#ededef",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#18181b",
+          "#3f3f46",
+          "#52525b",
+          "#71717a",
+          "#a1a1aa",
+          "#d4d4d8",
+          "#ededef"
+        ]
+      },
+      "state-input": {
+        "role": "state",
+        "displayName": "Needs-Input Green",
+        "canonical": "#16a34a",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "state-working": {
+        "role": "state",
+        "displayName": "Working Blue",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "state-testing": {
+        "role": "state",
+        "displayName": "Testing Violet",
+        "canonical": "#9333ea",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "state-failed": {
+        "role": "state",
+        "displayName": "Failed Red",
+        "canonical": "#dc2626",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "state-paused": {
+        "role": "state",
+        "displayName": "Paused Amber",
+        "canonical": "#d97706",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "state-done": {
+        "role": "state",
+        "displayName": "Done Zinc",
+        "canonical": "#71717a",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "warn": {
+        "role": "state",
+        "displayName": "Warn Amber",
+        "canonical": "#b45309",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      },
+      "warn-dark": {
+        "role": "state",
+        "displayName": "Warn Amber (dark)",
+        "canonical": "#f59e0b",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#141416",
+          "#1b1b1e",
+          "#26262a",
+          "#d4d4d8",
+          "#e4e4e7",
+          "#f4f4f5",
+          "#ffffff"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Body",
+        "purpose": "Default UI text, 13px."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Controls and list rows, 12px."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Dialog and section titles, 14px."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code, terminals, ids, measurements."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-light",
+        "value": "0 8px 28px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--border)",
+        "purpose": "Menus, popovers, dialogs, toasts in light."
+      },
+      {
+        "name": "floating-dark",
+        "value": "0 12px 36px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-strong)",
+        "purpose": "Same layers in dark."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "140ms cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Hover, border and background transitions."
+      },
+      {
+        "name": "menu-up",
+        "value": "160ms cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Menu entrance."
+      },
+      {
+        "name": "sheet-up",
+        "value": "180ms cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Phone sheet entrance."
+      },
+      {
+        "name": "spin",
+        "value": "0.9s linear infinite",
+        "purpose": "Busy spinner; paused when the window is hidden or inactive."
+      }
+    ],
+    "focusRings": [
+      {
+        "name": "focus-visible",
+        "value": "2px solid var(--focus); outline-offset: 1px",
+        "purpose": "Every keyboard-focused control; switches use offset 2px; text inputs recolor the border to --accent instead."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-desktop",
+        "value": "1100px"
+      },
+      {
+        "name": "phone",
+        "value": ":root.phone class (forced by ?phone=1)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default action control, 28px high, hover steps to surface-hover.",
+      "html": "<button class=\"ds-btn\">Open review</button>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:500 13px/1.45 Inter,system-ui,sans-serif;cursor:pointer;transition:background 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}.ds-btn:hover{background:var(--surface-hover)}.ds-btn:active{background:var(--surface-active)}.ds-btn{outline:2px solid var(--focus);outline-offset:1px}.ds-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single primary action per surface (Run, Take the tour).",
+      "html": "<button class=\"ds-btn ds-primary\">Take the tour</button>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:500 13px/1.45 Inter,system-ui,sans-serif;cursor:pointer;transition:background 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}.ds-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}.ds-primary:hover{background:color-mix(in srgb,var(--accent) 82%,black)}.ds-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Borderless toolbar action.",
+      "html": "<button class=\"ds-btn ds-ghost\">Skip</button>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);font:500 13px/1.45 Inter,system-ui,sans-serif;cursor:pointer;transition:background 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}.ds-ghost{border-color:transparent;background:transparent}.ds-ghost:hover{background:var(--surface-hover)}.ds-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "Icon Button",
+      "kind": "button",
+      "refersTo": "icon-button",
+      "description": "28px square icon action; active state sits on surface-active.",
+      "html": "<button class=\"ds-icon\" aria-label=\"Split\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"><rect x=\"2\" y=\"3\" width=\"12\" height=\"10\" rx=\"1.5\"/><path d=\"M8 3v10\"/></svg></button>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-icon{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;border:0;background:none;color:var(--text-2);cursor:pointer;transition:background 140ms cubic-bezier(0.2,0,0,1),color 140ms cubic-bezier(0.2,0,0,1)}.ds-icon:hover{background:var(--surface-hover);color:var(--text)}.ds-icon:active{background:var(--surface-active)}.ds-icon:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "1px border, border turns accent on focus.",
+      "html": "<input class=\"ds-input\" placeholder=\"Filter workspaces\">",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-input{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 9px;font:13px Inter,system-ui,sans-serif;transition:border-color 140ms cubic-bezier(0.2,0,0,1)}.ds-input::placeholder{color:var(--text-3)}.ds-input:hover{border-color:var(--border-strong)}.ds-input:focus{outline:none;border-color:var(--accent)}"
+    },
+    {
+      "name": "Switch",
+      "kind": "input",
+      "refersTo": "switch",
+      "description": "34x20 toggle track with 14px knob.",
+      "html": "<input class=\"ds-switch\" type=\"checkbox\" checked aria-label=\"Enabled\">",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-switch{appearance:none;position:relative;width:34px;height:20px;margin:0;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-2);cursor:pointer;transition:background 140ms cubic-bezier(0.2,0,0,1),border-color 140ms cubic-bezier(0.2,0,0,1)}.ds-switch::after{content:'';position:absolute;top:50%;left:2px;width:14px;height:14px;border-radius:50%;background:var(--text-3);transform:translateY(-50%);transition:transform 140ms cubic-bezier(0.2,0,0,1)}.ds-switch:checked{background:var(--accent);border-color:var(--accent)}.ds-switch:checked::after{background:var(--accent-fg);transform:translate(14px,-50%)}.ds-switch:focus-visible{outline:2px solid var(--focus);outline-offset:2px}.ds-switch:active{opacity:.85}"
+    },
+    {
+      "name": "Space Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Dashed 22px pill listing a workspace space.",
+      "html": "<button class=\"ds-chip\">thesis</button>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-chip{height:22px;padding:0 8px;border:1px dashed var(--border-strong);border-radius:14px;background:none;color:var(--text-2);font:12px Inter,system-ui,sans-serif;cursor:pointer}.ds-chip:hover{background:var(--surface-hover)}.ds-chip:active{background:var(--surface-active)}.ds-chip:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    },
+    {
+      "name": "State Dot",
+      "kind": "custom",
+      "refersTo": "state",
+      "description": "7px dot carrying the session state; the only decorative-looking color.",
+      "html": "<span class=\"ds-row\"><i class=\"ds-dot\" style=\"background:var(--st-input)\"></i>Waiting for your input</span> <span class=\"ds-row\"><i class=\"ds-dot\" style=\"background:var(--st-failed)\"></i>Failed</span>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-row{display:inline-flex;align-items:center;gap:6px;margin-right:12px;font:12px Inter,system-ui,sans-serif;color:var(--text)}.ds-dot{width:7px;height:7px;border-radius:50%;display:inline-block}"
+    },
+    {
+      "name": "Modal",
+      "kind": "card",
+      "refersTo": "modal",
+      "description": "Floating dialog on surface with the shadow vocabulary and 10px radius.",
+      "html": "<div class=\"ds-modal\"><h2>Welcome to Overseer</h2><p>Run and supervise your coding agents side by side.</p><div class=\"ds-actions\"><button class=\"ds-b\">Skip</button><button class=\"ds-b ds-p\">Take the tour</button></div></div>",
+      "css": ":host{--bg:#fff;--surface:#fff;--surface-2:#f4f4f5;--surface-hover:#f4f4f5;--surface-active:#e4e4e7;--border:#e4e4e7;--border-strong:#d4d4d8;--text:#18181b;--text-2:#52525b;--text-3:#62626b;--accent:#2563eb;--accent-fg:#fff;--focus:rgba(37,99,235,.45);--st-input:#16a34a;--st-failed:#dc2626;--st-working:#2563eb;--shadow:0 8px 28px rgba(0,0,0,.12),0 0 0 1px #e4e4e7}.ds-modal{width:300px;padding:16px;background:var(--surface);color:var(--text);border-radius:10px;box-shadow:var(--shadow);font:13px/1.45 Inter,system-ui,sans-serif}.ds-modal h2{margin:0 0 6px;font-size:14px;font-weight:600}.ds-modal p{margin:0 0 14px;color:var(--text-2)}.ds-actions{display:flex;justify-content:flex-end;gap:8px}.ds-b{height:28px;padding:0 10px;border-radius:6px;border:1px solid transparent;background:none;color:var(--text);font:500 13px Inter,system-ui,sans-serif;cursor:pointer}.ds-b:hover{background:var(--surface-hover)}.ds-p{background:var(--accent);color:var(--accent-fg)}.ds-p:hover{background:color-mix(in srgb,var(--accent) 82%,black)}.ds-b:focus-visible{outline:2px solid var(--focus);outline-offset:1px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Control Room",
+    "overview": "A quiet instrument panel. Surfaces are neutral zinc, type is small and even, and the only saturated colors are the session states (needs input, working, testing, failed, paused) and a single blue accent. Nothing moves or glows unless state changed. The app runs for hours beside a terminal, so it must disappear until something needs a decision.\n\nBoth themes are first class. Light is the default; dark uses near-black surfaces with the same hierarchy. User palettes (graphite, solarized, custom) override only the neutral and state tokens, never layout.",
+    "keyCharacteristics": [
+      "Tokens first: every color, size and radius comes from `app/src/app.css`.",
+      "Flat tonal layering; shadows only on floating layers.",
+      "Dense 13px base with an explicit 7-step type scale.",
+      "State color is semantic, never decorative."
+    ],
+    "rules": [
+      {
+        "name": "The Token Rule",
+        "body": "A raw hex, `rgb()` or `hsl()` in a component is a bug. Add or reuse a token in `app.css`. Physical black or white for media backdrops is the only exception and is baselined.",
+        "section": "colors"
+      },
+      {
+        "name": "The State Color Rule",
+        "body": "Green, red, purple and amber mean a session or check state. Do not use them for branding or decoration.",
+        "section": "colors"
+      },
+      {
+        "name": "The Scale Rule",
+        "body": "`font-size` is always `var(--fs-*)`.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Rule",
+        "body": "In-flow rows, cards and panels never carry a shadow; depth is a surface step.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Idle Rule",
+        "body": "Nothing animates unless a state is changing; hidden and inactive windows pause every animation.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** read colors, sizes and radii from the tokens in `app/src/app.css`.",
+      "**Do** check both themes and the phone viewport (`?phone=1`) after any visual change.",
+      "**Do** reuse `components/ui/` primitives before writing a new one.",
+      "**Do** pair white text only with `--accent-solid`, never `--accent`, in dark.",
+      "**Do** keep a 44px (`--touch`) target on phone for every control."
+    ],
+    "donts": [
+      "**Don't** add raw colors, px font sizes or px radii: `src/lib/design/guard.test.ts` fails and only ever allows fewer.",
+      "**Don't** add decorative gradients, glows, side-stripe borders or perpetual animation.",
+      "**Don't** raise the baseline in `src/lib/design/baseline.json`; fix the code."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "0280b4af278d4eb17835f060dc68bac87d9f8375d9c03e8f15178f48cb0fc3fd"
+  }
+}

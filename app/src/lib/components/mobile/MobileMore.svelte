@@ -149,7 +149,7 @@
   }
   h3 {
     margin: 16px 4px 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -196,10 +196,10 @@
   .badge {
     flex-shrink: 0;
     padding: 2px 8px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
@@ -214,7 +214,7 @@
     flex-direction: column;
   }
   .sub {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

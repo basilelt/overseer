@@ -217,7 +217,7 @@
     padding: 0 6px;
   }
   .label {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-2);
   }
@@ -232,10 +232,10 @@
     height: 22px;
     padding: 0 8px;
     border: 1px dashed var(--ws-frame-border);
-    border-radius: 11px;
+    border-radius: var(--radius-xl);
     background: none;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -286,7 +286,7 @@
     border: 1px dashed var(--accent);
     border-radius: var(--radius);
     color: var(--accent);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     text-align: center;
   }
@@ -302,7 +302,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 10px 12px 2px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -323,7 +323,7 @@
   .hint {
     margin: 0;
     padding: 2px 12px 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.4;
   }
   .group {
@@ -333,7 +333,7 @@
     height: 28px;
     margin: 0 6px;
     padding: 0 6px;
-    border-radius: 6px;
+    border-radius: var(--radius);
     color: var(--text-2);
     font-weight: 500;
     text-align: left;
@@ -358,7 +358,7 @@
     white-space: nowrap;
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
@@ -375,7 +375,7 @@
     padding: 4px 6px;
   }
   :global(:root.phone) .label {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .chips {
     gap: 6px;
@@ -384,12 +384,12 @@
   :global(:root.phone) .chip {
     height: 40px;
     padding: 0 14px;
-    border-radius: 20px;
-    font-size: 14px;
+    border-radius: var(--radius-2xl);
+    font-size: var(--fs-lg);
   }
   :global(:root.phone) .gtitle {
     padding: 8px 6px 0 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   :global(:root.phone) .add {
     width: var(--touch);
@@ -400,6 +400,6 @@
     gap: 10px;
     height: var(--touch);
     padding: 0 10px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
 </style>

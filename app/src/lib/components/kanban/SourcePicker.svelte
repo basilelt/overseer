@@ -164,7 +164,7 @@
     min-height: 30px;
     padding: 4px 8px;
     text-align: left;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     color: var(--text);
     min-width: 0;
   }
@@ -179,7 +179,7 @@
     min-width: 0;
   }
   .mono {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .num,
@@ -189,7 +189,7 @@
   }
   .none {
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .sources {
     display: flex;
@@ -197,19 +197,19 @@
     gap: 4px;
   }
   .label {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
   .src {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .src.bad .kind {
     color: var(--st-failed);
   }
   .tag {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .icon {
     display: inline-flex;
@@ -219,7 +219,7 @@
     width: 22px;
     height: 22px;
     margin-left: auto;
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     color: var(--text-3);
   }
   .icon:hover {
@@ -228,7 +228,7 @@
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
     overflow-wrap: anywhere;
   }
