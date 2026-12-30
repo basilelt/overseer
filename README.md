@@ -177,6 +177,9 @@ connect.
   mode** pill stays in the title bar; **Exit demo** returns to your own hosts and settings, untouched.
 - **Run progress**: a slim strip above the chat box follows the agent's plan step by step and the
   sub-agents it started; open it for the plan and a tree of sub-agents with their latest step.
+
+  ![Run progress strip open above the chat box](app/docs/screenshots/run-progress-dark.png)
+
 - **Notifications** when an agent needs input or finishes, from agent hooks Overseer can
   install for you.
 - **Agent profiles**: save each CLI's supported model and effort choices, plus named subagent models
