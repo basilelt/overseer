@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnState, SavedHost } from '../types';
 import { text, utf8 } from './bytes';
-import { UP_WAIT_MS, WebDaemon, describeSshError, type WebDeps } from './daemon';
+import { SETUP_MS, UP_WAIT_MS, WebDaemon, describeSshError, pinId, type WebDeps } from './daemon';
 import { FAKE_HOST_KEY, fakeSsh, type FakeProxy, type FakeSshOptions, type Handler, type ServerWs } from './mock-server';
 import { BINARY, TEXT } from './wsframe';
 import { memoryKV } from './store';
@@ -116,6 +116,44 @@ describe('connect', () => {
 
   it('rejects an unknown server id', async () => {
     await expect(rig(base).d.connect({ kind: 'direct', host: 'nope', label: '' }, () => {})).rejects.toThrow('unknown server');
+  });
+});
+
+describe('pinId', () => {
+  it('keeps servers behind different relays apart', () => {
+    expect(pinId({ host: '127.0.0.1', port: 22, relay: 'wss://a.example.com/ssh' })).toBe('a.example.com/127.0.0.1:22');
+    expect(pinId({ host: '127.0.0.1', port: 22, relay: 'wss://b.example.com:8443/ssh' })).toBe('b.example.com:8443/127.0.0.1:22');
+    expect(pinId({ host: 'h', port: 2222 })).toBe('h:2222');
+    expect(pinId({ host: 'h', port: 22, relay: 'not a url' })).toBe('h:22');
+  });
+});
+
+describe('a setup that stalls', () => {
+  it('gives up after the setup deadline and closes what it opened', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const closed = vi.fn();
+    const r = rig(base, {}, { relay: async () => ({ ...transport(), close: closed }), ssh: () => new Promise(() => {}) });
+    await r.d.saveHost(HOST);
+    await r.d.deviceKey();
+    const p = r.d.connect(T, () => {}).catch((e: Error) => e);
+    await vi.advanceTimersByTimeAsync(SETUP_MS + 1);
+    expect(await p).toMatchObject({ message: 'box.lan did not answer in time' });
+    expect(closed).toHaveBeenCalled();
+  });
+
+  it('does not count the time the user takes to read the host key prompt', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const r = rig(base);
+    await r.d.saveHost(HOST);
+    await r.d.deviceKey();
+    let id = 0;
+    const p = r.d.connect(T, (s) => s.prompt && (id = s.prompt.id));
+    await vi.advanceTimersByTimeAsync(SETUP_MS * 2 + 1);
+    expect(id).toBeGreaterThan(0);
+    await r.d.answerPrompt(id, 'yes');
+    await vi.advanceTimersByTimeAsync(10);
+    await p;
+    await r.d.disconnect();
   });
 });
 

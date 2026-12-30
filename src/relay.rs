@@ -187,10 +187,24 @@ fn ws_config() -> WebSocketConfig {
         .max_message_size(Some(MAX_FRAME))
 }
 
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
 fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
     let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
     let _ = s.set_write_timeout(Some(HEAD_TIMEOUT));
     let Ok(clone) = s.try_clone() else { return };
+    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Ok(dog) = s.try_clone() {
+        let ready = ready.clone();
+        let _ = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(move || {
+                std::thread::sleep(HEAD_TIMEOUT);
+                if !ready.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = dog.shutdown(Shutdown::Both);
+                }
+            });
+    }
     let mut r = BufReader::with_capacity(8 << 10, clone);
     let req = match read_head(&mut r) {
         Ok(h) => h.req,
@@ -230,8 +244,9 @@ fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
+    ready.store(true, std::sync::atomic::Ordering::Release);
     let _ = s.set_read_timeout(None);
-    let _ = s.set_write_timeout(None);
+    let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
     pump(s, r, up, slot);
 }
 

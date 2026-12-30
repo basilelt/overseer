@@ -34,6 +34,17 @@ describe('Mux', () => {
     mux.close();
   });
 
+  it('keeps waiting when a stray frame arrives for a stream that is still opening', async () => {
+    const { ch, sent, push } = channel();
+    const mux = new Mux(ch);
+    const p = mux.open('daemon');
+    await flush();
+    push(DATA, sent[0].id, Uint8Array.of(1));
+    push(OPEN_OK, sent[0].id);
+    await expect(p).resolves.toMatchObject({ id: sent[0].id });
+    mux.close();
+  });
+
   it('rejects an open the proxy refuses', async () => {
     const { ch, sent, push } = channel();
     const mux = new Mux(ch);

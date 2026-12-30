@@ -850,7 +850,7 @@ export const core = {
   'web.connect.intro': 'Connect to a machine running Overseer over SSH. The connection is end to end: this page speaks SSH itself, so the relay in between only carries encrypted bytes.',
   'web.connect.empty': 'No server yet. Add the machine where Overseer runs and the address of its relay (overseer relay).',
   'web.connect.relay': 'Relay address',
-  'web.connect.relayHint': 'wss:// address of overseer relay, which reaches the SSH port of the server',
+  'web.connect.relayHint': 'wss:// address of overseer relay. Host and port above are as the relay reaches them.',
   'web.connect.hint.notInstalled': 'The overseer program is not on this host. Install it from the GitHub releases, or connect once from the Overseer desktop app, which installs it. Then try again.',
   'web.connect.hint.deviceKey': 'The server does not know this browser yet. Add the browser key to ~/.ssh/authorized_keys on the server, then try again.',
   'web.connect.hint.hostKeyChanged': 'The server presents another key than the one trusted. If it was reinstalled, forget its host key and connect again; otherwise do not connect.',

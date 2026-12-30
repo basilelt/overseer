@@ -82,7 +82,7 @@ async function verifyRsa(hash: 'SHA-256' | 'SHA-512', blob: Uint8Array, sig: Uin
   if (r.text() !== 'ssh-rsa') throw new HostKeyError('rsa signature needs an ssh-rsa host key');
   const e = r.mpint();
   const n = r.mpint();
-  if (r.remaining || n.length < 128) throw new HostKeyError('malformed or too short rsa host key');
+  if (r.remaining || n.length < 256) throw new HostKeyError('malformed or too short rsa host key');
   const jwk = { kty: 'RSA', n: b64url(n), e: b64url(stripLeadingZeros(e)), ext: true };
   const key = await subtle().importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash }, false, ['verify']);
   return subtle().verify('RSASSA-PKCS1-v1_5', key, bs(sig), bs(data));

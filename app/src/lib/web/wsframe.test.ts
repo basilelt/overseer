@@ -78,6 +78,15 @@ describe('FrameReader', () => {
     expect(() => new FrameReader(true).push(server(TEXT, utf8('x')))).toThrow('unmasked');
   });
 
+  it('bounds a fragmented message as a whole', () => {
+    const r = new FrameReader();
+    const part = (op: number) => concat(Uint8Array.of(op, 126, 0xff, 0xff), new Uint8Array(65535));
+    expect(() => {
+      r.push(part(TEXT));
+      for (let i = 0; i < 300; i++) r.push(part(0));
+    }).toThrow('message too large');
+  });
+
   it('hands back leftover bytes', () => {
     const r = new FrameReader();
     r.push(Uint8Array.of(0x81));

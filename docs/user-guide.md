@@ -2383,7 +2383,7 @@ overseer relay --listen 127.0.0.1:8022
   to. Anything else is refused with 403.
 - `--origin ORIGIN` (repeatable; default `https://basilelt.github.io` and localhost): the page
   origins it serves. A request without an `Origin` header is refused, so only browsers get in.
-- `--max-conns N` (default 16).
+- `--max-conns N` (default 16). A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
 
 Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
 TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
@@ -2398,7 +2398,7 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
 
 ### Add a server
 
-1. **More > Servers > Add server**: host, user, port of the SSH server, and the relay address.
+1. **Add server**: the SSH host and port exactly as the relay reaches them (`127.0.0.1` and `22` when the relay runs on the server itself, the default), the user, and the relay address. The relay refuses any `host:port` not given to `--allow`; the page can only report that the relay could not be reached.
 2. The first connection shows the server's key fingerprint: compare it with
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server, then trust it.
 3. If the server does not know this browser yet the connection stops with a hint: **Device key**
@@ -2414,6 +2414,7 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
 - Host keys are pinned per `host:port` (trust on first use); a changed key stops the connection.
 - The relay is not trusted: it holds no key, password or token, and cannot read or change the
   session. Its allowlist and origin checks only keep it from being used as an open proxy.
+- GitHub Pages serves every project of the account from one origin, so browser storage is shared with other pages under `basilelt.github.io`: do not host untrusted pages there. The meta CSP cannot forbid framing (`frame-ancestors`); the host key prompt and other screens could be framed by another site.
 - The page ships a strict Content-Security-Policy (no inline script, no third-party origins) and
   no analytics. Passwords are not supported.
 - Not available in the browser: port forwarding, local file paths, restarting the server, notifications

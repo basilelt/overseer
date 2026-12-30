@@ -45,6 +45,15 @@ export function defaultDeps(): WebDeps {
 }
 
 export const UP_WAIT_MS = 20_000;
+export const SETUP_MS = 30_000;
+
+export function pinId(h: Pick<SavedHost, 'host' | 'port' | 'relay'>): string {
+  let via = '';
+  try {
+    via = h.relay ? `${new URL(h.relay).host}/` : '';
+  } catch {}
+  return `${via}${h.host}:${h.port}`;
+}
 export const PROBE_MS = 5_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
@@ -135,11 +144,32 @@ export class WebDaemon implements DaemonClient {
   }
 
   private async establish(host: SavedHost, target: HostTarget, gen: number, interactive: boolean): Promise<Link> {
+    const cleanup: (() => void)[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<never>((_, reject) => {
+      const arm = () => {
+        timer = setTimeout(() => {
+          if (this.prompts.size) return arm();
+          for (const f of cleanup) f();
+          reject(new Error(`${host.host} did not answer in time`));
+        }, SETUP_MS);
+      };
+      arm();
+    });
+    try {
+      return await Promise.race([this.dial(host, target, gen, interactive, cleanup), stalled]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async dial(host: SavedHost, target: HostTarget, gen: number, interactive: boolean, cleanup: (() => void)[]): Promise<Link> {
     this.emit({ phase: 'connecting', target });
     const key = await this.keys.ensure();
     const base = host.relay?.trim();
     if (!base) throw new Fatal('this server has no relay address: edit it and add the wss:// address of an `overseer relay`');
     const transport = await this.d.relay(relayUrl(base, host.host, host.port));
+    cleanup.push(() => transport.close());
     if (gen !== this.gen) {
       transport.close();
       throw new Fatal('cancelled');
@@ -151,6 +181,7 @@ export class WebDaemon implements DaemonClient {
         key: this.keys.signing(key),
         verifyHostKey: (info) => this.verify(host, target, info, interactive),
       });
+      cleanup.push(() => session.close());
     } catch (e) {
       transport.close();
       throw e;
@@ -164,16 +195,16 @@ export class WebDaemon implements DaemonClient {
   }
 
   private async verify(host: SavedHost, target: HostTarget, info: { algorithm: string; fingerprint: string }, interactive: boolean): Promise<boolean> {
-    const id = `${host.host}:${host.port}`;
+    const id = pinId(host);
     const seen = await this.known.get(id);
     if (seen?.fingerprint === info.fingerprint) return true;
-    if (seen) throw new SshError('host-key', `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED for ${id}. The server now presents ${info.fingerprint}, not ${seen.fingerprint}. If it was reinstalled, forget its host key and connect again; otherwise do not connect.`);
+    if (seen) throw new SshError('host-key', `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED for ${host.host}:${host.port}. The server now presents ${info.fingerprint}, not ${seen.fingerprint}. If it was reinstalled, forget its host key and connect again; otherwise do not connect.`);
     if (!interactive) return false;
     const answer = await this.ask({
       kind: 'hostkey',
-      text: `The authenticity of host '${id}' can't be established.\nKey fingerprint is ${info.fingerprint}.\nTrust it and connect?`,
+      text: `The authenticity of host '${host.host}:${host.port}' can't be established.\nKey fingerprint is ${info.fingerprint}.\nTrust it and connect?`,
       fingerprint: info.fingerprint,
-      host: id,
+      host: `${host.host}:${host.port}`,
     }, target);
     if (!answer || !/^y/i.test(answer)) return false;
     await this.known.put(id, { algorithm: info.algorithm, fingerprint: info.fingerprint });
@@ -199,8 +230,7 @@ export class WebDaemon implements DaemonClient {
   private async start(host: SavedHost, target: HostTarget, session: SshSession): Promise<Link> {
     this.emit({ phase: 'checking', target });
     const ch = await session.exec(COMMAND);
-    const stderr: string[] = [];
-    ch.onStderr = (b) => stderr.push(text(b));
+    ch.onStderr = () => {};
     const hello = await this.waitFor(ch, isHello, 'the server did not answer');
     const h = parseHello(hello.line);
     if (!h || h.kind === 'error') throw new Fatal(h?.kind === 'error' ? h.message : `unexpected answer from ${host.host}: ${hello.line.slice(0, 120)}`);
@@ -546,7 +576,7 @@ export class WebDaemon implements DaemonClient {
 
   async forgetHostKey(id: string): Promise<void> {
     const h = (await this.savedHosts()).find((x) => x.id === id);
-    if (h) await this.known.forget(`${h.host}:${h.port}`);
+    if (h) await this.known.forget(pinId(h));
   }
 
   async copyText(t: string): Promise<void> {

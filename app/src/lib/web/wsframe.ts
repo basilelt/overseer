@@ -39,6 +39,7 @@ export class FrameReader {
   private buf = new Buffered();
   private parts: Uint8Array[] = [];
   private firstOp = 0;
+  private held = 0;
 
   constructor(private readonly fromClient = false) {}
 
@@ -77,11 +78,15 @@ export class FrameReader {
       if (op !== 0) {
         this.firstOp = op;
         this.parts = [];
+        this.held = 0;
       }
       this.parts.push(payload);
+      this.held += payload.length;
+      if (this.held > MAX_FRAME) throw new Error('websocket message too large');
       if (fin) {
         out.push({ op: this.firstOp, payload: this.parts.length === 1 ? payload : concat(...this.parts) });
         this.parts = [];
+        this.held = 0;
       }
     }
   }

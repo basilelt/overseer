@@ -9,10 +9,11 @@ sys.path.insert(0, os.path.dirname(__file__))
 import drive  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-D = os.environ.get("QA_WEBSSH_DIR") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sbqa-webssh")
-APP = f"http://127.0.0.1:{os.environ.get('QA_WEBSSH_WEB', '4930')}/"
-SSH_PORT = os.environ.get("QA_SSH_PORT", "47822")
-RELAY = f"ws://127.0.0.1:{os.environ.get('QA_RELAY_PORT', '47823')}/ssh"
+D = os.environ.get("QA_DIR") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sbqa-webssh")
+QA_PORT = int(os.environ.get("QA_PORT", "47811"))
+APP = f"http://127.0.0.1:{os.environ.get('QA_WEB', '4930')}/"
+SSH_PORT = os.environ.get("QA_SSH_PORT", str(QA_PORT + 2))
+RELAY = f"ws://127.0.0.1:{os.environ.get('QA_RELAY_PORT', str(QA_PORT + 3))}/ssh"
 SHOTS = os.environ.get("QA_SHOTS", "/tmp")
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "qa", "web-ssh.sh")

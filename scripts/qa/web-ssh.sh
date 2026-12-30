@@ -2,10 +2,11 @@
 set -eu
 cmd=${1:-start}
 R=$(cd "${0%/*}/../.." && pwd)
-D=${QA_WEBSSH_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sbqa-webssh}
-SSH_PORT=${QA_SSH_PORT:-47822}
-RELAY_PORT=${QA_RELAY_PORT:-47823}
-WEB_PORT=${QA_WEBSSH_WEB:-4930}
+D=${QA_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sbqa-webssh}
+QA_PORT=${QA_PORT:-47811}
+SSH_PORT=${QA_SSH_PORT:-$((QA_PORT + 2))}
+RELAY_PORT=${QA_RELAY_PORT:-$((QA_PORT + 3))}
+WEB_PORT=${QA_WEB:-4930}
 BIN=${CARGO_TARGET_DIR:-$R/target}/debug/overseer
 SSHD=${SSHD:-/usr/sbin/sshd}
 

@@ -8,7 +8,7 @@ export function relayUrl(base: string, host: string, port: number): string {
 }
 
 export function relayError(base: string): string {
-  return `could not reach the relay at ${base}`;
+  return `could not reach the relay at ${base}: check that it runs, that its address is right and that it allows this page and this host:port`;
 }
 
 export function connectRelay(url: string, WS: typeof WebSocket = WebSocket): Promise<RawTransport> {

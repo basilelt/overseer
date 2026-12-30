@@ -3,6 +3,8 @@ import type { Mux } from './mux';
 
 const CRLF2 = utf8('\r\n\r\n');
 export const MAX_HEAD = 64 * 1024;
+export const MAX_LINE = 4096;
+export const MAX_EVENT = 4 * 1024 * 1024;
 
 export interface Head {
   status: number;
@@ -102,7 +104,10 @@ export class HttpReader {
     if (this.trailer) {
       const all = this.buf.peek();
       const at = indexOf(all, utf8('\r\n'));
-      if (at < 0) return false;
+      if (at < 0) {
+        if (all.length > MAX_LINE) throw new Error('trailer too long');
+        return false;
+      }
       const empty = at === 0;
       this.buf.take(at + 2);
       if (empty) this.finish();
@@ -111,7 +116,10 @@ export class HttpReader {
     if (this.chunkLeft === 0) {
       const all = this.buf.peek();
       const at = indexOf(all, utf8('\r\n'));
-      if (at < 0) return false;
+      if (at < 0) {
+        if (all.length > MAX_LINE) throw new Error('chunk header too long');
+        return false;
+      }
       const size = parseInt(text(all.subarray(0, at)).split(';')[0], 16);
       if (!Number.isFinite(size) || size < 0) throw new Error('bad chunk size');
       this.buf.take(at + 2);
@@ -195,6 +203,7 @@ export class SseParser {
 
   push(bytes: Uint8Array): SseEvent[] {
     this.buf += this.dec.decode(bytes, { stream: true });
+    if (this.buf.length > MAX_EVENT) throw new Error('event too large');
     const out: SseEvent[] = [];
     let nl: number;
     while ((nl = this.buf.indexOf('\n')) >= 0) {

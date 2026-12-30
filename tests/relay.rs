@@ -358,3 +358,31 @@ fn large_echo_roundtrip_is_byte_exact() {
     rd.join().unwrap();
     assert!(got == data);
 }
+
+#[test]
+fn a_head_that_trickles_in_is_cut_off_after_its_deadline() {
+    let e = echo();
+    let r = relay(&["--allow", &e, "--max-conns", "1"]);
+    let mut s = TcpStream::connect(&r.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let started = std::time::Instant::now();
+    let mut cut = false;
+    for b in b"GET /healthz HTTP/1.1\r\nX: ".iter() {
+        if s.write_all(&[*b]).is_err() {
+            cut = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        if started.elapsed() > Duration::from_secs(16) {
+            break;
+        }
+    }
+    let mut rest = Vec::new();
+    let _ = s.read_to_end(&mut rest);
+    assert!(
+        cut || started.elapsed() < Duration::from_secs(18),
+        "the trickling head held the slot"
+    );
+    let resp = raw(&r.addr, "GET /healthz HTTP/1.1\r\n\r\n");
+    assert_eq!(status(&resp), 200, "{resp}");
+}

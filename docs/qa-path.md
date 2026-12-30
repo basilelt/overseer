@@ -271,7 +271,7 @@ Run in `android` and `iphone` at least, and in `web`. Start from a fresh browser
 
 ### O. Web app over SSH
 
-Setup: `scripts/qa/web-ssh.sh build` then `start` (a throwaway sshd, `overseer relay` and the `--mode web` build, all under `~/.cache/sbqa-webssh`, with the daemon in a sandboxed HOME; the prints give the app address). Drive it with `scripts/qa/web_ssh.py` or by hand in the `web`, `android` and `iphone` modes.
+Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and `QA_WEB` set as for `sandbox.sh` (sshd and the relay use `QA_PORT`+2 and +3) (a throwaway sshd, `overseer relay` and the `--mode web` build, all under `~/.cache/sbqa-webssh`, with the daemon in a sandboxed HOME; the prints give the app address). Drive it with `scripts/qa/web_ssh.py` or by hand in the `web`, `android` and `iphone` modes.
 
 - **O1** Open the app address → the connect screen lists no server. **Add server** with host `127.0.0.1`, the sshd port, your user and the relay address → **Save and connect**. A prompt shows the server's fingerprint; **Trust** continues.
 - **O2** The first connection stops with "did not accept this device's key" and a **Show device key** button → the Device key screen shows the browser's public key; **Copy install command**, run it in a shell → **Retry** connects and the app shows the sandbox's sessions and tasks.

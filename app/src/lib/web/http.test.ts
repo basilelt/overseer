@@ -85,6 +85,13 @@ describe('HttpReader', () => {
     expect(() => r.push(new Uint8Array(70_000))).toThrow('too large');
   });
 
+  it('refuses chunk headers and trailers that never end', () => {
+    const r = new HttpReader(() => {}, () => {}, () => {});
+    expect(() => r.push(utf8('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n' + 'a'.repeat(5000)))).toThrow('chunk header too long');
+    const t = new HttpReader(() => {}, () => {}, () => {});
+    expect(() => t.push(utf8('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n' + 'a'.repeat(5000)))).toThrow('trailer too long');
+  });
+
   it('ignores bytes after it is done and hands back the rest after an upgrade', () => {
     const { r } = run([utf8('HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\n\r\nWS')], false);
     expect(text(r.rest())).toBe('WS');
@@ -149,6 +156,10 @@ describe('SseParser', () => {
     const bytes = utf8('data: é\n\n');
     expect(p.push(bytes.subarray(0, 7))).toEqual([]);
     expect(p.push(bytes.subarray(7))[0].data).toBe('é');
+  });
+
+  it('refuses an event that never ends', () => {
+    expect(() => new SseParser().push(new Uint8Array(5 * 1024 * 1024).fill(97))).toThrow('event too large');
   });
 
   it('handles CRLF and fields without a value', () => {

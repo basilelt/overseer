@@ -197,11 +197,14 @@ export class Mux {
     }
     const opening = this.opening.get(id);
     if (opening) {
-      this.opening.delete(id);
       if (kind === OPEN_OK) {
+        this.opening.delete(id);
         this.streams.set(id, opening.stream);
         opening.resolve(opening.stream);
-      } else if (kind === OPEN_ERR) opening.reject(new MuxOpenError(new TextDecoder().decode(payload)));
+      } else if (kind === OPEN_ERR) {
+        this.opening.delete(id);
+        opening.reject(new MuxOpenError(new TextDecoder().decode(payload)));
+      }
       return;
     }
     const s = this.streams.get(id);
