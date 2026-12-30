@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { t } from '../../i18n.svelte';
   import { app, NO_WORKSPACE } from '../../state.svelte';
-  import { activeKey, addTabs, allTabs, layoutFromTabs, openInFocused, renameTab, setRatio, split, switchLayout, update, workspace, type Layout } from '../../workspace/workspace.svelte';
+  import { activeKey, addTabs, allTabs, layoutFromTabs, openInFocused, setRatio, split, switchLayout, update, workspace, type Layout } from '../../workspace/workspace.svelte';
   import { isKnown, loadKnown, mergeKnown, saveKnown, startKnown } from '../../tabs/known-tabs';
   import { hostKey } from '../../window';
   import { pages } from '../../session/session-pages.svelte';

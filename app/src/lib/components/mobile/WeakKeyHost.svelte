@@ -9,7 +9,7 @@
 </script>
 
 {#if weakKey.open}
-  <Modal title={t('mobile.weakKey.title')} onclose={() => weakKey.snooze()} width={380}>
+  <Modal closeOnEscape title={t('mobile.weakKey.title')} onclose={() => weakKey.snooze()} width={380}>
     <p class="body">{t('mobile.weakKey.body', { type: kindLabel(weakKey.kind) })}</p>
     {#snippet footer()}
       <button class="btn ghost" onclick={() => weakKey.snooze()}>{t('mobile.weakKey.later')}</button>

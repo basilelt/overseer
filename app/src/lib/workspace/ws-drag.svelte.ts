@@ -20,15 +20,10 @@ export interface DragDeps {
   refuse: (reason: Key) => void;
 }
 
-async function patchFolder(id: string, patch: Partial<Folder>) {
-  const prev = app.ws;
-  const here = app.here();
-  app.ws = { ...prev, folders: prev.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) };
+export async function patchFolder(id: string, patch: Partial<Folder>) {
   try {
-    const next = await app.api.patchFolder(id, patch);
-    app.ws = { ...app.ws, folders: app.ws.folders.map((f) => (f.id === next.id ? next : f)) };
+    await app.edits.folders.save(id, patch, () => app.api.patchFolder(id, patch));
   } catch (err) {
-    if (here()) app.ws = prev;
     app.notify(errorText(err), 'error');
   }
 }

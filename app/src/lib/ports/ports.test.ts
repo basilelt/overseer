@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MockDaemon } from '../daemon/mock';
 import { closedForwards, forwardNotices, parseIgnore, parsePort, portChip, portCount, portRows, portSettings } from './ports';
 import { announce } from './ports.svelte';
 import { addEntry, type Entry, type EntryInput } from '../notify/notifications';

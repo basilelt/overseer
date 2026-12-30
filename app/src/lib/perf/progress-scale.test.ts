@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'vitest';
 import type { ChatEntry } from '../types';
 import { deriveProgress } from '../chat/progress';
 import { acpProgress } from '../acp/progress';

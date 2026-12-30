@@ -19,7 +19,7 @@
   }
 </script>
 
-<Modal title={t('org.title')} onclose={() => organizer.close()} width={520}>
+<Modal closeOnEscape title={t('org.title')} onclose={() => organizer.close()} width={520}>
   {#if organizer.phase === 'waiting'}
     <div class="wait">
       <p class="strong">{t('org.waiting', { agent: agent?.name ?? agentId })}</p>

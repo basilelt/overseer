@@ -256,7 +256,7 @@ export function pickSender(agents: AgentInfo[], prefs: SenderPrefs): string {
   return pickAgent(agents, prefs.feedbackAgent ?? prefs.defaultAgent);
 }
 
-export function newIssueUrl(repo: string, title: string, body: string): string {
-  const b = body.length > MAX_URL_BODY ? `${body.slice(0, MAX_URL_BODY)}\n\n(truncated: the full report was copied to the clipboard)` : body;
+export function newIssueUrl(repo: string, title: string, body: string, copied = true): string {
+  const b = body.length > MAX_URL_BODY ? `${body.slice(0, MAX_URL_BODY)}\n\n(truncated${copied ? ': the full report was copied to the clipboard' : ''})` : body;
   return `https://github.com/${repo}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(b)}`;
 }

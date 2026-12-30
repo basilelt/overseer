@@ -1,12 +1,7 @@
-<script lang="ts" module>
-  import { Drafts } from '../../drafts';
-
-  const drafts = new Drafts(KEY_DRAFTS_CHAT);
-</script>
-
 <script lang="ts">
   import '../../i18n/parts/dialogs.use';
   import '../../i18n/parts/mobile.use';
+  import { chatDrafts as drafts, onDraftAppended } from '../../chat/chat-drafts';
   import { atEdge, recall, type Recall } from '../../chat/history';
   import { dropZone } from '../../drop';
   import Mic from '@lucide/svelte/icons/mic';
@@ -26,7 +21,6 @@
   import { ChatSender } from '../../chat/sender.svelte';
   import { clearComposerHeight, reportComposerHeight } from '../../chat/composer-height';
   import { platformName, isTauri } from '../../platform';
-  import { KEY_DRAFTS_CHAT } from '../../storage';
   import { errorText } from '../../error-text';
   import { lineKey } from '../../session/keys';
 
@@ -71,6 +65,8 @@
   $effect(() => {
     drafts.set(lineId, text);
   });
+
+  $effect(() => onDraftAppended(lineId, (next) => (text = next)));
 
   $effect(() => {
     if (query !== null && custom === null) {

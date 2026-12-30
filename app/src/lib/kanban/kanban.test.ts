@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isDone } from './task-status';
-import { autoSummary, blockers, byId, chainOf, depCandidates, startable, flagPatch, isOrganizer, matrix, mergeMessage, organizing, quadrant, quadrantFlags, canDrop, cardMeta, modelLabel, moveAction, cardStatus, columns, dropTarget, edgeSpeed, insertIndex, isSession, hearsMessages, movableStatuses, moveTask, taskForItem, nextUp, rankAt, relTime, revertTask, shiftStatus, sortColumn, shownCount, grown, insertBefore, CARD_PAGE, newTaskId } from './kanban';
+import { autoSummary, blockers, byId, chainOf, depCandidates, startable, flagPatch, isOrganizer, matrix, mergeMessage, organizing, quadrant, quadrantFlags, canDrop, cardMeta, modelLabel, moveAction, cardStatus, columns, dropTarget, edgeSpeed, insertIndex, isSession, hearsMessages, movableStatuses, moveTask, taskForItem, nextUp, rankAt, relTime, shiftStatus, sortColumn, shownCount, grown, insertBefore, CARD_PAGE, newTaskId } from './kanban';
 import type { Task, TaskMessage } from '../types';
 
 let n = 0;
@@ -212,12 +212,12 @@ describe('moves', () => {
     expect(dropTarget(10, [])).toBeNull();
   });
 
-  it('moves optimistically and reverts', () => {
+  it('moves a task and hands back what it was', () => {
     const tasks = [task({ id: 'm', status: 'pending' }), task({ id: 'o' })];
     const { next, prev } = moveTask(tasks, 'm', 'auto', 'now');
     expect(next[0]).toMatchObject({ status: 'auto', updatedAt: 'now' });
     expect(tasks[0].status).toBe('pending');
-    expect(revertTask(next, prev!)).toEqual(tasks);
+    expect(prev).toBe(tasks[0]);
     expect(moveTask(tasks, 'm', 'pending').prev).toBeNull();
     expect(moveTask(tasks, 'zz', 'auto').prev).toBeNull();
   });

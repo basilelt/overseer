@@ -4,7 +4,7 @@ import { allTabs, openInFocused, update, workspace } from '../workspace/workspac
 import { isPhone } from '../mobile/ui.svelte';
 import { beside } from './beside.svelte';
 import { closeReviews, follow, openBeside, reviewMode, type ReviewMode } from './pane';
-import { isReviewKey, parseReviewKey, reviewKey, titleOf, worktreeOf } from './keys';
+import { parseReviewKey, reviewKey, titleOf, worktreeOf } from './keys';
 import type { ScopeOption } from './scope';
 import type { ReviewTarget } from './types';
 import { isTesting } from '../kanban/task-status';

@@ -3,16 +3,16 @@ class Meter extends AudioWorkletProcessor {
     super();
     this.frame = new Float32Array(sampleRate / 50);
     this.n = 0;
-    this.ring = Array.from({ length: 16 }, () => new Float32Array(this.frame.length));
+    this.ring = Array.from({ length: 50 }, () => new Float32Array(this.frame.length));
     this.head = 0;
-    this.count = 0;
+    this.idle = 0;
     this.rms = [];
     this.out = [];
     this.cap = false;
     this.port.onmessage = (e) => {
-      if (e.data === 'start') {
+      if (typeof e.data === 'number') {
         this.cap = true;
-        const k = Math.min(this.count, this.ring.length);
+        const k = Math.min(e.data, this.idle, this.ring.length);
         for (let i = k; i > 0; i--) this.out.push(this.ring[(this.head - i + this.ring.length * 2) % this.ring.length].slice());
       } else if (e.data === 'stop') {
         this.cap = false;
@@ -41,7 +41,7 @@ class Meter extends AudioWorkletProcessor {
       this.rms.push(Math.sqrt(s / this.frame.length));
       this.ring[this.head].set(this.frame);
       this.head = (this.head + 1) % this.ring.length;
-      this.count++;
+      this.idle = this.cap ? 0 : this.idle + 1;
       if (this.cap) this.out.push(this.frame.slice());
       if (this.rms.length >= 5) {
         this.port.postMessage({ rms: this.rms });
