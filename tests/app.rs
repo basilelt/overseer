@@ -628,6 +628,13 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     assert_eq!(r["commit"].as_str().unwrap().len(), 40);
     let msg = common::git(Path::new(&wtp), &["log", "-1", "--format=%s"]);
     assert_eq!(msg.trim(), "task #1: busy");
+    let shot = Path::new(&wtp).join("shot.png");
+    std::fs::write(&shot, b"png").unwrap();
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/proofs"),
+        json!({"path": shot, "name": "after"}),
+    );
     let r = app.ok(
         "POST",
         &format!("/v1/tasks/{id}/review"),
@@ -635,6 +642,7 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     );
     assert_eq!(r["task"]["status"], "completed");
     read_until(&mut ws, "then merge it (`gh pr merge`)");
+    read_until(&mut ws, "call list_proofs");
     app.ok(
         "POST",
         &format!("/v1/tasks/{id}/review"),
@@ -1661,7 +1669,7 @@ fn mcp_server_talks_to_the_daemon() {
         .collect();
     assert_eq!(replies.len(), 6, "{replies:?}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 24);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 27);
     let child = &replies[2]["result"]["structuredContent"];
     assert_eq!(child["status"], "pending");
     assert_eq!(child["origin"], "agent");

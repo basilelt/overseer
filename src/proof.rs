@@ -1,0 +1,682 @@
+use crate::util::{format_rfc3339, now_ms, ulid};
+use crate::Ctx;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Duration;
+
+type Res<T> = Result<T, (u16, String)>;
+
+pub const MAX_FILE: u64 = 8 * 1024 * 1024;
+pub const MAX_COUNT: usize = 20;
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const STALE: Duration = Duration::from_secs(30 * 24 * 3600);
+const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
+const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+const BROWSERS: [&str; 7] = [
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "chrome",
+    "microsoft-edge",
+    "brave-browser",
+];
+const MAC_BROWSERS: [&str; 3] = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
+
+static CAPTURE: Mutex<()> = Mutex::new(());
+
+fn bad(m: impl Into<String>) -> (u16, String) {
+    (400, m.into())
+}
+
+pub fn root(state: &Path) -> PathBuf {
+    state.join("proofs")
+}
+
+fn task_dir(ctx: &Ctx, task: &str) -> PathBuf {
+    root(&ctx.state_dir).join(task)
+}
+
+fn task_exists(ctx: &Ctx, id: &str) -> Res<crate::tasks::Task> {
+    let reg = crate::registry::Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    crate::tasks::get(&reg, id)
+}
+
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn mime_of(ext: &str) -> Option<(&'static str, &'static str)> {
+    Some(match ext {
+        "png" => ("image/png", "image"),
+        "jpg" | "jpeg" => ("image/jpeg", "image"),
+        "gif" => ("image/gif", "image"),
+        "webp" => ("image/webp", "image"),
+        "webm" => ("video/webm", "video"),
+        "mp4" => ("video/mp4", "video"),
+        _ => return None,
+    })
+}
+
+fn clean_text(v: &Value, max: usize) -> Option<String> {
+    v.as_str()
+        .map(|s| s.trim().chars().take(max).collect::<String>())
+        .filter(|s| !s.is_empty())
+}
+
+fn head_commit(wt: Option<&str>) -> Option<String> {
+    let dir = wt.filter(|p| Path::new(p).is_dir())?;
+    let mut c = Command::new("git");
+    crate::git::git_env(c.args(["-C", dir, "rev-parse", "--short", "HEAD"]));
+    crate::exec::stdout_ok(&mut c, Duration::from_secs(5))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn meta_files(dir: &Path) -> Vec<Value> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out: Vec<Value> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
+        .collect();
+    out.sort_by_key(|v| v["createdMs"].as_i64().unwrap_or(0));
+    out
+}
+
+pub fn list(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
+    task_exists(ctx, task)?;
+    Ok(meta_files(&task_dir(ctx, task)))
+}
+
+pub fn count(ctx: &Ctx, task: &str) -> usize {
+    meta_files(&task_dir(ctx, task)).len()
+}
+
+fn evict(dir: &Path) {
+    let mut all = meta_files(dir);
+    let mut total: u64 = all.iter().map(|v| v["size"].as_u64().unwrap_or(0)).sum();
+    while all.len() > MAX_COUNT || (total > MAX_BYTES && all.len() > 1) {
+        let old = all.remove(0);
+        total = total.saturating_sub(old["size"].as_u64().unwrap_or(0));
+        remove_proof(dir, old["id"].as_str().unwrap_or(""));
+    }
+}
+
+fn remove_proof(dir: &Path, id: &str) {
+    if !plain_id(id) {
+        return;
+    }
+    let meta = dir.join(format!("{id}.json"));
+    if let Ok(v) = std::fs::read_to_string(&meta) {
+        if let Some(f) = serde_json::from_str::<Value>(&v)
+            .ok()
+            .and_then(|v| v["file"].as_str().map(str::to_string))
+            .filter(|f| plain_name(f))
+        {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+    }
+    let _ = std::fs::remove_file(meta);
+}
+
+fn plain_name(f: &str) -> bool {
+    !f.is_empty() && !f.contains(['/', '\\', '\0']) && f != "." && f != ".."
+}
+
+struct New<'a> {
+    task: &'a crate::tasks::Task,
+    name: String,
+    note: Option<String>,
+    ext: &'a str,
+    source: &'a str,
+    url: Option<String>,
+}
+
+fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
+    let (mime, kind) = mime_of(n.ext).ok_or_else(|| bad("unsupported file type"))?;
+    let size = std::fs::metadata(from)
+        .map_err(|e| (400, format!("{}: {e}", from.display())))?
+        .len();
+    if size == 0 {
+        return Err(bad("the file is empty"));
+    }
+    if size > MAX_FILE {
+        return Err((413, "a proof file may not exceed 8 MB".into()));
+    }
+    let dir = task_dir(ctx, &n.task.id);
+    crate::mkdir_private(&dir).map_err(|e| (500, format!("{}: {e}", dir.display())))?;
+    let id = ulid(now_ms());
+    let file = format!("{id}.{}", n.ext);
+    let dest = dir.join(&file);
+    std::fs::copy(from, &dest).map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+    let at = now_ms();
+    let mut v = json!({
+        "id": id, "taskId": n.task.id, "name": n.name, "kind": kind, "mime": mime,
+        "file": file, "size": size, "source": n.source, "createdMs": at,
+        "createdAt": format_rfc3339(at),
+    });
+    if let Some(note) = n.note {
+        v["note"] = json!(note);
+    }
+    if let Some(u) = n.url {
+        v["url"] = json!(u);
+    }
+    if let Some(c) = head_commit(n.task.worktree_path.as_deref()) {
+        v["commit"] = json!(c);
+    }
+    let meta = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(v.to_string().as_bytes()))
+        .and_then(|_| std::fs::rename(&tmp, &meta))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&dest);
+            (500, format!("{}: {e}", meta.display()))
+        })?;
+    evict(&dir);
+    changed(ctx, n.task);
+    Ok(v)
+}
+
+fn changed(ctx: &Ctx, t: &crate::tasks::Task) {
+    crate::board::publish(
+        "task.updated",
+        json!({"task": t.to_json(&ctx.config.station_id)}),
+    );
+}
+
+fn name_of(body: &Value, fallback: &str) -> String {
+    clean_text(&body["name"], 80).unwrap_or_else(|| fallback.to_string())
+}
+
+pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
+    let t = task_exists(ctx, task)?;
+    let raw = body["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| bad("path required"))?;
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(bad("path must be absolute"));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if mime_of(&ext).is_none() {
+        return Err(bad("a proof is a png, jpg, gif, webp, webm or mp4 file"));
+    }
+    if !path.is_file() {
+        return Err(bad(format!("{raw}: no such file")));
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("proof")
+        .to_string();
+    record(
+        ctx,
+        New {
+            task: &t,
+            name: name_of(body, &stem),
+            note: clean_text(&body["note"], 500),
+            ext: &ext,
+            source: "attach",
+            url: None,
+        },
+        path,
+    )
+}
+
+pub fn browser() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OVERSEER_PROOF_BROWSER").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for d in std::env::split_paths(&path) {
+        for b in BROWSERS {
+            let p = d.join(b);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    MAC_BROWSERS
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .or_else(playwright_browser)
+}
+
+fn playwright_browser() -> Option<PathBuf> {
+    let root = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::home().join(".cache/ms-playwright"));
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("chromium-"))
+        })
+        .collect();
+    dirs.sort();
+    dirs.iter().rev().find_map(|d| {
+        ["chrome-linux64/chrome", "chrome-linux/chrome"]
+            .iter()
+            .map(|r| d.join(r))
+            .find(|p| p.is_file())
+    })
+}
+
+pub fn loopback_target(url: &str) -> Res<(String, u16)> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| bad("url must start with http:// or https://"))?;
+    let port_default = match scheme {
+        "http" => 80,
+        "https" => 443,
+        _ => return Err(bad("url must start with http:// or https://")),
+    };
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if auth.contains('@') {
+        return Err(bad("url may not carry credentials"));
+    }
+    let (host, port) = if let Some(r) = auth.strip_prefix('[') {
+        let (h, tail) = r.split_once(']').ok_or_else(|| bad("invalid url"))?;
+        (h.to_string(), tail.strip_prefix(':'))
+    } else {
+        match auth.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (auth.to_string(), None),
+        }
+    };
+    let port = match port {
+        Some(p) => p.parse::<u16>().map_err(|_| bad("invalid port in url"))?,
+        None => port_default,
+    };
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err(bad("invalid host in url"));
+    }
+    let local = host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|a| a.is_loopback());
+    if !local {
+        return Err(bad(
+            "a proof captures the app you are developing: use a localhost url",
+        ));
+    }
+    Ok((host, port))
+}
+
+fn dim(body: &Value, key: &str, lo: u64, hi: u64, def: u64) -> Res<u64> {
+    match &body[key] {
+        Value::Null => Ok(def),
+        v => v
+            .as_u64()
+            .filter(|n| (lo..=hi).contains(n))
+            .ok_or_else(|| bad(format!("{key} must be between {lo} and {hi}"))),
+    }
+}
+
+pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
+    let t = task_exists(ctx, task)?;
+    let url = body["url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| bad("url required"))?;
+    let (host, port) = loopback_target(url)?;
+    let width = dim(body, "width", 200, 3840, 1280)?;
+    let height = dim(body, "height", 200, 4000, 800)?;
+    let wait = dim(body, "waitMs", 0, 10_000, 1000)?;
+    let scheme = match body["theme"].as_str() {
+        None | Some("light") => "0",
+        Some("dark") => "1",
+        Some(_) => return Err(bad("theme must be light or dark")),
+    };
+    let up = (host.as_str(), port)
+        .to_socket_addrs()
+        .map(|mut a| a.any(|a| TcpStream::connect_timeout(&a, CONNECT_LIMIT).is_ok()))
+        .unwrap_or(false);
+    if !up {
+        return Err((
+            424,
+            format!("nothing is listening on {host}:{port}: start the dev server first"),
+        ));
+    }
+    let bin = browser().ok_or_else(|| {
+        (
+            424,
+            "no Chromium-based browser found on this host: install Chromium or Chrome, or set OVERSEER_PROOF_BROWSER".to_string(),
+        )
+    })?;
+    let _g = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+    let work = root(&ctx.state_dir).join(format!(".capture-{}", ulid(now_ms())));
+    crate::mkdir_private(&work).map_err(|e| (500, format!("{}: {e}", work.display())))?;
+    let shot = work.join("shot.png");
+    let mut cmd = Command::new(&bin);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+    ])
+    .arg(format!("--window-size={width},{height}"))
+    .arg(format!("--virtual-time-budget={}", wait + 4000))
+    .arg(format!("--blink-settings=preferredColorScheme={scheme}"))
+    .arg(format!(
+        "--user-data-dir={}",
+        work.join("profile").display()
+    ))
+    .arg(format!("--screenshot={}", shot.display()))
+    .arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1], EXCLUDE *.localhost")
+    .arg("--disable-dev-shm-usage")
+    .arg(url)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    let limit = std::env::var("OVERSEER_PROOF_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(CAPTURE_LIMIT);
+    let out = crate::exec::run_within(&mut cmd, limit);
+    let result = match out {
+        Err(crate::exec::RunError::Spawn(e)) => Err((500, format!("{}: {e}", bin.display()))),
+        Err(crate::exec::RunError::TimedOut(_)) => Err((
+            504,
+            "the browser timed out: the page never finished loading".into(),
+        )),
+        Err(crate::exec::RunError::Wait(e)) => Err((500, e.to_string())),
+        Ok(o) if !o.status.success() || !shot.is_file() => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let first = err
+                .lines()
+                .map(str::trim)
+                .rfind(|l| l.contains("Page load failed"))
+                .or_else(|| err.lines().map(str::trim).rfind(|l| !l.is_empty()))
+                .unwrap_or("it produced no screenshot");
+            Err((
+                502,
+                crate::dlog::redact(&format!("the browser failed: {first}")),
+            ))
+        }
+        Ok(_) => record(
+            ctx,
+            New {
+                task: &t,
+                name: name_of(body, url),
+                note: clean_text(&body["note"], 500),
+                ext: "png",
+                source: "capture",
+                url: Some(url.to_string()),
+            },
+            &shot,
+        ),
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+pub fn file(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
+    task_exists(ctx, task)?;
+    if !plain_id(id) {
+        return Err((404, "no such proof".into()));
+    }
+    let dir = task_dir(ctx, task);
+    let meta: Value = std::fs::read_to_string(dir.join(format!("{id}.json")))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .ok_or((404, "no such proof".to_string()))?;
+    let name = meta["file"].as_str().filter(|f| plain_name(f));
+    let mut bytes = Vec::new();
+    name.and_then(|f| std::fs::File::open(dir.join(f)).ok())
+        .and_then(|f| f.take(MAX_FILE).read_to_end(&mut bytes).ok())
+        .ok_or((410, "the proof file is gone".to_string()))?;
+    Ok(json!({
+        "id": id, "mime": meta["mime"], "kind": meta["kind"], "data": base64(&bytes),
+    }))
+}
+
+pub fn delete(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
+    task_exists(ctx, task)?;
+    if !plain_id(id) || !task_dir(ctx, task).join(format!("{id}.json")).is_file() {
+        return Err((404, "no such proof".into()));
+    }
+    remove_proof(&task_dir(ctx, task), id);
+    if let Ok(t) = task_exists(ctx, task) {
+        changed(ctx, &t);
+    }
+    Ok(json!({"deleted": id}))
+}
+
+pub fn purge(ctx: &Ctx, task: &str) {
+    if plain_id(task) {
+        let _ = std::fs::remove_dir_all(task_dir(ctx, task));
+    }
+}
+
+pub fn markdown(proofs: &[Value]) -> String {
+    let mut out = String::from("## Visual proof\n");
+    for p in proofs {
+        let name = p["name"].as_str().unwrap_or("proof");
+        out.push_str(&format!("\n- **{name}**"));
+        if let Some(c) = p["commit"].as_str() {
+            out.push_str(&format!(" at `{c}`"));
+        }
+        if let Some(u) = p["url"].as_str() {
+            out.push_str(&format!(", captured from {u}"));
+        }
+        if let Some(n) = p["note"].as_str() {
+            out.push_str(&format!(": {n}"));
+        }
+    }
+    out.push('\n');
+    out
+}
+
+pub fn sweep(state: &Path, now: std::time::SystemTime) {
+    let Ok(rd) = std::fs::read_dir(root(state)) else {
+        return;
+    };
+    let reg = crate::registry::Registry::open(state).ok();
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age > STALE);
+        let orphan = !name.starts_with('.')
+            && reg
+                .as_ref()
+                .is_some_and(|r| matches!(crate::tasks::get(r, &name), Err((404, _))));
+        if (name.starts_with(".capture-") && stale) || orphan || (stale && !name.starts_with('.')) {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+pub fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        s.push(A[(n >> 18) as usize & 63] as char);
+        s.push(A[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 {
+            A[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            A[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_pads() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn only_loopback_http_urls_are_captured() {
+        assert_eq!(
+            loopback_target("http://localhost:5173/a?b=1").unwrap(),
+            ("localhost".into(), 5173)
+        );
+        assert_eq!(
+            loopback_target("https://127.0.0.1/").unwrap(),
+            ("127.0.0.1".into(), 443)
+        );
+        assert_eq!(
+            loopback_target("http://[::1]:3000").unwrap(),
+            ("::1".into(), 3000)
+        );
+        assert_eq!(loopback_target("http://app.localhost:80").unwrap().1, 80);
+        for u in [
+            "http://example.com",
+            "ftp://localhost",
+            "localhost:3000",
+            "http://u:p@localhost/",
+            "http://localhost:99999",
+            "http://127.0.0.1.evil.com",
+            "http://evil.com\\.localhost:8080/",
+            "file:///etc/passwd",
+        ] {
+            assert!(loopback_target(u).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn markdown_lists_each_proof() {
+        let m = markdown(&[
+            json!({"name": "home", "commit": "abc123", "url": "http://localhost:1", "note": "ok"}),
+            json!({"name": "bare"}),
+        ]);
+        assert!(m.starts_with("## Visual proof\n"));
+        assert!(m.contains("- **home** at `abc123`, captured from http://localhost:1: ok"));
+        assert!(m.contains("- **bare**\n"));
+    }
+
+    #[test]
+    fn mime_covers_images_and_videos() {
+        assert_eq!(mime_of("png"), Some(("image/png", "image")));
+        assert_eq!(mime_of("mp4"), Some(("video/mp4", "video")));
+        assert_eq!(mime_of("exe"), None);
+    }
+
+    #[test]
+    fn ids_and_names_are_plain() {
+        assert!(plain_id("01ABC-d"));
+        assert!(!plain_id("../x") && !plain_id("") && !plain_id("a/b"));
+        assert!(plain_name("a.png") && !plain_name("../a") && !plain_name(".."));
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("proof-unit-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn seed(dir: &Path, id: &str, size: u64, at: i64) {
+        std::fs::write(dir.join(format!("{id}.png")), b"x").unwrap();
+        std::fs::write(
+            dir.join(format!("{id}.json")),
+            json!({"id": id, "file": format!("{id}.png"), "size": size, "createdMs": at})
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn eviction_drops_the_oldest_by_bytes_but_keeps_the_newest() {
+        let d = tmp("bytes");
+        seed(&d, "a", MAX_BYTES / 2 + 1, 1);
+        seed(&d, "b", MAX_BYTES / 2 + 1, 2);
+        seed(&d, "c", MAX_BYTES / 2 + 1, 3);
+        evict(&d);
+        let left: Vec<_> = meta_files(&d).iter().map(|v| v["id"].clone()).collect();
+        assert_eq!(left, vec![json!("c")]);
+        assert!(!d.join("a.png").exists() && !d.join("b.json").exists());
+        assert!(d.join("c.png").exists());
+    }
+
+    #[test]
+    fn removing_a_proof_ignores_ids_and_file_names_that_escape() {
+        let d = tmp("escape");
+        std::fs::write(d.join("keep.txt"), b"k").unwrap();
+        std::fs::write(
+            d.join("p.json"),
+            json!({"id": "p", "file": "../keep.txt"}).to_string(),
+        )
+        .unwrap();
+        remove_proof(&d, "p");
+        remove_proof(&d, "../p");
+        assert!(d.join("keep.txt").exists());
+        assert!(!d.join("p.json").exists());
+    }
+
+    #[test]
+    fn sweep_removes_orphans_and_old_capture_scratch_but_not_fresh_work() {
+        let state = tmp("sweep");
+        let r = root(&state);
+        for n in ["orphan", ".capture-old"] {
+            std::fs::create_dir_all(r.join(n)).unwrap();
+        }
+        sweep(&state, std::time::SystemTime::now());
+        assert!(!r.join("orphan").exists());
+        assert!(r.join(".capture-old").exists());
+        sweep(
+            &state,
+            std::time::SystemTime::now() + STALE + Duration::from_secs(60),
+        );
+        assert!(!r.join(".capture-old").exists());
+    }
+
+    #[test]
+    fn dimensions_are_bounded() {
+        let b = json!({"w": 5, "ok": 300});
+        assert!(dim(&b, "w", 200, 3840, 1280).is_err());
+        assert_eq!(dim(&b, "ok", 200, 3840, 1280), Ok(300));
+        assert_eq!(dim(&b, "missing", 200, 3840, 1280), Ok(1280));
+    }
+}
