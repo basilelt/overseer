@@ -18,15 +18,6 @@ describe('routeCopies', () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  it('copies image cells as blanks', () => {
-    const { sm } = fakeManager();
-    const copy = vi.fn(async () => {});
-    routeCopies(sm, copy);
-    const m = String.fromCodePoint(0x10fffc);
-    sm.copyToClipboard(`a  \n${m}${m}\nb`);
-    expect(copy).toHaveBeenCalledWith('a  \n  \nb');
-  });
-
   it('ignores an empty selection', () => {
     const { sm } = fakeManager();
     const copy = vi.fn(async () => {});

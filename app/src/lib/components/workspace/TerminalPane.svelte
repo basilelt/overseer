@@ -153,7 +153,7 @@
   function tapKitty() {
     const tm = term;
     if (tm && !kitty && settings.kittyGraphics)
-      return (kitty = import('../../terminal/kittyfeed').then((m) => m.attachKitty(tm as never, { reply: (d) => io?.write(d), replaying: replay.replaying, changed: () => scheduler.invalidate(tm as never), phone })));
+      return (kitty = import('../../terminal/kittyfeed').then((m) => m.attachKitty(tm as never, { reply: (d) => io?.write(d), replaying: replay.replaying })));
   }
 
   $effect(() => void tapKitty());

@@ -6,8 +6,12 @@ const rgba = btoa('\x01'.repeat(16 * 32 * 4));
 const image = `\x1b_Ga=T,f=32,s=16,v=32,i=1,q=2;${rgba}\x1b\\`;
 const MARK = String.fromCodePoint(0x10fffc);
 
-async function rig(on: boolean, phone = false) {
+const invalidate = vi.fn();
+
+async function rig(on: boolean, phone = false, own = true) {
   vi.resetModules();
+  vi.doMock('./terminal', () => ({ loadGhostty: async () => ({ mod: {}, scheduler: { invalidate } }) }));
+  vi.doMock('../mobile/ui.svelte', () => ({ isPhone: () => phone }));
   vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ kittyGraphics: on }), setItem() {}, removeItem() {} });
   const { settings } = await import('../settings/settings.svelte');
   const { attachKitty } = await import('./kittyfeed');
@@ -15,7 +19,7 @@ async function rig(on: boolean, phone = false) {
   const tm = { cols: 80, renderer: { metrics: { width: 8, height: 16 } }, wasmTerm: { getCursor: () => ({ x: 0 }) }, write: (d: string | Uint8Array) => void out.push(d) };
   const changed = vi.fn();
   const reply = vi.fn();
-  const tap = await attachKitty(tm, { reply, replaying: () => false, changed, phone });
+  const tap = await attachKitty(tm, own ? { reply, replaying: () => false, changed } : { reply, replaying: () => false });
   const text = () => out.map((c) => (typeof c === 'string' ? c : dec.decode(c))).join('');
   return { tm, tap, out, text, changed, reply, settings };
 }
@@ -23,14 +27,39 @@ async function rig(on: boolean, phone = false) {
 beforeEach(() => {
   vi.stubGlobal('createImageBitmap', async () => ({ width: 16, height: 32, close() {} }));
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.doUnmock('./terminal');
+  vi.doUnmock('../mobile/ui.svelte');
+  invalidate.mockReset();
+});
 
 describe('attachKitty', () => {
+  it('repaints through the frame scheduler by default', async () => {
+    const r = await rig(true, false, false);
+    r.tm.write(enc.encode(image));
+    await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith(r.tm));
+  });
+
   it('passes output straight through when the option is off', async () => {
     const r = await rig(false);
     const bytes = enc.encode(`a${image}b`);
     r.tm.write(bytes);
     expect(r.out).toEqual([bytes]);
+  });
+
+  it('copies marker cells as blanks and restores the copy hook on dispose', async () => {
+    const r = await rig(true);
+    const copy = vi.fn();
+    const sm = { copyToClipboard: copy };
+    const tm = { ...r.tm, selectionManager: sm } as typeof r.tm & { selectionManager: typeof sm };
+    vi.resetModules();
+    const { attachKitty } = await import('./kittyfeed');
+    const tap = await attachKitty(tm, { reply: vi.fn(), replaying: () => false });
+    sm.copyToClipboard(`a${MARK}${MARK}b`);
+    expect(copy).toHaveBeenCalledWith('a  b');
+    tap.dispose();
+    expect(sm.copyToClipboard).toBe(copy);
   });
 
   it('passes text writes through untouched', async () => {

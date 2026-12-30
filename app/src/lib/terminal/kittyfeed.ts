@@ -1,19 +1,21 @@
+import { isPhone } from '../mobile/ui.svelte';
 import { settings } from '../settings/settings.svelte';
 import { DESKTOP_LIMITS, KittyGraphics, PHONE_LIMITS } from './kitty';
 import { bindImages, installKittyImages } from './kittypaint';
+import { loadGhostty } from './terminal';
 
 export interface FeedTerm {
   cols: number;
   renderer?: { metrics: { width: number; height: number } };
   wasmTerm?: { getCursor(): { x: number } };
   write(data: string | Uint8Array): void;
+  selectionManager?: { copyToClipboard?: (text: string) => void };
 }
 
 export interface FeedHost {
   reply(data: string): unknown;
   replaying(): boolean;
-  changed(): void;
-  phone: boolean;
+  changed?(): void;
 }
 
 export interface KittyTap {
@@ -22,8 +24,13 @@ export interface KittyTap {
 }
 
 export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> {
-  installKittyImages(await import('ghostty-web'));
+  const { mod, scheduler } = await loadGhostty();
+  installKittyImages(mod);
+  const changed = h.changed ?? (() => scheduler.invalidate(tm as never));
   const orig = tm.write.bind(tm);
+  const sm = tm.selectionManager;
+  const copy = sm?.copyToClipboard;
+  if (sm && copy) sm.copyToClipboard = (text) => copy(text.replace(/\u{10fffc}/gu, ' '));
   let gfx: KittyGraphics | null = null;
   tm.write = (data) => {
     if (typeof data === 'string') return orig(data);
@@ -31,12 +38,12 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       if (gfx) {
         const shown = gfx.images.size > 0;
         gfx.clear();
-        if (shown) h.changed();
+        if (shown) changed();
       }
       return orig(data);
     }
     if (!gfx) {
-      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, replaying: h.replaying, changed: h.changed }, h.phone ? PHONE_LIMITS : DESKTOP_LIMITS);
+      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
       bindImages(tm.renderer, gfx);
     }
     gfx.feed(data, orig);
@@ -47,6 +54,7 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       gfx?.reset();
       gfx = null;
       tm.write = orig;
+      if (sm && copy) sm.copyToClipboard = copy;
     },
   };
 }
