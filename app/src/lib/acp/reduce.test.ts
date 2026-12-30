@@ -139,4 +139,23 @@ describe('acp reducer', () => {
     const v = reduce(EMPTY_VIEW, [ev({ t: 'notice', message: 'n' }), ev({ t: 'error', message: 'e' })]);
     expect(v.blocks.map((b) => b.kind)).toEqual(['notice', 'error']);
   });
+
+  it('reads the plan from a todo tool call when the agent sends no plan update (opencode)', () => {
+    seq = 0;
+    const v = reduce(EMPTY_VIEW, [
+      upd({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'todowrite', kind: 'other', status: 'pending', rawInput: {} }),
+      upd({ sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'in_progress', rawInput: { todos: [{ content: 'a', status: 'completed', priority: 'high' }, { content: 'b', status: 'bogus' }, { nope: 1 }, null] } }),
+      upd({ sessionUpdate: 'tool_call_update', toolCallId: 't', status: 'completed', title: '2 todos' }),
+    ]);
+    expect(v.plan).toEqual([{ content: 'a', status: 'completed', priority: 'high' }, { content: 'b', status: 'pending' }]);
+  });
+
+  it('lets the latest of a plan update and a todo call win', () => {
+    seq = 0;
+    const v = reduce(EMPTY_VIEW, [
+      upd({ sessionUpdate: 'tool_call', toolCallId: 't', rawInput: { todos: [{ content: 'old', status: 'pending' }] } }),
+      upd({ sessionUpdate: 'plan', entries: [{ content: 'new', status: 'pending' }] }),
+    ]);
+    expect(v.plan).toEqual([{ content: 'new', status: 'pending' }]);
+  });
 });

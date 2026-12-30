@@ -60,6 +60,20 @@ const text = (c: unknown): string => {
 
 const closed = (c: AcpToolCall): boolean => c.status === 'completed' || c.status === 'failed';
 
+const STATUS = new Set(['pending', 'in_progress', 'completed']);
+
+function todosPlan(todos: unknown[]): AcpPlanEntry[] {
+  const out: AcpPlanEntry[] = [];
+  for (const t of todos) {
+    const o = t as { content?: unknown; status?: unknown; priority?: unknown } | null;
+    if (!o || typeof o.content !== 'string') continue;
+    const e: AcpPlanEntry = { content: o.content, status: STATUS.has(o.status as string) ? (o.status as AcpPlanEntry['status']) : 'pending' };
+    if (o.priority === 'high' || o.priority === 'medium' || o.priority === 'low') e.priority = o.priority;
+    out.push(e);
+  }
+  return out;
+}
+
 function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { toolCallId: string }): AcpToolCall {
   const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
   for (const k of ['title', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
@@ -190,6 +204,8 @@ function applyUpdate(
     case 'tool_call_update': {
       const id = u.toolCallId as string | undefined;
       if (!id) return;
+      const todos = (u.rawInput as { todos?: unknown } | null | undefined)?.todos;
+      if (Array.isArray(todos)) v.plan = todosPlan(todos);
       const at = v.tools.get(id);
       if (at === undefined) {
         const call = mergeCall(undefined, u as unknown as AcpToolCall);

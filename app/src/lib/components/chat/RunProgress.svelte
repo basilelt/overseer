@@ -196,6 +196,8 @@
   }
   .plan .completed {
     color: var(--text-3);
+  }
+  .plan .completed > span:not(.prio) {
     text-decoration: line-through;
   }
   .plan .in_progress {
