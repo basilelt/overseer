@@ -283,11 +283,16 @@ pub fn run(args: &[String]) -> i32 {
         sid: String::new(),
         queue: Vec::new(),
     };
+    if flag("--need-vt-env") && std::env::var("VT_ACP_ENABLED").as_deref() != Ok("1") {
+        eprintln!("Agent Client Protocol integration is disabled");
+        return 1;
+    }
     if flag("--die") {
         eprintln!("stub refuses to start");
         return 2;
     }
     let mut authed = !flag("--auth");
+    let mut prompt_authed = !(flag("--auth-on-prompt") || flag("--auth-on-prompt-no-methods"));
     let mut sessions = 0;
     while let Some(m) = s.pump(Duration::from_secs(3600)) {
         let id = m["id"].clone();
@@ -311,7 +316,7 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--resume-only") || flag("--load-only-fails") {
                     caps["sessionCapabilities"] = json!({"resume": {}});
                 }
-                let methods = if flag("--auth") {
+                let methods = if flag("--auth") || flag("--auth-on-prompt") {
                     json!([{"id": "key", "name": "API key"}])
                 } else {
                     json!([])
@@ -321,6 +326,7 @@ pub fn run(args: &[String]) -> i32 {
             Some("authenticate") => {
                 if p["methodId"] == "key" {
                     authed = true;
+                    prompt_authed = true;
                     s.reply(id, json!({}));
                 } else {
                     s.fail(id, -32602, "bad method");
@@ -384,6 +390,13 @@ pub fn run(args: &[String]) -> i32 {
             }
             Some("session/set_model") => s.reply(id, json!({})),
             Some("session/set_config_option") => s.reply(id, json!({"configOptions": []})),
+            Some("session/prompt") if !prompt_authed => {
+                s.fail(
+                    id,
+                    -32000,
+                    "Authentication is required before this operation can be performed.",
+                );
+            }
             Some("session/prompt") => {
                 let text = p["prompt"][0]["text"].as_str().unwrap_or("").to_string();
                 s.prompt(id, &text);

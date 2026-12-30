@@ -126,8 +126,7 @@
         <header><span>{st('memory')}</span><span class="val mono {tone(mem)}">{formatPct(mem)}</span></header>
         <Spark {times} a={hist.map((p) => p.memUsed)} b={hist.map((p) => p.swapUsed)} max={memTotal || 1} {t1} {gapMs} tone={tone(mem)} label={st('memory')} />
         <div class="sub faint mono">
-          {formatBytes(cur.mem?.used)} / {formatBytes(cur.mem?.total)} · {st('cached')} {formatBytes(cur.mem?.cached)}{#if cur.mem?.swapTotal}
-            · {st('swap')} {formatBytes(cur.mem.swapUsed)} / {formatBytes(cur.mem.swapTotal)}{/if}
+          {formatBytes(cur.mem?.used)} / {formatBytes(cur.mem?.total)} · {st('cached')} {formatBytes(cur.mem?.cached)}{#if cur.mem?.swapTotal}{' '}· {st('swap')} {formatBytes(cur.mem.swapUsed)} / {formatBytes(cur.mem.swapTotal)}{/if}
         </div>
       </section>
       {/if}

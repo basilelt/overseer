@@ -33,7 +33,7 @@
   import AcpAsk from './AcpAsk.svelte';
   import { acpFeed, message, titleOf } from './acp.svelte';
   import { acpApi } from './api';
-  import { entryOf } from './entries';
+  import { entryOf, settled } from './entries';
   import { acpProgress } from './progress';
   import { pendingAsks, type Block } from './reduce';
 
@@ -286,7 +286,8 @@
         {:else if b.kind === 'error'}
           <div class="item note err">{b.text}</div>
         {:else}
-          {@const entry = entryOf(b)}
+          {@const raw = entryOf(b)}
+          {@const entry = raw ? settled(raw, !session || busy) : raw}
           {#if entry}<div class="item {entry.kind}" data-id={b.id}><Entry {entry} showModel={false} /></div>{/if}
         {/if}
       {/each}
@@ -409,8 +410,11 @@
   }
   .phone .head :global(.icon-btn),
   .phone .mode {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+  .phone .name {
+    display: none;
   }
   .list {
     flex: 1;

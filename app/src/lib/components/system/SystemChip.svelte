@@ -22,7 +22,7 @@
 </script>
 
 {#if text}
-  <button class="chip {tone}" data-tour="chips" title={st('chip', { host })} aria-label={st('chip', { host })} onclick={() => app.open('system')}>
+  <button class="chip {tone}" data-tour="chips" title={`${st('chip', { host })}: ${text}`} aria-label={st('chip', { host })} onclick={() => app.open('system')}>
     <Activity size={13} />
     <span class="mono">{text}</span>
   </button>

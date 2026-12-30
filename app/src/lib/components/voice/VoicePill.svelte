@@ -32,8 +32,8 @@
   .pill {
     position: fixed;
     left: 50%;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
+    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
     z-index: var(--z-record);
     display: flex;
     align-items: center;
@@ -52,7 +52,7 @@
     width: max-content;
   }
   .pill.lifted {
-    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   }
   .pill.phone.lifted {
     top: calc(100px + env(safe-area-inset-top, 0px));

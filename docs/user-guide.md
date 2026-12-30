@@ -2520,7 +2520,7 @@ chat tab.
   center while the window is in the background.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
-  per method the agent offers).
+  per method the agent offers; some agents, such as Junie and Amp, only ask once you send a message, then the tab switches to sign-in and returns to ready after you sign in). Pi runs through the `pi-acp` adapter and needs the `pi` command on the PATH too; VT Code is started with its ACP switch on.
 - **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
   poll answered when something happens); a stopped, failed or hidden session makes no request.
 - **Silent agents**: when an agent says nothing for 30 s in the middle of a turn, a quiet note under the conversation reads "No response from the agent for 30 s" (then 60, 120 and 300 s). It goes away as soon as the agent speaks, is hidden with the window, and does not appear while the agent waits for your permission. Reloading a saved session (`session/load`, `session/resume`) waits as long as the agent keeps sending messages; only a silence of `OVERSEER_ACP_LOAD_TIMEOUT_MS` (120 s) gives up. A stopped session shows the plan and title it had when it stopped, even after a crash.

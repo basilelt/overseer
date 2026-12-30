@@ -93,4 +93,17 @@ describe('acpProgress with delegated children', () => {
     expect(p.agents.map((a) => [a.id, a.state, a.description])).toEqual([['acp:s1', 'running', 'dig']]);
     expect(p.running).toBe(1);
   });
+
+  it('does not count a running agent once the session is idle', () => {
+    const v = reduce(EMPTY_VIEW, [prompt(1), up(2, { sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Task', kind: 'other', status: 'in_progress', rawInput: { subagent_type: 'Explore', description: 'Map it' } })]);
+    expect(acpProgress(v, session({ state: 'busy' })).running).toBe(1);
+    expect(acpProgress(v, null).running).toBe(1);
+    const ended = reduce(v, [ev(3, { t: 'turn_end', turn: 1, stopReason: 'end_turn' })]);
+    const idle = acpProgress(ended, session({ state: 'ready' }));
+    expect(idle.running).toBe(0);
+    expect(idle.agents[0].state).toBe('done');
+    expect(acpProgress(v, session({ state: 'stopped' })).agents[0].state).toBe('stopped');
+    expect(acpProgress(v, session({ state: 'stopped' })).running).toBe(0);
+    expect(acpProgress(v, session({ state: 'ready' })).running).toBe(1);
+  });
 });
