@@ -89,26 +89,20 @@ describe('tour store', () => {
     ui.layout = 'desktop';
   });
 
-  it('shows a phone the device key step of 0.40 and the extensions step, not the desktop only ones of 0.39', async () => {
+  it('shows a phone the device key step of 0.40 and run progress of 0.41, not the desktop only ones of 0.39', async () => {
     const layout = ui.layout;
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'extensions']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'extensions']);
     ui.layout = layout;
   });
 
-  it('marks the release seen without opening a tour when every new step is phone only and the user is on a desktop', async () => {
-    const saved = [...STEPS];
-    STEPS.splice(0, STEPS.length, ...saved.filter((s) => s.id !== 'extensions'));
-    try {
-      saveSettings({ tourSeen: '0.39' });
-      await tour.start('whatsNew', all);
-      expect(tour.phase).toBeNull();
-      expect(settings.tourSeen).toBe(TOUR_VERSION);
-    } finally {
-      STEPS.splice(0, STEPS.length, ...saved);
-    }
+  it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
+    saveSettings({ tourSeen: '0.39' });
+    await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'palette'].includes(n));
+    expect(tour.phase).toBeNull();
+    expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
 
   it('does not offer the new steps while an overlay is open, then offers them once it closes', async () => {

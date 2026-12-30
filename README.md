@@ -175,6 +175,8 @@ connect.
 - **Demo mode**: no server yet? **Try the demo** on the connect screen runs the whole app on sample
   sessions, tasks, reviews and chats, on the desktop or a phone, with nothing installed. A **Demo
   mode** pill stays in the title bar; **Exit demo** returns to your own hosts and settings, untouched.
+- **Run progress**: a slim strip above the chat box follows the agent's plan step by step and the
+  sub-agents it started; open it for the plan and a tree of sub-agents with their latest step.
 - **Notifications** when an agent needs input or finishes, from agent hooks Overseer can
   install for you.
 - **Agent profiles**: save each CLI's supported model and effort choices, plus named subagent models
@@ -199,7 +201,7 @@ connect.
 
   <img src="app/docs/screenshots/sticky-notes-dark.png" width="720" alt="Sticky notes on a session">
 
-- **Usage and system monitor**: agent quotas, token usage, CPU and RAM in the title bar. The usage
+- **Usage and system monitor**: agent quotas, token usage, CPU, RAM, and GPU load and VRAM when the host reports them, in the title bar. A **Metrics** dropdown in the System view picks which ones show. The usage
   view lists every supported agent, with an **Agents** dropdown to show or hide each CLI. Plan
   limit bars (Claude Code, Codex) carry a tick at the even pace and turn amber when you spend a
   window faster than it resets; the side panel shows them for the selected session's CLI.
