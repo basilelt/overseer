@@ -853,6 +853,7 @@ export const core = {
   'mobile.connect.hint.deviceKey': 'The server does not know this phone yet. Add the device key to ~/.ssh/authorized_keys on the server, then try again.',
   'mobile.connect.hint.hostKeyChanged': 'The server presents another key than the one trusted. If it was reinstalled, forget its host key and connect again; otherwise do not connect.',
   'mobile.connect.hint.unreachable': 'The phone cannot reach this address. Off the local network, use a VPN such as NetBird or Tailscale and its address for the server.',
+  'mobile.connect.err.relay': 'Use a wss:// address (ws:// only for a relay on this computer)',
   'mobile.connect.showKey': 'Show device key',
   'mobile.key.title': 'Device key',
   'mobile.key.intro': 'This phone signs in with its own SSH key, created on first launch and kept in the system keystore. The private key never leaves the device.',

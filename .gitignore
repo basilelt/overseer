@@ -4,6 +4,7 @@ target/
 dist/
 app/node_modules/
 app/dist/
+app/dist-web/
 app/coverage/
 app/src-tauri/target/
 app/src-tauri/gen/schemas/

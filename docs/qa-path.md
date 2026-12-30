@@ -273,6 +273,20 @@ Run in `android` and `iphone` at least, and in `web`. Start from a fresh browser
 - **N5** **Exit demo** on the pill → the app reloads on the real connect flow: the real daemon's sessions (or the connect screen on a phone), the real theme, and no **Demo mode** pill. `localStorage` holds no `overseer.demo` key and the real `overseer.settings` is byte for byte what it was before **N2**.
 - **N6** Enter the demo again, open the connect screen → **Exit demo** is offered there, and not **Try the demo**. Connect to a real host that fails (outside the demo; open the app with `?qafail=1`, which makes the shim reject every connection to a host that is not local) → **Try the demo** is offered next to **Retry**.
 
+### O. Web app over SSH
+
+Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and `QA_WEB` set as for `sandbox.sh` (sshd and the relay use `QA_PORT`+2 and +3) (a throwaway sshd, `overseer relay` and the `--mode web` build, all under `~/.cache/sbqa-webssh`, with the daemon in a sandboxed HOME; the prints give the app address). Drive it with `scripts/qa/web_ssh.py` or by hand in the `web`, `android` and `iphone` modes.
+
+- **O1** Open the app address → the connect screen lists no server. **Add server** with host `127.0.0.1`, the sshd port, your user and the relay address → **Save and connect**. A prompt shows the server's fingerprint; **Trust** continues.
+- **O2** The first connection stops with "did not accept this device's key" and a **Show device key** button → the Device key screen shows the browser's public key; **Copy install command**, run it in a shell → **Retry** connects and the app shows the sandbox's sessions and tasks.
+- **O3** Start a shell session, type `echo ok` → `ok` echoes; resize the window → the terminal follows. Create a task, open Chat on a session.
+- **O4** Reload the page → it reconnects on its own with no prompt and the same sessions.
+- **O5** Kill the relay and start it again → the banner shows Reconnecting, then connected, and the terminal re-attaches. `kill -9` the daemon (pid in `$HOME/.local/state/overseer/daemon.pid` of the sandbox) → the next connection restarts it.
+- **O6** Replace the sshd host key and restart sshd → connecting says "REMOTE HOST IDENTIFICATION HAS CHANGED" with **Forget host key**; after forgetting, the prompt shows the new fingerprint.
+- **O7** A relay address that is not running → the failure screen says the relay could not be reached. A relay started without this page's origin → the same.
+- **O8** Device key: **Create a new key** asks twice; afterwards the old key is refused (O2 again). **Import a key** with an unencrypted ed25519 key works; an encrypted one says to remove its passphrase.
+- **O9** Ports, restart server and Disconnect behave: no port forwarding offered, Disconnect returns to the server list. Look at both themes and a 390 px phone.
+
 ## Keeping the path current
 
 The path describes the app as it ships, so it changes with the app. A PR that changes what the user can do updates this file in the same PR.

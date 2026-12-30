@@ -61,49 +61,75 @@ export function patchGhostty(code: string): string {
 
 function ghosttyPatches(): Plugin {
   return {
-    name: 'ghostty-patches',
-    transform(code, id) {
-      const [file, query = ''] = id.split('?');
-      if (!/ghostty-web[\\/]dist[\\/]ghostty-web\.js$/.test(file) || /(^|&)raw\b/.test(query)) return;
-      return { code: patchGhostty(code), map: null };
-    },
-  };
-}
+      name: 'ghostty-patches',
+      transform(code, id) {
+        const [file, query = ''] = id.split('?');
+        if (!/ghostty-web[\\/]dist[\\/]ghostty-web\.js$/.test(file) || /(^|&)raw\b/.test(query)) return;
+        return { code: patchGhostty(code), map: null };
+      },
+    };
+  }
 
-export default defineConfig({
-  plugins: [svelte(), ghosttyPatches()],
-  clearScreen: false,
-  optimizeDeps: { exclude: ['ghostty-web'] },
-  define: { __SELF_UPDATE__: JSON.stringify(selfUpdate()) },
-  server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
-  build: {
-    target: 'es2022',
-    chunkSizeWarningLimit: 900,
-    reportCompressedSize: true,
-    rolldownOptions: {
-      optimization: { inlineConst: true },
-      output: {
-        codeSplitting: {
-          // Keeps rolldown's CJS interop runtime out of the lazy hljs chunk, which the entry would otherwise modulepreload.
-          groups: [{ name: 'hljs-core', test: /highlight\.js\/lib\/core/ }],
+  export const WEB_CSP = [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "font-src 'self'",
+    "connect-src 'self' ws: wss:",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+
+  function webCsp(): Plugin {
+    return {
+      name: 'web-csp',
+      transformIndexHtml: (html) => html.replace('<head>', `<head>\n    <meta http-equiv="Content-Security-Policy" content="${WEB_CSP}" />\n    <meta name="referrer" content="no-referrer" />`),
+    };
+  }
+
+  export default defineConfig(({ mode }) => {
+    const web = mode === 'web';
+    return {
+    base: web ? './' : '/',
+    plugins: [svelte(), ghosttyPatches(), ...(web ? [webCsp()] : [])],
+    clearScreen: false,
+    optimizeDeps: { exclude: ['ghostty-web'] },
+    define: { __SELF_UPDATE__: JSON.stringify(web ? false : selfUpdate()), 'import.meta.env.VITE_WEB': JSON.stringify(web ? '1' : '') },
+    server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
+    build: {
+      outDir: web ? 'dist-web' : 'dist',
+      target: 'es2022',
+      chunkSizeWarningLimit: 900,
+      reportCompressedSize: true,
+      rolldownOptions: {
+        optimization: { inlineConst: true },
+        output: {
+          codeSplitting: {
+            // Keeps rolldown's CJS interop runtime out of the lazy hljs chunk, which the entry would otherwise modulepreload.
+            groups: [{ name: 'hljs-core', test: /highlight\.js\/lib\/core/ }],
+          },
         },
       },
     },
-  },
-  test: {
-    environment: 'node',
-    unstubGlobals: true,
-    unstubEnvs: true,
-    restoreMocks: true,
-    setupFiles: ['src/test/pin-locale.ts', 'src/test/pin-platform.ts'],
-    include: ['src/**/*.test.ts'],
-    css: { include: [/\.css\?raw$/] },
-    coverage: {
-      provider: 'v8',
-      include: ['src/lib/**/*.ts'],
-      exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
-      reporter: ['text-summary', 'json-summary'],
-      thresholds: { lines: 96.21, functions: 92.31, branches: 91.48, statements: 95.18 },
+    test: {
+      environment: 'node',
+      unstubGlobals: true,
+      unstubEnvs: true,
+      restoreMocks: true,
+      setupFiles: ['src/test/pin-locale.ts', 'src/test/pin-platform.ts'],
+      include: ['src/**/*.test.ts'],
+      css: { include: [/\.css\?raw$/] },
+      coverage: {
+        provider: 'v8',
+        include: ['src/lib/**/*.ts'],
+        exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
+        reporter: ['text-summary', 'json-summary'],
+        thresholds: { lines: 96.26, functions: 92.31, branches: 91.48, statements: 95.18 },
+      },
     },
-  },
+};
 });

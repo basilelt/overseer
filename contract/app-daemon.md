@@ -1186,6 +1186,38 @@ until stdin closes (then it closes every stream and exits 0). Frame = 9-byte hea
 - The app sends `PING` every 15 s and treats 2 missed `PONG`s (or the `ssh` process exiting) as a
   dead link, then reconnects.
 
+## 8b. `overseer relay` (WebSocket to TCP relay for the web app)
+
+`overseer relay [--listen ADDR] [--allow HOST:PORT]... [--origin ORIGIN]... [--max-conns N]` is a
+separate process (not the daemon) that lets a browser page reach an sshd. It holds no secret and
+never reads the payload: the browser runs SSH end to end over it. On start it prints one line to
+stderr: `overseer relay: listening on <addr>, allowing <target>[, <target>...]`.
+
+| flag | default | meaning |
+|---|---|---|
+| `--listen` | `127.0.0.1:8022` | address to bind (port 0 picks one; the start line shows it) |
+| `--allow` | `127.0.0.1:22` | reachable `HOST:PORT`, repeatable; matched as a case-insensitive string, never resolved for other names |
+| `--origin` | `https://basilelt.github.io`, `http://localhost:*`, `http://127.0.0.1:*` | allowed `Origin`, repeatable; passing any replaces the defaults; a trailing `:*` means any port of 1 to 5 digits, anything else matches exactly (case-insensitive, trailing `/` ignored) |
+| `--max-conns` | `16` | simultaneous connections, including ones still sending their request |
+
+Routes (HTTP/1.1, errors are `{"error":"..."}` with `Connection: close`):
+
+| request | result |
+|---|---|
+| `GET /healthz` | `200 {"ok":true}`; no `Origin` needed |
+| `GET /ssh[?to=HOST:PORT]` with a WebSocket upgrade | `101`, then binary frames <-> raw TCP bytes of the target; `to` is percent-decoded and defaults to the first `--allow` |
+| any other path or method | `404` |
+
+Errors on `/ssh`, in this order: `403` missing or disallowed `Origin` (a request without one is
+refused: only browsers are served); `400` not a WebSocket upgrade; `403` target not in the
+allowlist; `502` TCP connect failed or took over 10 s. Any request when `--max-conns` are in use
+gets `503` before it is read. A request head over 64 KiB is `431`/`414`, one not complete after
+10 s is `408`.
+
+After the upgrade: frames larger than 256 KiB end the connection; text frames are ignored; a ping
+is answered with a pong; a close from either side, or EOF or an error on the TCP side, closes the
+other. Sockets get `TCP_NODELAY` and `SO_KEEPALIVE`; there is no idle timeout.
+
 ## 9. MCP (`overseer mcp`)
 
 Stdio MCP server (JSON-RPC 2.0, protocol `2025-06-18`, tools only) for agents. It talks to the

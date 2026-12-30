@@ -708,6 +708,7 @@ export interface SavedHost extends Endpoint {
   jump?: Endpoint | null;
   auth: 'key' | 'password';
   rememberPassword: boolean;
+  relay?: string;
 }
 
 export interface KeyInfo {
