@@ -179,7 +179,7 @@ systemctl --user enable --now overseer-daemon.service overseer-sync.service
 
 The daemon closes its state dir to other users each time it starts, whichever service file started
 it (not when `OVERSEER_STATE_DIR` names your home folder, one above it or a
-shared folder such as `/tmp`). The files set no `umask`, since agents and shells started by the daemon would inherit it.
+sticky folder such as `/tmp`). The files set no `umask`, since agents and shells started by the daemon would inherit it.
 
 On macOS, replace every `USERNAME` in the plists (and adjust the `PATH` they set, Homebrew first),
 then:
