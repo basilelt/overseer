@@ -63,7 +63,7 @@ describe('permission card', () => {
 });
 
 describe('what the permission card shows', () => {
-  const full = (toolCall: object) => html({ ...ask(), toolCall: { toolCallId: 'c', ...toolCall } } as never).replace(/<!--.*?-->/g, '');
+  const full = (toolCall: object) => html({ ...ask(), toolCall: { toolCallId: 'c', ...toolCall } } as never).split('<!--').map((p, i) => (i ? p.slice(p.indexOf('-->') + 3) : p)).join('');
 
   it('shows the whole command, its folder and every file above the buttons', () => {
     const command = `rm -rf ${'x/'.repeat(4000)}end`;
