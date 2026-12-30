@@ -9,7 +9,7 @@ self-hosted runner.
 | `ci.yml` | non-draft pull requests (`opened`, `synchronize`, `reopened`, `ready_for_review`), manual (`workflow_dispatch`), and called by `release.yml` | lint, tests, Windows check, debug APK |
 | `release.yml` | push to `main` | CI, version tag, binaries, app bundles, Android APK, GitHub Release, Homebrew tap |
 | `store.yml` | manual, from `main` only | App Store submission (iOS) and Play Store upload (Android) of a release tag |
-| `release-pr.yml` | manual | opens the draft release PR from `next` to `main` (skips when one is open or `next` is not ahead) |
+| `release-pr.yml` | manual | opens the draft release PR from `next` to `main` (skips when one from this repository is open or `next` is not ahead) |
 | `mobile-init.yml` | manual | generates `app/src-tauri/gen/{android,apple}` and commits them to the branch |
 | `pages.yml` | push to `next` that changes `docs/showreel/` or this workflow, manual | renders both cuts of the showreel and its poster, then deploys `docs/showreel/` (the showreel page, the repository's website) to GitHub Pages; a manual run on another branch renders without deploying |
 
@@ -92,7 +92,7 @@ base) and sets one output per job. Each job `needs: changes` and runs only when 
 | `actionlint` | `.github/` |
 | `store-guard` | `.github/`, `scripts/`, `Makefile` (what `scripts/store-guard.sh` scans), `app/fastlane/` and the iOS app icons |
 | `tap` | `scripts/update-tap.sh`, `scripts/update-tap.test.sh` |
-| `ci-scripts` | `.github/actions/`, `scripts/ci-*.sh` (runs `scripts/check-version*.sh`, `scripts/set-version.sh`; runs `scripts/ci-changes.test.sh`, `scripts/check-version.test.sh`, `scripts/ci-apt.test.sh` and the setup action with apt packages) |
+| `ci-scripts` | `.github/actions/`, `scripts/ci-*.sh`, `.github/workflows/release-pr.yml`, `scripts/release-pr*.sh` (runs `scripts/check-version*.sh`, `scripts/set-version.sh`; runs `scripts/ci-changes.test.sh`, `scripts/check-version.test.sh`, `scripts/release-pr.test.sh`, `scripts/ci-apt.test.sh` and the setup action with apt packages) |
 
 - `docs/`, `*.md` and `.github/ISSUE_TEMPLATE/` never trigger a job: a docs-only PR runs `changes`
   alone.

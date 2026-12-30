@@ -27,7 +27,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TITLE: ${{ inputs.title }}
         run: |
-          existing=$(gh pr list --base main --head next --state open --json url --jq '.[0].url')
+          existing=$(gh pr list --base main --head next --state open --limit 1000 \
+            --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].url // empty')
           if [ -n "$existing" ]; then
             echo "::notice::Release PR already open: $existing"
             exit 0
