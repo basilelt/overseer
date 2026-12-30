@@ -998,9 +998,7 @@ impl Session {
 
     fn save(&self) {
         let g = self.inner();
-        let v = self.meta_value(&g);
-        drop(g);
-        self.write_meta(&v);
+        self.write_meta(&self.meta_value(&g));
     }
 
     fn meta_value(&self, g: &Inner) -> Value {
@@ -1477,6 +1475,12 @@ impl Session {
     }
 
     fn spawn_agent(self: &Arc<Self>, epoch: u64) -> Result<Arc<Conn>, String> {
+        {
+            let g = self.inner();
+            if g.proc != Proc::Starting || g.boot != epoch {
+                return Err(String::new());
+            }
+        }
         let launch = acp_catalog::resolve(self.entry).ok_or_else(|| {
             format!(
                 "{} is not installed: {}",
@@ -3546,6 +3550,19 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_that_lost_its_claim_does_not_start_an_agent() {
+        let (s, _c) = fake("lost-claim", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        let epoch = s.claim().unwrap().unwrap();
+        s.stop();
+        assert_eq!(s.spawn_agent(epoch).err(), Some(String::new()));
+        let newer = s.claim().unwrap().unwrap();
+        assert_eq!(s.spawn_agent(epoch).err(), Some(String::new()));
+        assert!(newer > epoch);
+        s.stop();
+    }
+
+    #[test]
     fn a_failed_boot_ignores_the_exit_of_its_own_killed_process() {
         let (s, _c) = fake("fail-gen", "sleep 5");
         s.inner().proc = Proc::Stopped;
@@ -3710,6 +3727,27 @@ mod tests {
 
     fn saved(s: &Session) -> Value {
         serde_json::from_str(&std::fs::read_to_string(s.meta_file()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_concurrent_save_cannot_overwrite_the_meta_of_a_session_that_stopped() {
+        let (s, _c) = fake("save-race", "sleep 5");
+        s.inner().meta.plan = json!("x".repeat(64 << 10));
+        for i in 0..200 {
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let saver = {
+                let (s, gate) = (s.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    s.save()
+                })
+            };
+            gate.wait();
+            s.set_proc(&mut s.inner(), Proc::Stopped, Some(i.to_string()));
+            saver.join().unwrap();
+            assert_eq!(saved(&s)["error"], i.to_string());
+        }
+        s.stop();
     }
 
     #[test]
