@@ -182,3 +182,35 @@ fn a_delegated_task_starts_on_its_agent_and_can_be_messaged_and_cancelled() {
     assert_eq!(v["cancelled"], true);
     wait_for(|| (task(&app, &cid)["status"] == "completed").then_some(()));
 }
+
+#[test]
+fn a_delegation_starts_even_when_its_parent_holds_the_only_slot() {
+    let app = App::new("xa-slot", json!({"autoConcurrency": 1}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let (code, c) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "part", "project": wt, "parentId": id(&root), "origin": "agent",
+               "agent": "codex", "status": "auto"}),
+    );
+    assert_eq!(code, 201, "{c}");
+    let cid = id(&c);
+    wait_for(|| (task(&app, &cid)["status"] == "in_progress").then_some(()));
+    let other = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "other", "project": wt, "agent": "gemini", "status": "auto"}),
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(
+        task(&app, &other)["status"],
+        "auto",
+        "unrelated work still waits for a slot"
+    );
+}

@@ -243,7 +243,7 @@ export const core = {
   'panel.workLog': 'Work log',
   'panel.todos': 'Todos',
   'panel.delegations': 'Delegated',
-  'panel.delegationsLive': '{n} running',
+  'panel.delegationsLive': '{n} active',
   'panel.delegatedBy': 'Delegated by task #{n} ({agent})',
   'panel.todosProgress': '{done} of {total} done',
   'panel.editedFiles': 'Edited files',

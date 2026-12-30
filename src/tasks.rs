@@ -1495,7 +1495,10 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         let running = tasks
             .iter()
             .filter(|t| {
-                t.is_running() && !crate::task_agents::is_organizer(t) && t.quorum.is_none()
+                t.is_running()
+                    && !crate::task_agents::is_organizer(t)
+                    && t.quorum.is_none()
+                    && !crate::delegation::waits_on_delegates(&tasks, t)
             })
             .count();
         if running >= crate::task_agents::auto_concurrency(&reg, ctx.config.auto_concurrency) {

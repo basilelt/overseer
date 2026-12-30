@@ -132,7 +132,7 @@ describe('SidePanel delegations', () => {
   it('lists what the session delegated with its status and total cost', async () => {
     const html = await rendered('hi', { tasks: [own, task('a', 2, { cost: { cost: 0.5, partial: false } }), task('b', 3, { status: 'completed', parentId: 'a', agent: 'gemini' })] });
     expect(html).toContain('Delegated');
-    expect(html).toContain('1 running · ≈$0.50');
+    expect(html).toContain('1 active · ≈$0.50');
     expect(html).toContain('#2 T2');
     expect(html).toContain('#3 T3');
     expect(html).toContain('data-tour="delegations"');

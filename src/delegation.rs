@@ -65,6 +65,15 @@ pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
     Ok(())
 }
 
+pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
+    all.iter().any(|k| {
+        k.parent_id.as_deref() == Some(t.id.as_str())
+            && k.origin.as_deref() == Some("agent")
+            && k.status != status::PENDING
+            && live(k)
+    })
+}
+
 pub fn descendants<'a>(all: &'a [Task], root: &str) -> Vec<(usize, &'a Task)> {
     fn walk<'a>(all: &'a [Task], id: &str, d: usize, out: &mut Vec<(usize, &'a Task)>) {
         if d > MAX_CHAIN {
@@ -282,6 +291,23 @@ mod tests {
         let parent = task("a", None, "in_progress", "/p", None);
         assert_eq!(check_spawn(&all, &parent, "/p").unwrap_err().0, 429);
         assert!(check_spawn(&all, &parent, "/other").is_ok());
+    }
+
+    #[test]
+    fn a_task_waiting_on_live_delegations_does_not_hold_a_slot() {
+        let parent = task("a", None, "in_progress", "/p", None);
+        let mut all = vec![
+            parent.clone(),
+            task("k", Some("a"), "auto", "/p", Some("agent")),
+        ];
+        assert!(waits_on_delegates(&all, &parent));
+        all[1].status = "pending".into();
+        assert!(!waits_on_delegates(&all, &parent));
+        all[1].status = "completed".into();
+        assert!(!waits_on_delegates(&all, &parent));
+        all[1].status = "in_progress".into();
+        all[1].origin = Some("user".into());
+        assert!(!waits_on_delegates(&all, &parent));
     }
 
     #[test]
