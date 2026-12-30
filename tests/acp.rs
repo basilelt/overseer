@@ -1033,3 +1033,65 @@ fn a_session_load_that_never_answers_falls_back_to_a_fresh_context_with_the_tran
     assert!(n["message"].as_str().unwrap().contains("in time"), "{n}");
     assert_eq!(state(&app, &id)["state"], "ready");
 }
+
+#[test]
+fn a_session_load_that_keeps_replaying_is_not_timed_out() {
+    let envs = [
+        (
+            "OVERSEER_ACP_KIMI".to_string(),
+            format!("{} acp-stub --trickle-load", bin()),
+        ),
+        (
+            "OVERSEER_ACP_LOAD_TIMEOUT_MS".to_string(),
+            "600".to_string(),
+        ),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let app = App::with_env("acp-trickle-load", json!({"autoConcurrency": 0}), &refs);
+    let id = start(&app, "kimi");
+    until(&app, &id, "ready");
+    say(&app, &id, "remember 888");
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    say(&app, &id, "again");
+    assert!(events(&app, &id).iter().all(|e| e["t"] != "notice"));
+    assert_eq!(state(&app, &id)["state"], "ready");
+}
+
+#[test]
+fn an_agent_that_only_sends_blank_lines_still_times_out_on_initialize() {
+    let envs = [
+        (
+            "OVERSEER_ACP_KIMI".to_string(),
+            format!("{} acp-stub --chatty-init", bin()),
+        ),
+        (
+            "OVERSEER_ACP_INIT_TIMEOUT_MS".to_string(),
+            "500".to_string(),
+        ),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let app = App::with_env("acp-chatty-init", json!({"autoConcurrency": 0}), &refs);
+    let id = start(&app, "kimi");
+    let v = until(&app, &id, "failed");
+    assert!(v["error"].as_str().unwrap().contains("in time"), "{v}");
+}
+
+#[test]
+fn a_plan_sent_just_before_a_kill_is_still_there_after_the_restart() {
+    let mut app = app("acp-plan-kill", &[]);
+    let id = ready(&app);
+    let (code, _) = app.req("POST", &path(&id, "/prompt"), json!({"text": "task hold"}));
+    assert_eq!(code, 202);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !events(&app, &id)
+        .iter()
+        .any(|e| e["update"]["sessionUpdate"] == "plan")
+    {
+        assert!(Instant::now() < end, "no plan seen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    app.crash_and_restart();
+    let v = state(&app, &id);
+    assert_eq!(v["state"], "stopped");
+    assert_eq!(v["plan"].as_array().map(|p| p.len()), Some(2), "{v}");
+}

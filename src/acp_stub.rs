@@ -67,7 +67,11 @@ impl Stub {
     }
 
     fn hold(&mut self) -> bool {
-        for _ in 0..100 {
+        self.hold_for(100)
+    }
+
+    fn hold_for(&mut self, ticks: u32) -> bool {
+        for _ in 0..ticks {
             if self.cancelled {
                 break;
             }
@@ -205,6 +209,11 @@ impl Stub {
                 self.out.raw("{\"jsonrpc\": \"2.0\", \"method\": ");
                 self.say("survived");
             }
+            "silent" => {
+                if self.hold_for(1200) {
+                    stop = "cancelled";
+                }
+            }
             "slow" => {
                 if self.hold() {
                     stop = "cancelled";
@@ -285,6 +294,12 @@ pub fn run(args: &[String]) -> i32 {
         let p = &m["params"];
         match m["method"].as_str() {
             Some("initialize") => {
+                if flag("--chatty-init") {
+                    loop {
+                        s.out.raw("");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
                 if flag("--noise-first") {
                     s.out.raw("stub banner on stdout");
                 }
@@ -331,6 +346,15 @@ pub fn run(args: &[String]) -> i32 {
                 }
                 if !authed {
                     s.fail(id, -32000, "Authentication required");
+                    continue;
+                }
+                if flag("--trickle-load") && m["method"] == "session/load" {
+                    s.sid = p["sessionId"].as_str().unwrap_or("").to_string();
+                    for _ in 0..4 {
+                        std::thread::sleep(Duration::from_millis(300));
+                        s.say("replayed history");
+                    }
+                    s.reply(id, Value::Null);
                     continue;
                 }
                 if flag("--load-fails")

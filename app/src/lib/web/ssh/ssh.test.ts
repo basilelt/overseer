@@ -14,6 +14,21 @@ afterEach(() => {
 
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
+async function until(done: () => boolean, what = 'condition') {
+  for (let i = 0; i < 20_000; i++) {
+    if (done()) return;
+    await settle();
+  }
+  throw new Error(`never reached: ${what}`);
+}
+
+async function answered(c: { server: MockServer }, n: number) {
+  await until(() => c.server.log.filter((l) => l === 'answered').length === n);
+  const before = c.server.log.filter((l) => l.startsWith('unimplemented:')).length;
+  await c.server.sendPacket(Uint8Array.of(77));
+  await until(() => c.server.log.filter((l) => l.startsWith('unimplemented:')).length > before);
+}
+
 function fakeRaw() {
   const t = {
     sent: [] as Uint8Array[],
@@ -64,7 +79,7 @@ describe('handshake and host keys', () => {
     const p = sshConnect(server.client, { user: 'u', key: signingKeyOf(clientKey), verifyHostKey: async () => false });
     server.start();
     await expect(p).rejects.toMatchObject({ code: 'host-key', message: expect.stringContaining('was rejected') });
-    await settle();
+    await until(() => server.clientDisconnected !== null);
     expect(server.clientDisconnected).toContain('rejected');
     expect(server.log.some((l) => l.startsWith('auth:'))).toBe(false);
   });
@@ -196,7 +211,7 @@ describe('failure paths', () => {
     raw.onData!(utf8('SSH-2.0-x\r\n'));
     raw.onData!(Uint8Array.of(0x7f, 0xff, 0xff, 0xff, 1, 2, 3));
     await expect(p).rejects.toThrow('invalid packet length');
-    await settle();
+    await until(() => raw.closed);
     expect(raw.closed).toBe(true);
   });
 
@@ -251,7 +266,7 @@ describe('session lifecycle', () => {
     const closed = new Promise<string | undefined>((r) => (c.session.onClose = r));
     c.session.close();
     expect(await closed).toBe('closed');
-    await settle();
+    await until(() => c.server.clientDisconnected !== null);
     expect(c.server.clientDisconnected).toBe('disconnected by user');
     c.session.close();
   });
@@ -273,12 +288,23 @@ describe('session lifecycle', () => {
     let closed = false;
     c.session.onClose = () => (closed = true);
     vi.advanceTimersByTime(1000);
-    await vi.waitFor(() => expect(c.server.log.filter((l) => l === 'global:keepalive@openssh.com')).toHaveLength(1));
+    await answered(c, 1);
     vi.advanceTimersByTime(1000);
-    await vi.waitFor(() => expect(c.server.log.filter((l) => l === 'global:keepalive@openssh.com')).toHaveLength(2));
+    await answered(c, 2);
+    expect(c.server.log.filter((l) => l === 'global:keepalive@openssh.com')).toHaveLength(2);
     expect(closed).toBe(false);
     c.session.close();
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
+    await until(() => vi.getTimerCount() === 0);
+  });
+
+  it('does not tick the keepalive timer while a test waits for the server', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const c = await connectMock({}, { keepAliveMs: 1000 });
+    vi.advanceTimersByTime(1000);
+    await answered(c, 1);
+    for (let i = 0; i < 80; i++) await settle();
+    expect(c.server.log.filter((l) => l === 'global:keepalive@openssh.com')).toHaveLength(1);
+    c.session.close();
   });
 
   it('drops the connection when a keepalive goes unanswered', async () => {
@@ -286,7 +312,7 @@ describe('session lifecycle', () => {
     const c = await connectMock({ silentKeepalive: true }, { keepAliveMs: 1000 });
     const closed = new Promise<string | undefined>((r) => (c.session.onClose = r));
     vi.advanceTimersByTime(1000);
-    await vi.waitFor(() => expect(c.server.log).toContain('global:keepalive@openssh.com'));
+    await until(() => c.server.log.includes('global:keepalive@openssh.com'));
     vi.advanceTimersByTime(1000);
     expect(await closed).toBe('keepalive timeout');
   });

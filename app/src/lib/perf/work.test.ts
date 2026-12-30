@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countWork, counted, growth } from './work';
+import { countWork, counted, cpuRatio, growth } from './work';
 
 const nums = (n: number) => Array.from({ length: n }, (_, i) => i);
 
@@ -14,6 +14,26 @@ describe('work counter', () => {
     expect(Array.prototype.find).toBe(find);
     expect(String.prototype.indexOf).toBe(indexOf);
     expect(countWork(() => {})).toBe(0);
+  });
+
+  it('counts string searches by the distance they scan, not by the length of the text', () => {
+    const text = `${'x'.repeat(10_000)} tail`;
+    const near = countWork(() => void text.lastIndexOf(' ', text.length));
+    expect(near).toBeLessThan(10);
+    expect(countWork(() => void text.indexOf('zzz'))).toBeGreaterThan(10_000);
+    expect(countWork(() => void text.slice(0, 5))).toBe(6);
+    expect(countWork(() => void /a/.test('a'))).toBeGreaterThan(0);
+    expect(countWork(() => void 'abc'.charCodeAt(1))).toBe(1);
+  });
+
+  it('keeps the results of the patched string and regexp methods', () => {
+    countWork(() => {
+      expect('a b c'.lastIndexOf(' ')).toBe(3);
+      expect('a b c'.includes('b')).toBe(true);
+      expect('a b c'.startsWith('a b')).toBe(true);
+      expect('a b c'.substring(2, 3)).toBe('b');
+      expect(/b/.exec('abc')?.index).toBe(1);
+    });
   });
 
   it('restores the built-ins when the measured run throws', () => {
@@ -50,5 +70,25 @@ describe('work counter', () => {
     const o = counted(raw);
     expect(countWork(() => void o.a.b)).toBe(2);
     expect(counted(raw)).toBe(o);
+  });
+});
+
+
+describe('cpu ratio', () => {
+  it('passes linear work and catches quadratic loops and regex backtracking', () => {
+    const lin = (n: number) => () => {
+      let x = 0;
+      for (let i = 0; i < n; i++) x += i ^ (i >> 3);
+      return x;
+    };
+    expect(cpuRatio(lin(20_000), lin(200_000), 30)).toBeLessThan(30);
+    const quad = (n: number) => () => {
+      let x = 0;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) x += i ^ j;
+      return x;
+    };
+    expect(cpuRatio(quad(200), quad(2000), 30)).toBeGreaterThanOrEqual(30);
+    const back = (n: number) => () => void /^a*a*b/.test('a'.repeat(n));
+    expect(cpuRatio(back(300), back(3000), 30)).toBeGreaterThanOrEqual(30);
   });
 });

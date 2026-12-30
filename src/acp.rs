@@ -134,6 +134,8 @@ pub struct Conn {
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Result<Value, CallError>>>>,
     dead: AtomicBool,
+    born: std::time::Instant,
+    activity: AtomicU64,
     pid: u32,
 }
 
@@ -172,7 +174,16 @@ impl Conn {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, CallError> {
-        self.call_with(method, params, timeout, None)
+        self.call_with(method, params, timeout, None, false)
+    }
+
+    fn call_idle(&self, method: &str, params: Value, idle: Duration) -> Result<Value, CallError> {
+        self.call_with(method, params, Some(idle), None, true)
+    }
+
+    fn touch(&self) {
+        self.activity
+            .store(self.born.elapsed().as_millis() as u64, Ordering::SeqCst);
     }
 
     fn call_with(
@@ -181,6 +192,7 @@ impl Conn {
         params: Value,
         timeout: Option<Duration>,
         hook: Option<&dyn Fn() -> Option<Value>>,
+        inactivity: bool,
     ) -> Result<Value, CallError> {
         if self.dead.load(Ordering::SeqCst) {
             return Err(CallError::Closed);
@@ -199,11 +211,27 @@ impl Conn {
             lock(&self.pending).remove(&id);
             return Err(e);
         }
+        let started = std::time::Instant::now();
         let got = match timeout {
-            Some(t) => rx.recv_timeout(t).map_err(|e| match e {
-                std::sync::mpsc::RecvTimeoutError::Timeout => CallError::Timeout,
-                _ => CallError::Closed,
-            }),
+            Some(t) => loop {
+                let last = if inactivity {
+                    started.max(
+                        self.born + Duration::from_millis(self.activity.load(Ordering::SeqCst)),
+                    )
+                } else {
+                    started
+                };
+                let now = std::time::Instant::now();
+                let deadline = last + t;
+                if now >= deadline {
+                    break Err(CallError::Timeout);
+                }
+                match rx.recv_timeout(deadline - now) {
+                    Ok(v) => break Ok(v),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => break Err(CallError::Closed),
+                }
+            },
             None => rx.recv().map_err(|_| CallError::Closed),
         };
         if matches!(got, Err(CallError::Timeout)) {
@@ -692,6 +720,7 @@ impl Session {
             "configOptions": g.meta.config,
             "commands": g.meta.commands,
             "plan": g.meta.plan,
+            "seed": g.seed,
             "capabilities": g.meta.caps,
             "agentInfo": g.meta.agent_info,
             "authMethods": g.meta.auth_methods,
@@ -1165,6 +1194,8 @@ impl Session {
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
+            born: std::time::Instant::now(),
+            activity: AtomicU64::new(0),
             pid,
         });
         let gen = {
@@ -1203,6 +1234,7 @@ impl Session {
             })
             .map_err(|e| e.to_string())?;
         let me = self.clone();
+        let cn_activity = conn.clone();
         let reader = std::thread::Builder::new()
             .name("acp-read".into())
             .spawn(move || {
@@ -1220,6 +1252,9 @@ impl Session {
                             }
                             match serde_json::from_str::<Value>(&t) {
                                 Ok(v) => {
+                                    if v.is_object() {
+                                        cn_activity.touch();
+                                    }
                                     let run = std::panic::AssertUnwindSafe(|| me.dispatch(&cn, v));
                                     if std::panic::catch_unwind(run).is_err() {
                                         me.emit(json!({"t": "error", "message": "an agent message could not be processed"}));
@@ -1433,10 +1468,15 @@ impl Session {
         conn: &Arc<Conn>,
         base: Value,
         t: Option<Duration>,
+        epoch: u64,
     ) -> Result<(String, Value), CallError> {
         {
             let mut g = self.inner();
+            if g.boot != epoch {
+                return Err(CallError::Closed);
+            }
             g.abandoned = g.acp_id.take();
+            g.replay = false;
             g.seed = transcript(&g.events);
         }
         conn.call("session/new", base, t)
@@ -1444,7 +1484,14 @@ impl Session {
     }
 
     fn open(self: &Arc<Self>, conn: &Arc<Conn>, epoch: u64) {
-        let existing = self.inner().acp_id.clone();
+        let existing = {
+            let mut g = self.inner();
+            if g.boot != epoch {
+                return;
+            }
+            g.replay = false;
+            g.acp_id.clone()
+        };
         let (caps_load, caps_resume) = {
             let g = self.inner();
             (
@@ -1469,9 +1516,20 @@ impl Session {
                 for method in methods {
                     let mut p = base.clone();
                     p["sessionId"] = json!(id);
-                    self.inner().replay = true;
-                    let r = conn.call(method, p, Some(load_timeout()));
-                    self.inner().replay = false;
+                    {
+                        let mut g = self.inner();
+                        if g.boot != epoch {
+                            return;
+                        }
+                        g.replay = true;
+                    }
+                    let r = conn.call_idle(method, p, load_timeout());
+                    {
+                        let mut g = self.inner();
+                        if g.boot == epoch {
+                            g.replay = false;
+                        }
+                    }
                     match r {
                         Ok(v) => {
                             reloaded = Some(Ok((id.clone(), v)));
@@ -1495,7 +1553,7 @@ impl Session {
                         notice = Some(format!(
                             "the agent could not reload the session ({m}); started a fresh context with the earlier conversation attached to your next message"
                         ));
-                        self.fresh(conn, base, t)
+                        self.fresh(conn, base, t, epoch)
                     }
                 }
             }
@@ -1504,7 +1562,7 @@ impl Session {
                     "the agent cannot reload sessions; started a fresh context with the earlier conversation attached to your next message"
                         .into(),
                 );
-                self.fresh(conn, base, t)
+                self.fresh(conn, base, t, epoch)
             }
             None => conn
                 .call("session/new", base, t)
@@ -1707,6 +1765,7 @@ impl Session {
             json!({"sessionId": sid, "prompt": sent}),
             None,
             Some(&hook),
+            false,
         ) {
             Ok(v) => {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn").to_string();
@@ -2155,6 +2214,21 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     if meta["capabilities"].is_object() {
         inner.meta.caps = meta["capabilities"].clone();
     }
+    for e in &inner.events {
+        if e["t"] != "update" {
+            continue;
+        }
+        match e["update"]["sessionUpdate"].as_str() {
+            Some("plan") => inner.meta.plan = e["update"]["entries"].clone(),
+            Some("session_info_update") => {
+                if let Some(t) = e["update"]["title"].as_str() {
+                    inner.meta.title = Some(t.chars().take(200).collect());
+                }
+            }
+            _ => {}
+        }
+    }
+    inner.seed = meta["seed"].as_str().map(String::from);
     inner.error = meta["error"].as_str().map(String::from);
     if meta["lastState"] == "failed" {
         inner.proc = Proc::Failed;
@@ -2519,6 +2593,8 @@ mod tests {
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
+            born: std::time::Instant::now(),
+            activity: AtomicU64::new(0),
             pid,
         });
         let s = Arc::new(Session {
@@ -3013,6 +3089,7 @@ mod tests {
             json!({}),
             Some(Duration::from_millis(300)),
             Some(&hook),
+            false,
         );
         assert!(matches!(r, Err(CallError::Timeout)));
         std::thread::sleep(Duration::from_millis(100));
@@ -3093,6 +3170,127 @@ mod tests {
         s.dispatch(&c, json!({"id": 99, "result": 1}));
         s.dispatch(&c, json!({"method": "unknown/notification"}));
         assert!(s.inner().events.is_empty());
+    }
+
+    fn saved(s: &Session) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(s.meta_file()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plan_and_title_logged_mid_turn_survive_a_kill_before_any_meta_save() {
+        let state = tmp("midturn");
+        let cwd = tmp("midturn-cwd");
+        let dir = acp_dir(&state).join("01MID");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"id": "01MID", "agent": "goose", "cwd": cwd, "acpSessionId": "abc", "title": "old", "plan": [{"content": "stale"}], "updatedAt": 5, "createdAt": 4}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("events.jsonl"),
+            concat!(
+                "{\"seq\":1,\"t\":\"update\",\"update\":{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"one\"}]}}\n",
+                "{\"seq\":2,\"t\":\"update\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"title\":\"Mid\"}}\n",
+                "{\"seq\":3,\"t\":\"update\",\"update\":{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"two\"}]}}\n"
+            ),
+        )
+        .unwrap();
+        let s = get(&state, "01MID").unwrap();
+        let v = s.json();
+        assert_eq!(v["title"], "Mid");
+        assert_eq!(v["plan"][0]["content"], "two");
+    }
+
+    #[test]
+    fn fresh_clears_the_replay_flag_and_the_old_session_id() {
+        let (s, c) = fake("freshclear", "sleep 5");
+        s.inner().replay = true;
+        let boot = s.inner().boot;
+        let _ = s.fresh(&c, json!({}), Some(Duration::from_millis(50)), boot);
+        let g = s.inner();
+        assert!(!g.replay);
+        assert_eq!(g.abandoned.as_deref(), Some("s1"));
+        assert!(g.acp_id.is_none());
+    }
+
+    #[test]
+    fn a_stale_boot_cannot_touch_the_session_of_the_newer_one() {
+        let (s, c) = fake("staleboot", "sleep 5");
+        {
+            let mut g = s.inner();
+            g.boot = 5;
+            g.replay = true;
+        }
+        assert!(s
+            .fresh(&c, json!({}), Some(Duration::from_millis(50)), 4)
+            .is_err());
+        {
+            let g = s.inner();
+            assert!(
+                g.replay,
+                "a stale fresh() must not clear the newer boot's replay flag"
+            );
+            assert_eq!(g.acp_id.as_deref(), Some("s1"));
+            assert!(g.seed.is_none());
+        }
+        s.open(&c, 4);
+        let g = s.inner();
+        assert!(g.replay, "a stale open() must leave the newer boot alone");
+        assert_eq!(g.acp_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn open_clears_a_replay_flag_left_over_from_an_earlier_boot() {
+        let (s, c) = fake("openclear", "sleep 5");
+        let epoch = {
+            let mut g = s.inner();
+            g.replay = true;
+            g.boot
+        };
+        c.kill();
+        s.open(&c, epoch);
+        assert!(!s.inner().replay);
+    }
+
+    #[test]
+    fn the_seed_survives_a_restart() {
+        let state = tmp("seedpersist");
+        let cwd = tmp("seedpersist-cwd");
+        let dir = acp_dir(&state).join("01SEED");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"id": "01SEED", "agent": "goose", "cwd": cwd, "acpSessionId": "abc", "seed": "User: hi", "updatedAt": 5, "createdAt": 4}).to_string(),
+        )
+        .unwrap();
+        let s = get(&state, "01SEED").unwrap();
+        assert_eq!(s.inner().seed.as_deref(), Some("User: hi"));
+        s.save();
+        assert_eq!(saved(&s)["seed"], "User: hi");
+    }
+
+    #[test]
+    fn a_call_survives_past_its_timeout_while_the_agent_keeps_talking() {
+        let (s, c) = fake("inactivity", "sleep 5");
+        let c2 = c.clone();
+        let h = std::thread::spawn(move || {
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(100));
+                c2.touch();
+            }
+            lock(&c2.pending).clear();
+        });
+        let r = c.call_idle("x", json!({}), Duration::from_millis(250));
+        h.join().unwrap();
+        assert!(
+            matches!(r, Err(CallError::Closed)),
+            "{:?}",
+            r.err().map(|e| e.text())
+        );
+        let r = c.call("x", json!({}), Some(Duration::from_millis(150)));
+        assert!(matches!(r, Err(CallError::Timeout)));
+        drop(s);
     }
 
     #[test]

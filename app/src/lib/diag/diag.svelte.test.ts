@@ -91,6 +91,7 @@ beforeEach(() => {
 afterEach(() => {
   console.error = origError;
   console.warn = origWarn;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -376,6 +377,7 @@ describe('startDiagnostics inside Tauri', () => {
     h.invoke.mockRejectedValue(new Error('ipc down'));
     start();
     expect(() => console.error('x')).not.toThrow();
+    while (calls('diag_log').length === 0) await new Promise<void>((r) => setTimeout(r, 0));
     await flush();
     expect(error).toHaveBeenCalledTimes(1);
   });
