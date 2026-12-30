@@ -77,14 +77,7 @@
   });
   onDestroy(off);
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(markdown);
-      app.notify(t('proofs.copied'));
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
-  }
+  const copy = () => app.copyText(markdown, t('proofs.copied'));
 
   const armed = armedConfirm();
   onDestroy(armed.reset);

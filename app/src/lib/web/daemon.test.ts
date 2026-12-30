@@ -1020,6 +1020,13 @@ describe('uploads and clipboard', () => {
     await r.d.disconnect();
   });
 
+  it('says why it cannot copy or paste where the browser offers no clipboard', async () => {
+    vi.stubGlobal('navigator', {});
+    const r = rig(base);
+    await expect(r.d.copyText('hi')).rejects.toThrow('blocks the clipboard');
+    await expect(r.d.pasteText()).rejects.toThrow('blocks the clipboard');
+  });
+
   it('copies and pastes through the browser clipboard and saves downloads through a link', async () => {
     const writeText = vi.fn();
     vi.stubGlobal('navigator', { clipboard: { writeText, readText: async () => 'pasted' } });

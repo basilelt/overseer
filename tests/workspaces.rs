@@ -57,6 +57,14 @@ fn workspaces_folders_and_groups_crud_with_events() {
     assert_eq!(auto["tabs"], json!([]));
     assert_eq!(auto["pinned"], false);
     assert_eq!(auto["notifyIdle"], false);
+    let ms = auto["updatedMs"].as_i64().unwrap();
+    app.ok(
+        "PATCH",
+        &format!("/v1/workspaces/{}", id(&auto)),
+        json!({"pinned": false}),
+    );
+    let again = find(&app.ok("GET", "/v1/workspaces", Value::Null), "path", &wt).unwrap();
+    assert!(again["updatedMs"].as_i64().unwrap() > ms);
     let n = list.as_array().unwrap().len();
     assert_eq!(
         app.ok("GET", "/v1/workspaces", Value::Null)

@@ -97,7 +97,7 @@ describe('VoicePill', () => {
 
   it('floats centered above the composer on desktop so it never covers it', () => {
     expect(declOf(source, '.pill', 'left')).toBe('50%');
-    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + env(safe-area-inset-bottom, 0px))');
+    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))');
     expect(declOf(source, '.pill.phone', 'bottom')).toBe('auto');
   });
 });

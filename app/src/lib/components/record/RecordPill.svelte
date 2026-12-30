@@ -31,7 +31,7 @@
   .pill {
     position: fixed;
     left: 50%;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(16px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     transform: translateX(-50%);
     z-index: var(--z-record);
     display: flex;
@@ -47,7 +47,7 @@
     white-space: nowrap;
   }
   .pill.phone {
-    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(72px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .dot {
     width: 8px;

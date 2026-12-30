@@ -229,7 +229,7 @@
     bottom: 0;
     width: auto;
     max-height: 80dvh;
-    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    padding: 12px 12px calc(12px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   }
   :global(:root.phone) .card textarea {
