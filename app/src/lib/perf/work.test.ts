@@ -84,7 +84,7 @@ describe('cpu ratio', () => {
       return x;
     };
     expect(cpuRatio(quad(200), quad(2000), 30)).toBeGreaterThanOrEqual(30);
-    const back = (n: number) => () => void /^(a+)+$/.test(`${'a'.repeat(n)}b`);
-    expect(cpuRatio(back(12), back(22), 30)).toBeGreaterThanOrEqual(30);
+    const back = (n: number) => () => void /^a*a*b/.test('a'.repeat(n));
+    expect(cpuRatio(back(300), back(3000), 30)).toBeGreaterThanOrEqual(30);
   });
 });
