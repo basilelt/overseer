@@ -161,8 +161,13 @@
 
   const replies = new ReplyQueue((d) => io?.write(d));
   let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
-  function tapKitty() {
-    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
+  async function tapKitty() {
+    if (!term || !tapper || kitty || !settings.kittyGraphics) return;
+    kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never);
+    await kitty.catch((e) => {
+      kitty = null;
+      app.notify(errorText(e), 'error');
+    });
   }
 
   $effect(() => {
@@ -434,7 +439,7 @@
           mine = { cols, rows };
           link?.reattach();
         });
-        await Promise.resolve(tapKitty()).catch((e) => app.notify(errorText(e), 'error'));
+        await tapKitty();
         if (disposed) return;
         await link.attach();
         ro = new ResizeObserver(([e]) => {

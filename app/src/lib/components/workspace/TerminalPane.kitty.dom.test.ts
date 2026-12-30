@@ -4,11 +4,15 @@ import { flushSync, mount, unmount } from 'svelte';
 import { settings } from '../../settings/settings.svelte';
 
 const tap = vi.fn();
-const attachTerm = vi.fn(() => ({ write() {}, close() {}, resize() {} }));
+const write = vi.fn();
+const attachTerm = vi.fn(() => ({ write, close() {}, resize() {} }));
+const notify = vi.fn();
+const conn: Record<string, unknown> = { target: { kind: 'local' } };
+let typed: (data: string) => void = () => {};
 
 vi.mock('../../terminal/terminal', () => {
   const Terminal = function () {
-    return new Proxy({ cols: 80, rows: 24 }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
+    return new Proxy({ cols: 80, rows: 24, onData: (cb: typeof typed) => ((typed = cb), { dispose() {} }) }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
   };
   const FitAddon = function () {
     return { proposeDimensions: () => ({ cols: 80, rows: 24 }) };
@@ -18,7 +22,7 @@ vi.mock('../../terminal/terminal', () => {
     termTheme: () => ({}),
   };
 });
-vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, conn: { target: { kind: 'local' } }, requireClient: () => ({ attachTerm }), client: null, notify: () => {}, openUrl: () => {} } }));
+vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, get conn() { return conn; }, requireClient: () => ({ attachTerm }), client: null, notify: (...a: unknown[]) => notify(...a), openUrl: () => {} } }));
 vi.mock('../../theme/fonts', async (orig) => ({ ...(await orig<object>()), loadFonts: async () => {} }));
 
 import TerminalPane from './TerminalPane.svelte';
@@ -31,6 +35,10 @@ afterEach(() => {
   settings.kittyGraphics = false;
   tap.mockReset();
   attachTerm.mockClear();
+  write.mockClear();
+  notify.mockClear();
+  delete conn.version;
+  delete conn.server;
 });
 
 async function open() {
@@ -51,5 +59,33 @@ describe('TerminalPane kitty graphics option', () => {
     settings.kittyGraphics = true;
     await open();
     await vi.waitFor(() => expect(tap).toHaveBeenCalledTimes(1));
+  });
+
+  it('still opens the terminal when the image code cannot be loaded, says so, and tries again', async () => {
+    tap.mockRejectedValue(new Error('no chunk'));
+    settings.kittyGraphics = true;
+    await open();
+    expect(notify).toHaveBeenCalledWith('no chunk', 'error');
+    settings.kittyGraphics = false;
+    flushSync();
+    settings.kittyGraphics = true;
+    flushSync();
+    await vi.waitFor(() => expect(tap).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('TerminalPane terminal reports', () => {
+  it.each([
+    ['0.40.5', undefined, true],
+    ['1.0.0', undefined, false],
+    ['1.0.0', { running: '0.40.5' }, true],
+  ])('with app server %s and running server %j the terminal answers a status query: %s', async (version, server, answers) => {
+    Object.assign(conn, { version, server });
+    await open();
+    await vi.waitFor(() => {
+      write.mockClear();
+      typed('x\x1b[0n');
+      expect(write.mock.calls.map(([d]) => d).join('')).toBe(answers ? 'x\x1b[0n' : 'x');
+    });
   });
 });
