@@ -180,7 +180,7 @@ export const settingsEn = {
   'settings.voice.error.stt-partial': 'Speech recognition stopped before the end. What it heard is in the message box of the session, in its chat.',
   'settings.voice.error.send-failed': 'The agent could not take that message. It is in the message box of the session, in its chat.',
   'settings.voice.error.send-unsure': 'The session did not answer, so that message may or may not have arrived. It is also in the message box of the session, in its chat.',
-  'settings.voice.error.not-sent': 'That session cannot take what you said. Press Retry to send it to the session that is open.',
+  'settings.voice.error.not-sent': 'That session cannot take what you said. Press Retry to send it again, or to the session that is open if that one was closed.',
   'settings.voice.error.no-session': 'No session is open for what you said. Open one, then press Retry.',
   'settings.voice.codeOnScreen': 'I included some code on screen.',
   'settings.voice.moreOnScreen': 'There is more on screen.',

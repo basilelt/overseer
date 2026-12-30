@@ -69,6 +69,16 @@ describe('echoFreeMic', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it('tries again when voice starts next, a few times', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let i = 0; i < 4; i++) {
+      const got = echoFreeMic(devices([plain]));
+      await vi.advanceTimersByTimeAsync(APPEAR_MS + 200);
+      expect(await got).toBeNull();
+    }
+    expect(invoke.mock.calls.filter(([, a]) => a.on)).toHaveLength(3);
+  });
+
   it.each([
     ['it never appears', () => devices([plain])],
     ['it cannot be opened', () => Object.assign(devices([clean]), { getUserMedia: vi.fn(async () => Promise.reject(new Error('busy'))) })],

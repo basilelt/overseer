@@ -485,6 +485,39 @@ describe('VoiceSession', () => {
       expect(m.data.size).toBe(0);
     });
 
+    it('deletes all of what the user discards while the second of two is tried again', async () => {
+      const { r, m } = await afterReload(2);
+      let answer!: (t: string) => void;
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down')).mockImplementationOnce(() => new Promise<string>((res) => (answer = res)));
+      r.v.retry();
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+      r.v.dispatch({ type: 'dismissError' });
+      answer('too late');
+      await quiet();
+      await quiet();
+      expect(r.v.state.kept).toBe(0);
+      expect(m.data.size).toBe(0);
+    });
+
+    it('sends the words to the session they were for when it can take them again', async () => {
+      let there = false;
+      const send = vi.fn(async (_t: string, to: string) => {
+        if (!there) throw new NoSession('not loaded');
+        return { lineId: to, cursor: 1 };
+      });
+      const r = rig({ send, draft: () => there, exists: () => there });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(r.v.state).toMatchObject({ kept: 1, error: 'not-sent' });
+      there = true;
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
+      send.mockClear();
+      r.v.retry();
+      await quiet();
+      expect(send.mock.calls.map((c) => c[1])).toEqual(['l1']);
+    });
+
     it('sends the kept audio with the next sentence once the server is back', async () => {
       const r = rig();
       await r.start();

@@ -34,8 +34,8 @@ export interface Job {
   over?: Over;
   /** Sounded like the reply: the user decides whether to send it. */
   echo?: boolean;
-  /** Its session was closed: only the user can say where it goes. */
-  gone?: boolean;
+  /** The session it was for, which could not take it: only the user can send it again. */
+  gone?: string;
 }
 
 export class NoSession extends Error {}
@@ -57,6 +57,8 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
+  /** Whether the session still exists. */
+  exists?: (to: string) => boolean;
   saved?: KeptStore;
   /** Keeps how the speakers were heard for the next time. */
   heardBack?: { load(): HeardBack | null; save(h: HeardBack): void };
@@ -405,7 +407,7 @@ export class VoiceSession {
       const leave = () => ((done = false), left.push(job));
       try {
         if (this.drops !== drops) continue;
-        const to = job.to ?? this.d.target();
+        const to = job.to ?? (job.gone && this.d.exists?.(job.gone) ? job.gone : this.d.target());
         if (job.text !== undefined) {
           if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
@@ -430,7 +432,8 @@ export class VoiceSession {
         free(done || this.drops !== drops);
       }
     }
-    this.kept = [...(this.drops === drops ? left : []), ...this.kept];
+    if (this.drops === drops) this.kept = [...left, ...this.kept];
+    else this.d.saved?.drop(left);
     this.dispatch({ type: 'kept', n: this.kept.length });
     return this.kept.length ? failure : null;
   }
@@ -464,7 +467,7 @@ export class VoiceSession {
 
   private draft(text: string, to: string | null, tell: boolean, echo?: boolean): boolean {
     if (to && this.put(text, to, tell)) return true;
-    this.keep({ to: null, text, draft: true, echo, gone: !!to });
+    this.keep({ to: null, text, draft: true, echo, gone: to ?? undefined });
     this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
     return false;
   }
@@ -497,7 +500,7 @@ export class VoiceSession {
       return await sent;
     } catch (e) {
       const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
-      if (!drafted) this.keep({ to: null, text, gone: !!to });
+      if (!drafted) this.keep({ to: null, text, gone: to ?? undefined });
       this.dispatch({ type: 'sendFailed', reason: !drafted ? (to ? 'not-sent' : 'no-session') : e instanceof Unsure ? 'send-unsure' : undefined });
       return null;
     }

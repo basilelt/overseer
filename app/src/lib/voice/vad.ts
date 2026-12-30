@@ -8,12 +8,14 @@ export const ECHO_DOUBT = 40;
 const DIP = 0.5;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 1.8;
+/** The same while the first reply is still teaching how loud the speakers come back. */
+export const FIRST_JUMP = 2.5;
 /** Speakers sound through most of a reply; a cough or a word over headphones does not. */
 export const LOUD_SHARE = 0.2;
 export const ECHO_ONSET = 75;
 export const ECHO_TAIL = 30;
 /** Speakers are heard this soon after an engine says it starts to speak. */
-export const ECHO_DUE = 50;
+export const ECHO_DUE = 65;
 const SOUND = 3;
 
 export interface VadOptions {
@@ -71,6 +73,8 @@ export class Vad {
   /** The engine said when the reply started, and nothing was heard since. */
   private due = false;
   private sound = 0;
+  /** When the reply was first heard, in frames since it started. */
+  private came = 0;
   private before: [boolean, number] | null = null;
   private peak = 0;
   private loud = 0;
@@ -127,6 +131,7 @@ export class Vad {
   private enter() {
     this.due = false;
     this.sound = 0;
+    this.came = 0;
     this.strict = true;
     this.echo = 0;
     this.peak = 0;
@@ -165,6 +170,7 @@ export class Vad {
     // A voice that was there before the reply is not its echo.
     if (this.due && this.sound >= this.o.strictFrames) this.silent = true;
     this.sound = 0;
+    this.came = 0;
   }
 
   /** The sound that cut the reply was a person, not the reply coming out of speakers just plugged in. */
@@ -216,6 +222,11 @@ export class Vad {
     this.low = Math.min(this.low, this.smooth);
   }
 
+  /** The start of the reply, counted from its first sound while nothing tells how late or loud the speakers are heard. */
+  private get onset(): boolean {
+    return this.age - (this.known || this.came > ECHO_DUE ? 0 : this.came) < ECHO_ONSET;
+  }
+
   push(rms: number): VadEvent {
     this.listen(rms);
     const tailing = this.tail > 0;
@@ -231,16 +242,21 @@ export class Vad {
       this.longest = Math.max(this.longest, this.loudRun);
       this.age++;
       this.sound = rms >= Math.max(this.o.minRms, this.base * this.o.onRatio) ? this.sound + 1 : 0;
-      if (this.sound >= SOUND) this.due = false;
+      if (this.sound >= SOUND) {
+        this.due = false;
+        this.came ||= this.age;
+      }
       if (this.due && this.age >= ECHO_DUE) this.silent = true;
       this.echo *= this.o.echoDecay;
-      if (this.lagged.length > (this.age < ECHO_ONSET ? ECHO_LAG : ECHO_DOUBT)) {
+      const { onset } = this;
+      const jump = onset && !this.known ? FIRST_JUMP : ECHO_JUMP;
+      if (this.lagged.length > (onset ? ECHO_LAG : ECHO_DOUBT)) {
         const v = this.lagged.shift()!;
-        if (!this.silent && ((this.age < ECHO_ONSET && (this.echo < this.base * this.o.onRatio || v <= this.known)) || v <= this.echo * ECHO_JUMP)) this.echo = Math.max(this.echo, v);
+        if (!this.silent && ((onset && (this.echo < this.base * this.o.onRatio || v <= this.known)) || v <= this.echo * jump)) this.echo = Math.max(this.echo, v);
       }
       if (!this.silent && this.age < ECHO_GRACE) return null;
     }
-    const echo = this.strict && !tailing && !this.silent && this.age < ECHO_ONSET ? Math.max(this.echo, this.known) : this.echo;
+    const echo = this.strict && !tailing && !this.silent && this.onset ? Math.max(this.echo, this.known) : this.echo;
     const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, echo * this.o.echoRatio);
     const lo = Math.max(this.o.minRms * 0.6, this.floor * this.o.offRatio);
     if (!this.on) {
@@ -265,7 +281,7 @@ export class Vad {
           return 'pre';
         }
       } else {
-        this.run = this.strict && !tailing ? Math.max(0, this.run - (rms >= lo ? 0 : DIP)) : 0;
+        this.run = this.strict && !tailing && (this.silent || this.known || !this.onset) ? Math.max(0, this.run - (rms >= lo ? 0 : DIP)) : 0;
         if (this.pre) {
           this.pre = false;
           return 'drop';

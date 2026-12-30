@@ -114,6 +114,7 @@ class Voice {
       if (tell) app.notify(t('settings.voice.drafted'), 'info');
       return true;
     },
+    exists: (id) => !!port.state(id),
     saved,
     heardBack: {
       load: () => {

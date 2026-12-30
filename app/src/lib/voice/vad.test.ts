@@ -109,7 +109,7 @@ describe('Vad', () => {
     };
 
     it.each([0.025, 0.05, 0.12])('hears a voice at %d that comes once the speakers would have been heard', (level) => {
-      for (const ms of [1020, 1200, 1400]) {
+      for (const ms of [1320, 1360, 1400]) {
         const { v } = start();
         expect(feed(v, 0.003, ms)).toEqual([]);
         expect(feed(v, level, 400)).toEqual(['start']);
@@ -178,6 +178,15 @@ describe('Vad', () => {
       const v = talking((v) => feed(v, 0.002, 4000));
       expect(Array.from({ length: 10 }, () => [...feed(v, 0.12, 160), ...feed(v, 0.002, 600)]).flat()).toEqual([]);
     });
+  });
+
+  it('does not take the syllables of the first reply for a voice while it learns how loud they are', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    v.anchorEcho();
+    feed(v, 0.003, 400);
+    expect(Array.from({ length: 12 }, () => [...feed(v, 0.05, 160), ...feed(v, 0.02, 80)]).flat()).toEqual([]);
   });
 
   it('starts from what the last reply sounded like before a reload', () => {
