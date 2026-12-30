@@ -998,9 +998,7 @@ impl Session {
 
     fn save(&self) {
         let g = self.inner();
-        let v = self.meta_value(&g);
-        drop(g);
-        self.write_meta(&v);
+        self.write_meta(&self.meta_value(&g));
     }
 
     fn meta_value(&self, g: &Inner) -> Value {
@@ -1477,6 +1475,12 @@ impl Session {
     }
 
     fn spawn_agent(self: &Arc<Self>, epoch: u64) -> Result<Arc<Conn>, String> {
+        {
+            let g = self.inner();
+            if g.proc != Proc::Starting || g.boot != epoch {
+                return Err(String::new());
+            }
+        }
         let launch = acp_catalog::resolve(self.entry).ok_or_else(|| {
             format!(
                 "{} is not installed: {}",
@@ -1528,6 +1532,7 @@ impl Session {
                 drop(g);
                 kill_agent(pid);
                 let _ = child.wait();
+                crate::extensions::remove_pidfile(&pidfile, pid);
                 return Err(String::new());
             }
             g.gen += 1;
@@ -2034,9 +2039,12 @@ impl Session {
         }
         if resume_open {
             let mut g = self.inner();
-            if g.proc == Proc::Starting && g.boot == epoch {
+            let ours = g.proc == Proc::Starting && g.boot == epoch;
+            if ours {
                 self.set_proc(&mut g, Proc::Ready, None);
-                drop(g);
+            }
+            drop(g);
+            if ours {
                 self.arm_idle();
             }
             self.save();
@@ -3546,6 +3554,52 @@ mod tests {
     }
 
     #[test]
+    fn a_boot_that_lost_its_claim_does_not_start_an_agent() {
+        let (mut s, _c) = fake("lost-claim", "sleep 5");
+        let nested = s.dir.join("acp").join(&s.id);
+        std::fs::create_dir_all(&nested).unwrap();
+        Arc::get_mut(&mut s).unwrap().dir = nested;
+        s.inner().proc = Proc::Stopped;
+        let pidfile = pids_dir(&s.dir).join(&s.id);
+        std::fs::create_dir_all(pids_dir(&s.dir)).unwrap();
+        std::fs::write(&pidfile, "untouched").unwrap();
+        let epoch = s.claim().unwrap().unwrap();
+        s.stop();
+        assert_eq!(s.spawn_agent(epoch).err(), Some(String::new()));
+        let newer = s.claim().unwrap().unwrap();
+        assert_eq!(s.spawn_agent(epoch).err(), Some(String::new()));
+        assert!(newer > epoch);
+        s.stop();
+        assert_eq!(
+            std::fs::read_to_string(&pidfile).unwrap(),
+            "untouched",
+            "an agent was started"
+        );
+    }
+
+    #[test]
+    fn a_session_stopped_while_it_authenticates_still_answers() {
+        let (s, c) = fake("late-auth-stop", "sleep 5");
+        {
+            let mut g = s.inner();
+            g.proc = Proc::Auth;
+            g.late_auth = true;
+            g.meta.auth_methods = json!([{"id": "m"}]);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let me = s.clone();
+        std::thread::spawn(move || tx.send(me.authenticate("m").map(|v| v["state"].clone())));
+        while lock(&c.pending).is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        s.set_proc(&mut s.inner(), Proc::Stopped, None);
+        s.dispatch(&c, json!({"id": 1, "result": {}}));
+        let r = rx.recv_timeout(Duration::from_secs(10));
+        assert_eq!(r.expect("authenticate hangs"), Ok(json!("stopped")));
+        kill_agent(c.pid);
+    }
+
+    #[test]
     fn a_failed_boot_ignores_the_exit_of_its_own_killed_process() {
         let (s, _c) = fake("fail-gen", "sleep 5");
         s.inner().proc = Proc::Stopped;
@@ -3710,6 +3764,27 @@ mod tests {
 
     fn saved(s: &Session) -> Value {
         serde_json::from_str(&std::fs::read_to_string(s.meta_file()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_concurrent_save_cannot_overwrite_the_meta_of_a_session_that_stopped() {
+        let (s, _c) = fake("save-race", "sleep 5");
+        s.inner().meta.plan = json!("x".repeat(64 << 10));
+        for i in 0..200 {
+            let gate = Arc::new(std::sync::Barrier::new(2));
+            let saver = {
+                let (s, gate) = (s.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    s.save()
+                })
+            };
+            gate.wait();
+            s.set_proc(&mut s.inner(), Proc::Stopped, Some(i.to_string()));
+            saver.join().unwrap();
+            assert_eq!(saved(&s)["error"], i.to_string());
+        }
+        s.stop();
     }
 
     #[test]

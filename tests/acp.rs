@@ -1035,6 +1035,16 @@ fn running(tag: &str) -> usize {
         .count()
 }
 
+fn holds(mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    let mut steady = 0;
+    while steady < 20 {
+        assert!(Instant::now() < end, "the expected state never settled");
+        steady = if f() { steady + 1 } else { 0 };
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn claim_stop_claim_storms_never_leave_an_agent_outside_the_cap() {
     let tag = "qa-storm-acp3";
@@ -1064,17 +1074,20 @@ fn claim_stop_claim_storms_never_leave_an_agent_outside_the_cap() {
     for id in &ids {
         app.req("POST", &path(id, "/stop"), Value::Null);
     }
-    std::thread::sleep(Duration::from_millis(1500));
+    holds(|| running(tag) == 0);
     assert_eq!(running(tag), 0, "agents outlived their stopped sessions");
     for id in &ids {
         app.req("POST", &path(id, "/resume"), Value::Null);
     }
-    std::thread::sleep(Duration::from_millis(1500));
-    let live = ids
-        .iter()
-        .filter(|id| matches!(state(&app, id)["state"].as_str(), Some("ready" | "busy")))
-        .count();
-    assert_eq!(running(tag), live, "one agent per live session");
+    let live = |app: &App| {
+        ids.iter()
+            .filter(|id| matches!(state(app, id)["state"].as_str(), Some("ready" | "busy")))
+            .count()
+    };
+    holds(|| {
+        ids.iter().all(|id| state(&app, id)["state"] != "starting") && running(tag) == live(&app)
+    });
+    assert_eq!(running(tag), live(&app), "one agent per live session");
     for id in &ids {
         app.req("POST", &path(id, "/stop"), Value::Null);
     }

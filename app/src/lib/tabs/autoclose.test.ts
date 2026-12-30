@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import './tab-lazy';
 import { cleanExits } from './autoclose';
 import { MockDaemon } from '../daemon/mock';
 import { app } from '../state.svelte';

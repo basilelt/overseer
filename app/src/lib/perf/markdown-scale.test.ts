@@ -36,11 +36,16 @@ function section(i: number): string {
 const transcript = (n: number) => Array.from({ length: n }, (_, i) => section(i)).join('\n');
 
 describe('chat markdown rendering cost', () => {
-  it('parses a long transcript in time linear to its length', () => {
+  it('parses a long transcript in work linear to its length', () => {
     const small = transcript(20);
     const big = transcript(200);
     expect(parseMarkdown(big).length).toBe(parseMarkdown(small).length * 10);
     expectLinear(() => () => void parseMarkdown(small), () => () => void parseMarkdown(big));
+  });
+
+  it('parses a long transcript in cpu time linear to its length', () => {
+    const small = transcript(20);
+    const big = transcript(200);
     expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 

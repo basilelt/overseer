@@ -72,7 +72,9 @@ restart closes, with a Restart button. Every daemon now writes its own pid to `d
   separate process and keeps relaying to the new daemon through the same socket until the next
   reconnect.
 - `--http` boards are re-bound by the new daemon rather than handed over; with `--http
-  127.0.0.1:0` the port, and so the board URL, changes on each hot upgrade.
+  127.0.0.1:0` the port, and so the board URL, changes on each hot upgrade. A port that
+  cannot be bound leaves the board off with a warning and a few retries; the daemon and its
+  terminals keep running.
 - The state file format is versioned (`takeover` in `--takeover-check`); a change to it bumps the
   format, and an old daemon then falls back to the restart path instead of handing over state the
   new binary cannot read.
