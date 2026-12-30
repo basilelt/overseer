@@ -69,7 +69,7 @@
 
   const stepList = $derived(steps(app.conn, reached).filter((s) => s.id !== 'installing' || reached.includes('installing')));
   const busy = $derived(isBusy(app.conn.phase));
-  const hint = $derived(app.conn.phase === 'error' ? connectHint(app.conn.error) : null);
+  const hint = $derived(app.conn.phase === 'error' ? connectHint(app.conn.error, app.conn.errorCode) : null);
   const current = $derived(app.conn.target.kind === 'direct' ? app.conn.target.host : undefined);
   const editing = $derived(hosts.find((h) => h.id === form.id) ?? null);
   const canClose = $derived(app.connected || isMockClient(app.client));

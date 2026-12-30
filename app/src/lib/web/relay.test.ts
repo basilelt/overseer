@@ -75,6 +75,13 @@ describe('connectRelay', () => {
     await expect(q).rejects.toThrow('wss://r/ssh');
   });
 
+  it('tags the failures with stable codes', async () => {
+    const p = connectRelay('wss://r/ssh', WS);
+    FakeWs.last.onerror!();
+    await expect(p).rejects.toMatchObject({ code: 'relayUnreachable' });
+    expect(() => relayUrl('https://r/ssh', 'a', 22)).toThrowError(expect.objectContaining({ code: 'relayScheme' }));
+  });
+
   it('rejects when the browser refuses the address', async () => {
     await expect(connectRelay('wss://throws', WS)).rejects.toThrow('bad url');
   });

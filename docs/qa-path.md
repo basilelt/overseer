@@ -275,7 +275,7 @@ Run in `android` and `iphone` at least, and in `web`. Start from a fresh browser
 
 ### O. Web app over SSH
 
-Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and `QA_WEB` set as for `sandbox.sh` (sshd and the relay use `QA_PORT`+2 and +3) (a throwaway sshd, `overseer relay` and the `--mode web` build, all under `~/.cache/sbqa-webssh`, with the daemon in a sandboxed HOME; the prints give the app address). Drive it with `scripts/qa/web_ssh.py` or by hand in the `web`, `android` and `iphone` modes.
+Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and `QA_WEB` set as for `sandbox.sh` (sshd and the relay use `QA_PORT`+2 and +3) (a throwaway sshd, `overseer relay` and the `--mode web` build, all under `~/.cache/sbqa-webssh`, with the daemon in a sandboxed HOME; the prints give the app address). Drive it with `scripts/qa/web_ssh.py` (O1-O7) and `scripts/qa/web_ssh_more.py` (O8-O13) or by hand in the `web`, `android`, `iphone`, `ipad` and `ipad-landscape` modes. To test the Pages artifact the way it is served, build with `vite build --mode web` and start with `QA_WEB_PATH=/overseer/app/`: the app then lives under that path, as on GitHub Pages, and every asset must load from it (no 404 in `web.log`).
 
 - **O1** Open the app address → the connect screen lists no server. **Add server** with host `127.0.0.1`, the sshd port, your user and the relay address → **Save and connect**. A prompt shows the server's fingerprint; **Trust** continues.
 - **O2** The first connection stops with "did not accept this device's key" and a **Show device key** button → the Device key screen shows the browser's public key; **Copy install command**, run it in a shell → **Retry** connects and the app shows the sandbox's sessions and tasks.
@@ -285,7 +285,10 @@ Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and 
 - **O6** Replace the sshd host key and restart sshd → connecting says "REMOTE HOST IDENTIFICATION HAS CHANGED" with **Forget host key**; after forgetting, the prompt shows the new fingerprint.
 - **O7** A relay address that is not running → the failure screen says the relay could not be reached. A relay started without this page's origin → the same.
 - **O8** Device key: **Create a new key** asks twice; afterwards the old key is refused (O2 again). **Import a key** with an unencrypted ed25519 key works; an encrypted one says to remove its passphrase.
-- **O9** Ports, restart server and Disconnect behave: no port forwarding offered, Disconnect returns to the server list. Look at both themes and a 390 px phone.
+- **O9** Ports, restart server and Disconnect behave: no port forwarding offered, **Disconnect** (palette) stops the connection and **Connect to host…** lists the servers; **Edit server** renames a server and **Delete server** asks twice before removing it. Look at both themes and a 390 px phone.
+- **O10** Paste 300 KB of text into a shell running `cat > file` → the file holds every line in order. Paste a 3 MB file into the terminal → it is uploaded and its path typed, byte for byte.
+- **O11** Open the app in a second tab → it connects with no prompt (key and host pins are shared) and drives the same sessions; the first tab stays connected.
+- **O12** Open the app address in each mode → no request in `web.log` answers 404 and the browser console shows no CSP violation.
 
 ## Keeping the path current
 

@@ -4,28 +4,17 @@
   import Copy from '@lucide/svelte/icons/copy';
   import { t, type Key } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
-  import { keyImportReason } from '../../web/key-errors';
+  import { WebKeyModel } from '../../web/web-key.svelte';
   import { shortKey } from '../../mobile/device-key.svelte';
-  import type { DeviceKey } from '../../types';
 
-  let key = $state<DeviceKey | null>(null);
-  let error = $state<string | null>(null);
-  let armed = $state(false);
-  let importing = $state(false);
-  let pem = $state('');
-  let expanded = $state(false);
+  let {
+    model = new WebKeyModel(
+      () => app.client,
+      (reason) => t(`webssh.key.err.${reason}` as Key),
+    ),
+  }: { model?: WebKeyModel } = $props();
 
-  onMount(() => void load(() => app.client?.deviceKey()));
-
-  async function load(run: () => Promise<DeviceKey | undefined> | undefined) {
-    error = null;
-    try {
-      key = (await run()) ?? key;
-    } catch (e) {
-      const reason = keyImportReason(e);
-      error = reason ? t(`webssh.key.err.${reason}` as Key) : String((e as Error)?.message ?? e);
-    }
-  }
+  onMount(() => void model.load());
 
   async function copy(text: string) {
     try {
@@ -35,56 +24,39 @@
       app.notify(t('mobile.key.copyFailed', { error: String((e as Error)?.message ?? e) }), 'error');
     }
   }
-
-  async function renew() {
-    if (!armed) {
-      armed = true;
-      return;
-    }
-    armed = false;
-    await load(() => app.client?.newDeviceKey('ed25519'));
-  }
-
-  async function doImport() {
-    await load(() => app.client?.importDeviceKey?.(pem));
-    if (!error) {
-      pem = '';
-      importing = false;
-    }
-  }
 </script>
 
 <div class="key">
   <p class="intro">{t('webssh.key.intro')}</p>
-  {#if error && !importing}<p class="error" role="alert">{error}</p>{/if}
-  {#if key}
+  {#if model.error && !model.importing}<p class="error" role="alert">{model.error}</p>{/if}
+  {#if model.key}
     <span class="label">{t('mobile.key.fingerprint')}</span>
-    <code class="mono">{key.fingerprint}</code>
-    <code class="mono public">{expanded ? key.publicKey : shortKey(key.publicKey)}</code>
-    <button class="btn link" onclick={() => (expanded = !expanded)} aria-expanded={expanded}>{expanded ? t('mobile.key.collapse') : t('mobile.key.expand')}</button>
+    <code class="mono">{model.key.fingerprint}</code>
+    <code class="mono public">{model.expanded ? model.key.publicKey : shortKey(model.key.publicKey)}</code>
+    <button class="btn link" onclick={() => (model.expanded = !model.expanded)} aria-expanded={model.expanded}>{model.expanded ? t('mobile.key.collapse') : t('mobile.key.expand')}</button>
     <div class="actions">
-      <button class="btn primary" onclick={() => copy(key!.installCommand)}><Copy size={15} />{t('mobile.key.copyCommand')}</button>
-      <button class="btn" onclick={() => copy(key!.publicKey)}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
+      <button class="btn primary" onclick={() => copy(model.key!.installCommand)}><Copy size={15} />{t('mobile.key.copyCommand')}</button>
+      <button class="btn" onclick={() => copy(model.key!.publicKey)}><Copy size={15} />{t('mobile.key.copyPublic')}</button>
     </div>
     <h3>{t('mobile.key.howTitle')}</h3>
     <ol>
       <li>{t('webssh.key.how1')}</li>
       <li>{t('mobile.key.how2')}</li>
     </ol>
-  {:else if !error}
+  {:else if !model.error}
     <p class="faint">{t('mobile.key.loading')}</p>
   {/if}
   <h3>{t('mobile.key.newTitle')}</h3>
   <div class="actions">
-    <button class="btn" onclick={renew}>{armed ? t('webssh.key.newConfirm') : t('webssh.key.new')}</button>
-    <button class="btn" onclick={() => (importing = !importing)} aria-expanded={importing}>{t('webssh.key.import')}</button>
+    <button class="btn" onclick={() => model.renew()}>{model.armed ? t('webssh.key.newConfirm') : t('webssh.key.new')}</button>
+    <button class="btn" onclick={() => (model.importing = !model.importing)} aria-expanded={model.importing}>{t('webssh.key.import')}</button>
   </div>
-  {#if importing}
+  {#if model.importing}
     <p class="note">{t('webssh.key.importHint')}</p>
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <textarea bind:value={pem} rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={t('webssh.key.import')}></textarea>
+    {#if model.error}<p class="error" role="alert">{model.error}</p>{/if}
+    <textarea bind:value={model.pem} rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={t('webssh.key.import')}></textarea>
     <div class="actions">
-      <button class="btn primary" disabled={!pem.trim()} onclick={doImport}>{t('webssh.key.importDo')}</button>
+      <button class="btn primary" disabled={!model.pem.trim()} onclick={() => model.doImport()}>{t('webssh.key.importDo')}</button>
     </div>
   {/if}
 </div>

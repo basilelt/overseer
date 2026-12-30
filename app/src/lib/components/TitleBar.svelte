@@ -42,7 +42,7 @@
 </script>
 
 <header class="bar" class:mac data-tauri-drag-region>
-  <img class="logo" src="/logo.svg" alt={t('app.name')} width="18" height="18" data-tauri-drag-region />
+  <img class="logo" src={`${import.meta.env.BASE_URL}logo.svg`} alt={t('app.name')} width="18" height="18" data-tauri-drag-region />
   <div class="group">
     <button
       class="icon-btn"

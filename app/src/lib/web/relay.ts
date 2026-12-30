@@ -1,14 +1,15 @@
+import { WebError } from './errors';
 import type { RawTransport } from './ssh/types';
 
 export function relayUrl(base: string, host: string, port: number): string {
   const u = new URL(base);
-  if (u.protocol !== 'wss:' && u.protocol !== 'ws:') throw new Error('the relay address must start with wss:// or ws://');
+  if (u.protocol !== 'wss:' && u.protocol !== 'ws:') throw new WebError('relayScheme');
   u.searchParams.set('to', `${host.includes(':') ? `[${host}]` : host}:${port}`);
   return u.toString();
 }
 
-export function relayError(base: string): string {
-  return `could not reach the relay at ${base}: check that it runs, that its address is right and that it allows this page and this host:port`;
+export function relayError(base: string): WebError {
+  return new WebError('relayUnreachable', { url: base });
 }
 
 export function connectRelay(url: string, WS: typeof WebSocket = WebSocket): Promise<RawTransport> {
@@ -37,10 +38,10 @@ export function connectRelay(url: string, WS: typeof WebSocket = WebSocket): Pro
       if (e.data instanceof ArrayBuffer) t.onData?.(new Uint8Array(e.data));
     };
     ws.onerror = () => {
-      if (!up) reject(new Error(relayError(url.split('?')[0])));
+      if (!up) reject(relayError(url.split('?')[0]));
     };
     ws.onclose = (e) => {
-      if (!up) reject(new Error(relayError(url.split('?')[0])));
+      if (!up) reject(relayError(url.split('?')[0]));
       else t.onClose?.(e.reason || undefined);
     };
   });

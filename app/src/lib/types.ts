@@ -620,6 +620,7 @@ export interface ConnState {
   target: HostTarget;
   version?: string;
   error?: string;
+  errorCode?: string;
   attempt?: number;
   detail?: string;
   resolved?: string;

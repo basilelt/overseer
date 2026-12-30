@@ -1,9 +1,11 @@
 import { eventBatcher } from '../daemon/event-batch';
 import { DaemonError, type ConnectOptions, type DaemonClient, type TermIO } from '../daemon/client';
 import { backoffMs } from '../conn';
+import { t } from '../i18n.svelte';
 import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
-import { COMMAND, LineWaiter, NOT_INSTALLED, isBanner, isHello, parseHello } from './bootstrap';
+import { COMMAND, LineWaiter, isBanner, isHello, parseHello } from './bootstrap';
 import { utf8, text } from './bytes';
+import { FATAL_CODES, WebError, errorCode, type WebErrorCode } from './errors';
 import { openSse, request, type Sse } from './http';
 import { Mux, MuxOpenError, type ByteChannel } from './mux';
 import { connectRelay, relayUrl } from './relay';
@@ -58,6 +60,7 @@ export const PROBE_MS = 5_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
 
+
 class Fatal extends Error {}
 
 interface Link {
@@ -65,12 +68,13 @@ interface Link {
   session: SshSession;
 }
 
-export function describeSshError(host: SavedHost, e: unknown): { message: string; fatal: boolean } {
+export function describeSshError(host: SavedHost, e: unknown): { message: string; fatal: boolean; code?: WebErrorCode } {
   if (e instanceof SshError) {
-    if (e.code === 'auth') return { message: `${host.host} did not accept this device's key (${e.message})`, fatal: true };
+    if (e.code === 'auth') return { message: new WebError('deviceKey', { host: host.host, detail: e.message }).message, fatal: true, code: 'deviceKey' };
     if (e.code === 'host-key') return { message: e.message, fatal: true };
   }
-  return { message: String((e as Error)?.message ?? e), fatal: e instanceof Fatal };
+  const code = errorCode(e);
+  return { message: String((e as Error)?.message ?? e), fatal: e instanceof Fatal || (code !== undefined && FATAL_CODES.includes(code)), code };
 }
 
 export class WebDaemon implements DaemonClient {
@@ -108,15 +112,15 @@ export class WebDaemon implements DaemonClient {
     this.target = target;
     this.onState = onState;
     const host = (await this.savedHosts()).find((h) => h.id === target.host);
-    if (!host) throw new DaemonError(404, 'unknown server');
+    if (!host) throw new DaemonError(404, new WebError('unknownServer').message);
     try {
       const link = await this.establish(host, target, gen, true);
       if (gen !== this.gen) return link.mux.close();
       this.adopt(link, host, target, gen);
       this.emit({ phase: 'connected', target, version: await this.version().catch(() => undefined) });
     } catch (e) {
-      const { message } = describeSshError(host, e);
-      if (gen === this.gen) this.emit({ phase: 'error', target, error: message });
+      const { message, code } = describeSshError(host, e);
+      if (gen === this.gen) this.emit({ phase: 'error', target, error: message, errorCode: code });
       throw new DaemonError(0, message);
     }
   }
@@ -152,7 +156,7 @@ export class WebDaemon implements DaemonClient {
         timer = setTimeout(() => {
           if (this.prompts.size) return arm();
           for (const f of cleanup) f();
-          reject(new Error(`${host.host} did not answer in time`));
+          reject(new WebError('timeout', { host: host.host }));
         }, SETUP_MS);
       };
       arm();
@@ -168,12 +172,12 @@ export class WebDaemon implements DaemonClient {
     if (!this.retrying) this.emit({ phase: 'connecting', target });
     const key = await this.keys.ensure();
     const base = host.relay?.trim();
-    if (!base) throw new Fatal('this server has no relay address: edit it and add the wss:// address of an `overseer relay`');
+    if (!base) throw new WebError('noRelay');
     const transport = await this.d.relay(relayUrl(base, host.host, host.port));
     cleanup.push(() => transport.close());
     if (gen !== this.gen) {
       transport.close();
-      throw new Fatal('cancelled');
+      throw new WebError('cancelled');
     }
     let session: SshSession;
     try {
@@ -199,11 +203,11 @@ export class WebDaemon implements DaemonClient {
     const id = pinId(host);
     const seen = await this.known.get(id);
     if (seen?.fingerprint === info.fingerprint) return true;
-    if (seen) throw new SshError('host-key', `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED for ${host.host}:${host.port}. The server now presents ${info.fingerprint}, not ${seen.fingerprint}. If it was reinstalled, forget its host key and connect again; otherwise do not connect.`);
+    if (seen) throw new WebError('hostKeyChanged', { host: `${host.host}:${host.port}`, now: info.fingerprint, was: seen.fingerprint });
     if (!interactive) return false;
     const answer = await this.ask({
       kind: 'hostkey',
-      text: `The authenticity of host '${host.host}:${host.port}' can't be established.\nKey fingerprint is ${info.fingerprint}.\nTrust it and connect?`,
+      text: t('webssh.host.prompt', { host: `${host.host}:${host.port}`, fingerprint: info.fingerprint }),
       fingerprint: info.fingerprint,
       host: `${host.host}:${host.port}`,
     }, target);
@@ -232,19 +236,19 @@ export class WebDaemon implements DaemonClient {
     this.emit({ phase: 'checking', target });
     const ch = await session.exec(COMMAND);
     ch.onStderr = () => {};
-    const hello = await this.waitFor(ch, isHello, 'the server did not answer');
+    const hello = await this.waitFor(ch, isHello, new WebError('noAnswer'));
     const h = parseHello(hello.line);
-    if (!h || h.kind === 'error') throw new Fatal(h?.kind === 'error' ? h.message : `unexpected answer from ${host.host}: ${hello.line.slice(0, 120)}`);
-    if (!h.version) throw new Fatal(`${NOT_INSTALLED} (${h.platform}). Install the overseer binary from github.com/basilelt/overseer/releases, or connect to it once from the Overseer desktop app, which installs the server, then try again.`);
+    if (!h || h.kind === 'error') throw h?.kind === 'error' ? new Fatal(h.message) : new WebError('badAnswer', { host: host.host, line: hello.line.slice(0, 120) });
+    if (!h.version) throw new WebError('notInstalled', { platform: h.platform });
     this.emit({ phase: 'starting', target, detail: h.platform });
     await ch.write(utf8('RUN\n'));
-    const banner = await this.waitFor(ch, isBanner, 'the daemon did not start', hello.rest);
+    const banner = await this.waitFor(ch, isBanner, new WebError('noDaemon'), hello.rest);
     if (banner.line.startsWith('SB:ERROR ')) throw new Fatal(banner.line.slice(9));
     const mux = new Mux(ch as unknown as ByteChannel, banner.rest, this.d.visible);
     return { mux, session };
   }
 
-  private waitFor(ch: SshChannel, done: (l: string) => boolean, onClose: string, first?: Uint8Array): Promise<{ line: string; rest: Uint8Array }> {
+  private waitFor(ch: SshChannel, done: (l: string) => boolean, onClose: Error, first?: Uint8Array): Promise<{ line: string; rest: Uint8Array }> {
     return new Promise((resolve, reject) => {
       const lines = new LineWaiter(done);
       const check = (d: Uint8Array) => {
@@ -255,7 +259,7 @@ export class WebDaemon implements DaemonClient {
         resolve(r);
       };
       ch.onData = check;
-      ch.onClose = () => reject(new Fatal(onClose));
+      ch.onClose = () => reject(onClose);
       if (first?.length) check(first);
     });
   }
@@ -277,10 +281,10 @@ export class WebDaemon implements DaemonClient {
         return;
       } catch (e) {
         this.retrying = false;
-        const { message, fatal } = describeSshError(host, e);
+        const { message, fatal, code } = describeSshError(host, e);
         if (fatal) {
           this.failed = true;
-          this.emit({ phase: 'error', target, error: message });
+          this.emit({ phase: 'error', target, error: message, errorCode: code });
           const ws = this.waiters;
           this.waiters = [];
           for (const w of ws) w(null);
@@ -292,16 +296,16 @@ export class WebDaemon implements DaemonClient {
 
   private async up(): Promise<Link> {
     if (this.link) return this.link;
-    if (!this.target || this.failed) throw new DaemonError(0, 'not connected');
+    if (!this.target || this.failed) throw new DaemonError(0, new WebError('notConnected').message);
     return new Promise<Link>((resolve, reject) => {
       const t = setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== done);
-        reject(new DaemonError(0, 'the server is not reachable'));
+        reject(new DaemonError(0, new WebError('notReachable').message));
       }, UP_WAIT_MS);
       const done = (l: Link | null) => {
         clearTimeout(t);
         if (l) resolve(l);
-        else reject(new DaemonError(0, 'not connected'));
+        else reject(new DaemonError(0, new WebError('notConnected').message));
       };
       this.waiters.push(done);
     });
@@ -515,7 +519,7 @@ export class WebDaemon implements DaemonClient {
   async configurePorts(_s: PortSettings): Promise<void> {}
 
   async forwardPort(_remotePort: number, _localPort?: number | null): Promise<Forward> {
-    throw new DaemonError(501, 'port forwarding needs the desktop or phone app');
+    throw new DaemonError(501, new WebError('noPortForward').message);
   }
 
   async unforwardPort(_remotePort: number): Promise<void> {}
@@ -531,7 +535,7 @@ export class WebDaemon implements DaemonClient {
   }
 
   async restartServer(): Promise<void> {
-    throw new DaemonError(501, 'restarting the server needs the desktop or phone app');
+    throw new DaemonError(501, new WebError('noRestart').message);
   }
 
   async deviceKey(): Promise<DeviceKey> {
@@ -551,11 +555,11 @@ export class WebDaemon implements DaemonClient {
   }
 
   async sendDeviceKey(_id: string): Promise<DeviceKey> {
-    throw new DaemonError(501, 'add the key to authorized_keys on the server yourself');
+    throw new DaemonError(501, new WebError('noKeyPush').message);
   }
 
   async removeOldDeviceKey(_id: string): Promise<DeviceKey> {
-    throw new DaemonError(501, 'remove the old key from authorized_keys on the server yourself');
+    throw new DaemonError(501, new WebError('noKeyRemove').message);
   }
 
   async savedHosts(): Promise<SavedHost[]> {
@@ -599,7 +603,7 @@ export class WebDaemon implements DaemonClient {
 
   async uploadFile(path: string, onProgress?: (p: UploadProgress) => void): Promise<UploadResult> {
     const f = this.stash.get(path);
-    if (!f) throw new DaemonError(400, 'pick the file in the browser: paths on this device are not readable');
+    if (!f) throw new DaemonError(400, new WebError('pickFile').message);
     this.stash.delete(path);
     const { mux } = await this.up();
     onProgress?.({ sent: 0, total: f.bytes.length });
