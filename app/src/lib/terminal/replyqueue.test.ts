@@ -118,4 +118,55 @@ describe('ReplyQueue watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('holds what is typed for one timeout however many slots are stuck', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      for (let i = 0; i < 5; i++) q.slot();
+      q.send('typed');
+      vi.advanceTimersByTime(999);
+      expect(sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for a slot opened behind a stuck one only until its own timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      q.slot();
+      vi.advanceTimersByTime(500);
+      q.slot();
+      q.send('typed');
+      vi.advanceTimersByTime(999);
+      expect(sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases what is typed on time when the clock is set back', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      q.slot();
+      vi.advanceTimersByTime(500);
+      q.slot();
+      q.send('typed');
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(1000);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

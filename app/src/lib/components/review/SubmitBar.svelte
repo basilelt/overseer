@@ -132,7 +132,7 @@
     flex: 1;
   }
   :global(.phone) .bar {
-    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    padding: 8px 12px calc(8px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   :global(.phone) .row {
     flex-wrap: wrap;

@@ -31,7 +31,7 @@ vi.mock('./mic', () => ({
   }),
 }));
 
-const { voice, port } = await import('./voice.svelte');
+const { voice } = await import('./voice.svelte');
 const { vstate } = await import('./voice-state.svelte');
 const { settings } = await import('../settings/settings.svelte');
 

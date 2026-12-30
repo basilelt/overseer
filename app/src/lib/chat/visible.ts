@@ -4,8 +4,14 @@ const UNSEEN =
 const code = (c: string) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`;
 
 const JOINER = /[\u200c\u200d]/;
-const VARIANT = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]$/u;
+// Anchored at both ends: V8 14.6 never matches a class of astral characters followed by a lone `$`.
+const VARIANT = /^[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]$/u;
 const JOINS = /[\u0620-\u0dff]/;
+
+function charBefore(s: string, at: number): string {
+  const two = s.slice(Math.max(0, at - 2), at);
+  return (two.codePointAt(0) ?? 0) > 0xffff ? two : two.slice(-1);
+}
 
 /** Joiners, variants and vowel separators are part of emoji and of some scripts: only where neither expects them are they out of place. */
 function expected(s: string, c: string, at: number): boolean {
@@ -13,7 +19,7 @@ function expected(s: string, c: string, at: number): boolean {
   const after = s[at + c.length] ?? '';
   const ascii = before < '\u0080';
   if (JOINER.test(c)) return !JOINER.test(before) && (JOINS.test(before) || JOINS.test(after) || (!ascii && !/\w/.test(after)));
-  if (VARIANT.test(c)) return after === '\u20e3' || (!ascii && !JOINER.test(before) && !VARIANT.test(s.slice(Math.max(0, at - 2), at)));
+  if (VARIANT.test(c)) return after === '\u20e3' || (!ascii && !JOINER.test(before) && !VARIANT.test(charBefore(s, at)));
   if (c === '\u180e') return /[\u1820-\u18aa]/.test(before);
   if (c === '\u034f') return /[\u0591-\u05c7]/.test(before);
   return false;

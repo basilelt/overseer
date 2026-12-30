@@ -42,7 +42,7 @@
   }
 </script>
 
-<Modal title={gt('cleanupTitle')} {onclose} width={620}>
+<Modal closeOnEscape title={gt('cleanupTitle')} {onclose} width={620}>
   <p class="intro faint">{gt('cleanupIntro')}</p>
   {#if !plans}
     <p class="faint">{t('common.loading')}</p>

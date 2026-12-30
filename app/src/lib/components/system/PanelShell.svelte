@@ -58,8 +58,8 @@
     background: var(--bg);
     display: flex;
     flex-direction: column;
-    padding-top: env(safe-area-inset-top);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-top: var(--safe-top, env(safe-area-inset-top, 0px));
+    padding-bottom: var(--safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   .sheet header {
     display: flex;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MOCK_AGENTS, MOCK_PROFILES, MockDaemon } from '../daemon/mock';
-import { chipBeside, chipLabel, chipShort, costIndex, effectiveId, formatIndex, initialChoice, priceOf, resolveProfile, scoped, TASK_TYPES, typed } from './profiles';
+import usage from '../../../../src/usage.rs?raw';
+import { PRICES, PRICES_AS_OF, chipBeside, chipLabel, chipShort, costIndex, effectiveId, formatIndex, initialChoice, priceOf, resolveProfile, scoped, TASK_TYPES, typed } from './profiles';
 import type { Profile, ProfilesStore, Task, Term } from '../types';
 
 const store = (over: Partial<ProfilesStore> = {}): ProfilesStore => ({
@@ -72,8 +73,14 @@ describe('labels and cost', () => {
 
   it('prices aliases, full ids and provider prefixes', () => {
     expect(priceOf('sonnet')).toEqual([2, 10]);
-    expect(priceOf('claude-opus-4-7')).toEqual([4, 20]);
-    expect(priceOf('anthropic/claude-haiku-4-5')).toEqual([0.1, 0.5]);
+    expect(priceOf('opus[1m]')).toEqual([4, 20]);
+    expect(priceOf('fable')).toEqual([8, 40]);
+    expect(priceOf('claude-fable-5-1')).toEqual([10, 50]);
+    expect(priceOf('claude-opus-4-7')).toEqual([5, 25]);
+    expect(priceOf('anthropic/claude-haiku-4-5')).toEqual([1, 5]);
+    expect(priceOf('gemini-3-flash')).toEqual([0.5, 3]);
+    expect(priceOf('gemini-3-pro-preview')).toEqual([2, 12]);
+    expect(priceOf('gemini-3.1-pro')).toEqual([2, 12]);
     expect(priceOf('gpt-5.4-mini-2026')).toEqual([0.75, 4.5]);
     expect(priceOf('mystery')).toBeUndefined();
   });
@@ -186,5 +193,14 @@ describe('chipBeside', () => {
   it('leaves the chip as is without a cost', () => {
     const chip = { name: 'Max', model: 'opus', effort: 'high' };
     expect(chipBeside(chip, undefined)).toBe(chip);
+  });
+});
+
+describe('prices', () => {
+  it('are the ones the daemon counts usage with', () => {
+    expect(usage).toContain(`PRICES_AS_OF: &str = "${PRICES_AS_OF}"`);
+    const rows = [...usage.matchAll(/\("([^"]+)", p\(([\d.]+), ([\d.]+),/g)].map((m) => [m[1], [Number(m[2]), Number(m[3])]]);
+    expect(rows.length).toBeGreaterThan(30);
+    expect(PRICES).toEqual(Object.fromEntries(rows));
   });
 });

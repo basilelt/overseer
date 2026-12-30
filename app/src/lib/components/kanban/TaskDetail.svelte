@@ -162,7 +162,7 @@
     try {
       const m = await app.api.sendTaskMessage(task.id, body);
       messages = mergeMessage(messages, m);
-      draft = '';
+      if (draft.trim() === body) draft = '';
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {

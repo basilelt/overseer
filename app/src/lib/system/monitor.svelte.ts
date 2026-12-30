@@ -3,7 +3,7 @@ import { systemApi } from './api';
 import { DaemonError, type DaemonClient } from '../daemon/client';
 import { ui } from '../mobile/ui.svelte';
 import { mergeHistory } from './format';
-import type { SysPoint, SysResponse, SysSample } from './types';
+import type { SysPoint, SysSample } from './types';
 
 export type Mode = 'chip' | 'live';
 

@@ -41,6 +41,30 @@ describe('attachKitty', () => {
     await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith(r.tm));
   });
 
+  it('never paints from the buffer of a terminal that was reset meanwhile', async () => {
+    const r = await rig(true);
+    const { installKittyImages, RESCAN_MS } = await import('./kittypaint');
+    const mod = { CanvasRenderer: { prototype: { render() {} } } };
+    installKittyImages(mod);
+    const old = { ...r.tm.wasmTerm, getDimensions: vi.fn(() => ({ cols: 80, rows: 1 })), getLine: () => null };
+    r.tm.wasmTerm = old;
+    r.tm.write(enc.encode(image));
+    vi.useFakeTimers();
+    try {
+      const render = () => (mod.CanvasRenderer.prototype.render as (...a: unknown[]) => void).call(r.tm.renderer, old, false, 0, null);
+      render();
+      render();
+      expect(vi.getTimerCount()).toBe(1);
+      old.getDimensions.mockClear();
+      r.tm.wasmTerm = { ...old };
+      r.tm.write(enc.encode(image));
+      vi.advanceTimersByTime(RESCAN_MS);
+      expect(old.getDimensions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('passes output straight through when the option is off', async () => {
     const r = await rig(false);
     const bytes = enc.encode(`a${image}b`);
