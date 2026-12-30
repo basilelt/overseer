@@ -27,7 +27,7 @@ export class SystemMonitor {
 
   private session: string | null = null;
   private client: Client | null = null;
-  private users = new Map<number, Mode>();
+  private users = new Map<number, { mode: Mode; gpu: () => boolean }>();
   private seq = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inflight = false;
@@ -45,22 +45,26 @@ export class SystemMonitor {
   ) {}
 
   get live(): boolean {
-    return [...this.users.values()].includes('live');
+    return [...this.users.values()].some((u) => u.mode === 'live');
+  }
+
+  private get gpu(): boolean {
+    return [...this.users.values()].some((u) => u.gpu());
   }
 
   get active(): boolean {
     return this.users.size > 0 && this.visible && !this.unavailable;
   }
 
-  use(session: string, client: Client, mode: Mode): () => void {
-    return untrack(() => this.attach(session, client, mode));
+  use(session: string, client: Client, mode: Mode, gpu: () => boolean = () => true): () => void {
+    return untrack(() => this.attach(session, client, mode, gpu));
   }
 
-  private attach(session: string, client: Client, mode: Mode): () => void {
+  private attach(session: string, client: Client, mode: Mode, gpu: () => boolean): () => void {
     if (session !== this.session) this.reset(session, client);
     const id = ++this.seq;
     if (!this.users.size) this.listen(true);
-    this.users.set(id, mode);
+    this.users.set(id, { mode, gpu });
     this.visible = this.isVisible();
     this.schedule(mode === 'live' || !this.current ? 0 : this.period());
     return () =>
@@ -115,7 +119,7 @@ export class SystemMonitor {
     this.inflight = true;
     let next = this.period();
     try {
-      const r = await systemApi(this.client).system(last);
+      const r = await systemApi(this.client).system(last, this.gpu);
       if (gen !== this.generation) return;
       if (r.intervalMs > 0) this.intervalMs = r.intervalMs;
       if (r.current) this.current = r.current;

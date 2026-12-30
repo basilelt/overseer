@@ -101,3 +101,23 @@ fn system_reports_gpu_shape_and_history_fields() {
         !gpus.is_empty() && gpus.iter().any(|g| g["util"].is_number())
     );
 }
+
+#[test]
+fn a_client_that_shows_no_gpu_gets_none_and_the_next_one_does() {
+    let app = App::new("system-nogpu", json!({}));
+    let v = app.ok("GET", "/v1/system?gpu=0", serde_json::Value::Null);
+    assert_eq!(v["current"]["gpus"], json!([]));
+    assert_eq!(v["current"]["supported"], true);
+    assert!(v["current"]["mem"]["total"].as_u64().unwrap() > 0);
+    let has_gpu =
+        App::new("system-withgpu", json!({})).ok("GET", "/v1/system", serde_json::Value::Null)
+            ["current"]["gpus"]
+            .as_array()
+            .is_some_and(|g| !g.is_empty());
+    if has_gpu {
+        common::wait(|| {
+            let v = app.ok("GET", "/v1/system", serde_json::Value::Null);
+            !v["current"]["gpus"].as_array().unwrap().is_empty()
+        });
+    }
+}
