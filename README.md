@@ -203,6 +203,11 @@ review work as in the apps; port forwarding does not. Details and the threat mod
 
   ![Run progress strip open above the chat box](app/docs/screenshots/run-progress-dark.png)
 
+- **Hands-free voice**: opt in from the palette and talk to the open session like in a
+  conversation. Overseer waits for you to pause, sends what you said, then reads a short summary
+  of the agent's reply (never the code) and lets you interrupt it by speaking. A pill shows when
+  it is listening, with an instant mute, and the microphone closes when the window is hidden.
+  Recognition uses the browser's or your own OpenAI-compatible transcription server.
 - **Notifications** when an agent needs input or finishes, from agent hooks Overseer can
   install for you.
 - **Agent profiles**: save each CLI's supported model and effort choices, plus named subagent models

@@ -35,6 +35,8 @@ const LAZY_ONLY = [
   'SystemChip',
   'os-send',
   'termrender',
+  'VoicePill',
+  'voice\.svelte',
 ];
 
 async function chunks(): Promise<Rolldown.OutputChunk[]> {

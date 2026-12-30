@@ -1,0 +1,62 @@
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+beforeAll(async () => {
+  await import('./VoicePill.svelte');
+}, 60_000);
+
+async function render(state: Partial<{ phase: string; muted: boolean; suspended: boolean; error: string | null }>) {
+  const { vstate } = await import('../../voice/voice-state.svelte');
+  Object.assign(vstate, { phase: 'listening', muted: false, suspended: false, error: null }, state);
+  const { render } = await import('svelte/server');
+  const { default: Pill } = await import('./VoicePill.svelte');
+  let html = render(Pill, { props: {} }).body;
+  for (let prev = ''; prev !== html; ) {
+    prev = html;
+    html = html.replace(/<!--[\s\S]*?--!?>/g, '');
+  }
+  return html;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('VoicePill', () => {
+  it('states that it is listening and offers mute and stop', async () => {
+    const html = await render({});
+    expect(html).toContain('Listening');
+    expect(html).toContain('aria-label="Mute"');
+    expect(html).toContain('aria-label="Stop voice"');
+    expect(html).toContain('role="status"');
+  });
+
+  it('shows hearing, speaking and waiting states', async () => {
+    expect(await render({ phase: 'hearing' })).toContain('Hearing you');
+    expect(await render({ phase: 'speaking' })).toContain('talk to interrupt');
+    expect(await render({ phase: 'waiting' })).toContain('Agent is working');
+    expect(await render({ phase: 'transcribing' })).toContain('Transcribing');
+  });
+
+  it('shows muted with an unmute control', async () => {
+    const html = await render({ muted: true });
+    expect(html).toContain('Muted');
+    expect(html).toContain('aria-label="Unmute"');
+    expect(html).toContain('aria-pressed="true"');
+  });
+
+  it('says why it is paused while the app is hidden', async () => {
+    expect(await render({ suspended: true })).toContain('Paused while the app is hidden');
+  });
+
+  it('shows the error with a dismiss button and no mute when voice is off', async () => {
+    const html = await render({ phase: 'off', error: 'mic-denied' });
+    expect(html).toContain('Microphone access was denied');
+    expect(html).toContain('aria-label="Dismiss"');
+    expect(html).not.toContain('aria-label="Mute"');
+  });
+
+  it('keeps the controls next to a transient error while running', async () => {
+    const html = await render({ error: 'stt-offline' });
+    expect(html).toContain('did not answer');
+    expect(html).toContain('aria-label="Mute"');
+    expect(html).toContain('aria-label="Dismiss"');
+  });
+});

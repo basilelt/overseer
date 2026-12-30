@@ -1,0 +1,123 @@
+import { mount, unmount } from 'svelte';
+import { app } from '../state.svelte';
+import '../i18n/parts/settings.use';
+import { t } from '../i18n.svelte';
+import { onPresence, presence } from '../presence';
+import { settings } from '../settings/settings.svelte';
+import { awaitReply, sendTo, type AgentPort } from './agent';
+import { VoiceSession, type VoiceConfig } from './core';
+import { openMic } from './mic';
+import { pickStt } from './stt';
+import { browserSpeaker } from './tts';
+import type { TurnState } from './turn';
+import { vstate } from './voice-state.svelte';
+
+export const port: AgentPort = {
+  selectedLine: () => app.selected?.lineId ?? null,
+  state: (id) => {
+    const l = app.data.lines.find((x) => x.line.id === id);
+    return l ? { busy: !!l.local?.busy, needsInput: !!l.local?.needsInput } : null;
+  },
+  broadcast: (req) => app.api.broadcast(req),
+  chat: (id, q) => app.api.chat(id, q),
+  onActivity: (fn) => {
+    const a = app.onChange(() => fn());
+    const b = app.onChat(() => fn());
+    return () => {
+      a();
+      b();
+    };
+  },
+};
+
+const config = (): VoiceConfig => ({ silenceMs: settings.voiceSilenceMs ?? 900, speak: settings.voiceSpeak ?? true, lang: settings.locale, rate: 1 });
+
+let pill: Record<string, unknown> | null = null;
+let mounting = false;
+
+function syncPill() {
+  const want = vstate.phase !== 'off' || !!vstate.error;
+  if (!want && pill) {
+    void unmount(pill);
+    pill = null;
+  } else if (want && !pill && !mounting && typeof document !== 'undefined') {
+    mounting = true;
+    void import('../components/voice/VoicePill.svelte')
+      .then(({ default: VoicePill }) => {
+        if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
+      })
+      .catch(() => {})
+      .finally(() => (mounting = false));
+  }
+}
+
+function publish(s: TurnState) {
+  vstate.phase = s.phase;
+  vstate.muted = s.muted;
+  vstate.suspended = s.suspended;
+  vstate.error = s.error;
+  syncPill();
+}
+
+class Voice {
+  private session = new VoiceSession({
+    open: openMic,
+    speaker: browserSpeaker(),
+    stt: () => pickStt({ mode: settings.voiceStt ?? 'auto', url: settings.voiceSttUrl ?? '', key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
+    send: (text) => sendTo(port, text),
+    reply: (ticket, signal) => awaitReply(port, ticket, signal),
+    config,
+    words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
+    onState: publish,
+  });
+  private off: (() => void) | null = null;
+
+  get on() {
+    return this.session.state.phase !== 'off';
+  }
+
+  start() {
+    if (this.on) return;
+    this.session.dispatch({ type: 'dismissError' });
+    this.bind();
+    this.session.dispatch({ type: 'enable' });
+    this.sync();
+  }
+
+  stop() {
+    this.session.dispatch({ type: 'disable' });
+    this.session.dispatch({ type: 'dismissError' });
+    this.unbind();
+  }
+
+  toggle() {
+    if (this.on) this.stop();
+    else this.start();
+  }
+
+  toggleMute() {
+    this.session.dispatch({ type: this.session.state.muted ? 'unmute' : 'mute' });
+  }
+
+  dismissError() {
+    this.session.dispatch({ type: 'dismissError' });
+    if (!this.on) this.unbind();
+  }
+
+  private sync() {
+    const hide = !presence().visible && !settings.voiceBackground;
+    this.session.dispatch({ type: hide ? 'suspend' : 'resume' });
+  }
+
+  private bind() {
+    if (this.off) return;
+    this.off = onPresence(() => this.sync());
+  }
+
+  private unbind() {
+    this.off?.();
+    this.off = null;
+  }
+}
+
+export const voice = new Voice();
