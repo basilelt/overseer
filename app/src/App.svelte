@@ -114,7 +114,7 @@
         stopLayout = startLayout(true);
       }
       openReviewFromHash();
-      if (!ui.mobileOs) void import('./lib/git/live-actions').then((m) => m.restoreLiveReview());
+      void import('./lib/boot-lazy').then((m) => m.bootLazy(!ui.mobileOs, !!settings.voiceAutostart && isMainWindow()));
       if (app.mobile && __SELF_UPDATE__) void import('./lib/mobile/apk-update.svelte').then((m) => stops.push(m.startApkUpdater(app.os, onResume)));
     });
     const stops = [startPresence(), startTextDefaults(), stopDiag, startCenter(app), startNotifications(app), startPorts(app), onResume(() => app.wake()), () => stopLayout()];

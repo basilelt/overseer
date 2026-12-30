@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import Bot from '@lucide/svelte/icons/bot';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Send from '@lucide/svelte/icons/send';

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import FolderX from '@lucide/svelte/icons/folder-x';
   import Plus from '@lucide/svelte/icons/plus';

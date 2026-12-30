@@ -1,9 +1,11 @@
+import '../i18n/parts/dialogs.use';
+import '../i18n/parts/mobile.use';
 import '../i18n/parts/settings.use';
 import '../i18n/parts/tour.use';
 import type { Key } from '../i18n.svelte';
 
 export type CategoryId = 'general' | 'terminal' | 'agents' | 'usage' | 'notifications' | 'connection' | 'updates' | 'help';
-export type SectionId = 'appearance' | 'links' | 'terminal' | 'keyboard' | 'defaults' | 'profiles' | 'hooks' | 'skills' | 'usage' | 'usageCodex' | 'usageGemini' | 'notifications' | 'hosts' | 'server' | 'updater' | 'apk' | 'tour' | 'diag' | 'feedback' | 'switchboard';
+export type SectionId = 'appearance' | 'links' | 'terminal' | 'keyboard' | 'defaults' | 'profiles' | 'hooks' | 'skills' | 'voice' | 'usage' | 'usageCodex' | 'usageGemini' | 'notifications' | 'hosts' | 'server' | 'updater' | 'apk' | 'tour' | 'diag' | 'feedback' | 'switchboard';
 export type Gate = 'desktop' | 'nonMac' | 'connected' | 'localServer' | 'profiles' | 'hooks' | 'updater' | 'apk' | 'switchboard';
 export type Gates = Record<Gate, boolean>;
 
@@ -46,6 +48,7 @@ export const SECTIONS: Section[] = [
   { id: 'profiles', category: 'agents', title: 'profile.title', gate: 'profiles' },
   { id: 'hooks', category: 'agents', title: 'hooks.title', gate: 'hooks' },
   { id: 'skills', category: 'agents', title: 'skills.title', gate: 'connected' },
+  { id: 'voice', category: 'agents', title: 'settings.voice' },
   { id: 'usage', category: 'usage', title: 'settings.usage.claude' },
   { id: 'usageCodex', category: 'usage', title: 'settings.usage.codex' },
   { id: 'usageGemini', category: 'usage', title: 'settings.usage.gemini' },
@@ -82,6 +85,11 @@ export const ENTRIES: Entry[] = [
   { id: 'defaultEffort', section: 'defaults', keys: ['settings.defaultEffort'] },
   { id: 'autoConcurrency', section: 'defaults', keys: ['settings.autoConcurrency', 'settings.autoConcurrencyHint'] },
   { id: 'autoOrganize', section: 'defaults', keys: ['settings.autoOrganize', 'settings.autoOrganizeHint'] },
+  { id: 'voiceAutostart', section: 'voice', keys: ['settings.voiceAutostart', 'settings.voiceHint'] },
+  { id: 'voiceBackground', section: 'voice', keys: ['settings.voiceBackground', 'settings.voiceBackgroundHint'] },
+  { id: 'voiceSpeak', section: 'voice', keys: ['settings.voiceSpeak', 'settings.voiceSpeakHint'] },
+  { id: 'voiceSilence', section: 'voice', keys: ['settings.voiceSilence'] },
+  { id: 'voiceStt', section: 'voice', keys: ['settings.voiceStt', 'settings.voiceStt.auto', 'settings.voiceStt.browser', 'settings.voiceStt.endpoint', 'settings.voiceSttUrl', 'settings.voiceSttUrlHint', 'settings.voiceSttModel', 'settings.voiceSttKey'] },
   { id: 'agentTasks', section: 'defaults', keys: ['settings.agentTasks', 'settings.agentTasksHint'] },
   { id: 'profileDefault', section: 'profiles', keys: ['profile.globalDefault', 'profile.globalHint'] },
   { id: 'profileEdit', section: 'profiles', keys: ['profile.editTitle', 'profile.editHint'] },

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import { untrack } from 'svelte';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import GitCommit from '@lucide/svelte/icons/git-commit-horizontal';

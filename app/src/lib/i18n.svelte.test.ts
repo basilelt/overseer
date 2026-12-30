@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getLocale, isLocale, loadLocale, localeName, locales, setLocale, systemLocale, t } from './i18n.svelte';
+import './i18n/parts/review.use';
 
 vi.mock('./i18n/fr.ts', () => ({ dict: { 'common.cancel': 'Annuler' } }));
 

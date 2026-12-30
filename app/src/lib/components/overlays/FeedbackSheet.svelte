@@ -20,7 +20,8 @@
   import { findAgent, taskAgents, isAgentId } from '../../agents';
   import { openExternal } from '../../ports/ports.svelte';
   import { diagBackend, fetchServerLog } from '../../diag/diag.svelte';
-  import { feedback, ft, type Result } from '../../feedback/feedback.svelte';
+  import { feedback, type Result } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import { triage } from '../../feedback/attach';
   import { DRAFT_ID, feedbackDrafts, initialForm, ownsText } from '../../feedback/draft';
   import { APP_LINES, ATTACH_ACCEPT, VIDEO_FREE_MAX, buildBody, clock, buildDiagnostics, buildPrompt, DEFAULT_REPO, findClone, issueTitle, labelsFor, newIssueUrl, pickSender, SERVER_LINES, validate, wantsDiagnostics, type Kind } from '../../feedback/feedback';

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/review.use';
   import '../../i18n/parts/settings.use';
   import { lidAvailable } from '../../lifecycle/lid.svelte';
   import { untrack } from 'svelte';
@@ -23,7 +25,8 @@
   import { createPreset, deletePreset, editPreset, selectPreset } from '../../theme/theme-edit.svelte';
   import { app } from '../../state.svelte';
   import { diag, dt } from '../../diag/diag.svelte';
-  import { feedback, ft } from '../../feedback/feedback.svelte';
+  import { feedback } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import { DEFAULT_REPO, PRIVACY_URL } from '../../feedback/feedback';
   import { openExternal } from '../../ports/ports.svelte';
   import { organizer } from '../../workspace/organize.svelte';
@@ -146,6 +149,13 @@
 
   let statusline = $state<StatuslineStatus | null>(null);
   let statuslineBusy = $state(false);
+  let sttFound = $state<string | null | false>(null);
+  async function detectVoiceStt() {
+    const { detectStt } = await import('../../voice/detect');
+    const url = await detectStt();
+    if (url) saveSettings({ voiceSttUrl: url, voiceStt: 'auto' });
+    sttFound = url ?? false;
+  }
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') return;
     untrack(() =>
@@ -588,6 +598,63 @@
             <label class="row" class:hit={hit('defaults', 'agentTasks')}>
               <span>{t('settings.agentTasks')}<small>{t('settings.agentTasksHint')}</small></span>
               <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget)} />
+            </label>
+          {/if}
+        </section>
+      {/if}
+
+      {#if vis('voice')}
+        <section data-tour="voice">
+          <h3>{t('settings.voice')}</h3>
+          <p class="faint hint">{t('settings.voiceHint')}</p>
+          {#if row('voice', 'voiceAutostart')}
+            <label class="row" class:hit={hit('voice', 'voiceAutostart')}>
+              <span>{t('settings.voiceAutostart')}</span>
+              <input type="checkbox" class="switch" checked={!!settings.voiceAutostart} onchange={(e) => saveSettings({ voiceAutostart: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceBackground')}
+            <label class="row" class:hit={hit('voice', 'voiceBackground')}>
+              <span>{t('settings.voiceBackground')}<small>{t('settings.voiceBackgroundHint')}</small></span>
+              <input type="checkbox" class="switch" checked={!!settings.voiceBackground} onchange={(e) => saveSettings({ voiceBackground: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceSpeak')}
+            <label class="row" class:hit={hit('voice', 'voiceSpeak')}>
+              <span>{t('settings.voiceSpeak')}<small>{t('settings.voiceSpeakHint')}</small></span>
+              <input type="checkbox" class="switch" checked={settings.voiceSpeak ?? true} onchange={(e) => saveSettings({ voiceSpeak: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceSilence')}
+            <label class="row" class:hit={hit('voice', 'voiceSilence')}>
+              <span>{t('settings.voiceSilence')}</span>
+              <input type="number" min="400" max="3000" step="100" value={settings.voiceSilenceMs ?? 900} onchange={(e) => commitNumber(e.currentTarget, (v) => clampFinite(v, 400, 3000), (voiceSilenceMs) => saveSettings({ voiceSilenceMs }))} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceStt')}
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceStt')}</span>
+              <select class="ctl" value={settings.voiceStt ?? 'auto'} onchange={(e) => saveSettings({ voiceStt: e.currentTarget.value as 'auto' | 'browser' | 'endpoint' })}>
+                <option value="auto">{t('settings.voiceStt.auto')}</option>
+                <option value="browser">{t('settings.voiceStt.browser')}</option>
+                <option value="endpoint">{t('settings.voiceStt.endpoint')}</option>
+              </select>
+            </label>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttUrl')}<small>{t('settings.voiceSttUrlHint')}</small></span>
+              <input class="ctl" type="url" placeholder="http://127.0.0.1:8080/v1/audio/transcriptions" value={settings.voiceSttUrl ?? ''} onchange={(e) => saveSettings({ voiceSttUrl: e.currentTarget.value.trim() })} />
+            </label>
+            <div class="row">
+              <span>{sttFound === null ? t('settings.voiceSttDetectHint') : sttFound ? t('settings.voiceSttFound') : t('settings.voiceSttNone')}</span>
+              <button class="btn" onclick={detectVoiceStt}>{t('settings.voiceSttDetect')}</button>
+            </div>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttModel')}</span>
+              <input class="ctl" type="text" value={settings.voiceSttModel ?? 'whisper-1'} onchange={(e) => saveSettings({ voiceSttModel: e.currentTarget.value.trim() })} />
+            </label>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttKey')}</span>
+              <input class="ctl" type="password" autocomplete="off" value={settings.voiceSttKey ?? ''} onchange={(e) => saveSettings({ voiceSttKey: e.currentTarget.value.trim() })} />
             </label>
           {/if}
         </section>

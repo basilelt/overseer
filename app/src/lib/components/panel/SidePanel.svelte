@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/review.use';
   import { onMount, untrack } from 'svelte';
   import { plainSnippet } from '../../activity';
   import { t, type Key } from '../../i18n.svelte';

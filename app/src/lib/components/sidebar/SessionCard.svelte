@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import type { SidebarItem } from '../../session/grouping';
   import { t } from '../../i18n.svelte';
   import { age } from '../../time';

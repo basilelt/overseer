@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { feedback, ft, wasReported } from './feedback.svelte';
+import { feedback, wasReported } from './feedback.svelte';
+import { ft } from './strings';
 import { loadLocale, setLocale } from '../i18n.svelte';
 import type { DaemonClient } from '../daemon/client';
 import type { Term } from '../types';

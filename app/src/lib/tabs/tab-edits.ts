@@ -1,3 +1,4 @@
+import '../i18n/parts/dialogs.use';
 // Renaming a tab and moving it to a workspace, loaded on first use to keep them out of the startup bundle.
 import FolderInput from '@lucide/svelte/icons/folder-input';
 import X from '@lucide/svelte/icons/x';

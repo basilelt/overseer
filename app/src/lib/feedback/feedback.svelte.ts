@@ -1,4 +1,4 @@
-import { type Sub, t } from '../i18n.svelte';
+import { t } from '../i18n.svelte';
 import { isComment, isFeedbackTerm, UrlWatcher } from './feedback-watch';
 import type { Kind } from './feedback';
 import type { Recording } from '../record/record';
@@ -74,7 +74,7 @@ class Feedback {
 
   announce(r: Result, notify: Notify) {
     this.result = r;
-    notify(ft(r.comment ? 'commented' : 'created'), 'info', { label: ft('view'), run: () => this.showResult(r) });
+    notify(t(r.comment ? 'feedback.commented' : 'feedback.created'), 'info', { label: t('feedback.view'), run: () => this.showResult(r) });
   }
 
   resume(client: DaemonClient, terms: Term[], notify: Notify) {
@@ -127,9 +127,3 @@ class Feedback {
 }
 
 export const feedback = new Feedback();
-
-type FKey = Sub<'feedback'>;
-
-export function ft(key: FKey, params?: Record<string, string | number>): string {
-  return t(`feedback.${key}`, params);
-}

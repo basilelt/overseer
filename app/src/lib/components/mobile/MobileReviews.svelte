@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import GitCompare from '@lucide/svelte/icons/git-compare';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { t } from '../../i18n.svelte';

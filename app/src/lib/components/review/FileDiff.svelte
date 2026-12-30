@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
+  import '../../i18n/parts/review.use';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Plus from '@lucide/svelte/icons/plus';
   import UnfoldVertical from '@lucide/svelte/icons/unfold-vertical';

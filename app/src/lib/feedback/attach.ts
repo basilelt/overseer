@@ -1,5 +1,5 @@
 import { attachProblem } from './feedback';
-import { ft } from './feedback.svelte';
+import { ft } from './strings';
 import { MAX_UPLOAD } from '../uploads';
 
 export function triage<T extends { name: string; size: number }>(items: T[]): { ok: T[]; refused: string[] } {

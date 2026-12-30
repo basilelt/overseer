@@ -290,6 +290,19 @@ Setup: `scripts/qa/web-ssh.sh build` then `start`, with `QA_DIR`, `QA_PORT` and 
 - **O7** A relay address that is not running → the failure screen says the relay could not be reached. A relay started without this page's origin → the same.
 - **O8** Device key: **Create a new key** asks twice; afterwards the old key is refused (O2 again). **Import a key** with an unencrypted ed25519 key works; an encrypted one says to remove its passphrase.
 - **O9** Ports, restart server and Disconnect behave: no port forwarding offered, Disconnect returns to the server list. Look at both themes and a 390 px phone.
+### P. Hands-free voice
+
+Run in `web` with a fake microphone (`QA_FAKE_AUDIO=<wav>` makes `drive.py` start Chromium with `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream --use-file-for-fake-audio-capture=<wav>` and grant the microphone), then in `android` (phone layout). The fake `wav` is a few seconds of speech followed by silence. Recognition needs a transcription endpoint in the sandbox: `scripts/qa/voice.py` serves one on loopback and sets it in the settings.
+
+- **P1** Palette → **Start hands-free voice** → a pill shows **Listening** with a **Mute** and a **Stop** button; the browser asked for the microphone once. Palette now offers **Stop hands-free voice** and **Mute the microphone**.
+- **P2** With a session open, play speech then silence → the pill goes **Hearing you**, **Transcribing**, **Agent is working**; the stub session receives the transcript (`stub.log`, the terminal echoes `got: …`); type `done` in the terminal → the pill shows **Speaking** (`speechSynthesis.speak` is called, see `window.__qaSpoken`) and returns to **Listening**.
+- **P3** Idle for 60 s listening → no recognition request reaches the endpoint, no DOM change besides the pill, `getUserMedia` called once.
+- **P4** **Mute** → the pill reads **Muted** at once, the microphone track is stopped (`window.__qaTracks`), playing speech sends nothing; **Unmute** → **Listening** again with a new track. Reload the app: voice is off.
+- **P5** While **Speaking**, play speech again → speech is cancelled at once and the pill goes **Hearing you**.
+- **P6** Deny the microphone (new context without the permission) → the pill shows "Microphone access was denied…" with a dismiss button, voice is off, and nothing else breaks. Stop the endpoint → "The transcription server did not answer", and voice keeps listening.
+- **P7** Hide the page (`document.visibilityState` hidden, or lock the phone) → the pill reads **Paused while the app is hidden** and the track stops; show it → **Listening**. With **Keep listening while the app is hidden** on, it keeps listening.
+- **P8** No session selected → saying something shows "Open a session first". Settings → Agents → **Voice** shows the switches, pause length, recognition mode and server fields; the choices survive a reload. Check the pill in light and dark and on a phone viewport (it clears the tab bar and the record pill).
+- **P9** `sandbox.sh crash`, then `start` while voice is on → the app reconnects, voice keeps listening and the next sentence reaches the session.
 
 ## Keeping the path current
 
@@ -301,3 +314,5 @@ The path describes the app as it ships, so it changes with the app. A PR that ch
 - **IDs**: append new numbers within a section, never renumber existing steps (PR reports refer to them), and do not reuse the number of a deleted step.
 - **Harness**: if the feature calls a Tauri command the shim does not handle (`window.__qaLog`), extend `scripts/qa/shim.js` in the same PR. Keep `scripts/qa/sandbox.sh` in step with new environment variables the daemon reads.
 - **Write what a person does and sees**, not how the code does it. Name the visible labels exactly as the English UI shows them, and update them when the strings change.
+
+- **P10** Play the assistant's own spoken reply back through the fake microphone while it is **Speaking** → it keeps speaking; a louder voice still interrupts. In **Settings → Agents → Voice**, **Detect** fills the transcription URL when a local whisper server listens on 8000, 8080, 8178 or 9000.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import Modal from '../ui/Modal.svelte';
   import { t } from '../../i18n.svelte';
   import { kindLabel } from '../../mobile/device-key.svelte';
