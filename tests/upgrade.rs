@@ -358,6 +358,11 @@ fn a_board_port_taken_at_start_leaves_the_daemon_and_its_restarts_working() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = taken.local_addr().unwrap().to_string();
     let mut app = App::with_args("start-port", json!({}), &[], &["--http", &addr]);
+    wait(|| {
+        board_file(&app)["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(&addr))
+    });
     let (id, pid) = live_shell(&app);
     let (code, r) = app.req("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
     assert_eq!(code, 202, "{r}");

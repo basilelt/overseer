@@ -723,7 +723,7 @@ pub fn cli(state_dir: &Path) -> Result<String, String> {
     match (http["url"].as_str(), http["error"].as_str()) {
         (Some(u), _) => out.push_str(&format!("{u}\n")),
         (None, Some(e)) => out.push_str(&format!(
-            "no loopback board: {e}; free the port or use `--http 127.0.0.1:0`, then restart the daemon\n"
+            "no loopback board: {e}. Free the port: the daemon tries it again for a few minutes after it starts, then needs a restart. Or restart it with `--http 127.0.0.1:0`\n"
         )),
         (None, None) => out.push_str(
             "no loopback board: restart the daemon with `--http 127.0.0.1:0` for a browser URL\n",
