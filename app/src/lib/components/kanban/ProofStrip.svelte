@@ -88,6 +88,7 @@
   }
 
   const armed = armedConfirm();
+  onDestroy(armed.reset);
 
   async function remove(p: Proof) {
     if (busy || !armed.press()) return;

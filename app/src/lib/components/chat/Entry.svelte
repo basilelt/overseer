@@ -143,7 +143,7 @@
   :global(.phone) .copy::after {
     content: '';
     position: absolute;
-    inset: -12px -11px;
+    inset: -4px -11px -20px;
   }
   .copy:hover {
     background: var(--surface-hover);

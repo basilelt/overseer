@@ -286,7 +286,7 @@
         {:else if b.kind === 'error'}
           <div class="item note err">{b.text}</div>
         {:else}
-          {@const entry = ((e) => (e ? settled(e, phaseOf === 'busy') : e))(entryOf(b))}
+          {@const entry = ((e) => (e ? settled(e, !session || busy) : e))(entryOf(b))}
           {#if entry}<div class="item {entry.kind}" data-id={b.id}><Entry {entry} showModel={false} /></div>{/if}
         {/if}
       {/each}

@@ -81,6 +81,7 @@ export function acpProgress(view: AcpView, session?: AcpSession | null, delegate
       from = i;
       break;
     }
+  const live = !session || session.state === 'busy' || (session.state === 'ready' && view.busy);
   const agents: ProgressAgent[] = [];
   let activity: string | null = null;
   let running = 0;
@@ -96,7 +97,7 @@ export function acpProgress(view: AcpView, session?: AcpSession | null, delegate
         id: b.id,
         name: a.type ?? 'agent',
         description: a.description,
-        state: a.state,
+        state: a.state === 'running' && !live ? 'stopped' : a.state,
         background: false,
         startedAt: a.startedAt,
         endedAt: a.endedAt,
@@ -105,7 +106,7 @@ export function acpProgress(view: AcpView, session?: AcpSession | null, delegate
         activity: null,
         model: d.model || undefined,
       });
-      if (a.state === 'running') {
+      if (a.state === 'running' && live) {
         running++;
         if (a.startedAt && (!startedAt || a.startedAt < startedAt)) startedAt = a.startedAt;
       } else if (a.state === 'failed') failed++;

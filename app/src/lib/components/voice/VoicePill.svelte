@@ -31,8 +31,9 @@
 <style>
   .pill {
     position: fixed;
-    left: 16px;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
     z-index: var(--z-record);
     display: flex;
     align-items: center;
@@ -46,14 +47,12 @@
     font-size: var(--fs-sm);
   }
   .pill.phone {
-    left: 50%;
-    transform: translateX(-50%);
     bottom: auto;
     top: calc(56px + env(safe-area-inset-top, 0px));
     width: max-content;
   }
   .pill.lifted {
-    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
   }
   .pill.phone.lifted {
     top: calc(100px + env(safe-area-inset-top, 0px));

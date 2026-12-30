@@ -68,8 +68,9 @@ describe('VoicePill', () => {
     expect(html).toContain('aria-label="Dismiss"');
   });
 
-  it('docks in the bottom-left corner on desktop so it never covers the composer', () => {
-    expect(declOf(source, '.pill', 'left')).toBe('16px');
-    expect(declOf(source, '.pill.phone', 'left')).toBe('50%');
+  it('floats centered above the composer on desktop so it never covers it', () => {
+    expect(declOf(source, '.pill', 'left')).toBe('50%');
+    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + env(safe-area-inset-bottom, 0px))');
+    expect(declOf(source, '.pill.phone', 'bottom')).toBe('auto');
   });
 });
