@@ -307,6 +307,8 @@
           <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-git-branch" /></svg></span>
         {:else if tab.kind === 'worktrees'}
           <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-folder-tree" /></svg></span>
+        {:else if tab.kind === 'acp'}
+          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-bot" /></svg></span>
         {:else}
           <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-git-compare" /></svg></span>
         {/if}

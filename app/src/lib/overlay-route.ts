@@ -19,10 +19,11 @@ export type MainOverlay =
   | 'file'
   | 'switchboardImport'
   | 'uninstall'
+  | 'acp'
   | 'closeTab'
   | 'shortcuts';
 
-const PLAIN = new Set<string>(['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall']);
+const PLAIN = new Set<string>(['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall', 'acp']);
 
 type Opened = Exclude<MainOverlay, 'mobileConnect'>;
 

@@ -41,6 +41,7 @@
     file: () => import('./FileViewer.svelte'),
     switchboardImport: () => import('./SwitchboardImportDialog.svelte'),
     uninstall: () => import('./UninstallDialog.svelte'),
+    acp: () => import('../../acp/AcpDialog.svelte'),
     closeTab: () => import('./CloseTabDialog.svelte'),
     shortcuts: () => import('./ShortcutsSheet.svelte'),
   };
@@ -51,6 +52,7 @@
     if (k === 'profiles') return { onclose: close, scope: app.overlayArg };
     if (k === 'switchboardImport') return { onclose: close, from: app.overlayArg };
     if (k === 'closeTab') return { onclose: close, tabKey: app.overlayArg };
+    if (k === 'acp') return { onclose: close, mode: app.overlayArg === 'open' ? 'open' : 'new' };
     if (k === 'file') return { onclose: close, file: app.fileArg };
     return { onclose: close };
   }

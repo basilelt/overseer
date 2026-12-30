@@ -12,6 +12,7 @@ import Settings from '@lucide/svelte/icons/settings';
 import Undo2 from '@lucide/svelte/icons/undo-2';
 import X2 from '@lucide/svelte/icons/square-x';
 import Activity from '@lucide/svelte/icons/activity';
+import Bot from '@lucide/svelte/icons/bot';
 import Bell from '@lucide/svelte/icons/bell';
 import Clapperboard from '@lucide/svelte/icons/clapperboard';
 import Compass from '@lucide/svelte/icons/compass';
@@ -120,6 +121,8 @@ export const more = [
   { id: 'worktrees', icon: FolderTree, label: label('palette.openWorktrees'), section: 'views', available: hasProject, run: () => app.openProjectTab('worktrees') },
   { id: 'system', icon: Activity, label: () => st('open'), section: 'views', available: connected, run: () => app.open('system') },
   { id: 'usage', icon: Gauge, label: () => ust('open'), section: 'views', available: connected, run: () => app.open('usage') },
+  { id: 'acp-new', icon: Bot, label: label('acp.palette.new'), section: 'actions', available: connected, run: () => app.open('acp', 'new') },
+  { id: 'acp-open', icon: Bot, label: label('acp.palette.open'), section: 'actions', available: connected, run: () => app.open('acp', 'open') },
   { id: 'prs', icon: GitPullRequestArrow, label: () => gt('open'), section: 'views', available: connected, run: () => openPrReviews() },
   { id: 'review-close', icon: GitPullRequest, label: label('review.close'), available: () => !!beside.key, run: () => closeSideReview() },
   { id: 'agents', icon: LayoutGrid, label: label('palette.openAgents'), run: () => (app.view = 'agents') },

@@ -141,4 +141,7 @@ export const tourEn = {
   'tour.feedbackCli.title': 'Pick the CLI that files your issues',
   'tour.feedbackCli.body': 'Send with opens the report with your default agent CLI. Send with… next to it files the same report with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
   'tour.feedbackCli.phone': 'Send with opens the report with your default agent CLI. Send with… files it with any other installed CLI, and Settings > Feedback > Send issues with changes the default.',
+  'tour.acp.title': 'Talk to any ACP agent',
+  'tour.acp.body': 'Open the palette and run New ACP agent session to start Goose, Qwen Code, Kimi, Kiro, Cline, Auggie, Junie, Droid and every other agent that speaks the Agent Client Protocol, next to the terminal agents you already use. It opens a chat tab with permission prompts, a plan and a mode switch, and Open ACP session brings back any past one.',
+  'tour.acp.phone': 'Open the palette from More and run New ACP agent session to chat with Goose, Qwen Code, Kimi, Kiro and any other ACP agent, with permission prompts you answer from the chat. Open ACP session brings back a past one.',
 };
