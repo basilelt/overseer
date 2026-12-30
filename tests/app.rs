@@ -1977,7 +1977,11 @@ fn transcript_growth_emits_line_activity() {
         writeln!(f, "{e}").unwrap();
     }
     let paged = wait_for(|| {
-        let c = app.ok("GET", &format!("/v1/lines/{line}/chat?limit=2"), Value::Null);
+        let c = app.ok(
+            "GET",
+            &format!("/v1/lines/{line}/chat?limit=2"),
+            Value::Null,
+        );
         c["entries"]
             .as_array()
             .unwrap()

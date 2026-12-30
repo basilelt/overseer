@@ -2108,12 +2108,28 @@ mod tests {
             json!({"type": "assistant", "uuid": format!("u-{id}"), "timestamp": "2026-10-29T10:01:00.000Z", "message": {"id": format!("m-{id}"), "role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string() + "\n"
         };
         let mut s = String::new();
-        s += &line("c1", "TaskCreate", json!({"subject": "Explore", "description": "d"}));
+        s += &line(
+            "c1",
+            "TaskCreate",
+            json!({"subject": "Explore", "description": "d"}),
+        );
         s += &line("c2", "TaskCreate", json!({"subject": "Wrap up"}));
         s += &line("c3", "TaskCreate", json!({"subject": "Drop me"}));
-        s += &line("u1", "TaskUpdate", json!({"taskId": "1", "status": "in_progress"}));
-        s += &line("u2", "TaskUpdate", json!({"taskId": "3", "status": "deleted"}));
-        s += &line("u3", "TaskUpdate", json!({"taskId": "9", "status": "completed"}));
+        s += &line(
+            "u1",
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"}),
+        );
+        s += &line(
+            "u2",
+            "TaskUpdate",
+            json!({"taskId": "3", "status": "deleted"}),
+        );
+        s += &line(
+            "u3",
+            "TaskUpdate",
+            json!({"taskId": "9", "status": "completed"}),
+        );
         append(&p, &s);
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(
@@ -2123,7 +2139,14 @@ mod tests {
                 {"text": "Wrap up", "state": "pending"}
             ])
         );
-        append(&p, &line("u4", "TaskUpdate", json!({"taskId": 1, "status": "completed"})));
+        append(
+            &p,
+            &line(
+                "u4",
+                "TaskUpdate",
+                json!({"taskId": 1, "status": "completed"}),
+            ),
+        );
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(v["plan"][0]["state"], "completed");
         assert_eq!(v["plan"].as_array().unwrap().len(), 2);
