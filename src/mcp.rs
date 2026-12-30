@@ -307,7 +307,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     .ok_or("no project given and none could be inferred")?,
             };
             let mut body = json!({"title": title, "description": s("description").unwrap_or(""),
-                              "project": project, "status": "pending"});
+                              "project": project, "status": crate::status::PENDING});
             for k in ["urgent", "important"] {
                 if let Some(v) = a[k].as_bool() {
                     body[k] = json!(v);
@@ -326,10 +326,10 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 }
             }
             if delegating {
-                body["status"] = json!("auto");
+                body["status"] = json!(crate::status::AUTO);
             }
             if let Some(o) = own {
-                body["origin"] = json!("agent");
+                body["origin"] = json!(crate::delegation::ORIGIN);
                 body["parentId"] = json!(o);
             }
             daemon(call, "POST", "/v1/tasks", Some(&body))
@@ -585,8 +585,14 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             loop {
                 let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;
                 let status = t["status"].as_str().unwrap_or_default();
-                let failed = status == "pending" && !t["error"].is_null();
-                let done = failed || matches!(status, "in_testing" | "merged" | "completed");
+                let failed = status == crate::status::PENDING && !t["error"].is_null();
+                let done = failed
+                    || matches!(
+                        status,
+                        crate::status::IN_TESTING
+                            | crate::status::MERGED
+                            | crate::status::COMPLETED
+                    );
                 if done || began.elapsed().as_secs() >= wait {
                     let mut out = pick(
                         &t,

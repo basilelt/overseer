@@ -342,10 +342,7 @@ fn owned_dirs(rep: &mut Report, apply: bool) {
 fn stores(ctx: &Ctx) -> Vec<PathBuf> {
     let default = crate::paths::default_worktrees_dir();
     let mut v = vec![ctx.config.worktree_dir.clone()];
-    let same = |a: &Path, b: &Path| {
-        a.canonicalize().unwrap_or(a.into()) == b.canonicalize().unwrap_or(b.into())
-    };
-    if !same(&default, &v[0]) {
+    if !crate::util::same_path(&default, &v[0]) {
         v.push(default);
     }
     v

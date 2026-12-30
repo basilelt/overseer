@@ -1,11 +1,10 @@
 use crate::agents::Agent;
 use crate::agents::ProfileKind;
+use crate::http::Res;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-pub type Res<T> = Result<T, (u16, String)>;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, rename_all = "camelCase")]

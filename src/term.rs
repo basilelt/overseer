@@ -1462,7 +1462,7 @@ pub fn ws(id: &str, req: &Request, mut s: impl Stream) {
         );
     };
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-    let head = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n");
+    let head = crate::http::switching_protocols(&accept);
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }

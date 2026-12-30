@@ -1,16 +1,14 @@
 use crate::git::Git;
-use crate::http::{err, q, Request};
+use crate::http::{bad, err, Request, Res};
 use crate::registry::Registry;
 use crate::registry::{db, sql};
-use crate::tasks::{bad, main_root};
+use crate::tasks::main_root;
 use crate::util::{ticket, ulid};
 use crate::Ctx;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
-
-type Res<T> = Result<T, (u16, String)>;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIMIT: &str = "100";
@@ -51,8 +49,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
 }
 
 fn project(r: &Request) -> Res<String> {
-    q(r, "project")
-        .map(crate::util::percent_decode)
+    r.param("project")
         .as_deref()
         .map(str::trim)
         .filter(|p| Path::new(p).is_absolute())

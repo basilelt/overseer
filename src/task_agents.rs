@@ -1,10 +1,11 @@
 use crate::board::publish;
 use crate::deliver::{send, Channel};
 use crate::git::git_out;
+use crate::http::{bad, Res};
 use crate::registry::Registry;
 use crate::registry::{db, sql};
 use crate::status;
-use crate::tasks::{self, bad, Res, Task};
+use crate::tasks::{self, Task};
 use crate::util::{format_rfc3339, ulid};
 use crate::Ctx;
 use rusqlite::{params, Row};
@@ -252,9 +253,7 @@ pub fn porcelain_paths(out: &str) -> Vec<String> {
 }
 
 fn base_branch(project: &str) -> String {
-    crate::git::git(project, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "main".into())
+    crate::git::current_branch(project).unwrap_or_else(|| "main".into())
 }
 
 fn changed_files(wt: &str, base: &str) -> BTreeSet<String> {
@@ -481,7 +480,7 @@ fn organize_one(ctx: &Ctx, reg: &Registry, project: &str) -> Res<Task> {
         title: "Organize board".into(),
         description: organizer_prompt(project),
         project: project.into(),
-        status: "pending".into(),
+        status: crate::status::PENDING.into(),
         agent: crate::agents::DEFAULT_ID.into(),
         effort: "high".into(),
         origin: Some(ORGANIZER.into()),

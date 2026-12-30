@@ -1,12 +1,10 @@
-use crate::http::{respond_err, respond_raw, Request};
+use crate::http::{respond_err, respond_raw, Request, Res};
 use crate::procs::{Probe, System};
 use crate::Ctx;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MAX: u64 = 50 << 20;
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub fn serve(ctx: &Ctx, r: &Request, s: &mut dyn Write) -> bool {
     if r.method != "GET" || r.path.trim_matches('/') != "v1/file" {

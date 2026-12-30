@@ -1,3 +1,4 @@
+use crate::http::{bad, Res};
 use crate::util::{format_rfc3339, now_ms, ulid};
 use crate::Ctx;
 use serde_json::{json, Value};
@@ -7,8 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_COUNT: usize = 20;
@@ -42,10 +41,6 @@ const MAC_BROWSERS: [&str; 3] = [
 
 static CAPTURE: Mutex<()> = Mutex::new(());
 
-fn bad(m: impl Into<String>) -> (u16, String) {
-    (400, m.into())
-}
-
 pub fn root(state: &Path) -> PathBuf {
     state.join("proofs")
 }
@@ -55,7 +50,7 @@ fn task_dir(ctx: &Ctx, task: &str) -> PathBuf {
 }
 
 fn task_exists(ctx: &Ctx, id: &str) -> Res<crate::tasks::Task> {
-    let reg = crate::registry::Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    let reg = crate::registry::db(ctx)?;
     crate::tasks::get(&reg, id)
 }
 
@@ -363,10 +358,7 @@ fn root_of(dir: &Path) -> PathBuf {
 }
 
 fn changed(ctx: &Ctx, t: &crate::tasks::Task) {
-    crate::board::publish(
-        "task.updated",
-        json!({"task": t.to_json(&ctx.config.station_id)}),
-    );
+    crate::tasks::published(t, &ctx.config.station_id);
 }
 
 fn name_of(body: &Value, fallback: &str) -> String {
@@ -841,7 +833,7 @@ fn repo_private_soon(t: &crate::tasks::Task, station: &str) -> Option<bool> {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|r| r != &repo);
         if v == Some(true) {
-            crate::board::publish("task.updated", json!({"task": t.to_json(&station)}));
+            crate::tasks::published(&t, &station);
         }
     });
     None

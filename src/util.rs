@@ -1,3 +1,5 @@
+use std::path::Path;
+
 pub const SHELL_FALLBACK: &str = r#"exec "${SHELL:-/bin/sh}""#;
 
 pub fn safe_session_id(id: &str) -> bool {
@@ -239,6 +241,16 @@ pub fn ulid(ms: i64) -> String {
         .collect()
 }
 
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let c = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    c(a) == c(b)
+}
+
+pub fn same_dir(a: &str, b: &str) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>()
         .map(|s| s.to_string())
@@ -249,6 +261,18 @@ pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_dir_follows_links_and_spellings() {
+        let d = std::env::temp_dir().join(format!("sb-same-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        let (a, dotted) = (d.join("a"), d.join("a/../a"));
+        assert!(same_path(&a, &dotted) && !same_path(&a, &d));
+        assert!(same_dir(a.to_str().unwrap(), dotted.to_str().unwrap()));
+        assert!(!same_dir(a.to_str().unwrap(), d.to_str().unwrap()));
+        assert!(same_dir("/no/such", "/no/such") && !same_dir("/no/such", "/no/other"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn session_ids_with_path_parts_are_unsafe() {
