@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isPhone, isPhoneOr, onResume, startLayout, ui } from './ui.svelte';
 
-type Handlers = Map<string, Set<() => void>>;
+type Handlers = Map<string, Set<(e?: unknown) => void>>;
 
 function target() {
   const handlers: Handlers = new Map();
   return {
     handlers,
-    addEventListener: (t: string, fn: () => void) => {
+    addEventListener: (t: string, fn: (e?: unknown) => void) => {
       if (!handlers.has(t)) handlers.set(t, new Set());
       handlers.get(t)!.add(fn);
     },
-    removeEventListener: (t: string, fn: () => void) => void handlers.get(t)?.delete(fn),
-    fire: (t: string) => [...(handlers.get(t) ?? [])].forEach((f) => f()),
+    removeEventListener: (t: string, fn: (e?: unknown) => void) => void handlers.get(t)?.delete(fn),
+    fire: (t: string, e?: unknown) => [...(handlers.get(t) ?? [])].forEach((f) => f(e)),
     count: () => [...handlers.values()].reduce((n, s) => n + s.size, 0),
   };
 }
@@ -26,6 +26,7 @@ function root() {
     el: {
       classList: {
         toggle: (c: string, on: boolean) => (on ? classes.add(c) : classes.delete(c)),
+        add: (c: string) => classes.add(c),
         remove: (c: string) => classes.delete(c),
       },
       style: { setProperty: (k: string, v: string) => props.set(k, v), removeProperty: (k: string) => props.delete(k) },
@@ -148,6 +149,54 @@ describe('mobile layout', () => {
     expect(ui.layout).toBe('desktop');
   });
 
+  describe('native safe-area insets', () => {
+    const insets = (v: Record<string, number>) => ({ get: () => JSON.stringify(v) });
+
+    beforeEach(() => {
+      vi.stubGlobal('visualViewport', undefined);
+    });
+
+    it('applies the insets of the Android shell at launch, before any event', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 24, left: 3 }));
+      const stop = startLayout();
+      expect(doc.props.get('--safe-top')).toBe('49px');
+      expect(doc.props.get('--safe-bottom')).toBe('24px');
+      expect(doc.props.get('--safe-left')).toBe('3px');
+      expect(doc.props.get('--safe-right')).toBe('0px');
+      stop();
+    });
+
+    it('follows the shell when the insets change, as in landscape', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 24, left: 0 }));
+      const stop = startLayout();
+      win.fire('overseer:insets', { detail: { top: 24, right: 48, bottom: 0, left: 0 } });
+      expect(doc.props.get('--safe-top')).toBe('24px');
+      expect(doc.props.get('--safe-right')).toBe('48px');
+      stop();
+    });
+
+    it('leaves the CSS env() insets alone without the Android shell', () => {
+      const stop = startLayout();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      stop();
+    });
+
+    it('survives a shell that returns garbage', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => 'nope' });
+      const stop = startLayout();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      stop();
+    });
+
+    it('removes the overrides and the listener on stop', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 0, left: 0 }));
+      const stop = startLayout();
+      stop();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      expect(win.handlers.get('overseer:insets')?.size ?? 0).toBe(0);
+    });
+  });
+
   describe('on-screen keyboard', () => {
     let vv: ReturnType<typeof target> & { height: number; scale: number; offsetTop: number };
     let page: ReturnType<typeof target> & { documentElement: typeof doc.el; activeElement: unknown; visibilityState: string };
@@ -256,6 +305,38 @@ describe('mobile layout', () => {
       vv.offsetTop = 200;
       vv.fire('scroll');
       expect(globalThis.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('follows the native keyboard event of the Android shell', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => '{}' });
+      page.activeElement = el('body');
+      const stop = startLayout();
+      win.fire('overseer:insets', { detail: { open: true } });
+      expect(doc.classes.has('kb')).toBe(true);
+      expect(doc.props.get('--kb')).toBe('0px');
+      win.fire('overseer:insets', { detail: { open: false } });
+      expect(doc.classes.has('kb')).toBe(false);
+      stop();
+    });
+
+    it('picks up a keyboard that is already open when the page starts, as after a reload', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => JSON.stringify({ open: true, top: 24, right: 0, bottom: 0, left: 0 }) });
+      page.activeElement = el('body');
+      const stop = startLayout();
+      expect(doc.classes.has('kb')).toBe(true);
+      stop();
+    });
+
+    it('leaves the keyboard to the native shell once it reported', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => '{}' });
+      const stop = startLayout();
+      win.fire('overseer:insets', { detail: { open: true } });
+      vv.height = 500;
+      vv.fire('resize');
+      flushFrames();
+      expect(doc.props.get('--kb')).toBe('0px');
+      expect(doc.classes.has('kb')).toBe(true);
+      stop();
     });
 
     it('accounts for pinch zoom', () => {
