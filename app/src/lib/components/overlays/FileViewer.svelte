@@ -112,13 +112,13 @@
   .path {
     margin: 0;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     overflow-wrap: anywhere;
   }
   .msg {
     margin: 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text-2);
   }
   .error {
@@ -150,7 +150,7 @@
   video {
     width: 100%;
     max-height: 62vh;
-    background: #000;
+    background: var(--black);
     border-radius: var(--radius);
   }
   audio {
@@ -166,7 +166,7 @@
     margin: 0;
     padding: 10px 12px;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.5;
     background: var(--surface-2);
     border-radius: var(--radius);

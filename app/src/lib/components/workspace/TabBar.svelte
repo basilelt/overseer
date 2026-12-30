@@ -385,7 +385,7 @@
     gap: 3px;
     width: auto;
     padding: 0 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .tabbar-box {
     container-type: inline-size;
@@ -493,7 +493,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     color: var(--text-3);
   }
   .x {
@@ -501,7 +501,7 @@
     place-items: center;
     width: 18px;
     height: 18px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-3);
     opacity: 0;
   }
@@ -536,7 +536,7 @@
   }
   .num {
     place-self: center;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
   }
   .tab:hover .num,
@@ -583,7 +583,7 @@
     gap: 4px;
     padding: 0 8px;
     background: var(--diff-del-bg);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .kill:disabled {
     opacity: 0.4;

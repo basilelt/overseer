@@ -90,7 +90,7 @@
   }
   h2 {
     margin: 0;
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   .content {
@@ -119,7 +119,7 @@
     width: 100% !important;
     max-width: 100%;
     max-height: 90dvh;
-    border-radius: 14px 14px 0 0;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     padding-bottom: var(--safe-bottom);
     animation: sheet-up 180ms cubic-bezier(0.2, 0, 0, 1);
   }
@@ -138,11 +138,11 @@
     width: 36px;
     height: 4px;
     margin-left: -18px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--border-strong);
   }
   :global(.phone) h2 {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   :global(.phone) .content {
     padding: 4px 16px 16px;

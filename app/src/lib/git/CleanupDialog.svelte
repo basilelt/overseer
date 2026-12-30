@@ -109,11 +109,11 @@
     min-width: 0;
   }
   .branch {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     font-weight: 500;
   }
   .path {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -122,7 +122,7 @@
     display: flex;
     gap: 8px;
     align-items: baseline;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     line-height: 1.7;
   }
   .tag {

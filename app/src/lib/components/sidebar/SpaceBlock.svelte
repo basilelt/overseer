@@ -202,7 +202,7 @@
     gap: 2px;
     width: 100%;
     height: 28px;
-    border-radius: 6px;
+    border-radius: var(--radius);
     min-width: 0;
     font-weight: 600;
   }
@@ -219,7 +219,7 @@
   }
   .gone {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-3);
   }
@@ -307,7 +307,7 @@
     justify-content: center;
     padding: 0;
     color: var(--text-2);
-    border-radius: 6px;
+    border-radius: var(--radius);
   }
   .chev:disabled {
     color: var(--text-3);
@@ -324,7 +324,7 @@
     gap: 6px;
     min-width: 0;
     padding: 0 6px 0 0;
-    border-radius: 6px;
+    border-radius: var(--radius);
   }
   .solo .line:hover {
     background: var(--surface-hover);
@@ -343,9 +343,9 @@
     border: 0;
     background: none;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
-    border-radius: 6px;
+    border-radius: var(--radius);
   }
   .more:hover {
     background: var(--surface-hover);
@@ -353,17 +353,17 @@
   .bucket {
     margin-left: 20px;
     padding: 2px 8px 0;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   :global(:root.phone) .line {
     height: var(--touch);
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .chev {
     width: 36px;
-    font-size: 18px;
-    border-radius: 10px;
+    font-size: var(--fs-2xl);
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .solo.flush {
     padding-left: 0;
@@ -375,18 +375,18 @@
     width: 40px;
     height: 40px;
     margin-right: 2px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .more {
     height: 40px;
     margin-left: 12px;
     padding: 0 10px;
-    font-size: 14px;
-    border-radius: 10px;
+    font-size: var(--fs-lg);
+    border-radius: var(--radius-lg);
   }
   :global(:root.phone) .bucket {
     margin-left: 12px;
     padding: 6px 10px 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

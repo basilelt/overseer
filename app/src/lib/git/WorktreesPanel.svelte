@@ -219,7 +219,7 @@
     gap: 6px;
     align-items: baseline;
     min-width: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .sep {
     margin-left: 10px;
@@ -253,7 +253,7 @@
   .cols {
     height: 28px;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.02em;
@@ -269,7 +269,7 @@
     display: inline-flex;
     gap: 6px;
     align-items: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .dot {
@@ -309,20 +309,20 @@
     overflow: hidden;
   }
   .branch {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     font-weight: 500;
   }
   .small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .sub {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .path {
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .line {
     display: inline-flex;
@@ -350,10 +350,10 @@
     max-width: 260px;
   }
   .pr {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     height: 18px;
     padding: 0 5px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border);
     color: var(--text-2);
   }
@@ -363,7 +363,7 @@
   .sync {
     display: flex;
     gap: 8px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .merged {
     color: var(--st-testing);
@@ -374,7 +374,7 @@
     font-family: var(--font);
   }
   .dirty {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   .dirty.is {
@@ -382,7 +382,7 @@
   }
   .num {
     text-align: right;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .acts .icon-btn:disabled {
     opacity: 0.3;
@@ -395,12 +395,12 @@
   }
   h3 {
     margin: 22px 16px 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
   }
   .hint {
     margin: 0 16px 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .orphans .wt {
     opacity: 0.85;

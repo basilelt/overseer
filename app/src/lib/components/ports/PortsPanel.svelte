@@ -178,7 +178,7 @@
   .forward label {
     display: grid;
     gap: 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .forward input {
     width: 140px;
@@ -194,7 +194,7 @@
   }
   .error {
     margin: -4px 0 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
     user-select: text;
     -webkit-user-select: text;
@@ -212,12 +212,12 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   th {
     text-align: left;
     font-weight: 500;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     padding: 0 8px 6px;
     border-bottom: 1px solid var(--border);
@@ -249,14 +249,14 @@
   }
   .actions .btn {
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .settings {
     margin-top: 16px;
   }
   h3 {
     margin: 0 0 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
   }
   .row {
@@ -270,7 +270,7 @@
     display: grid;
   }
   small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   input[type='checkbox'] {

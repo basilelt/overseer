@@ -58,7 +58,7 @@
     padding: 6px 12px 6px 14px;
     border-bottom: 1px solid var(--border);
     background: var(--bg-subtle);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .count {
@@ -72,7 +72,7 @@
     max-width: 640px;
     height: 28px;
     padding: 2px 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text);
   }
   :global(.phone) .scope {
@@ -87,6 +87,6 @@
     contain: paint;
     text-overflow: ellipsis;
     height: 44px;
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
 </style>

@@ -334,7 +334,7 @@
   h2 {
     flex: 1;
     margin: 0;
-    font-size: 16px;
+    font-size: var(--fs-xl);
     font-weight: 600;
     text-align: center;
     overflow: hidden;
@@ -418,10 +418,10 @@
   .name {
     color: var(--text);
     font-weight: 500;
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   .detail {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -429,8 +429,8 @@
   }
   .badge {
     flex: none;
-    font-size: 12px;
-    color: var(--st-input);
+    font-size: var(--fs-sm);
+    color: var(--st-input-ink);
   }
   .stack {
     display: flex;
@@ -449,14 +449,14 @@
   .demo p {
     margin: 0;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
     line-height: 1.5;
   }
   .big {
     min-height: 46px;
     justify-content: center;
     gap: 8px;
-    font-size: 15px;
+    font-size: var(--fs-xl);
     white-space: normal;
   }
   form {
@@ -471,17 +471,17 @@
   }
   label > span,
   legend {
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text-2);
   }
   input:not([type='checkbox']) {
     height: 46px;
     width: 100%;
-    font-size: 16px;
+    font-size: var(--fs-xl);
     padding: 0 12px;
   }
   small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
   }
   small.err,
@@ -543,7 +543,7 @@
   }
   .resolved {
     margin: 0 0 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     word-break: break-all;
   }
@@ -563,7 +563,7 @@
     color: var(--text-3);
   }
   .steps li.done {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .steps li.active {
     color: var(--text);
@@ -576,7 +576,7 @@
   }
   .prompt :global(input) {
     height: 46px;
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
   .prompt :global(.btn) {
     min-height: 44px;
@@ -603,7 +603,7 @@
   pre {
     margin: 8px 0 0;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--text-2);
