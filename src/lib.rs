@@ -1494,7 +1494,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     reg.conn
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
-    let limited = tasks::limited_lines(&reg).map_err(|(_, e)| e)?;
+    let limited = tasks::limited_places(&reg).map_err(|(_, e)| e)?;
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
@@ -1618,7 +1618,11 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
-        l.resume_command = match limited.contains(&l.id) {
+        let in_limits = [Some(&l.id), l.term_id.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|place| limited.contains(place));
+        l.resume_command = match in_limits {
             true => format!("overseer resume {}", l.id),
             false => resume_command(l.agent, &l.cwd, &l.session_id, &args),
         };

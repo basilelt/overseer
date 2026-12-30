@@ -713,10 +713,13 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     Some((root, repo))
 }
 
-pub fn limited_lines(reg: &Registry) -> Res<std::collections::HashSet<String>> {
-    let mut q = sql(reg
-        .conn
-        .prepare("SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)"))?;
+/// Lines and terminals of the tasks with limits. A new session is in its terminal before its line is
+/// written on the task.
+pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> {
+    let mut q = sql(reg.conn.prepare(
+        "SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)
+         UNION SELECT term_id FROM tasks WHERE term_id IS NOT NULL AND cap IN (?1, ?2)",
+    ))?;
     let caps = [
         crate::delegation::Cap::Ask,
         crate::delegation::Cap::ReadOnly,
