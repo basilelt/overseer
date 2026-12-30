@@ -161,8 +161,6 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
           abandon(v, edit, e.at);
         }
         if (e.state === 'starting' || e.state === 'stopped' || e.state === 'failed') {
-          v.busy = false;
-          v.prompted = false;
           for (const i of v.asks.values()) {
             const b = v.blocks[i];
             if (b?.kind === 'permission' && !b.outcome) {

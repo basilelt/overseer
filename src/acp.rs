@@ -1748,7 +1748,7 @@ impl Session {
     }
 
     pub fn revive(self: &Arc<Self>) -> Res<()> {
-        if !self.claim() {
+        if !self.claim()? {
             return Ok(());
         }
         let me = self.clone();
@@ -1756,7 +1756,10 @@ impl Session {
             .name("acp-boot".into())
             .spawn(move || me.run_boot())
             .map(|_| ())
-            .map_err(|e| (500, e.to_string()))
+            .map_err(|e| {
+                self.fail(e.to_string());
+                (500, e.to_string())
+            })
     }
 
     pub fn is_stopped(&self) -> bool {
