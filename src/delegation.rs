@@ -55,7 +55,7 @@ pub fn acp_owner(ctx: &Ctx, id: &str) -> Option<Task> {
         agent: s.agent_id().into(),
         task_type: Some(ACP_OWNER.into()),
         parent_id: s.parent().map(String::from),
-        cap: s.is_read_only().then(|| Cap::ReadOnly.name().into()),
+        cap: (s.is_read_only() || s.in_read_only_mode()).then(|| Cap::ReadOnly.name().into()),
         created_ms: now,
         updated_ms: now,
         ..Default::default()
@@ -374,16 +374,38 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
 
 pub fn stop_acp_children(parents: &[String]) -> usize {
     let mut n = 0;
-    for s in crate::acp::delegated() {
-        if s.parent().is_some_and(|p| parents.iter().any(|x| x == p)) {
-            if s.working() {
-                n += 1;
+    let mut family: Vec<String> = parents.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    let mut grew = true;
+    while grew && seen.len() <= MAX_CHAIN * MAX_LIVE_CHILDREN {
+        grew = false;
+        for s in crate::acp::delegated() {
+            if !seen.contains(&s.id) && s.parent().is_some_and(|p| family.iter().any(|x| x == p)) {
+                seen.insert(s.id.clone());
+                family.push(s.id.clone());
+                grew = true;
+                if s.working() {
+                    n += 1;
+                }
+                let _ = s.cancel();
+                s.stop();
             }
-            let _ = s.cancel();
-            s.stop();
         }
     }
     n
+}
+
+fn cancel_tasks_of(ctx: &Ctx, owners: &[String]) {
+    let Ok(reg) = db(ctx) else { return };
+    let Ok(all) = tasks::all(&reg) else { return };
+    for t in all.iter().filter(|t| {
+        t.parent_id
+            .as_deref()
+            .is_some_and(|p| owners.iter().any(|o| o == p))
+            && live(t)
+    }) {
+        let _ = cancel(ctx, &t.id, &json!({}));
+    }
 }
 
 const ACP_BOOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -570,6 +592,19 @@ pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let was = !s.is_stopped();
     let _ = s.cancel();
     s.stop();
+    let mut family = vec![sid.to_string()];
+    let mut i = 0;
+    while i < family.len() && family.len() <= MAX_CHAIN * MAX_LIVE_CHILDREN {
+        let cur = family[i].clone();
+        for k in crate::acp::delegated() {
+            if k.parent() == Some(cur.as_str()) && !family.contains(&k.id) {
+                family.push(k.id.clone());
+            }
+        }
+        i += 1;
+    }
+    stop_acp_children(&[sid.to_string()]);
+    cancel_tasks_of(ctx, &family);
     Ok(json!({"id": sid, "cancelled": was}))
 }
 
@@ -624,7 +659,7 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .ok_or_else(|| bad("from must be the id of your own task"))?;
     let reg = db(ctx)?;
-    let sender = tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
+    let sender = owner(ctx, &reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
     let lines = crate::daemon::cached_lines(ctx, Some(id)).map_err(|e| (500, e))?;
     let l = crate::actions::find_line(&lines, id).map_err(|e| (404, e))?;
     if sender.line_id.as_deref() == Some(l.id.as_str()) {

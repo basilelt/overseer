@@ -899,7 +899,11 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                     && t.origin.as_deref() == Some("agent")
                 {
                     _spawn = Some(crate::delegation::spawn_lock());
-                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
+                    if let Some(p) = t
+                        .parent_id
+                        .as_deref()
+                        .and_then(|p| crate::delegation::owner(ctx, &reg, p).ok())
+                    {
                         if p.quorum.is_none() {
                             crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
                         }

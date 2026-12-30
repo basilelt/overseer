@@ -426,6 +426,10 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
             Some("session/load") | Some("session/resume") => {
+                if flag("--no-mcp") && p["mcpServers"].as_array().is_some_and(|a| !a.is_empty()) {
+                    s.fail(id, -32602, "mcpServers not supported");
+                    continue;
+                }
                 if flag("--hang-load") && m["method"] == "session/load" {
                     continue;
                 }
