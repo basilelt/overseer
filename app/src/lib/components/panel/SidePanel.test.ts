@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-async function rendered(lastAssistantText: string, extra: { line?: object; activity?: object; git?: boolean; selected?: object | null; terms?: object[]; usage?: object; tasks?: object[] } = {}) {
+async function rendered(lastAssistantText: string, extra: { line?: object; activity?: object; git?: boolean; selected?: object | null; terms?: object[]; usage?: object; tasks?: object[]; acp?: object[] } = {}) {
   vi.resetModules();
   if (extra.usage) (await import('../../usage/store.svelte')).chipFeed.data = extra.usage as never;
+  if (extra.acp) await (await import('../../acp/children.svelte')).refreshAcpKids(() => ({ acpSessions: async () => extra.acp as never }));
   const activity = { l1: { workLog: [], todos: [], editedFiles: [], needsInput: false, lastAssistantText, ...extra.activity } };
   const { app } = await import('../../state.svelte');
   app.data.activity = activity as never;
@@ -136,6 +137,22 @@ describe('SidePanel delegations', () => {
     expect(html).toContain('#2 T2');
     expect(html).toContain('#3 T3');
     expect(html).toContain('data-tour="delegations"');
+  });
+
+  it('lists an ACP session the task delegated like a task child and counts it as active', async () => {
+    const acp = { id: 's1', agent: 'codex', name: 'Codex CLI', cwd: '/w', parent: 'own', state: 'busy', title: 'Fix the parser', createdAt: Date.parse('2026-01-01T00:00:05Z') };
+    const html = await rendered('hi', { tasks: [own], acp: [acp, { ...acp, id: 's2', parent: 'elsewhere', title: 'Other' }] });
+    expect(html).toContain('Fix the parser');
+    expect(html).toContain('Running');
+    expect(html).not.toContain('Other');
+    expect(html).toContain('1 active');
+  });
+
+  it('falls back to the agent name for an untitled ACP session and shows its stopped state', async () => {
+    const html = await rendered('hi', { tasks: [own], acp: [{ id: 's1', agent: 'gemini', name: 'Gemini CLI', cwd: '/w', parent: 'own', state: 'stopped' }] });
+    expect(html).toContain('Gemini CLI');
+    expect(html).toContain('Stopped');
+    expect(html).toContain('>1<');
   });
 
   it('shows nothing when the session delegated nothing', async () => {

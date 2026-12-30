@@ -350,3 +350,210 @@ fn a_read_only_delegation_can_be_messaged_after_a_daemon_restart() {
     wait(|| session(&app, &sid)["lastReply"] == "echo: again");
     assert_eq!(session(&app, &sid)["modes"]["currentModeId"], "plan");
 }
+
+#[test]
+fn a_read_only_delegation_stays_read_only_for_good_when_its_parent_is_deleted() {
+    let mut app = app(
+        "acpd-ro-orphan",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    app.ok("DELETE", &format!("/v1/tasks/{parent}"), Value::Null);
+    app.crash_and_restart();
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/resume"), json!({}));
+    wait(|| session(&app, &sid)["state"] == "ready");
+    let marker = app.fx.wt.join("orphan.txt");
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/prompt"),
+        json!({"text": format!("term touch {}", marker.display())}),
+    );
+    wait(|| {
+        session(&app, &sid)["state"] == "ready" && session(&app, &sid)["lastReply"] != "echo: hi"
+    });
+    assert!(!marker.exists(), "{}", session(&app, &sid));
+}
+
+#[test]
+fn the_session_list_keeps_the_parent_of_a_delegation_after_a_daemon_restart() {
+    let mut app = app("acpd-list-parent", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    app.crash_and_restart();
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == sid.as_str())
+        .unwrap();
+    assert_eq!(row["parent"], parent.as_str(), "{row}");
+}
+
+fn delegate_call(app: &App, own: &str, args: Value) -> Value {
+    let out = common::mcp(
+        app,
+        Some(own),
+        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "delegate_task", "arguments": args}})],
+    );
+    out[0].clone()
+}
+
+#[test]
+fn delegate_task_with_acp_runs_an_agent_that_also_has_a_terminal_mode_as_an_acp_session() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-mcp-both",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_ACP_OPENCODE", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let out = delegate_call(
+        &app,
+        &parent,
+        json!({"title": "t", "description": "say hi", "agent": "opencode", "acp": true}),
+    );
+    let v = out["result"]["structuredContent"].clone();
+    let id = v["id"].as_str().unwrap_or_default();
+    assert!(id.starts_with("acp:"), "{out}");
+    let sid = id.trim_start_matches("acp:");
+    wait(|| status(&app, &parent, sid)["done"] == true);
+    assert_eq!(session(&app, sid)["agent"], "opencode");
+    assert_eq!(session(&app, sid)["parent"], parent.as_str());
+}
+
+#[test]
+fn delegate_task_without_acp_still_starts_a_terminal_task_for_an_agent_with_both_modes() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-mcp-term",
+        json!({"autoConcurrency": 4}),
+        &[("OVERSEER_ACP_OPENCODE", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let out = delegate_call(
+        &app,
+        &parent,
+        json!({"title": "t", "description": "d", "agent": "opencode"}),
+    );
+    let v = out["result"]["structuredContent"].clone();
+    assert!(
+        !v["id"].as_str().unwrap_or_default().starts_with("acp:"),
+        "{out}"
+    );
+    assert_eq!(v["agent"], "opencode", "{out}");
+}
+
+#[test]
+fn a_message_never_lowers_the_stored_read_only_flag() {
+    let mut app = app(
+        "acpd-brk-recompute",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    assert_eq!(v["readOnly"], true, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    let meta = app.fx.state.join("acp").join(&sid).join("meta.json");
+    eprintln!(
+        "BRKX2 meta before {:?}",
+        std::fs::read_to_string(&meta).map(|s| s.contains("\"readOnly\":true"))
+    );
+    let p = app.fx.state.join("config.json");
+    let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    c.as_object_mut().unwrap().remove("startArgs");
+    std::fs::write(&p, c.to_string()).unwrap();
+    app.crash_and_restart();
+    let marker = app.fx.wt.join("brk.txt");
+    let m = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": format!("term touch {}", marker.display())}),
+    );
+    eprintln!("BRKX2 message {m:?}");
+    wait(|| {
+        session(&app, &sid)["state"] == "ready" && session(&app, &sid)["lastReply"] != "echo: hi"
+    });
+    eprintln!("BRKX2 session {}", session(&app, &sid));
+    assert!(!marker.exists(), "stored read-only was dropped");
+}
+
+#[test]
+fn a_revived_read_only_child_is_put_back_in_its_read_only_mode() {
+    let mut app = app(
+        "acpd-brk-resume",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    let modes = |app: &App| {
+        let v = app.ok(
+            "GET",
+            &format!("/v1/acp/sessions/{sid}/events?after=0"),
+            Value::Null,
+        );
+        v.to_string().matches("current_mode_update").count()
+    };
+    let before = modes(&app);
+    app.crash_and_restart();
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/resume"), json!({}));
+    wait(|| session(&app, &sid)["state"] == "ready");
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/prompt"),
+        json!({"text": "yo"}),
+    );
+    wait(|| session(&app, &sid)["lastReply"] == "echo: yo");
+    let after = modes(&app);
+    eprintln!(
+        "BRKX3 before {before} after {after} shown {}",
+        session(&app, &sid)["modes"]["currentModeId"]
+    );
+    assert!(
+        after > before,
+        "no session/set_mode after the reload: before {before}, after {after}"
+    );
+}
+
+#[test]
+fn an_acp_session_of_a_terminal_agent_is_refused_when_its_own_defaults_are_looser_than_the_cap() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-loose-defaults",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "default"]}),
+        &[("OVERSEER_ACP_CODEX", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let home = app.fx.base.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "approval_policy = \"never\"\n").unwrap();
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations"),
+        json!({"agent": "codex", "acp": true, "title": "t", "description": "d"}),
+    );
+    assert_eq!(code, 409, "{v}");
+    std::fs::write(
+        home.join("config.toml"),
+        "approval_policy = \"untrusted\"\n",
+    )
+    .unwrap();
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations"),
+        json!({"agent": "codex", "acp": true, "title": "t", "description": "d"}),
+    );
+    assert_eq!(code, 201, "{v}");
+}

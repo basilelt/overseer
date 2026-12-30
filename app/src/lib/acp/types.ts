@@ -43,6 +43,7 @@ export interface AcpSession {
   agent: string;
   name?: string | null;
   cwd: string;
+  parent?: string | null;
   state: AcpState;
   needsInput?: boolean;
   error?: string | null;

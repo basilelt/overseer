@@ -709,6 +709,7 @@ interface MockOptions {
   spaces?: number;
   platform?: PlatformInfo;
   switchboard?: boolean;
+  acpChild?: boolean;
 }
 
 const urlNumber = (k: string) => (typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get(k)) || 0 : 0);
@@ -909,6 +910,10 @@ export class MockDaemon implements DaemonClient {
     this.live = opts.live ?? true;
     if (opts.switchboard ?? (typeof location !== 'undefined' && new URLSearchParams(location.search).has('switchboard')))
       this.switchboard = { found: true, dir: '/home/dev/.switchboard', imported: false, running: true, sessions: 12, tasks: 4, workspaces: 3, hooks: true, settings: { 'overseer.mockImported': '1' } };
+    if (opts.acpChild ?? (typeof location !== 'undefined' && new URLSearchParams(location.search).has('acpchild'))) {
+      const kid = this.acp.route('POST', '/v1/acp/sessions', new URLSearchParams(), { agent: 'goose', cwd: repoPath('overseer'), text: 'Port the parser' }) as { id: string };
+      this.acp.delegate(kid.id, 'tk_07');
+    }
     this.delayMs = opts.delayMs ?? 300;
     this.devicePlatform = opts.platform;
   }

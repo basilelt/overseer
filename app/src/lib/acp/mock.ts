@@ -17,6 +17,7 @@ interface Live {
   id: string;
   agent: AcpAgent;
   cwd: string;
+  parent: string | null;
   proc: Proc;
   busy: boolean;
   error: string | null;
@@ -120,6 +121,7 @@ export class MockAcp {
       agent: s.agent.id,
       name: s.agent.name,
       cwd: s.cwd,
+      parent: s.parent,
       state: this.stateOf(s),
       needsInput: s.asks.size > 0,
       error: s.error,
@@ -281,6 +283,7 @@ export class MockAcp {
       id,
       agent,
       cwd,
+      parent: null,
       proc: 'starting',
       busy: false,
       error: null,
@@ -388,6 +391,10 @@ export class MockAcp {
       s.waiters.add(done);
       timer = setTimeout(done, Math.min(wait, MAX_WAIT_MS));
     });
+  }
+
+  delegate(id: string, parent: string) {
+    this.get(id).parent = parent;
   }
 
   list(): AcpSession[] {

@@ -2,6 +2,7 @@
   import '../../i18n/parts/dialogs.use';
   import '../../i18n/parts/review.use';
   import { onMount, untrack } from 'svelte';
+  import { visibleClock } from '../../visible-clock';
   import { plainSnippet } from '../../activity';
   import { t, type Key } from '../../i18n.svelte';
   import '../../i18n/parts/delegation.use';
@@ -19,6 +20,8 @@
   const workLogView = preload(() => import('./WorkLog.svelte'));
   const gitView = () => import('../../git/PanelGit.svelte');
   import SessionCost from './SessionCost.svelte';
+  import { acpKids, refreshAcpKids } from '../../acp/children.svelte';
+  import { acpApi } from '../../acp/api';
   import Delegations from './Delegations.svelte';
   import { delegatedBy, delegatedCost, delegations, live } from '../../panel/delegations';
   import PlanLimits from './PlanLimits.svelte';
@@ -50,7 +53,7 @@
   const chip = $derived(chipBeside(item?.termId ? app.data.terms.find((x) => x.id === item.termId)?.profile : undefined, act?.cost));
   const repo = $derived(inRepo(line?.line));
   const ownTask = $derived(lineId ? app.data.tasks.find((x) => x.lineId === lineId) : undefined);
-  const delegated = $derived(delegations(app.data.tasks, ownTask));
+  const delegated = $derived(delegations(app.data.tasks, ownTask, acpKids.list));
   const delegator = $derived(delegatedBy(app.data.tasks, ownTask));
   const delegatedMeta = $derived(
     [live(delegated) ? t('delegation.live', { n: live(delegated) }) : String(delegated.length), delegatedCost(delegated) != null ? formatCost(delegatedCost(delegated)) : ''].filter(Boolean).join(' · ')
@@ -117,6 +120,17 @@
       related = inGit ? (relateds.get(cacheKey(id)) ?? null) : null;
       loadPanel(id, inGit, { activity: (x) => app.loadActivity(x), diff: loadDiff, related: loadRelated });
     });
+  });
+
+  const KIDS_POLL_MS = 5000;
+  $effect(() => {
+    const id = ownTask?.id;
+    const busy = live(delegated) > 0;
+    void app.data.tasks;
+    if (!id || !app.client) return;
+    untrack(() => void refreshAcpKids(acpApi));
+    if (!busy) return;
+    return visibleClock(() => void refreshAcpKids(acpApi), KIDS_POLL_MS);
   });
 
   onMount(() => {

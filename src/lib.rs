@@ -4,6 +4,7 @@ pub mod acp_stub;
 pub mod actions;
 pub mod activity;
 pub mod agents;
+pub mod approval_cfg;
 pub mod autostart;
 pub mod board;
 pub mod broadcast;

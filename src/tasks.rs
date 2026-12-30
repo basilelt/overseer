@@ -51,7 +51,8 @@ columns!(
     quorum,
     votes,
     cost,
-    task_type
+    task_type,
+    cap
 );
 
 pub const CANCELLED: &str = "cancelled";
@@ -102,6 +103,7 @@ pub struct Task {
     pub votes: Option<Value>,
     pub cost: Option<Value>,
     pub task_type: Option<String>,
+    pub cap: Option<String>,
 }
 
 macro_rules! at {
@@ -155,6 +157,7 @@ fn row(r: &Row) -> rusqlite::Result<Task> {
         votes: json_col(r, at!("votes"))?,
         cost: json_col(r, at!("cost"))?,
         task_type: r.get(at!("task_type"))?,
+        cap: r.get(at!("cap"))?,
     })
 }
 
@@ -443,6 +446,7 @@ pub(crate) fn store(reg: &Registry, t: &mut Task, station: &str) -> Res<()> {
         quorum = t.quorum.as_ref().map(Value::to_string),
         votes = t.votes.as_ref().map(Value::to_string),
         task_type = t.task_type,
+        cap = t.cap,
     ))?;
     publish("task.updated", json!({"task": t.to_json(station)}));
     Ok(())
@@ -765,6 +769,7 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
             crate::uploads::keep(&crate::uploads::task_dir(&t.id), &files).map_err(|e| (500, e))?;
         t.description = with_attachments(&t.description, &kept);
     }
+    crate::delegation::stamp(ctx, &reg, &mut t).map_err(|e| (500, e))?;
     insert(&reg, &mut t, &ctx.config.station_id)?;
     Ok(t)
 }
@@ -816,6 +821,7 @@ pub(crate) fn insert(reg: &Registry, t: &mut Task, station: &str) -> Res<bool> {
         quorum = t.quorum.as_ref().map(Value::to_string),
         votes = t.votes.as_ref().map(Value::to_string),
         task_type = t.task_type,
+        cap = t.cap,
     ))?;
     if n == 0 {
         return Ok(false);
@@ -1203,6 +1209,7 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
+    crate::delegation::stamp(ctx, &reg, &mut t).map_err(|e| (500, e))?;
     let cap = crate::delegation::check_cap(ctx, &reg, &t)?;
     let capped = cap != crate::delegation::Cap::None;
     let auto_approve = auto_approve && !capped;
@@ -1269,6 +1276,18 @@ fn launch(
     };
     launch.extra.extend(read_only.iter().cloned());
     launch.extra.extend(extra.iter().cloned());
+    let ask: Vec<String> = if cap == crate::delegation::Cap::Ask {
+        let mut seen: Vec<String> = if agent.start_args {
+            crate::agents::capped_args(agent.id, &ctx.config.start_args, false)
+        } else {
+            vec![]
+        };
+        seen.extend(launch.extra.iter().cloned());
+        crate::approval_cfg::enforce_ask(agent.id, &seen, Path::new(&wt))
+    } else {
+        vec![]
+    };
+    launch.extra.extend(ask.iter().cloned());
     let cmd = argv(
         ctx,
         &t,
@@ -1282,6 +1301,7 @@ fn launch(
     let mut flags = agent.flags(&p.model, &p.effort);
     flags.extend(p.extra.iter().cloned());
     flags.extend(read_only);
+    flags.extend(ask);
     if auto_approve {
         let mut set = launch.extra.clone();
         if agent.start_args {
