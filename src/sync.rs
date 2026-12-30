@@ -46,6 +46,62 @@ pub(crate) fn endpoint(api: &str) -> Result<(String, SocketAddr), String> {
     Ok((base.to_string(), sa))
 }
 
+pub(crate) fn is_loopback(api: &str) -> bool {
+    let rest = api.split_once("://").map_or(api, |(_, r)| r);
+    let host = rest.split('/').next().unwrap_or(rest);
+    let host = match host.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => h,
+        _ => host,
+    };
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    host.eq_ignore_ascii_case("localhost")
+        || match bare {
+            Some(v6) => v6
+                .parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|a| a.is_loopback()),
+            None => host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|a| a.is_loopback()),
+        }
+}
+
+pub(crate) fn api_arg(args: &[String]) -> Option<(&str, bool)> {
+    let (rest, insecure): (Vec<&str>, bool) = (
+        args.iter()
+            .map(String::as_str)
+            .filter(|a| *a != "--insecure")
+            .collect(),
+        args.iter().any(|a| a == "--insecure"),
+    );
+    match rest[..] {
+        ["--api", url] => Some((url, insecure)),
+        _ => None,
+    }
+}
+
+pub(crate) fn check_plain(api: &str, insecure: bool) -> Result<(), String> {
+    if insecure || is_loopback(api) {
+        return Ok(());
+    }
+    Err(format!(
+        "{api} is plain HTTP to another machine, so the token would travel unencrypted. Reach the api through an SSH tunnel (ssh -L 8080:127.0.0.1:8080 HOST, then --api http://127.0.0.1:8080), or pass --insecure if the network already encrypts it (WireGuard, NetBird, Tailscale)"
+    ))
+}
+
+pub(crate) fn warn_plain(file: &str, command: &str, v: &Value) {
+    let api = v["api"].as_str().unwrap_or_default();
+    if let Err(e) = check_plain(api, v["insecure"] == true) {
+        eprintln!("overseer: {file}: {e}. Run `overseer {command}` again to record the choice; it keeps working until then");
+    }
+}
+
+fn print_notice(frame: &Value) {
+    if let Some(n) = frame["notice"].as_str() {
+        let n: String = n.chars().filter(|c| !c.is_control()).collect();
+        eprintln!("overseer: sync: {n}");
+    }
+}
+
 impl Ws {
     pub fn connect(api: &str, station: &str, token: &str) -> Result<Ws, String> {
         let (base, sa) = endpoint(api)?;
@@ -120,6 +176,7 @@ pub struct Client {
     station: String,
     conn: Option<Box<dyn Transport>>,
     snapshot_unacked: Cell<Option<i64>>,
+    policy: Value,
 }
 
 pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -194,6 +251,7 @@ impl Client {
             station: station.into(),
             conn: None,
             snapshot_unacked: Cell::new(None),
+            policy: json!({}),
         })
     }
 
@@ -214,6 +272,17 @@ impl Client {
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
+    }
+
+    pub fn set_policy(&mut self, owner: &str, trusted: &[String]) {
+        self.policy = json!({ "owner": owner, "trustedRequesters": trusted });
+    }
+
+    fn with_policy(&self, mut frame: Value) -> Value {
+        if let (Some(f), Some(p)) = (frame.as_object_mut(), self.policy.as_object()) {
+            f.extend(p.clone());
+        }
+        frame
     }
 
     pub fn acked(&self) -> i64 {
@@ -400,6 +469,7 @@ impl Client {
     pub fn handle(&self, v: &Value, now_ms: i64) -> Result<Vec<Value>, String> {
         match v["kind"].as_str() {
             Some(FRAME_ACK) => {
+                print_notice(v);
                 let seq = v["seq"].as_i64().unwrap_or(0);
                 if v[FRAME_RESYNC] == true {
                     if self.snapshot_unacked.get().is_some() {
@@ -438,10 +508,10 @@ impl Client {
         now_ms: i64,
     ) -> Result<(), String> {
         self.snapshot_unacked.set(None);
-        t.send(&json!({
+        t.send(&self.with_policy(json!({
             "kind": FRAME_HELLO, "stationId": self.station, "daemonVersion": version,
             "lastAckedSeq": self.acked(),
-        }))?;
+        })))?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let ack = loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -457,6 +527,7 @@ impl Client {
                 None => {}
             }
         };
+        print_notice(&ack);
         let frames =
             self.frames_after(ack["seq"].as_i64().unwrap_or(0), ack[FRAME_RESYNC] == true)?;
         frames.iter().try_for_each(|f| t.send(f))?;
@@ -524,14 +595,17 @@ impl Client {
             h["memUsedBytes"] = json!(used);
             h["memTotalBytes"] = json!(total);
         }
-        h
+        self.with_policy(h)
     }
 }
 
 pub fn write_stations(state_dir: &Path, me: &str, v: &Value) -> Result<(), String> {
     let dir = state_dir.join(crate::paths::STATIONS_DIR);
     mkdir_private(&dir).map_err(|e| e.to_string())?;
-    let owner = load_config(state_dir).owner;
+    let owner = match v.get("owner") {
+        Some(o) => o.as_str().map(str::to_string),
+        None => Some(load_config(state_dir).owner),
+    };
     let mut keep = vec![];
     for st in v["stations"].as_array().into_iter().flatten() {
         let Some(id) = st["stationId"].as_str().filter(|i| safe_id(i) && *i != me) else {
@@ -541,7 +615,7 @@ pub fn write_stations(state_dir: &Path, me: &str, v: &Value) -> Result<(), Strin
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|l| l["owner"] == owner.as_str())
+            .filter(|l| owner.is_some() && l["owner"].as_str() == owner.as_deref())
             .collect();
         let body = json!({ "stationId": id, "lastSeenAt": st["lastSeenAt"], "lines": lines });
         private_file(&dir.join(format!("{id}.json")), body.to_string().as_bytes())?;
@@ -575,24 +649,26 @@ fn creds(state_dir: &Path) -> Option<(String, String)> {
     let v: Value =
         serde_json::from_slice(&std::fs::read(state_dir.join(crate::paths::SYNC_FILE)).ok()?)
             .ok()?;
-    Some((
+    let creds = (
         v["api"].as_str()?.to_string(),
         v["token"].as_str()?.to_string(),
-    ))
+    );
+    warn_plain(crate::paths::SYNC_FILE, "enroll", &v);
+    Some(creds)
 }
 
 pub fn cli_enroll(args: &[String]) -> ExitCode {
-    let api = match args {
-        [flag, url]
-            if flag == "--api" && (url.starts_with("http://") || url.starts_with("ws://")) =>
-        {
-            url
-        }
+    let (api, insecure) = match api_arg(args) {
+        Some((url, i)) if url.starts_with("http://") || url.starts_with("ws://") => (url, i),
         _ => {
-            eprintln!("usage: overseer enroll --api http://HOST:PORT  (station token on stdin)");
+            eprintln!("usage: overseer enroll --api http://HOST:PORT [--insecure]  (station token on stdin)");
             return ExitCode::from(2);
         }
     };
+    if let Err(e) = check_plain(api, insecure) {
+        eprintln!("overseer: {e}");
+        return ExitCode::from(2);
+    }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
         eprintln!("overseer: no station token on stdin");
@@ -604,7 +680,7 @@ pub fn cli_enroll(args: &[String]) -> ExitCode {
         .and_then(|_| {
             private_file(
                 &state.join(crate::paths::SYNC_FILE),
-                json!({ "api": api, "token": token.trim() })
+                json!({ "api": api, "token": token.trim(), "insecure": insecure })
                     .to_string()
                     .as_bytes(),
             )
@@ -651,6 +727,10 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
     loop {
         let ctx = Ctx::from_env(&System);
         crate::inbox::process(&ctx);
+        client.set_policy(
+            &ctx.config.owner,
+            &crate::inbox::trusted_requesters(&ctx.state_dir),
+        );
         let scanned: Option<Vec<Value>> = match scan(&ctx) {
             Ok(l) => Some(l.iter().map(|l| l.to_json()["line"].clone()).collect()),
             Err(e) => {
@@ -924,5 +1004,79 @@ mod tests {
         assert_eq!(sent[0]["command"]["reason"], "agent is mid-turn");
         assert_eq!(sent[0]["command"]["lineId"], "vm-1");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn hello_and_heartbeat_carry_who_may_send_commands() {
+        let d = dir("policy");
+        let mut c = Client::open(&d, "vm").unwrap();
+        c.set_policy("alice", &["hub".to_string()]);
+        let f = Fake::default();
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "ack", "seq": 0, "resync": false, "notice": "hi" }));
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        for v in [f.sent.borrow()[0].clone(), c.heartbeat(&[])] {
+            assert_eq!(v["owner"], "alice");
+            assert_eq!(v["trustedRequesters"], json!(["hub"]));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn stations_keep_the_lines_of_the_owner_the_api_names() {
+        let d = dir("stations");
+        mkdir_private(&d).unwrap();
+        std::fs::write(d.join("config.json"), r#"{"owner":"me@example.com"}"#).unwrap();
+        let kept = |frame: Value| -> usize {
+            write_stations(&d, "vm", &frame).unwrap();
+            let v: Value =
+                serde_json::from_slice(&std::fs::read(d.join("stations/o.json")).unwrap()).unwrap();
+            v["lines"].as_array().unwrap().len()
+        };
+        let stations = json!([{ "stationId": "o", "lines": [
+            { "id": "1", "owner": "alice" }, { "id": "2", "owner": "alice" },
+            { "id": "3", "owner": "me@example.com" }, { "id": "4" },
+        ] }]);
+        assert_eq!(kept(json!({ "stations": stations })), 1);
+        assert_eq!(kept(json!({ "owner": "alice", "stations": stations })), 2);
+        assert_eq!(kept(json!({ "owner": null, "stations": stations })), 0);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn plain_urls_are_accepted_only_for_this_machine_or_with_the_flag() {
+        for ok in [
+            "http://localhost:8080",
+            "ws://LOCALHOST/x",
+            "http://127.0.0.1:1",
+            "http://127.0.1.1",
+            "http://[::1]:8080/p",
+            "http://[::1]",
+        ] {
+            assert!(check_plain(ok, false).is_ok(), "{ok}");
+        }
+        for far in [
+            "http://api.example.com:8080",
+            "http://10.0.0.1",
+            "http://0.0.0.0:80",
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "http://127.0.0.1@example.com",
+            "http://127.0.0.1:80@example.com:80",
+            "http://[fd00::1]:80",
+            "http://",
+        ] {
+            assert!(check_plain(far, false).is_err(), "{far}");
+            assert!(check_plain(far, true).is_ok(), "{far}");
+        }
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(api_arg(&args(&["--api", "u"])), Some(("u", false)));
+        assert_eq!(
+            api_arg(&args(&["--insecure", "--api", "u"])),
+            Some(("u", true))
+        );
+        assert_eq!(api_arg(&args(&["--insecure"])), None);
+        assert_eq!(api_arg(&args(&["--api", "u", "x"])), None);
     }
 }

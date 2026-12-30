@@ -603,7 +603,7 @@ impl Api {
             "POST",
             "/v1/stations",
             ADMIN,
-            Some(json!({"stationId": station, "kind": "vm"})),
+            Some(json!({"stationId": station, "kind": "vm", "owner": "dev@example.com"})),
         );
         assert_eq!(code, 201, "{v}");
         v["token"].as_str().unwrap().to_string()

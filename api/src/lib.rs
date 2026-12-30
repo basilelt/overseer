@@ -8,14 +8,14 @@ pub mod wire {
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 use util::{rfc3339, sha256, token, ulid, valid_id};
@@ -25,6 +25,10 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub const OFFLINE_AFTER_MS: i64 = 45_000;
 pub const RETENTION_MS: i64 = 7 * 86_400_000;
+pub const MAX_LINE_BYTES: usize = 16 * 1024;
+pub const MAX_LINES: i64 = 10_000;
+pub const ACT_FOR_OTHERS: &str = "OVERSEER_API_ACT_FOR_OTHERS";
+const NO_OWNER: &str = "unknown";
 const KINDS: [&str; 3] = ["mac", "vm", "runner"];
 const CONTENT_ARGS: [&str; 2] = ["message", "prompt"];
 
@@ -70,6 +74,7 @@ CREATE TABLE IF NOT EXISTS commands (
   body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS commands_line ON commands (line_id);
+CREATE INDEX IF NOT EXISTS commands_pending ON commands (station_id) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   type TEXT NOT NULL,
@@ -85,6 +90,17 @@ CREATE TABLE IF NOT EXISTS webhooks (
 );
 ";
 
+const ATTRIBUTE: &str = "
+WITH w AS (
+  SELECT l.id, COALESCE(
+    (SELECT json_extract(c.body, '$.args.owner') FROM commands c
+      WHERE c.line_id = l.id AND json_extract(c.body, '$.kind') = 'start' LIMIT 1),
+    s.owner, 'unknown') AS owner
+  FROM lines l JOIN stations s ON s.id = l.station_id)
+UPDATE lines SET owner = w.owner, body = json_set(body, '$.owner', w.owner)
+FROM w WHERE lines.id = w.id AND lines.owner != w.owner
+";
+
 pub enum Out {
     Frame(String),
     Close,
@@ -93,6 +109,33 @@ pub enum Out {
 struct Conn {
     generation: u64,
     tx: mpsc::UnboundedSender<Out>,
+    policy: Option<Policy>,
+}
+
+#[derive(Clone)]
+struct Policy {
+    owner: String,
+    trusted: Vec<String>,
+}
+
+impl Policy {
+    fn of(frame: &Value) -> Option<Policy> {
+        Some(Policy {
+            owner: str_field(frame, "owner")?.into(),
+            trusted: frame["trustedRequesters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        })
+    }
+}
+
+struct Source<'a> {
+    station: &'a str,
+    owner: Option<String>,
+    room: i64,
 }
 
 pub struct App {
@@ -106,6 +149,7 @@ pub struct App {
     conns: Mutex<HashMap<String, Conn>>,
     inflight: Mutex<HashMap<String, (String, String)>>,
     generation: AtomicU64,
+    act_for_others: OnceLock<Vec<String>>,
 }
 
 pub struct ApiError(StatusCode, String);
@@ -182,6 +226,9 @@ impl App {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;")
             .and_then(|_| db.execute_batch(SCHEMA))
             .map_err(|e| e.to_string())?;
+        if let Err(e) = db.execute_batch(ATTRIBUTE) {
+            eprintln!("overseer-api: cannot update line owners: {e}");
+        }
         let (hooks, hooks_rx) = mpsc::unbounded_channel();
         Ok(Arc::new(App {
             db: Mutex::new(db),
@@ -194,7 +241,12 @@ impl App {
             conns: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            act_for_others: OnceLock::new(),
         }))
+    }
+
+    pub fn act_for_others(&self, users: Vec<String>) {
+        let _ = self.act_for_others.set(users);
     }
 
     pub fn start(self: &Arc<Self>, sweep_every: Option<Duration>) {
@@ -286,22 +338,34 @@ impl App {
         }
     }
 
-    pub fn station_token_ok(&self, station: &str, token: &str) -> bool {
-        self.db()
-            .query_row(
-                "SELECT 1 FROM stations WHERE id = ?1 AND token_hash = ?2 AND revoked_at IS NULL",
-                params![station, sha256(token)],
-                |_| Ok(()),
-            )
-            .is_ok()
+    fn token_current(db: &Connection, station: &str, hash: &str) -> bool {
+        db.query_row(
+            "SELECT 1 FROM stations WHERE id = ?1 AND token_hash = ?2 AND revoked_at IS NULL",
+            params![station, hash],
+            |_| Ok(()),
+        )
+        .is_ok()
     }
 
-    fn attach(&self, station: &str, tx: mpsc::UnboundedSender<Out>) -> u64 {
+    pub fn station_token_ok(&self, station: &str, hash: &str) -> bool {
+        Self::token_current(&self.db(), station, hash)
+    }
+
+    fn attach(&self, station: &str, hash: &str, tx: mpsc::UnboundedSender<Out>) -> Option<u64> {
+        let db = self.db();
+        if !Self::token_current(&db, station, hash) {
+            return None;
+        }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        if let Some(old) = lock(&self.conns).insert(station.into(), Conn { generation, tx }) {
+        let conn = Conn {
+            generation,
+            tx,
+            policy: None,
+        };
+        if let Some(old) = lock(&self.conns).insert(station.into(), conn) {
             let _ = old.tx.send(Out::Close);
         }
-        generation
+        Some(generation)
     }
 
     fn detach(&self, station: &str, generation: u64) {
@@ -334,15 +398,96 @@ impl App {
                 .unwrap_or(false)
     }
 
-    fn upsert_line(&self, db: &Connection, station: &str, line: &Value) -> rusqlite::Result<bool> {
-        let (Some(id), Some(owner), Some(state)) = (
+    fn station_owner(db: &Connection, station: &str) -> Option<String> {
+        db.query_row("SELECT owner FROM stations WHERE id = ?1", [station], |r| {
+            r.get(0)
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn source<'a>(db: &Connection, station: &'a str) -> rusqlite::Result<Source<'a>> {
+        let used: i64 = db.query_row(
+            "SELECT count(*) FROM lines WHERE station_id = ?1",
+            [station],
+            |r| r.get(0),
+        )?;
+        Ok(Source {
+            station,
+            owner: Self::station_owner(db, station),
+            room: MAX_LINES - used,
+        })
+    }
+
+    fn permit(&self, db: &Connection, station: &str, by: &str) -> Result<(), ApiError> {
+        let policy = lock(&self.conns)
+            .get(station)
+            .and_then(|c| c.policy.clone());
+        let known = policy.is_some();
+        let enrolled = Self::station_owner(db, station);
+        let owner = policy.as_ref().map(|p| p.owner.clone()).or(enrolled);
+        let trusted = policy.map(|p| p.trusted).unwrap_or_default();
+        if owner.as_deref() == Some(by) || trusted.iter().any(|t| t == by) {
+            return Ok(());
+        }
+        let whose = match owner {
+            Some(o) => format!("whose owner is {o:?}"),
+            None => "which has no owner on this api".into(),
+        };
+        let fix = if known {
+            format!("in config.json on {station}, set \"owner\": {by:?} if the station is yours, or add {by:?} to \"trustedRequesters\"")
+        } else {
+            format!("ask the api admin to set the owner if the station is yours (PATCH /v1/stations/{station} {{\"owner\": {by:?}}}), or update overseer on {station} and add {by:?} to \"trustedRequesters\" in its config.json")
+        };
+        Err(fail(
+            StatusCode::FORBIDDEN,
+            &format!("{by:?} may not run commands on station {station}, {whose}: {fix}"),
+        ))
+    }
+
+    fn abandon(
+        &self,
+        db: &Connection,
+        filter: &str,
+        args: &[&dyn rusqlite::ToSql],
+        reason: &str,
+    ) -> rusqlite::Result<()> {
+        let pending: Vec<(String, String)> = db
+            .prepare(&format!(
+                "SELECT id, body FROM commands WHERE status = 'pending' AND {filter}"
+            ))?
+            .query_map(args, |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, body) in pending {
+            lock(&self.inflight).remove(&id);
+            let mut cmd: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
+            cmd["status"] = json!(STATUS_FAILED);
+            cmd["reason"] = json!(reason);
+            cmd["completedAt"] = json!(rfc3339(self.now()));
+            db.execute(
+                "UPDATE commands SET status = ?2, body = ?3 WHERE id = ?1",
+                params![id, STATUS_FAILED, cmd.to_string()],
+            )?;
+            self.emit(db, "command.completed", cmd);
+        }
+        Ok(())
+    }
+
+    fn upsert_line(
+        &self,
+        db: &Connection,
+        source: &mut Source,
+        line: &Value,
+    ) -> rusqlite::Result<bool> {
+        let station = source.station;
+        let (Some(id), Some(_), Some(state)) = (
             str_field(line, "id"),
             str_field(line, "owner"),
             line["state"].as_str().filter(|s| LINE_STATES.contains(s)),
         ) else {
             return Ok(false);
         };
-        if line["stationId"].as_str() != Some(station) {
+        if line["stationId"].as_str() != Some(station) || line.to_string().len() > MAX_LINE_BYTES {
             return Ok(false);
         }
         let old: Option<(String, String)> = db
@@ -356,6 +501,27 @@ impl App {
         if old.as_ref().is_some_and(|(s, _)| s != station) {
             return Ok(false);
         }
+        if old.is_none() {
+            if source.room <= 0 {
+                return Ok(false);
+            }
+            source.room -= 1;
+        }
+        let started_for: Option<String> = db
+            .query_row(
+                "SELECT json_extract(body, '$.args.owner') FROM commands
+                 WHERE line_id = ?1 AND json_extract(body, '$.kind') = 'start' LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let owner = started_for
+            .or_else(|| source.owner.clone())
+            .unwrap_or_else(|| NO_OWNER.into());
+        let mut line = line.clone();
+        line["owner"] = json!(owner);
+        let line = &line;
         db.execute(
             "INSERT INTO lines (id, station_id, owner, ticket_key, state, body, synced_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -427,6 +593,7 @@ impl App {
         if !self.connected(&db, &station) {
             return Err(fail(StatusCode::CONFLICT, "station offline; not queued"));
         }
+        self.permit(&db, &station, by)?;
         let now = self.now();
         let mut stored = args.clone();
         stored.retain(|k, _| !CONTENT_ARGS.contains(&k.as_str()));
@@ -467,6 +634,7 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/stations", post(enrol).get(list_stations))
+        .route("/v1/stations/{id}", patch(set_owner))
         .route("/v1/stations/{id}/token", delete(revoke_station))
         .route("/v1/stations/{id}/sync", get(sync::upgrade))
         .route("/v1/users", post(create_user))
@@ -515,6 +683,9 @@ fn issue(app: &App, table: &str, key: &str, id: &str, extra: Option<(&str, &str)
         ),
     };
     r.map_err(dberr)?;
+    if extra.is_some() {
+        db.execute_batch(ATTRIBUTE).map_err(dberr)?;
+    }
     reply(
         StatusCode::CREATED,
         json!({ key_name(table): id, "token": t }),
@@ -529,9 +700,9 @@ fn key_name(table: &str) -> &'static str {
     }
 }
 
-fn revoke(app: &App, table: &str, key: &str, id: &str) -> Reply {
-    let n = app
-        .db()
+fn revoke(app: &App, table: &str, key: &str, id: &str, pending: &str, reason: &str) -> Reply {
+    let db = app.db();
+    let n = db
         .execute(
             &format!("UPDATE {table} SET token_hash = NULL, revoked_at = ?2 WHERE {key} = ?1"),
             params![id, rfc3339(app.now())],
@@ -540,7 +711,15 @@ fn revoke(app: &App, table: &str, key: &str, id: &str) -> Reply {
     if n == 0 {
         return Err(fail(StatusCode::NOT_FOUND, "not found"));
     }
+    app.abandon(&db, pending, &[&id], reason).map_err(dberr)?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn owner_field(b: &Value) -> Result<&str, ApiError> {
+    match b["owner"].as_str().unwrap_or("") {
+        NO_OWNER => Err(bad("owner: \"unknown\" is reserved")),
+        o => Ok(o),
+    }
 }
 
 async fn enrol(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Value>) -> Reply {
@@ -551,13 +730,32 @@ async fn enrol(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Value>) 
     let kind = str_field(&b, "kind")
         .filter(|k| KINDS.contains(k))
         .ok_or_else(|| bad("kind: mac, vm or runner"))?;
-    issue(
-        &app,
-        "stations",
-        "id",
-        id,
-        Some((kind, b["owner"].as_str().unwrap_or(""))),
-    )
+    issue(&app, "stations", "id", id, Some((kind, owner_field(&b)?)))
+}
+
+async fn set_owner(
+    State(app): State<Arc<App>>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<Value>,
+) -> Reply {
+    app.admin(&h)?;
+    let owner = owner_field(&b)?;
+    if owner.is_empty() {
+        return Err(bad("owner is required: the api user name of its developer"));
+    }
+    let db = app.db();
+    let n = db
+        .execute(
+            "UPDATE stations SET owner = ?2 WHERE id = ?1",
+            params![id, owner],
+        )
+        .map_err(dberr)?;
+    if n == 0 {
+        return Err(fail(StatusCode::NOT_FOUND, "not found"));
+    }
+    db.execute_batch(ATTRIBUTE).map_err(dberr)?;
+    reply(StatusCode::OK, json!({ "stationId": id, "owner": owner }))
 }
 
 async fn revoke_station(
@@ -566,7 +764,14 @@ async fn revoke_station(
     Path(id): Path<String>,
 ) -> Reply {
     app.admin(&h)?;
-    let r = revoke(&app, "stations", "id", &id);
+    let r = revoke(
+        &app,
+        "stations",
+        "id",
+        &id,
+        "station_id = ?1",
+        "the station was revoked before the command was delivered",
+    );
     app.kick(&id);
     r
 }
@@ -574,14 +779,21 @@ async fn revoke_station(
 async fn create_user(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Value>) -> Reply {
     app.admin(&h)?;
     let name = str_field(&b, "name")
-        .filter(|s| valid_id(s) && *s != "admin")
+        .filter(|s| valid_id(s) && !["admin", NO_OWNER].contains(s))
         .ok_or_else(|| bad("name: letters, digits, . _ - @ only"))?;
     issue(&app, "users", "name", name, None)
 }
 
 async fn revoke_user(State(app): State<Arc<App>>, h: HeaderMap, Path(name): Path<String>) -> Reply {
     app.admin(&h)?;
-    let r = revoke(&app, "users", "name", &name);
+    let r = revoke(
+        &app,
+        "users",
+        "name",
+        &name,
+        "json_extract(body, '$.requestedBy') = ?1",
+        "the requester was revoked before the command was delivered",
+    );
     let _ = app.revoked.send(name);
     r
 }
@@ -591,7 +803,7 @@ async fn list_stations(State(app): State<Arc<App>>, h: HeaderMap) -> Reply {
     let db = app.db();
     let mut s = db
         .prepare(
-            "SELECT id, kind, online, last_seen_ms, active_count, mem_used, mem_total, revoked_at IS NOT NULL
+            "SELECT id, kind, online, last_seen_ms, active_count, mem_used, mem_total, revoked_at IS NOT NULL, owner
              FROM stations ORDER BY id",
         )
         .map_err(dberr)?;
@@ -603,6 +815,9 @@ async fn list_stations(State(app): State<Arc<App>>, h: HeaderMap) -> Reply {
                 "online": r.get::<_, bool>(2)?,
                 "revoked": r.get::<_, bool>(7)?,
             });
+            if let Some(o) = r.get::<_, Option<String>>(8)? {
+                v["owner"] = json!(o);
+            }
             if let Some(ms) = r.get::<_, Option<i64>>(3)? {
                 v["lastSeenAt"] = json!(rfc3339(ms));
             }
@@ -750,6 +965,15 @@ async fn create_line(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Va
     let who = app.who(&h)?;
     let field = |k: &str| str_field(&b, k).ok_or_else(|| bad(&format!("{k} is required")));
     let (owner, repo) = (field("owner")?, field("repo")?);
+    if let Who::User(name) = &who {
+        let listed = app.act_for_others.get().is_some_and(|l| l.contains(name));
+        if owner != name && !listed {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                &format!("owner: {name:?} may only start lines as {name:?}, not {owner:?}; to allow it, add {name:?} to {ACT_FOR_OTHERS} on the api"),
+            ));
+        }
+    }
     let branch = match (str_field(&b, "branch"), b["ticketKey"].as_str()) {
         (Some(br), _) => br.to_string(),
         (None, Some(t)) if util::ticket_ok(t) => format!("feedback/{t}"),
@@ -789,20 +1013,28 @@ async fn create_line(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Va
         Some(c) => c["lineId"].as_str().unwrap_or_default().to_string(),
         None => {
             let db = app.db();
-            let station: Option<String> = match b["stationId"].as_str() {
-                Some(s) => app.connected(&db, s).then(|| s.to_string()),
+            let mut candidates: Vec<String> = match b["stationId"].as_str() {
+                Some(s) => vec![s.to_string()],
                 None => db
                     .prepare(
                         "SELECT id FROM stations WHERE kind = 'runner' AND online = 1 AND revoked_at IS NULL
                          ORDER BY last_seen_ms DESC",
                     )
                     .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
-                    .map_err(dberr)?
-                    .into_iter()
-                    .find(|s: &String| app.connected(&db, s)),
+                    .map_err(dberr)?,
             };
-            let station =
-                station.ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, "no runner online"))?;
+            candidates.retain(|s| app.connected(&db, s));
+            let first = candidates
+                .first()
+                .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, "no runner online"))?;
+            let refusal = app.permit(&db, first, &who.name());
+            let station = match candidates
+                .iter()
+                .find(|s| app.permit(&db, s, &who.name()).is_ok())
+            {
+                Some(s) => s.clone(),
+                None => return Err(refusal.err().unwrap_or_else(|| bad("no runner"))),
+            };
             let now = app.now();
             let line_id = format!("{station}-{}", ulid(now));
             let mut line = json!({
@@ -814,7 +1046,13 @@ async fn create_line(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Va
             if let Some(t) = ticket {
                 line["ticketKey"] = json!(t);
             }
-            let _ = app.upsert_line(&db, &station, &line);
+            let mut source = App::source(&db, &station).map_err(dberr)?;
+            source.owner = Some(owner.into());
+            if !app.upsert_line(&db, &mut source, &line).map_err(dberr)? {
+                return Err(bad(&format!(
+                    "line refused: more than {MAX_LINE_BYTES} bytes, or station {station} has {MAX_LINES} lines"
+                )));
+            }
             drop(db);
             let mut args = Map::new();
             for (k, v) in [

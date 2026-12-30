@@ -1,5 +1,5 @@
 use crate::actions::find_line;
-use crate::sync::{endpoint, private_file, safe_id};
+use crate::sync::{api_arg, check_plain, endpoint, private_file, safe_id, warn_plain};
 use crate::util::{parse_rfc3339, shell_quote};
 use crate::wire::{
     STATE_ACTIVE, STATE_HELD, STATE_HUNG_UP, STATE_IDLE, STATUS_FAILED, STATUS_REFUSED,
@@ -18,14 +18,18 @@ pub struct User {
     pub token: String,
 }
 
+static WARNED: std::sync::Once = std::sync::Once::new();
+
 pub fn user(state_dir: &Path) -> Option<User> {
     let v: Value =
         serde_json::from_slice(&std::fs::read(state_dir.join(crate::paths::USER_FILE)).ok()?)
             .ok()?;
-    Some(User {
+    let u = User {
         api: v["api"].as_str()?.to_string(),
         token: v["token"].as_str()?.to_string(),
-    })
+    };
+    WARNED.call_once(|| warn_plain(crate::paths::USER_FILE, "login", &v));
+    Some(u)
 }
 
 pub fn get(u: &User, path: &str) -> Result<(u16, Value), String> {
@@ -272,13 +276,19 @@ pub fn parse_url(url: &str) -> Result<String, String> {
 }
 
 pub fn cli_login(args: &[String]) -> ExitCode {
-    let api = match args {
-        [flag, url] if flag == "--api" && url.starts_with("http://") => url.trim_end_matches('/'),
+    let (api, insecure) = match api_arg(args) {
+        Some((url, i)) if url.starts_with("http://") => (url.trim_end_matches('/'), i),
         _ => {
-            eprintln!("usage: overseer login --api http://HOST:PORT  (user token on stdin)");
+            eprintln!(
+                "usage: overseer login --api http://HOST:PORT [--insecure]  (user token on stdin)"
+            );
             return ExitCode::from(2);
         }
     };
+    if let Err(e) = check_plain(api, insecure) {
+        eprintln!("overseer: {e}");
+        return ExitCode::from(2);
+    }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
         eprintln!("overseer: no user token on stdin");
@@ -293,7 +303,7 @@ pub fn cli_login(args: &[String]) -> ExitCode {
         mkdir_private(&state).map_err(|e| e.to_string())?;
         private_file(
             &state.join(crate::paths::USER_FILE),
-            json!({ "api": u.api, "token": u.token })
+            json!({ "api": u.api, "token": u.token, "insecure": insecure })
                 .to_string()
                 .as_bytes(),
         )?;

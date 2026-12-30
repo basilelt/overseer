@@ -331,6 +331,17 @@ Run in `web` with a fake microphone (`QA_FAKE_AUDIO=<wav>` makes `drive.py` star
 - **P8** No session selected → saying something shows "Open a session first". Settings → Agents → **Voice** shows the switches, pause length, recognition mode and server fields; the choices survive a reload. Check the pill in light and dark and on a phone viewport (on desktop it floats centered above the composer without covering it; on the phone it clears the tab bar and the record pill).
 - **P9** `sandbox.sh crash`, then `start` while voice is on → the app reconnects, voice keeps listening and the next sentence reaches the session.
 
+### Q. Shared API and stations
+
+Command line only. Run `overseer-api` on `127.0.0.1` with a throwaway `OVERSEER_API_DB` and `OVERSEER_ADMIN_TOKEN`, and two stations with their own `OVERSEER_STATE_DIR`, `OVERSEER_SOCKET` and `HOME` (user guide, 9 and 3.4). Never use a deployed API.
+
+- **Q1** Enrol two stations with `"owner":"bob"`, set `"owner": "bob"` in both `config.json`, run `overseer sync` on both → each station's Board and `overseer ls` show the other's lines. Enrol a third for `carol` → neither side sees the other's lines on the Board.
+- **Q2** As `bob`, hold a line of the other station (dry run, then for real) → it is held and `actions.log` there says `requestedBy: bob`. As `carol`, the same command answers 403 and the message names `owner` and `trustedRequesters` and the station. Add `carol` to `trustedRequesters` → within 15 seconds her command runs, without a restart.
+- **Q3** Set the station's `owner` to an email while the API has `bob` → `overseer sync` prints which value to set, and a command from `bob` is refused with the same advice. Enrol a station without an owner → it connects, its lines are listed under `unknown`, and `PATCH /v1/stations/<id>` fixes both without a new token.
+- **Q4** `overseer enroll` and `login` with `http://<another machine>` → refused, naming `ssh -L` and `--insecure`; with `--insecure` accepted; `127.0.0.1` needs no flag. A `sync.json` of an older version still syncs and prints one warning.
+- **Q5** Stop a station's `sync` with `kill -STOP`, send it a command, wait 6 minutes, `kill -CONT` → the command ends as `refused` or `failed` and nothing runs; a new one runs. Stop it again, send a command, revoke the user (then, in another round, the station), `kill -9` the `sync` and start it → the command is `failed` and does not run.
+- **Q6** `kill -9` the API and start it again on the same database → both stations reconnect, lines and owners are as before.
+
 ## Keeping the path current
 
 The path describes the app as it ships, so it changes with the app. A PR that changes what the user can do updates this file in the same PR.
