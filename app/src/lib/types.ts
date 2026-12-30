@@ -867,6 +867,7 @@ export interface ChatTool {
   path?: string;
   command?: string;
   diff?: { old: string; new: string } | { patch: string };
+  more?: { path: string; diff?: { old: string; new: string } }[];
   output?: string;
   truncated?: boolean;
   state: ToolState;

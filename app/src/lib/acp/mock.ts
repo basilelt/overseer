@@ -1,5 +1,5 @@
 import { DaemonError } from '../daemon/client';
-import type { AcpAgent, AcpAuthMethod, AcpEvent, AcpEventsPage, AcpModes, AcpPlanEntry, AcpSession, AcpState, PermissionOption } from './types';
+import type { AcpAgent, AcpAuthMethod, AcpEvent, AcpEventsPage, AcpModes, AcpPlanEntry, AcpSession, AcpState, AcpToolCall, PermissionOption } from './types';
 
 const PAGE = 500;
 const MAX_WAIT_MS = 60_000;
@@ -67,6 +67,17 @@ export const MOCK_ACP_AGENTS: AcpAgent[] = [
 ];
 
 const MODES: AcpModes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] };
+const FULL_CALL: AcpToolCall = {
+  toolCallId: 'c2',
+  title: 'Tidy up',
+  kind: 'execute',
+  rawInput: { command: `rm -rf ${Array.from({ length: 60 }, (_, i) => `build/output/package-${i}`).join(' ')}`, cwd: '/srv/project', timeout: 60 },
+  content: [
+    { type: 'diff', path: '/srv/project/src/one.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' },
+    { type: 'diff', path: '/srv/project/src/two.ts', oldText: null, newText: Array.from({ length: 40 }, (_, i) => `added line ${i}\n`).join('') },
+  ],
+  locations: [{ path: '/srv/project/src/three.ts' }],
+};
 const ALLOW: PermissionOption[] = [
   { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
   { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -229,7 +240,7 @@ export class MockAcp {
         return this.later(s, this.stepMs, () => {
           if (s.gen !== gen || !s.busy) return;
           const req = `p${++this.askN}`;
-          this.push(s, { t: 'permission', reqId: req, toolCall: { toolCallId: 'c2', title: 'Edit file' }, options: ALLOW });
+          this.push(s, { t: 'permission', reqId: req, toolCall: text.includes('full') ? FULL_CALL : { toolCallId: 'c2', title: 'Edit file' }, options: ALLOW });
           s.asks.set(req, {
             options: ALLOW.map((o) => o.optionId),
             done: (o) =>

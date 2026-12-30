@@ -90,6 +90,21 @@ describe('chat markdown rendering cost', () => {
     expectLinearCpu(() => void findPaths(small), () => void findPaths(big));
   });
 
+  const spaces = (n: number) => ' '.repeat(n);
+  it.each<[string, (n: number) => string]>([
+    ['a heading full of spaces', (n) => `# a${spaces(n)}b`],
+    ['a heading full of hashes', (n) => `# ${'# '.repeat(n)}b`],
+    ['open brackets', (n) => '['.repeat(n)],
+    ['open brackets before a broken link', (n) => `${'['.repeat(n)}](`],
+    ['links that never close', (n) => '[a]('.repeat(n)],
+    ['a table row full of spaces', (n) => `a|${spaces(n)}b\n--|--\nc${spaces(n)}|d`],
+    ['a table rule full of spaces', (n) => `a|b\n${spaces(n)}x\n--${spaces(n)}x|`],
+  ])('parses %s in linear time', (_, make) => {
+    const small = make(2000);
+    const big = make(20000);
+    expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
+  });
+
   it('caps the tool diff LCS so huge edits stay linear', () => {
     const text = (n: number) => Array.from({ length: n }, (_, i) => `line ${i} ${i % 3 ? 'same' : 'diff'}`).join('\n');
     const edit = (n: number) => ({ old: text(n), new: text(n).replace(/diff/g, 'changed') });

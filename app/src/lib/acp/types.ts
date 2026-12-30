@@ -89,7 +89,8 @@ export interface AcpToolCall {
 export type AcpToolContent =
   | { type: 'content'; content: { type: string; text?: string } }
   | { type: 'diff'; path: string; oldText?: string | null; newText: string }
-  | { type: 'terminal'; terminalId: string };
+  | { type: 'terminal'; terminalId: string }
+  | { type: 'other'; name: string };
 
 export interface AcpEvent {
   seq: number;

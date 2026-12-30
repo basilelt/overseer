@@ -122,11 +122,27 @@ impl Stub {
                 self.say("planned");
             }
             "perm" => {
+                let call = if a == "full" {
+                    let lines = |w: &str| (0..40).map(|i| format!("{w} {i}\n")).collect::<String>();
+                    json!({"toolCallId": "c2", "title": "Tidy up", "kind": "execute",
+                        "rawInput": {"command": format!("rm -rf {}", (0..60).map(|i| format!("build/output/package-{i}")).collect::<Vec<_>>().join(" ")), "cwd": "/srv/project", "timeout": 60},
+                        "content": [
+                            {"type": "diff", "path": "/srv/project/src/one.ts", "oldText": "const a = 1;\n", "newText": "const a = 2;\n"},
+                            {"type": "diff", "path": "/srv/project/src/two.ts", "oldText": null, "newText": lines("added line")}],
+                        "locations": [{"path": "/srv/project/src/three.ts"}]})
+                } else {
+                    json!({"toolCallId": "c2", "title": "Edit file"})
+                };
+                let mut options = vec![
+                    json!({"optionId": "allow", "name": "Allow", "kind": "allow_once"}),
+                    json!({"optionId": "deny", "name": "Deny", "kind": "reject_once"}),
+                ];
+                if a == "full" {
+                    options.insert(1, json!({"optionId": "always", "name": "Always allow rm -rf build/output/package-0 build/output/package-1 build/output/package-2 in /srv/project", "kind": "allow_always"}));
+                }
                 let r = self.ask(
                     "session/request_permission",
-                    json!({"sessionId": self.sid, "toolCall": {"toolCallId": "c2", "title": "Edit file"}, "options": [
-                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}),
+                    json!({"sessionId": self.sid, "toolCall": call, "options": options}),
                 );
                 let o = &r["result"]["outcome"];
                 let t = match o["outcome"].as_str() {
