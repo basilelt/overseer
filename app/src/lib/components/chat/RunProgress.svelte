@@ -76,7 +76,7 @@
     gap: 5px;
     padding: 6px 12px 8px;
     border-top: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   .head {
@@ -138,7 +138,7 @@
   .seg {
     flex: 1;
     height: 5px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-2);
   }
   .seg.completed {
@@ -151,7 +151,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11.5px;
+    font-size: var(--fs-xs);
   }
   .root {
     display: flex;
