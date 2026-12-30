@@ -453,7 +453,7 @@ fn diff(ctx: &Ctx, id: &str) -> Result<Value, (u16, String)> {
                 vec![]
             };
             let with = |a: &[&'static str]| [a, base.as_slice()].concat();
-            let mut d = g(&with(&["diff", "--no-ext-diff"]))?;
+            let mut d = g(&with(&["diff", "--no-ext-diff", "--no-textconv"]))?;
             let truncated = d.len() > DIFF_CAP;
             if truncated {
                 let mut cut = DIFF_CAP;

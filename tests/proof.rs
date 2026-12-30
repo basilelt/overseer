@@ -1067,3 +1067,28 @@ fn a_real_browser_keeps_the_thumbnail_of_a_worst_case_image_under_60_kb() {
     let bytes = t["data"].as_str().unwrap().len() / 4 * 3;
     assert!(bytes > 1000 && bytes < 60_000, "{bytes}");
 }
+
+#[test]
+fn publishing_images_leaves_the_hooks_and_filters_of_the_repository_alone() {
+    let d = tempfile_dir("proof-pr-hooks");
+    let (app, id, base, bare) = app_with_remote("proof-pr-hooks", &shooter(&d), true);
+    let proj = app.fx.base.join("proj");
+    let mark = d.join("ran");
+    for hook in ["pre-push", "reference-transaction"] {
+        let p = proj.join(".git/hooks").join(hook);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, format!("#!/bin/sh\necho ran >> '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    git(&proj, &["config", "filter.other.clean", "tr a-z A-Z"]);
+    std::fs::write(proj.join(".gitattributes"), "*.png filter=other\n").unwrap();
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"pixels").unwrap();
+    let p = app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    let blob = format!("overseer-proofs:{id}/{}", p["file"].as_str().unwrap());
+    assert_eq!(git(&bare, &["show", &blob]), "pixels");
+    assert!(!mark.exists());
+}

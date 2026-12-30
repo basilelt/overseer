@@ -521,18 +521,6 @@ fn adopt(reg: &Registry, id: &str, parent: &str) -> Res<()> {
     .map(drop)
 }
 
-/// The `path = ...` entries of a `.gitmodules` file, relative to the repository.
-pub fn submodule_paths(gitmodules: &str) -> Vec<String> {
-    gitmodules
-        .lines()
-        .filter_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == "path").then(|| v.trim().trim_matches('"').to_string())
-        })
-        .filter(|p| !p.is_empty() && !Path::new(p).is_absolute())
-        .collect()
-}
-
 /// Nests a workspace for every checked-out submodule of the given top-level workspaces:
 /// creates it, or adopts the top-level workspace already at that path (keeping its id,
 /// tabs and sessions). A submodule workspace the user deleted stays deleted.
@@ -541,15 +529,8 @@ pub fn ensure_submodules(ctx: &Ctx, reg: &Registry, parents: &[Workspace]) -> Re
         .iter()
         .filter(|p| !p.subject && p.parent_id.is_none())
     {
-        let Ok(text) = std::fs::read_to_string(Path::new(&p.path).join(".gitmodules")) else {
-            continue;
-        };
-        for rel in submodule_paths(&text) {
-            let dir = Path::new(&p.path).join(&rel);
-            if !dir.join(".git").exists() {
-                continue;
-            }
-            let Ok(dir) = dir.canonicalize() else {
+        for (rel, dir) in crate::submodules::list(&p.path) {
+            let Ok(dir) = Path::new(&dir).canonicalize() else {
                 continue;
             };
             let path = dir.to_string_lossy().into_owned();
@@ -1106,16 +1087,6 @@ pub fn route(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn submodule_paths_reads_path_entries_and_skips_absolute_ones() {
-        let text = "[submodule \"backend\"]\n\tpath = src/backend/document-service\n\turl = git@x:o/d.git\n\tignore = all\n[submodule \"web\"]\n  path=src/webplatform\n[submodule \"bad\"]\n\tpath = /etc\n\tpath =\n";
-        assert_eq!(
-            submodule_paths(text),
-            vec!["src/backend/document-service", "src/webplatform"]
-        );
-        assert!(submodule_paths("").is_empty());
-    }
 
     #[test]
     fn a_nested_dir_starts_in_its_cwd_but_is_missing_only_when_its_own_folder_is_gone() {

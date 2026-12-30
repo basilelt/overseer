@@ -9,7 +9,7 @@
   import { agentName } from '../../agents';
   import { t, type Key } from '../../i18n.svelte';
   import type { ReviewStore } from '../../review/store.svelte';
-  import { CHIP_TONE, chips, rangeLabel, threadSuggestion } from '../../review/threads';
+  import { CHIP_TONE, chips, rangeLabel } from '../../review/threads';
   import type { Thread } from '../../review/types';
   import { app } from '../../state.svelte';
   import { age } from '../../time';
@@ -30,8 +30,7 @@
   let editing = $state<string | null>(null);
   let editBody = $state('');
   let applying = $state(false);
-  const suggestion = $derived(threadSuggestion(thread));
-  const canApply = $derived(!!suggestion && !thread.outdated && !thread.changed && thread.side === 'new' && !resolved);
+  const canApply = $derived(!thread.outdated && !thread.changed && thread.side === 'new' && !resolved);
 
   async function sendReply() {
     if (await store.reply(thread.id, reply)) {
@@ -45,9 +44,9 @@
     editing = null;
   }
 
-  async function apply() {
+  async function apply(commentId: string, lines: string[]) {
     applying = true;
-    await store.apply(thread);
+    await store.apply(thread, commentId, lines);
     applying = false;
   }
 </script>
@@ -89,7 +88,7 @@
         {#if editing === c.id}
           <CommentBox bind:value={editBody} label={t('review.save')} lines={thread.code.split('\n')} onsubmit={() => saveEdit(c.id)} oncancel={() => (editing = null)} />
         {:else}
-          <Body body={c.body} code={thread.code} onapply={canApply && c.author === 'user' ? apply : undefined} {applying} />
+          <Body body={c.body} code={thread.code} onapply={canApply && c.author === 'user' ? (lines) => apply(c.id, lines) : undefined} {applying} />
         {/if}
       </div>
     {/each}

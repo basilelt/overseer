@@ -78,7 +78,7 @@ export function countByFile(threads: Thread[]): Map<string, number> {
   return out;
 }
 
-const FENCE = /^```([\w-]*)\s*$/;
+const FENCE = /^(`{3,})([\w-]*)[ \t]*$/;
 
 export type Inline = { code: boolean; text: string };
 export type Block = { type: 'p'; inlines: Inline[] } | { type: 'code'; lang: string; text: string } | { type: 'suggestion'; lines: string[] };
@@ -96,7 +96,7 @@ export function inlines(text: string): Inline[] {
 
 export function parseBody(body: string): Block[] {
   const blocks: Block[] = [];
-  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const lines = body.split('\n').map((l) => l.replace(/\r$/, ''));
   let para: string[] = [];
   const flush = () => {
     const text = para.join('\n').trim();
@@ -113,32 +113,24 @@ export function parseBody(body: string): Block[] {
     flush();
     const inner: string[] = [];
     let j = i + 1;
-    while (j < lines.length && !/^```\s*$/.test(lines[j])) inner.push(lines[j++]);
+    const end = new RegExp(`^\`{${m[1].length},}[ \\t]*$`);
+    while (j < lines.length && !end.test(lines[j])) inner.push(lines[j++]);
     i = j;
-    if (m[1] === 'suggestion') blocks.push({ type: 'suggestion', lines: inner });
-    else blocks.push({ type: 'code', lang: m[1], text: inner.join('\n') });
+    if (m[2] === 'suggestion') blocks.push({ type: 'suggestion', lines: inner });
+    else blocks.push({ type: 'code', lang: m[2], text: inner.join('\n') });
   }
   flush();
   return blocks;
 }
 
-export function suggestionOf(body: string): string[] | null {
-  const s = parseBody(body).filter((b) => b.type === 'suggestion');
-  const last = s.at(-1);
-  return last && last.type === 'suggestion' ? last.lines : null;
-}
-
-export function threadSuggestion(t: Thread): string[] | null {
-  for (let i = t.comments.length - 1; i >= 0; i--) {
-    if (t.comments[i].author !== 'user') continue;
-    const s = suggestionOf(t.comments[i].body);
-    if (s) return s;
-  }
-  return null;
+export function suggestionsOf(body: string): string[][] {
+  return parseBody(body).flatMap((b) => (b.type === 'suggestion' ? [b.lines] : []));
 }
 
 export function suggestionBlock(lines: string[]): string {
-  return `\`\`\`suggestion\n${lines.join('\n')}\n\`\`\``;
+  const longest = Math.max(2, ...lines.map((l) => l.match(/^`+/)?.[0].length ?? 0));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}suggestion\n${lines.join('\n')}\n${fence}`;
 }
 
 export function insertSuggestion(body: string, lines: string[]): string {
