@@ -1581,7 +1581,18 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .is_some_and(|a| a.tmux_snapshot)
             .then(|| snap.get(&l.session_id))
             .flatten();
-        let alive_args = f.alive.as_ref().map(|a| &a.1);
+        let seen_args = f.alive.map(|(_, args)| match f.agent == agents::CODEX {
+            true => {
+                let mut known = marks.launch_args.clone().unwrap_or_default();
+                if let Some(i) = l.term_id.as_deref().and_then(term::get).map(|t| t.info()) {
+                    known.extend(i.cmd);
+                    known.extend(i.flags);
+                }
+                codex::carried(&args, &known)
+            }
+            false => args,
+        });
+        let alive_args = seen_args.as_ref();
         let (id, args) = upsert_once(ctx, &reg, &l, alive_args, fallback, db, &mut upserted)?;
         if alive && (marks.held_pid != 0 || marks.closed) && pid != Some(marks.held_pid as u32) {
             reg.set_mark(&id, "held_by_user", None)?;

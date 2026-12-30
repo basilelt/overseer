@@ -21,6 +21,11 @@ pub struct Pane {
     pub command: String,
 }
 
+/// tmux expands `#{...}` and runs `#(...)` in the names and directories it is given.
+pub fn literal(text: &str) -> String {
+    text.replace('#', "##")
+}
+
 const FMT: &str = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{session_attached}\t#{@sb_held}\t#{@claude_session}\t#{pane_dead}\t#{pane_current_command}";
 
 impl Tmux {
