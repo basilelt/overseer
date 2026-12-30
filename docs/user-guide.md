@@ -1376,7 +1376,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
 - **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
   installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
   you name, in its own worktree and in the caller's project, started at once; the same as
-  `create_task` with `status: auto` and the caller as parent), `await_task` (wait up to 300 s,
+  `create_task` with `status: auto` and the caller as parent), `await_task` (wait up to 50 s,
   30 s by default, for it to reach Review, Merged or Closed, or to fail to start, and return its
   status, error, cost and last message; call it again to keep waiting), `cancel_task` (stop a task
   you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
@@ -1390,7 +1390,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   permissive approval mode than the agent that delegated to it (the stricter of the two, down the
   whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
   off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
-  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with an explicit approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with an explicit approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. The cap only knows each CLI's approval switches: a stricter mode of the delegating agent (for example plan mode) is not carried over to a different CLI, the delegated agent then asks for approval as usual. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost).

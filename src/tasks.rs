@@ -650,6 +650,7 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
 }
 
 pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
+    let _spawn = crate::delegation::spawn_lock();
     let title = b["title"]
         .as_str()
         .map(str::trim)
@@ -888,10 +889,14 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                     && t.status != status::AUTO
                     && t.origin.as_deref() == Some("agent")
                 {
-                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
-                        if p.quorum.is_none() {
-                            crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
-                        }
+                    let _spawn = crate::delegation::spawn_lock();
+                    let p = t
+                        .parent_id
+                        .as_deref()
+                        .and_then(|p| get(&reg, p).ok())
+                        .ok_or_else(|| bad("the task that delegated this one no longer exists"))?;
+                    if p.quorum.is_none() {
+                        crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
                     }
                 }
                 t.status = next.into();
@@ -1496,6 +1501,9 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             changed = true;
         }
         if changed {
+            if !get(&reg, &t.id).is_ok_and(|f| f.status == status::IN_PROGRESS) {
+                continue;
+            }
             seen_busy(|s| s.remove(&t.id));
             let _ = task_transition::enter(ctx, &reg, &mut t, IN_PROGRESS, Origin::Reconcile);
             if turn && one_shot {

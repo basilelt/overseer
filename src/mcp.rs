@@ -100,7 +100,7 @@ fn tools(file_tasks: bool) -> Value {
             json!(["title", "description", "agent"])),
         tool("await_task", "Wait for a task you delegated to finish (in review, merged, closed or failed to start) and return its status, error, cost and last message. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
             json!({"id": s("Task id"),
-                   "timeoutSeconds": n("How long to wait, 0 to 300 (default 30)")}),
+                   "timeoutSeconds": n("How long to wait, 0 to 50 (default 30)")}),
             json!(["id"])),
         tool("cancel_task", "Stop a task you delegated, and everything it delegated. You cannot cancel other tasks.",
             json!({"id": s("Task id")}), json!(["id"])),
@@ -462,7 +462,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         }
         "await_task" => {
             let id = s("id").ok_or("id is required")?;
-            let wait = a["timeoutSeconds"].as_u64().unwrap_or(30).min(300);
+            let wait = a["timeoutSeconds"].as_u64().unwrap_or(30).min(50);
             let began = std::time::Instant::now();
             loop {
                 let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;

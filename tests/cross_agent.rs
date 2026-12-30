@@ -540,3 +540,88 @@ fn messaging_a_session_refuses_an_oversized_body() {
     assert_eq!(code, 400, "{v}");
     assert!(v["error"].as_str().unwrap().contains("8000"), "{v}");
 }
+
+#[test]
+fn a_quorum_reviewer_under_a_strict_root_is_capped() {
+    let app = App::new("xa-reviewer", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["codex"]}}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Part", "project": wt, "parentId": id(&root)}),
+    );
+    let wid = id(&w);
+    wait_for(|| (task(&app, &wid)["status"] == "in_progress").then_some(()));
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{wid}"),
+        json!({"status": "in_testing"}),
+    );
+    let reviewer = wait_for(|| {
+        let list = app.ok("GET", "/v1/tasks", Value::Null);
+        let all = list
+            .as_array()
+            .cloned()
+            .or_else(|| list["tasks"].as_array().cloned())?;
+        all.into_iter().find(|t| {
+            t["origin"] == "reviewer" && t["status"] == "in_progress" && t["termId"].is_string()
+        })
+    });
+    assert!(!cmd_of(&app, &reviewer).iter().any(|s| s == "never"));
+}
+
+#[test]
+fn a_session_of_another_project_cannot_be_messaged() {
+    let app = App::new("xa-foreign", json!({"autoConcurrency": 2}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let other = app.fx.base.join("foreign");
+    std::fs::create_dir_all(&other).unwrap();
+    common::git(&other, &["init", "-q", "-b", "main"]);
+    common::git(&other, &["config", "user.email", "d@e.com"]);
+    common::git(&other, &["config", "user.name", "D"]);
+    std::fs::write(other.join("a"), "1").unwrap();
+    common::git(&other, &["add", "-A"]);
+    common::git(&other, &["commit", "-q", "-m", "i"]);
+    let cwd = other.canonicalize().unwrap().to_string_lossy().into_owned();
+    let foreign = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "foreign", "project": cwd, "agent": "claude"}),
+    );
+    let line = app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", id(&foreign)),
+        json!({}),
+    )["lineId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/lines/{line}/agent-message"),
+        json!({"from": id(&root), "body": "hi"}),
+    );
+    assert_eq!(code, 403, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("another project"),
+        "{v}"
+    );
+}

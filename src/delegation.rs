@@ -9,6 +9,12 @@ pub const MAX_LIVE_CHILDREN: usize = 8;
 pub const MAX_LIVE_PER_PROJECT: usize = 16;
 const MAX_CHAIN: usize = 32;
 
+static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    SPAWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn live(t: &Task) -> bool {
     !status::is_done(&t.status)
 }
@@ -100,7 +106,7 @@ fn runs_permissive(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> 
 }
 
 pub fn may_auto_approve(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<bool, String> {
-    if t.origin.as_deref() != Some("agent") {
+    if t.origin.as_deref() != Some("agent") && !crate::quorum::is_reviewer(t) {
         return Ok(true);
     }
     let mut cur = t.clone();
@@ -182,6 +188,9 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         }
         _ => return Err(bad("from must be a task id")),
     }
+    let _started = tasks::start_lock();
+    let all = tasks::all(&reg)?;
+    let t = tasks::get(&reg, id)?;
     let mut stopped: Vec<Task> = descendants(&all, id)
         .into_iter()
         .filter(|(_, d)| live(d))
@@ -193,16 +202,15 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     if stopped.is_empty() {
         return Ok(json!({"id": id, "cancelled": false}));
     }
-    for s in &stopped {
+    for s in &mut stopped {
         if let Some(term) = s.live_term() {
             if let Err(e) = term.kill() {
                 crate::dlog::line("warn", &format!("cancel {}: {e}", s.id));
             }
         }
-        tasks::patch(ctx, &s.id, &json!({"status": status::COMPLETED}))?;
-        let mut n = tasks::get(&reg, &s.id)?;
-        n.error = Some(tasks::CANCELLED.into());
-        tasks::save(ctx, &reg, &mut n)?;
+        s.status = status::COMPLETED.into();
+        s.error = Some(tasks::CANCELLED.into());
+        tasks::save(ctx, &reg, s)?;
     }
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len()}))
 }
