@@ -1,10 +1,8 @@
 import { t } from '../i18n.svelte';
-import { acpTitles, ensureAcpTitles } from './titles.svelte';
-import { acpApi } from './api';
+import { acpTitles } from './titles.svelte';
 
-export function acpTabLabel(id: string): string {
+export const acpTabLabel = (id: string): string => {
   const hit = acpTitles.get(id);
-  if (hit) return hit;
-  queueMicrotask(() => ensureAcpTitles(acpApi));
-  return t('tabs.acp');
-}
+  if (!hit) queueMicrotask(() => void import('./titles-load').then((m) => m.loadAcpTitles()));
+  return hit ?? t('tabs.acp');
+};

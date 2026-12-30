@@ -6,6 +6,7 @@
 </script>
 
 <script lang="ts">
+  const KIND_ICON: Record<string, string> = { browser: 'globe', graph: 'git-branch', worktrees: 'folder-tree', acp: 'bot' };
   import Columns2 from '@lucide/svelte/icons/columns-2';
   import Rows2 from '@lucide/svelte/icons/rows-2';
   import X from '@lucide/svelte/icons/x';
@@ -301,16 +302,8 @@
         {#if tab.item}
           <AgentIcon kind={tab.item.kind} size={12} />
           <span class="dot" style:background={STATE_COLOR[tab.item.state]}></span>
-        {:else if tab.kind === 'browser'}
-          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-globe" /></svg></span>
-        {:else if tab.kind === 'graph'}
-          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-git-branch" /></svg></span>
-        {:else if tab.kind === 'worktrees'}
-          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-folder-tree" /></svg></span>
-        {:else if tab.kind === 'acp'}
-          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-bot" /></svg></span>
         {:else}
-          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-git-compare" /></svg></span>
+          <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-{KIND_ICON[tab.kind] ?? 'git-compare'}" /></svg></span>
         {/if}
         <span class="label">
           <span class="name">{label(tab)}</span>

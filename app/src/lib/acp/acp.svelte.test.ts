@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonError } from '../daemon/client';
 import { setPresence } from '../presence';
 import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, message, MAX_FEEDS, needsSession, resetAcpFeeds } from './acp.svelte';
-import { acpTitles, ensureAcpTitles, resetAcpTitles, TITLES_COOLDOWN_MS, titleOf } from './titles.svelte';
+import { acpTitles, resetAcpTitles, titleOf } from './titles.svelte';
+import { ensureAcpTitles, resetTitlesLoader, TITLES_COOLDOWN_MS } from './titles-load';
 import type { AcpEvent, AcpEventsPage, AcpSession, AcpState } from './types';
 
 const session = (state: AcpState = 'ready', extra: Partial<AcpSession> = {}): AcpSession => ({ id: 's1', agent: 'goose', name: 'Goose', cwd: '/w', state, ...extra });
@@ -31,6 +32,7 @@ beforeEach(() => {
 afterEach(() => {
   resetAcpFeeds();
   resetAcpTitles();
+  resetTitlesLoader();
   setPresence({ visible: true, focused: true });
   vi.useRealTimers();
 });
