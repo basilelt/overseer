@@ -105,6 +105,17 @@ describe('ACP tab', () => {
     expect(h).toContain('data-tour="run-progress"');
   });
 
+  it('lists the sessions and tasks this session delegated in the strip', async () => {
+    const { app } = await import('../state.svelte');
+    const { refreshAcpKids, resetAcpKids } = await import('./children.svelte');
+    app.data.tasks = [{ id: 't1', number: 4, title: 'Write docs', agent: 'gemini', status: 'in_progress', origin: 'agent', parentId: 's1', createdAt: '2026-01-01T00:00:00Z' }] as never;
+    await refreshAcpKids(() => ({ acpSessions: async () => [{ id: 'k1', agent: 'codex', cwd: '/w', state: 'busy', parent: 's1', title: 'Fix parser' }, { id: 'k2', agent: 'codex', cwd: '/w', state: 'busy', parent: 'other', title: 'Foreign' }] }));
+    const h = show({ state: 'busy' }, [go]);
+    resetAcpKids();
+    app.data.tasks = [];
+    expect(h).toContain('2 agents running');
+  });
+
   it('hides the strip when the agent is idle', () => {
     expect(show({}, [go, plan, ev(3, { t: 'turn_end', turn: 1, stopReason: 'end_turn' })])).not.toContain('Run progress');
   });

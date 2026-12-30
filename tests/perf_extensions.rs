@@ -75,11 +75,29 @@ fn install(app: &App) {
     app.ok("POST", "/v1/extensions/install", json!({"path": src}));
 }
 
+const STARTUP_THREADS: [&str; 7] = [
+    "transcripts",
+    "gitgraph",
+    "review-watch",
+    "ports",
+    "vibe-leases",
+    "log-rotate",
+    "notify-rs inoti",
+];
+
+fn request_threads(pid: u32) -> usize {
+    threads(pid)
+        .iter()
+        .filter(|t| !STARTUP_THREADS.contains(&t.as_str()))
+        .count()
+}
+
 #[test]
 fn without_extensions_the_daemon_adds_no_thread_and_no_process() {
     let app = App::new("perf-ext-none", json!({"autoConcurrency": 0}));
     let pid = app.daemon_pid();
-    let (t0, c0) = (threads(pid).len(), children(pid));
+    wait(|| threads(pid).iter().any(|t| t == "log-rotate"));
+    let (t0, c0) = (request_threads(pid), children(pid));
     for _ in 0..20 {
         app.ok("GET", "/v1/extensions", Value::Null);
         app.ok("GET", "/v1/extensions/tools", Value::Null);
@@ -87,10 +105,10 @@ fn without_extensions_the_daemon_adds_no_thread_and_no_process() {
     assert_eq!(ext_threads(pid), 0);
     assert_eq!(children(pid), c0);
     assert!(
-        threads(pid).len() <= t0 + 2,
+        request_threads(pid) <= t0 + 2,
         "{} -> {}",
         t0,
-        threads(pid).len()
+        request_threads(pid)
     );
 }
 
@@ -132,6 +150,7 @@ fn a_burst_of_unrelated_events_does_not_wake_an_extension() {
     app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
     let dir = app.fx.base.join("w");
     std::fs::create_dir_all(&dir).unwrap();
+    common::git(&dir, &["init", "-q", "-b", "main"]);
     for i in 0..20 {
         app.ok("POST", "/v1/projects", json!({"path": dir, "n": i}));
     }

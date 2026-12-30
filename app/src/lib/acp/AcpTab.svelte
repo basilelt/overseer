@@ -35,6 +35,9 @@
   import { acpApi } from './api';
   import { entryOf, settled } from './entries';
   import { acpProgress } from './progress';
+  import { acpKids, refreshAcpKids } from './children.svelte';
+  import { delegations, live as liveDelegations } from '../panel/delegations';
+  import { visibleClock } from '../visible-clock';
   import { pendingAsks, type Block } from './reduce';
 
   let { tabKey, tab, focused }: { tabKey: string; tab: TabInfo; focused: boolean } = $props();
@@ -63,7 +66,9 @@
   const asks = $derived(live ? pendingAsks(view) : []);
   const busy = $derived(phaseOf === 'busy' || (live && view.busy));
   const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
-  const progress = $derived(acpProgress(view, session));
+  const delegated = $derived(delegations(app.data.tasks, session ? { id: session.id } : undefined, acpKids.list));
+  const kidsSig = $derived(app.data.tasks.reduce((n, x) => (x.parentId === session?.id ? n + x.id + x.status : n), ''));
+  const progress = $derived(acpProgress(view, session, delegated));
   const showProgress = $derived(progressVisible(progress, busy, phaseOf === 'busy' || phaseOf === 'ready'));
   const modes = $derived(session?.modes?.availableModes ?? []);
   const mode = $derived(view.mode ?? session?.modes?.currentModeId ?? '');
@@ -72,6 +77,17 @@
   const dot = $derived(asks.length ? 'input' : phaseOf === 'busy' ? 'busy' : phaseOf === 'ready' ? 'idle' : phaseOf === 'failed' ? 'failed' : phaseOf === 'starting' ? 'paused' : 'ended');
 
   $effect(() => feed.attach());
+
+  const KIDS_POLL_MS = 5000;
+  $effect(() => {
+    const sid = session?.id;
+    const active = liveDelegations(delegated) > 0;
+    void kidsSig;
+    if (!sid || !app.client) return;
+    untrack(() => void refreshAcpKids(acpApi));
+    if (!active) return;
+    return visibleClock(() => void refreshAcpKids(acpApi), KIDS_POLL_MS);
+  });
 
   onMount(() => onPresence((p) => (shownWindow = p.visible)));
 
