@@ -153,12 +153,28 @@ jobs:
           apt: tmux
           rust: "true"
           rust-components: clippy, rustfmt
+          rust-targets: wasm32-wasip1
           rust-workspaces: |
             . -> target
             api -> api/target
           check: cargo cargo-fmt cargo-clippy tmux git ssh ssh-keygen
 
-      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml
+      - id: wasmtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.local/wasmtime
+          key: wasmtime-v52.0.1-x86_64-linux
+
+      - if: steps.wasmtime.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz
+          echo "d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
+          mkdir -p ~/.local/wasmtime
+          tar -xJf "$RUNNER_TEMP/wasmtime.tar.xz" -C ~/.local/wasmtime --strip-components=1
+
+      - run: echo "$HOME/.local/wasmtime" >>"$GITHUB_PATH"
+
+      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml && cargo fetch --locked --manifest-path ext/examples/hello/Cargo.toml
 
       - run: cargo fmt --check && cargo fmt --check --manifest-path api/Cargo.toml
 

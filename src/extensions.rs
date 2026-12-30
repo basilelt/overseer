@@ -889,8 +889,14 @@ impl Proc {
     }
 
     fn shutdown(&self) {
+        if self.begin_stop() {
+            self.finish_stop(Instant::now() + Duration::from_millis(1500));
+        }
+    }
+
+    fn begin_stop(&self) -> bool {
         if self.dead.swap(true, Ordering::SeqCst) {
-            return;
+            return false;
         }
         self.stdin_open.store(false, Ordering::SeqCst);
         let _ = self.tx.try_send(
@@ -898,8 +904,11 @@ impl Proc {
         );
         self.stop.notify_all();
         self.fail_pending("extension stopped");
+        true
+    }
+
+    fn finish_stop(&self, until: Instant) {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        let until = Instant::now() + Duration::from_millis(1500);
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
@@ -1237,6 +1246,27 @@ pub fn stop(id: &str) {
         }
     }
     stop_worker(id);
+}
+
+pub fn stop_all(grace: Duration) {
+    let slots: Vec<(String, Arc<Slot>)> = {
+        let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
+    };
+    let mut procs = vec![];
+    for (id, s) in &slots {
+        stop_worker(id);
+        if let Some(p) = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            p.begin_stop();
+            procs.push(p);
+        }
+    }
+    let until = Instant::now() + grace;
+    for p in &procs {
+        p.finish_stop(until);
+    }
 }
 
 pub fn validate_ui(v: &Value) -> Result<(), String> {
@@ -1595,7 +1625,19 @@ fn ensure_worker(state: &Path, m: &Manifest) {
     }
 }
 
+static STATE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn resume_workers() {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(state) = state {
+        for (m, _) in enabled_manifests(&state) {
+            ensure_worker(&state, &m);
+        }
+    }
+}
+
 pub fn on_daemon_start(state: &Path) {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
     for (m, _) in enabled_manifests(state) {
         ensure_worker(state, &m);

@@ -220,3 +220,44 @@ fn the_hello_example_runs_sandboxed_under_the_real_wasmtime() {
     );
     assert_eq!(v["ui"]["children"][3]["items"], json!(["sandboxed"]));
 }
+
+const GRACEFUL: &str = "read l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile read l; do :; done\necho bye > \"$OVERSEER_EXT_DATA/graceful\"\nexit 0\n";
+
+const STUBBORN: &str = "trap '' TERM HUP\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile :; do sleep 1; done\n";
+
+#[test]
+fn a_hot_upgrade_lets_an_extension_exit_gracefully_and_kills_only_stragglers() {
+    let app = App::new("ext-upgrade", json!({"autoConcurrency": 0}));
+    script_ext(&app, GRACEFUL, |m| m["events"] = json!([]));
+    app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    let pid = app.daemon_pid();
+    let kids = children(pid);
+    assert_eq!(kids.len(), 1, "{kids:?}");
+    let (code, r) = app.req(
+        "POST",
+        "/v1/upgrade",
+        json!({"path": common::bin(), "force": true}),
+    );
+    assert_eq!(code, 202, "{r}");
+    wait(|| !alive(kids[0]));
+    let marker = app.fx.state.join("extension-data/script/graceful");
+    assert!(marker.exists(), "extension was killed instead of stopped");
+}
+
+#[test]
+fn a_hot_upgrade_kills_an_extension_that_ignores_the_stop_after_a_bounded_wait() {
+    let app = App::new("ext-upgrade-stuck", json!({"autoConcurrency": 0}));
+    script_ext(&app, STUBBORN, |m| m["events"] = json!([]));
+    app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
+    let kids = children(app.daemon_pid());
+    assert_eq!(kids.len(), 1, "{kids:?}");
+    let start = std::time::Instant::now();
+    let (code, r) = app.req(
+        "POST",
+        "/v1/upgrade",
+        json!({"path": common::bin(), "force": true}),
+    );
+    assert_eq!(code, 202, "{r}");
+    wait(|| !alive(kids[0]));
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
