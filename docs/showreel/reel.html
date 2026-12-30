@@ -1199,7 +1199,7 @@ function fwin(T, k, z0, z1, fn, cap, capT) {
   X.save(); X.globalAlpha = a; X.translate(960, 540); X.scale(z, z); X.translate(-960, -540);
   X.shadowColor = 'rgba(0,0,0,0.6)'; X.shadowBlur = 60; X.shadowOffsetY = 24; drawWin(X, REV, 0); X.shadowColor = 'transparent'; X.shadowBlur = 0; X.shadowOffsetY = 0;
   X.save(); rr(X, REV.x, REV.y, REV.w, REV.h, 18); X.clip(); X.translate(REV.x, REV.y); X.scale(REV.w / 1600, REV.h / 880); fn(X, u, T, s); X.restore(); X.restore();
-  rise(X, cap, 960, 108, 52, 800, 'd', C.ink, T, s + capT, { al: 'center', st: 0.012, tr: -1.5, t1: 1e9 });
+  rise(X, cap, 960, 108, 52, 800, 'd', C.ink, T, s + capT, { al: 'center', st: 0.004, dur: 0.22, tr: -1.5, t1: 1e9 });
   const mk = Math.min(1, T - s > 0.3 ? 1 : 0);
 }
 const ent = (u, a, b) => E.o4(P(u, a, b));
@@ -1220,9 +1220,9 @@ const AGS = ['Claude Agent', 'Codex', 'Gemini CLI', 'GitHub Copilot', 'Cursor', 
 const AGC = ['#e8a33a', '#22c55e', '#a855f7', '#818cf8', '#f472b6', '#38bdf8', '#4ade80', '#f59e0b', '#3b82f6', '#fb923c'];
 const GLY2 = ['✳', '</>', '✦', '◎', '▲', '◇', '◆', '✚', '☾', '◐'];
 function agentsPanel(c, u) {
-  pnl(c, 24, 92, 780, 764, 'New ACP agent session', `${Math.round(47 * E.io2(P(u, 0.04, 0.4)))} agents`, ent(u, 0, 0.06), (x, y, w) => {
+  pnl(c, 24, 92, 780, 764, 'New ACP agent session', `${Math.round(46 * E.io2(P(u, 0.04, 0.4)))} agents`, ent(u, 0, 0.06), (x, y, w) => {
     rr(c, x + 26, y + 84, w - 52, 52, 10); c.fillStyle = '#101013'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#3c3c44'; c.stroke();
-    tx(c, 'Search agents', x + 48, y + 118, 22, 400, 'u', C.ink3);
+    tx(c, 'Search agents', x + 48, y + 118, 22, 400, 'u', C.ink2);
     AGS.forEach((n, i) => {
       const p = ent(u, 0.06 + i * 0.011, 0.14 + i * 0.011); if (p <= 0) return;
       const cx = x + 26 + (i % 3) * 244, cy = y + 160 + Math.floor(i / 3) * 70, hl = i === 1 && u > 0.42;
@@ -1234,11 +1234,11 @@ function agentsPanel(c, u) {
   });
 }
 function delegPanel(c, u) {
-  pnl(c, 830, 92, 746, 372, 'Delegated', `${u > 0.6 ? 2 : 1} active`, ent(u, 0.36, 0.46), (x, y, w) => {
+  pnl(c, 830, 92, 746, 372, 'Delegated', '1 active', ent(u, 0.36, 0.46), (x, y, w) => {
     const px = x + 28, py = y + 84;
     rr(c, px, py + 56, 230, 78, 14); c.fillStyle = '#17171a'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#34343a'; c.stroke();
     avatar(c, px + 36, py + 95, 17, AGC[0], '✳'); tx(c, 'Claude Agent', px + 66, py + 90, 21, 700, 'u', C.ink); tx(c, 'task #12', px + 66, py + 116, 16, 400, 'm', C.ink2);
-    const ch = [['Codex', 'Running', C.blue, 1, 0.5], ['Gemini CLI', 'Done', C.green, 2, 0.62], ['Cursor', 'Needs input', C.orange, 0, 0.74]];
+    const ch = [['Codex', 'Running', C.blue, 1, 0.5], ['Gemini CLI', 'Done', C.gray, 2, 0.62], ['Cursor', 'Needs input', C.green, 0, 0.74]];
     ch.forEach(([n, st, col, gi, ts], i) => {
       const yy = py + i * 88, p = ent(u, ts, ts + 0.1), ex = x + 380;
       c.save(); c.globalAlpha *= p;
@@ -1253,10 +1253,10 @@ function delegPanel(c, u) {
 function stripPanel(c, u) {
   pnl(c, 830, 488, 746, 368, 'Run progress', 'Step 3/5', ent(u, 0.5, 0.6), (x, y, w) => {
     const f = E.io2(P(u, 0.56, 0.92)), seg = (w - 52 - 4 * 8) / 5;
-    for (let i = 0; i < 5; i++) { const sx = x + 26 + i * (seg + 8), fill = clamp(f * 3.2 - i * 0.6 + 0.2); rr(c, sx, y + 86, seg, 14, 7); c.fillStyle = '#26262b'; c.fill(); if (fill > 0) { rr(c, sx, y + 86, seg * fill, 14, 7); c.fillStyle = i < 2 ? C.green : C.blue; c.fill(); } }
-    const st = [['Read the failing test', 1], ['Write the migration', 1], ['Run the suite', f > 0.45 ? 1 : 2], ['Fix the two regressions', 0], ['Open the pull request', 0]];
-    st.forEach(([s, k], i) => { const yy = y + 124 + i * 36; dot(c, x + 38, yy + 12, 8, k === 1 ? C.green : k === 2 ? C.blue : '#3a3a42'); if (k === 1) { c.lineWidth = 2.5; c.strokeStyle = '#0b0b0c'; c.beginPath(); c.moveTo(x + 33, yy + 12); c.lineTo(x + 37, yy + 16); c.lineTo(x + 44, yy + 8); c.stroke(); } tx(c, s, x + 62, yy + 19, 20, k === 2 ? 600 : 400, 'u', k ? C.ink : C.ink2); });
-    tx(c, '2 agents running', x + w - 26, y + 346, 18, 500, 'm', C.blue, 'right');
+    for (let i = 0; i < 5; i++) { const sx = x + 26 + i * (seg + 8), fill = clamp(f * 3.2 - i * 0.6 + 0.2) * (i < 3 ? 1 : 0); rr(c, sx, y + 86, seg, 14, 7); c.fillStyle = '#26262b'; c.fill(); if (fill > 0) { rr(c, sx, y + 86, seg * fill, 14, 7); c.fillStyle = i < 2 ? C.gray : C.blue; c.fill(); } }
+    const st = [['Read the failing test', 1], ['Write the migration', 1], ['Run the suite', 2], ['Fix the two regressions', 0], ['Open the pull request', 0]];
+    st.forEach(([s, k], i) => { const yy = y + 124 + i * 36; dot(c, x + 38, yy + 12, 8, k === 1 ? C.gray : k === 2 ? C.blue : '#3a3a42'); if (k === 1) { c.lineWidth = 2.5; c.strokeStyle = '#0b0b0c'; c.beginPath(); c.moveTo(x + 33, yy + 12); c.lineTo(x + 37, yy + 16); c.lineTo(x + 44, yy + 8); c.stroke(); } tx(c, s, x + 62, yy + 19, 20, k === 2 ? 600 : 400, 'u', k ? C.ink : C.ink2); });
+    tx(c, '1 agent running', x + w - 26, y + 346, 18, 500, 'm', C.blue, 'right');
     tx(c, 'Codex  ·  running pnpm test', x + 26, y + 346, 17, 400, 'm', C.ink2);
   });
 }
@@ -1282,7 +1282,7 @@ function thumb(c, x, y, w, h, after, p) {
   c.save(); rr(c, x, y, w, h, 12); c.clip();
   c.fillStyle = '#1b1b1f'; c.fillRect(x, y, w, 30); dot(c, x + 16, y + 15, 4.5, C.red); dot(c, x + 32, y + 15, 4.5, C.amber); dot(c, x + 48, y + 15, 4.5, C.green);
   rr(c, x + 20, y + 48, w * 0.5, 16, 6); c.fillStyle = '#2a2a31'; c.fill();
-  for (let i = 0; i < 3; i++) { rr(c, x + 20 + i * (w - 40) / 3, y + 84, (w - 40) / 3 - 10, h > 200 ? 54 : 24, 8); c.fillStyle = '#1e1e23'; c.fill(); }
+  for (let i = 0; i < 3; i++) { rr(c, x + 20 + i * (w - 40) / 3, y + 84, (w - 40) / 3 - 10, h > 200 ? 54 : 16, 8); c.fillStyle = '#1e1e23'; c.fill(); }
   if (h > 200) rr(c, x + 20, y + 152, w - 40, 14, 6); c.fillStyle = '#222228'; if (h > 200) c.fill();
   const bh = h > 200 ? 36 : 26, by = y + h - (h > 200 ? 62 : 38);
   rr(c, x + 20, by, 130, bh, bh / 2);
@@ -1300,10 +1300,10 @@ function proofPanel(c, u) {
     if (g > 0) {
       c.save(); c.globalAlpha *= g; c.translate(0, (1 - g) * 24);
       rr(c, x + 26, y + 428, w - 52, 280, 14); c.fillStyle = '#17171a'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#34343a'; c.stroke();
-      avatar(c, x + 62, y + 466, 16, C.amber, '◉'); tx(c, 'overseer', x + 92, y + 472, 19, 700, 'u', C.ink); tx(c, 'commented on the pull request', x + 180, y + 472, 18, 400, 'u', C.ink2);
+      avatar(c, x + 62, y + 466, 16, C.amber, '◉'); tx(c, 'overseer', x + 92, y + 472, 19, 700, 'u', C.ink); tx(c, 'proof for the pull request', x + 180, y + 472, 18, 400, 'u', C.ink2);
       tx(c, 'Fix the save button state', x + 50, y + 530, 24, 700, 'u', C.ink);
-      thumb(c, x + 50, y + 552, 200, 124, true, 1); thumb(c, x + 270, y + 552, 200, 124, false, 1);
-      pill(c, 'proof attached', x + w - 250, y + 612, 18, C.green);
+      thumb(c, x + 50, y + 552, 200, 124, false, 1); thumb(c, x + 270, y + 552, 200, 124, true, 1);
+      pill(c, 'proof ready', x + w - 250, y + 612, 18, C.green);
       c.restore();
     }
   });
@@ -1319,13 +1319,13 @@ function v1EveryScene(T) {
   fwin(T, 2, 1.0, 1.02, (c, u) => {
     v1Bar(c, 2);
     pnl(c, 24, 92, 780, 380, 'Connect', 'basilelt.github.io/overseer/app', ent(u, 0, 0.1), (x, y, w) => {
-      tx(c, 'Connect over SSH', x + 28, y + 112, 22, 700, 'u', C.ink);
+      tx(c, 'Servers', x + 28, y + 112, 22, 700, 'u', C.ink);
       const rows = [['dev-box', 'relay.example.net', 'Connected', C.green], ['gpu-rig', 'relay.example.net', 'Connecting', C.amber]];
       rows.forEach(([n, h, st, col], i) => { const p = ent(u, 0.1 + i * 0.1, 0.2 + i * 0.1); c.save(); c.globalAlpha *= p; const yy = y + 140 + i * 84; rr(c, x + 28, yy, w - 56, 70, 12); c.fillStyle = '#17171a'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#34343a'; c.stroke(); tx(c, n, x + 52, yy + 32, 22, 700, 'u', C.ink); tx(c, h, x + 52, yy + 57, 16, 400, 'm', C.ink2); dot(c, x + w - 190, yy + 36, 6, col); tx(c, st, x + w - 174, yy + 42, 18, 500, 'u', C.ink2); c.restore(); });
-      tx(c, 'End to end: the relay only carries encrypted bytes.', x + 28, y + 340, 18, 400, 'u', C.ink3);
+      tx(c, 'End to end: the relay only carries encrypted bytes.', x + 28, y + 340, 18, 400, 'u', C.ink2);
     });
     pnl(c, 830, 92, 746, 380, 'System', 'This machine', ent(u, 0.1, 0.2), (x, y, w) => {
-      const f = ent(u, 0.2, 0.5), m = [['CPU', 0.46, C.blue, '46%'], ['Memory', 0.62, C.purple, '19.8 GB'], ['GPU', 0.78, C.green, '78%'], ['VRAM', 0.54, C.orange, '12.9 GB']];
+      const f = ent(u, 0.2, 0.5), m = [['CPU', 0.46, C.blue, '46%'], ['Memory', 0.62, C.blue, '19.8 GB'], ['GPU', 0.78, C.blue, '78%'], ['VRAM', 0.54, C.blue, '12.9 GB']];
       m.forEach(([l, v, col, s], i) => meter(c, x + 28 + (i % 2) * 356, y + 112 + Math.floor(i / 2) * 92, 330, l, v * f, col, s));
       tx(c, 'Metrics', x + 28, y + 322, 19, 700, 'u', C.ink2);
       let xx = x + 130; ['CPU', 'Memory', 'GPU', 'VRAM', 'Network'].forEach((s, i) => { sf(c, 17, 500, 'u'); const w2 = c.measureText(s).width + 28, on = i < 4; rr(c, xx, y + 298, w2, 34, 17); c.fillStyle = on ? rgba(C.blue, 0.16) : 'transparent'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = on ? C.blue : '#3c3c44'; c.stroke(); tx(c, s, xx + 14, y + 321, 17, 500, 'u', on ? '#8db4ff' : C.ink2); xx += w2 + 8; });
@@ -1342,7 +1342,7 @@ function v1EveryScene(T) {
       }
     });
     pnl(c, 830, 496, 746, 360, 'Extensions', '3 installed', ent(u, 0.3, 0.4), (x, y, w) => {
-      [['Ports', 'Running', C.green, 'read your sessions'], ['Notifier', 'On, asleep until used', C.ink2, 'show notifications'], ['Deploy panel', 'Off', C.ink3, 'use the network']].forEach(([n, st, col, cap], i) => { const p = ent(u, 0.4 + i * 0.08, 0.5 + i * 0.08); c.save(); c.globalAlpha *= p; const yy = y + 84 + i * 90; rr(c, x + 26, yy, w - 52, 78, 12); c.fillStyle = '#17171a'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#34343a'; c.stroke(); dot(c, x + 52, yy + 30, 6, col); tx(c, n, x + 70, yy + 36, 22, 700, 'u', C.ink); tx(c, st, x + w - 46, yy + 34, 17, 500, 'u', C.ink2, 'right'); tx(c, 'Allowed to ' + cap, x + 52, yy + 62, 16, 400, 'u', C.ink3); c.restore(); });
+      [['Ports', 'Running', C.green, 'read your sessions'], ['Notifier', 'On, asleep until used', C.ink2, 'show notifications'], ['Deploy panel', 'Off', C.ink3, 'use the network']].forEach(([n, st, col, cap], i) => { const p = ent(u, 0.4 + i * 0.08, 0.5 + i * 0.08); c.save(); c.globalAlpha *= p; const yy = y + 84 + i * 90; rr(c, x + 26, yy, w - 52, 78, 12); c.fillStyle = '#17171a'; c.fill(); c.lineWidth = 1.5; c.strokeStyle = '#34343a'; c.stroke(); dot(c, x + 52, yy + 30, 6, col); tx(c, n, x + 70, yy + 36, 22, 700, 'u', C.ink); tx(c, st, x + w - 46, yy + 34, 17, 500, 'u', C.ink2, 'right'); tx(c, 'Allow: ' + cap, x + 52, yy + 62, 16, 400, 'u', C.ink2); c.restore(); });
     });
   }, 'Anywhere. Extend everything.', 0.0);
 }
@@ -1409,7 +1409,7 @@ function logo(t) {
   }
 }
 
-const LBL = [[DROP, '01  AGENTS'], [3.75, '02  ORBIT'], [bt(10), '03  SESSIONS'], [bt(12), '04  TASKS'], [bt(14), '05  QUORUM'], [bt(17), '06  REVIEW'], [bt(20), '07  HOSTS'], [bt(22), '08  ANYWHERE'], [bt(26), '09  AGENTS'], [bt(27), '10  TALK'], [bt(28), '11  EVERYWHERE']];
+const LBL = [[DROP, '01  AGENTS'], [3.75, '02  ORBIT'], [bt(10), '03  SESSIONS'], [bt(12), '04  TASKS'], [bt(14), '05  QUORUM'], [bt(17), '06  REVIEW'], [bt(20), '07  HOSTS'], [bt(22), '08  ANYWHERE'], [bt(26), '09  ACP'], [bt(27), '10  TALK'], [bt(28), '11  EVERYWHERE']];
 const tcode = t => { const f = Math.round(t * FPS), s = Math.floor(f / FPS), ff = f % FPS; return `00:00:${String(s).padStart(2, '0')}:${String(ff).padStart(2, '0')}`; };
 function hud(c, t, tt) {
   const a = 0.62 * E.o2(P(t, DROP, DROP + 0.3)) * (1 - P(t, FIN - 0.5, FIN));
