@@ -57,6 +57,17 @@ def launch_chromium(p):
         return p.chromium.launch(executable_path=fallback, args=args)
 
 
+CORS_TEXT = re.compile(r"access control checks|not allowed by Access-Control-Allow-Origin|Preflight response is not successful", re.I)
+CORS_HINT = (
+    "QA harness, not an app bug: the page is not same-origin with the API (the daemon sends no CORS headers on purpose). "
+    "WebKit cannot disable CORS: load the app from drive.APP (the QA_PORT proxy), never from QA_WEB"
+)
+
+
+def annotate(text):
+    return f"{text} [{CORS_HINT}]" if CORS_TEXT.search(text) else text
+
+
 def launch(p, viewport=DESKTOP, mode=None):
     global APP
     engine, device = MODES[mode or os.environ.get("QA_MODE", "web")]
@@ -72,8 +83,8 @@ def launch(p, viewport=DESKTOP, mode=None):
     ctx.add_init_script(path=f"{D}/shim.js")
     pg = ctx.new_page()
     errors = []
-    pg.on("console", lambda m: errors.append(f"{m.type}: {m.text}") if m.type == "error" else None)
-    pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+    pg.on("console", lambda m: errors.append(annotate(f"{m.type}: {m.text}")) if m.type == "error" else None)
+    pg.on("pageerror", lambda e: errors.append(annotate(f"pageerror: {e}")))
     return b, pg, errors
 
 
