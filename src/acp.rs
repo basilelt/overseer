@@ -1043,12 +1043,22 @@ impl Session {
         self.set_proc(&mut g, Proc::Failed, Some(msg));
     }
 
-    pub fn boot(self: &Arc<Self>) {
-        {
-            let mut g = self.inner();
-            g.error = None;
-            self.set_proc(&mut g, Proc::Starting, None);
+    fn claim(&self) -> bool {
+        let mut g = self.inner();
+        if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
+            return false;
         }
+        self.set_proc(&mut g, Proc::Starting, None);
+        true
+    }
+
+    pub fn boot(self: &Arc<Self>) {
+        if self.claim() {
+            self.run_boot();
+        }
+    }
+
+    fn run_boot(self: &Arc<Self>) {
         let conn = match self.spawn_agent() {
             Ok(c) => c,
             Err(e) => return self.fail(e),
@@ -1239,9 +1249,12 @@ impl Session {
             }
             self.push(&mut g, ev);
         };
-        let needs_boot = matches!(self.inner().proc, Proc::Stopped | Proc::Failed);
-        if needs_boot {
-            self.boot();
+        self.boot();
+        {
+            let g = self.inner();
+            let _ = self
+                .cv
+                .wait_timeout_while(g, init_timeout() * 2, |g| g.proc == Proc::Starting);
         }
         let conn = match self.require_conn() {
             Ok(c) => c,
@@ -1487,10 +1500,11 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
     });
     lock(sessions()).insert(id, session.clone());
     session.save();
+    session.claim();
     let me = session.clone();
     std::thread::Builder::new()
         .name("acp-boot".into())
-        .spawn(move || me.boot())
+        .spawn(move || me.run_boot())
         .map_err(|e| (500, e.to_string()))?;
     Ok(session)
 }
@@ -1697,16 +1711,14 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
             (200, json!({"ok": true}))
         }),
         ("POST", ["v1", "acp", "sessions", id, "resume"]) => get(state, id).and_then(|s| {
-            {
-                let g = s.inner();
-                if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
-                    return Err((409, format!("the session is {}", g.proc.name())));
-                }
+            if !s.claim() {
+                let name = s.inner().proc.name();
+                return Err((409, format!("the session is {name}")));
             }
             let me = s.clone();
             std::thread::Builder::new()
                 .name("acp-boot".into())
-                .spawn(move || me.boot())
+                .spawn(move || me.run_boot())
                 .map_err(|e| (500, e.to_string()))?;
             Ok((202, s.json()))
         }),
@@ -2097,6 +2109,18 @@ mod tests {
         assert_eq!(s.configure(&json!({})).err().unwrap().0, 400);
         s.inner().proc = Proc::Stopped;
         assert_eq!(s.configure(&json!({"modeId": "x"})).err().unwrap().0, 409);
+    }
+
+    #[test]
+    fn claim_lets_one_boot_through_at_a_time() {
+        let (s, _c) = fake("claim", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        assert!(s.claim());
+        assert!(!s.claim());
+        s.inner().proc = Proc::Failed;
+        assert!(s.claim());
+        s.inner().proc = Proc::Ready;
+        assert!(!s.claim());
     }
 
     #[test]

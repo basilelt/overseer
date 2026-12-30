@@ -197,6 +197,12 @@ impl Stub {
                 eprintln!("stub crashed on purpose");
                 std::process::exit(3);
             }
+            "flood" => {
+                let n: usize = a.parse().unwrap_or(100);
+                for i in 0..n {
+                    self.say(&format!("{i} "));
+                }
+            }
             "bigout" => {
                 self.say(&"x".repeat(300_000));
             }
