@@ -310,7 +310,20 @@ describe('request text that looks like something else', () => {
     expect(parsePrompt('Run this:\n> make clean\n> echo done\nContinue? [y/N]', 'gemini', 24)!.question).toBe('Run this:\n> make clean\n> echo done\nContinue? [y/N]');
   });
 
+  it('keeps bullets above the question of an agent that prints no turns', () => {
+    expect(parsePrompt('Delete these:\n• a\n• b\nContinue? [y/N]', 'aider', 24)!.question).toBe('Delete these:\n• a\n• b\nContinue? [y/N]');
+    expect(parsePrompt('Run make:\n● note\nOK?\n❯ Yes\n  No', 'opencode', 24)!.question).toBe('Run make:\n● note\nOK?');
+  });
+
+  it('never treats two commands as the same prompt', () => {
+    const key = (n: number) => cardKey(permission(`⠿ make ${n}`));
+    expect(key(1)).not.toBe(key(2));
+    const open = (n: number) => cardKey(parsePrompt(`Run\n⠿ make ${n}s\n❯ Yes\n  No`, 'opencode', 24));
+    expect(open(1)).not.toBe(open(2));
+  });
+
   it('spells out characters that would not show', () => {
+    expect(parsePrompt('Run?\n❯ Yes\u00ad\n  N\u{e0041}o', 'opencode', 24)!.options.map((o) => o.label)).toEqual(['Yes\\u00ad', 'N\\ue0041o']);
     expect(permission('echo a\u202eb\u200bc').question).toContain('echo a\\u202eb\\u200bc');
   });
 

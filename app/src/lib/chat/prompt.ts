@@ -36,6 +36,7 @@ const TAB = /([☐□◻☒■◼✔✓])\s+(.+?)(?=\s+[☐□◻☒■◼✔✓
 const EDGE = /^[─━═]{8,}\s*$/;
 const TURN = /^[•●⏺✻✽✢›❯]\s/;
 const REVIEW = /^ {0,2}Review your answers\s*$/;
+const PRINTS_TURNS = new Set(['claude', 'codex']);
 const LIVE = /^\s*[⠀-⣿✻✽✢✶✳◐◓◑◒]\s/;
 const HEADER = /^\s*[☐□◻☒■◼]\s/;
 const OPENER = /^ {0,2}(Would you like|Do you want|Allow) /;
@@ -53,7 +54,7 @@ function shortcut(label: string): string | null {
 }
 
 function label(text: string): string {
-  return text.replace(SHORTCUT, '').trim();
+  return visible(text.replace(SHORTCUT, '').trim());
 }
 
 type Above = Pick<PromptCard, 'question' | 'cut' | 'open'>;
@@ -66,12 +67,13 @@ function dedent(lines: string[]): string {
 }
 
 function reader(lines: string[], from: number, agent: string, rows: number): Reader {
+  const turns = PRINTS_TURNS.has(agent);
   return (first, form = false) => {
     const end = from + first;
     let i = end - 1;
     while (i >= 0 && !lines[i].trim()) i--;
     const last = i;
-    while (i >= 0 && !EDGE.test(lines[i]) && !(form && TABS.test(lines[i])) && !(i < last && TURN.test(lines[i])) && !(form && HEADER.test(lines[i]))) i--;
+    while (i >= 0 && !EDGE.test(lines[i]) && !(form && TABS.test(lines[i])) && !(turns && i < last && TURN.test(lines[i])) && !(form && HEADER.test(lines[i]))) i--;
     let top = i + 1;
     let bounded = i >= 0;
     const full = rows > 0 && lines.length >= rows - 6;
@@ -128,7 +130,7 @@ function details(lines: string[], from: number, to: number): string | undefined 
     if (!t || RULE.test(t) || SUBMIT.test(t) || !/^\s{2,}/.test(lines[i])) break;
     out.push(t);
   }
-  return out.length ? out.join(' ') : undefined;
+  return out.length ? visible(out.join(' ')) : undefined;
 }
 
 function wrapped(lines: string[], from: number, to: number): string {
@@ -190,7 +192,7 @@ function numbered(lines: string[], agent: string, read: Reader): PromptCard | nu
     } else o.keys = agent === 'codex' && sc ? [sc] : agent === 'codex' && !sc ? arrows(cursorIdx, j) : [String(g.n)];
     return o;
   });
-  const top: Above = review >= 0 ? { question: lines.slice(review, group[0].i).map((l) => l.trim()).filter((t) => t && !RULE.test(t)).join('\n') } : read(group[0].i, ask);
+  const top: Above = review >= 0 ? { question: lines.slice(review, group[0].i).map((l) => l.trim()).filter((t) => t && !RULE.test(t)).map(visible).join('\n') } : read(group[0].i, ask);
   const card: PromptCard = { ...top, options };
   if (head) card.tabs = head;
   if (submitAt >= 0) card.submit = { label: lines[submitAt].trim().match(SUBMIT)![1], keys: arrows(cursor, submitN) };
@@ -255,14 +257,14 @@ export function parsePrompt(screen: string, agent: string, rows = 0): PromptCard
   return numbered(tail, agent, read) ?? letters(tail, read) ?? cursorMenu(tail, read) ?? yesNo(tail, read);
 }
 
+const COUNTER = /\d+(?:\.\d+)?(?=\s*(?:ms|s|m|h|k?\s*tokens)\b)/g;
+
 /** What the card shows, without the counters of the running line that may stand above it. */
 export function cardKey(card: PromptCard | null): string {
   if (!card) return '';
-  const question = card.question
-    .split('\n')
-    .map((l) => (LIVE.test(l) ? l.replace(LIVE, '').replace(/\d+/g, '0') : l))
-    .join('\n');
-  return JSON.stringify({ ...card, question });
+  if (!card.open || !LIVE.test(card.question)) return JSON.stringify(card);
+  const [line, ...rest] = card.question.split('\n');
+  return JSON.stringify({ ...card, question: [line.replace(LIVE, '').replace(COUNTER, '0'), ...rest].join('\n') });
 }
 
 export const PICKER_PROBES_MS = [400, 800, 1300];

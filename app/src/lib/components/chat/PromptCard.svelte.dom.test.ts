@@ -64,6 +64,19 @@ describe('prompt card', () => {
     expect(button('1. Yes').disabled).toBe(false);
   });
 
+  it('reads again when the agent has not drawn yet, then gives the choices back', async () => {
+    api.screen.mockResolvedValue(prompt('make'));
+    await open();
+    button('1. Yes').click();
+    await vi.advanceTimersByTimeAsync(500);
+    flushSync();
+    expect(button('1. Yes').disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    flushSync();
+    expect(button('1. Yes').disabled).toBe(false);
+    expect(api.keys).toHaveBeenCalledTimes(1);
+  });
+
   it('answers a prompt below a line that keeps counting', async () => {
     let n = 0;
     api.screen.mockImplementation(async () => ({ text: `⠋ Thinking ${++n}s\n\nRun make?\n❯ Yes\n  No`, rows: 40 }));

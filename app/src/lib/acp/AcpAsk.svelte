@@ -169,6 +169,7 @@
   }
   .opts .btn {
     max-width: 100%;
+    align-items: flex-start;
     height: auto;
     min-height: 28px;
     max-height: 5lh;
@@ -188,6 +189,7 @@
   }
   :global(.phone) .opts .btn {
     min-height: 44px;
+    padding-block: 11px;
     flex: 1 1 40%;
     justify-content: center;
   }

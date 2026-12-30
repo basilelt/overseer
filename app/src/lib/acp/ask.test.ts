@@ -114,6 +114,12 @@ describe('what a permission request asks for', () => {
     expect(v([{ type: 'content', content: { type: 'text', text: 'x' } }])).toBe(false);
   });
 
+  it('keeps a short value that is only named like an attachment, and text meant for another file', () => {
+    expect(askDetails(call({ rawInput: { data: 'make clean' } }), undefined, '').args).toBe('data: make clean');
+    const content = ['/a', '/b'].map((path) => ({ type: 'diff' as const, path, oldText: '', newText: `${path} text` }));
+    expect(askDetails(call({ content, rawInput: { file_path: '/b', new_string: '/a text' } }), undefined, '').args).toBe('new_string: /a text');
+  });
+
   it('counts long paths and argument names as shortened', () => {
     const known = (u: object) => {
       const b = reduce(EMPTY_VIEW, [{ seq: 1, t: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'c', ...u } }]).blocks[0];

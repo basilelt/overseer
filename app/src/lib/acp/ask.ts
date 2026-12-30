@@ -75,11 +75,9 @@ function readable(p: unknown): boolean {
 
 const located = (l: unknown): boolean => isObj(l) && typeof l.path === 'string' && !!l.path;
 
-function json(v: unknown): string {
-  const whole = safeJson(v);
-  if (whole.length < 4000 || !isObj(v)) return whole;
+function partJson(v: unknown): string {
   // Images and attachments travel as base64, which nobody can read.
-  const short = (x: unknown): unknown => (isObj(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, (k === 'data' || k === 'blob') && typeof y === 'string' ? `(${y.length} characters)` : short(y)])) : x);
+  const short = (x: unknown): unknown => (isObj(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, (k === 'data' || k === 'blob') && typeof y === 'string' && y.length > 200 ? `(${y.length} characters)` : short(y)])) : x);
   return safeJson(short(v));
 }
 
@@ -119,18 +117,21 @@ export function askDetails(asked: AcpToolCall | undefined, known: AcpToolCall | 
   const files = filesOf(call);
   const text = plan ? '' : textOf(call);
   const named = raw.command !== undefined && raw.command !== null ? 'command' : 'cmd';
+  const target = Object.entries(raw).find(([k, v]) => PATHS.has(k) && typeof v === 'string')?.[1];
+  const edited = target === undefined ? files : files.filter((f) => f.path === target);
   const shown = (k: string, v: unknown): boolean => {
     if (v === null || v === undefined || k === cwdKey || (command && k === named)) return true;
     if (typeof v !== 'string') return false;
     if (SAID.has(k) && v.trim() && (v.trim() === text.trim() || v.trim() === plan || v === command)) return true;
-    return (PATHS.has(k) && files.some((f) => f.path === v)) || (OLD.has(k) && files.some((f) => f.diff?.old === v)) || (NEW.has(k) && files.some((f) => f.diff?.new === v));
+    if (PATHS.has(k)) return files.some((f) => f.path === v);
+    return (OLD.has(k) && edited.some((f) => f.diff?.old === v)) || (NEW.has(k) && edited.some((f) => f.diff?.new === v));
   };
   const args: string[] = [];
   const kind = asked?.kind ?? known?.kind;
   if (!command && (kind === 'delete' || kind === 'move')) args.push(`kind: ${kind}`);
-  if (isObj(call.rawInput)) for (const [k, v] of Object.entries(raw)) if (!shown(k, v)) args.push(`${k}: ${typeof v === 'string' && v ? v : json(v)}`);
-  if (!isObj(call.rawInput) && call.rawInput !== undefined && call.rawInput !== null) args.push(typeof call.rawInput === 'string' ? call.rawInput : json(call.rawInput));
-  for (const p of odd) args.push(json(p));
+  if (isObj(call.rawInput)) for (const [k, v] of Object.entries(raw)) if (!shown(k, v)) args.push(`${k}: ${typeof v === 'string' && v ? v : safeJson(v)}`);
+  if (!isObj(call.rawInput) && call.rawInput !== undefined && call.rawInput !== null) args.push(typeof call.rawInput === 'string' ? call.rawInput : safeJson(call.rawInput));
+  for (const p of odd) args.push(partJson(p));
   const own = untick(title.trim());
   return {
     title: own === command.trim() || own === text.trim() ? '' : visible(title),

@@ -8,11 +8,13 @@
   import { app } from '../../state.svelte';
   import { enterAction } from '../../chat/composer';
   import { cardKey, parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
+  import { visible } from '../../chat/visible';
   import { errorText } from '../../error-text';
 
   let { lineId, agent, waiting, probe = 0, command = '', onterminal }: { lineId: string; agent: string; waiting: boolean; probe?: number; command?: string; onterminal: () => void } = $props();
 
   const SETTLE_MS = 450;
+  const REREADS = 3;
 
   let root = $state<HTMLDivElement>();
   let card = $state<PromptCard | null>(null);
@@ -38,7 +40,7 @@
 
   function show(next: PromptCard | null, text: string) {
     card = next;
-    excerpt = next ? '' : text.trim().replace(/\n\s*\n+/g, '\n\n');
+    excerpt = next ? '' : visible(text).trim().replace(/\n\s*\n+/g, '\n\n');
   }
 
   async function refresh(settle = false) {
@@ -71,13 +73,15 @@
     return false;
   }
 
-  function later() {
+  function later(answered = cardKey(card), left = REREADS) {
     clearTimeout(timer);
     const id = lineId;
     settling = true;
     timer = setTimeout(async () => {
       await refresh(true);
-      if (id === lineId) settling = false;
+      if (id !== lineId) return;
+      if (left > 1 && card && cardKey(card) === answered) later(answered, left - 1);
+      else settling = false;
     }, SETTLE_MS);
   }
 
