@@ -135,6 +135,11 @@ describe('the reply heard back through the microphone', () => {
     expect(hear(reply, said, { at: 3000, after: 200 }).text).toBe(said);
   });
 
+  it('does not send a longer scrap with a word misheard, but sends one that ends on a word of the user', () => {
+    expect(hear(CI, 'the dependency instal which takes', { at: 3000, after: 200 }).ignored).toBe('the dependency instal which takes');
+    expect(hear(CI, 'dependency install which takes staging', { at: 3000, after: 200 }).text).toBe('dependency install which takes staging');
+  });
+
   it('does not send the last words that ring on when the reply ends', () => {
     expect(hear(PR, 'soon as they finish.', { ended: true, after: 100 })).toEqual({ text: '', ignored: 'soon as they finish.' });
   });

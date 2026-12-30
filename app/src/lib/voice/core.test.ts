@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, SEND_TIMEOUT_MS, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply, type Ticket } from './core';
+import { BACK_MS, BACK_OVER_REPLY_MS, MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, SEND_TIMEOUT_MS, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply, type Ticket } from './core';
 import { QUIET, rig, SPEECH } from './mock-rig';
 import { SttError } from './stt';
 
@@ -67,6 +67,7 @@ describe('VoiceSession', () => {
     expect(r.speaker.stop).toHaveBeenCalled();
     expect(r.v.state.phase).toBe('hearing');
     expect(r.mic.startCapture).toHaveBeenCalledTimes(2);
+    expect(r.mic.startCapture).toHaveBeenLastCalledWith(BACK_OVER_REPLY_MS);
   });
 
   it('does not hear its own playback as the user, but still yields to a louder voice', async () => {
@@ -687,7 +688,7 @@ describe('VoiceSession', () => {
       const r = rig();
       await r.start();
       r.frames(SPEECH, SPLIT_MS + 5000);
-      expect((r.mic.startCapture as ReturnType<typeof vi.fn>).mock.calls).toEqual([[undefined], [true]]);
+      expect((r.mic.startCapture as ReturnType<typeof vi.fn>).mock.calls).toEqual([[BACK_MS], [0]]);
     });
   });
 

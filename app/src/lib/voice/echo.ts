@@ -126,6 +126,7 @@ export class EchoGuard {
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
+    if (keys.length > 2 && !this.spoken.includes('?') && near(keys.slice(-1), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     const echoed = keys.filter((k) => near([k], around));

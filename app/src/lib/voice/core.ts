@@ -65,6 +65,8 @@ export const MAX_TURN_MS = 600_000;
 export const MAX_KEPT_MS = 300_000;
 export const STT_TIMEOUT_MS = 20_000;
 export const SEND_TIMEOUT_MS = 60_000;
+export const BACK_MS = 320;
+export const BACK_OVER_REPLY_MS = 1000;
 export const MIC_WAIT_MS = 400;
 
 export const speakBudgetMs = (text: string) => 4000 + text.length * 120;
@@ -107,6 +109,7 @@ export class VoiceSession {
   private chain: Promise<void> = Promise.resolve();
   private outbox = new Map<string, Promise<unknown>>();
   private turn = 0;
+  private back = BACK_MS;
   private kept: Job[] = [];
   private drops = 0;
   private told = new Map<string, string>();
@@ -156,6 +159,7 @@ export class VoiceSession {
         this.frames = 0;
         this.split = 0;
         this.turn++;
+        this.back = this.vad.guarded ? BACK_OVER_REPLY_MS : BACK_MS;
         this.heardAt = this.now() - this.vad.startMs;
         this.dispatch({ type: 'speechStart' });
       } else if (ev === 'end') this.dispatch({ type: 'speechEnd' });
@@ -216,7 +220,7 @@ export class VoiceSession {
         if (!f.more) this.to = this.d.target();
         this.sess = this.early ?? this.stt.start();
         this.early = null;
-        this.mic?.startCapture(f.more);
+        this.mic?.startCapture(f.more ? 0 : this.back);
         return;
       }
       case 'finishCapture':

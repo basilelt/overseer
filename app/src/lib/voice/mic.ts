@@ -1,6 +1,7 @@
 import { CAPTURE_RATE, type Utterance } from './stt';
 import { concat } from './wav';
 import { WORKLET_NAME, WORKLET_URL } from './worklet';
+import { FRAME_MS } from './vad';
 import { errorText } from '../error-text';
 
 export type MicFailure = 'mic-denied' | 'mic-unavailable' | 'mic-blocked';
@@ -19,8 +20,8 @@ export class MicError extends Error {
 }
 
 export interface Mic {
-  /** `more` goes on right where the last capture stopped, instead of a little before now. */
-  startCapture(more?: boolean): void;
+  /** Starts `backMs` ago, at most a second: 0 goes on right where the last capture stopped. */
+  startCapture(backMs: number): void;
   stopCapture(): Promise<Utterance>;
   close(): void;
 }
@@ -118,9 +119,9 @@ export const openMic: MicOpener = async (h) => {
     if (!closed) h.onLost();
   });
   return {
-    startCapture(more) {
+    startCapture(backMs) {
       if (!settles.length) chunks = [];
-      node.port.postMessage(more ? 'more' : 'start');
+      node.port.postMessage(Math.round(backMs / FRAME_MS));
     },
     stopCapture() {
       return new Promise<Utterance>((resolve) => {

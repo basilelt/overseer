@@ -99,7 +99,7 @@ describe('openMic', () => {
     });
     const mic = await openMic(handlers);
     expect(rates).toEqual([16000, undefined]);
-    mic.startCapture();
+    mic.startCapture(320);
     const done = mic.stopCapture();
     port.onmessage?.({ data: { pcm: new Float32Array([1]), done: true } });
     expect((await done).rate).toBe(48000);
@@ -110,13 +110,13 @@ describe('openMic', () => {
     try {
       const { port } = device({});
       const mic = await openMic(handlers);
-      mic.startCapture();
+      mic.startCapture(320);
       port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
       const first = mic.stopCapture();
       await vi.advanceTimersByTimeAsync(STOP_MS);
       expect((await first).pcm).toEqual(new Float32Array([1]));
       port.onmessage?.({ data: { done: true } });
-      mic.startCapture();
+      mic.startCapture(320);
       const second = mic.stopCapture();
       port.onmessage?.({ data: { pcm: new Float32Array([2]), done: true } });
       expect((await second).pcm).toEqual(new Float32Array([2]));
@@ -128,10 +128,10 @@ describe('openMic', () => {
   it('keeps both halves apart when a new capture starts before the last one is delivered', async () => {
     const { port } = device({});
     const mic = await openMic(handlers);
-    mic.startCapture();
+    mic.startCapture(320);
     port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
     const first = mic.stopCapture();
-    mic.startCapture();
+    mic.startCapture(320);
     port.onmessage?.({ data: { pcm: new Float32Array([2]), done: true } });
     port.onmessage?.({ data: { pcm: new Float32Array([3]) } });
     const second = mic.stopCapture();
@@ -145,7 +145,7 @@ describe('openMic', () => {
     try {
       const { port } = device({});
       const mic = await openMic(handlers);
-      mic.startCapture();
+      mic.startCapture(320);
       port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
       const done = mic.stopCapture();
       mic.close();
@@ -208,14 +208,14 @@ describe('openMic', () => {
     const mic = await openMic(h);
     port.onmessage?.({ data: { rms: [0.1, 0.2] } });
     expect(h.onFrames).toHaveBeenCalledWith([0.1, 0.2]);
-    mic.startCapture();
-    expect(posted).toContain('start');
+    mic.startCapture(320);
+    expect(posted).toContain(16);
     port.onmessage?.({ data: { pcm: new Float32Array([1, 2]) } });
     const done = mic.stopCapture();
     expect(posted).toContain('stop');
     port.onmessage?.({ data: { pcm: new Float32Array([3]), done: true } });
     expect(await done).toEqual({ pcm: new Float32Array([1, 2, 3]), rate: 16000 });
-    mic.startCapture();
+    mic.startCapture(320);
     port.onmessage?.({ data: { pcm: new Float32Array([4]) } });
     const pendingStop = mic.stopCapture();
     ended();

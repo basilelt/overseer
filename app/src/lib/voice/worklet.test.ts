@@ -18,7 +18,7 @@ describe('voice worklet', () => {
 
   it('keeps a moment of sound from before a capture, but does not repeat it when a capture goes on', () => {
     const sent: { pcm?: Float32Array }[] = [];
-    let Meter!: new () => { process(i: Float32Array[][]): boolean; port: { onmessage(e: { data: string }): void } };
+    let Meter!: new () => { process(i: Float32Array[][]): boolean; port: { onmessage(e: { data: string | number }): void } };
     class Base {
       port = { postMessage: (d: { pcm?: Float32Array }) => sent.push(d), onmessage: () => {} };
     }
@@ -31,13 +31,18 @@ describe('voice worklet', () => {
     const taken = () => sent.splice(0).flatMap((d) => (d.pcm ? [...d.pcm].filter((_, i) => i % 320 === 0) : []));
     feed(20);
     sent.length = 0;
-    m.port.onmessage({ data: 'start' });
+    m.port.onmessage({ data: 16 });
     feed(3);
     m.port.onmessage({ data: 'stop' });
     expect(taken()).toEqual(Array.from({ length: 19 }, (_, i) => i + 4));
-    m.port.onmessage({ data: 'more' });
+    m.port.onmessage({ data: 0 });
     feed(3);
     m.port.onmessage({ data: 'stop' });
     expect(taken()).toEqual([23, 24, 25]);
+    feed(60);
+    sent.length = 0;
+    m.port.onmessage({ data: 500 });
+    m.port.onmessage({ data: 'stop' });
+    expect(taken()).toHaveLength(50);
   });
 });

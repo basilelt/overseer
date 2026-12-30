@@ -59,6 +59,8 @@ export class Vad {
   private before: [boolean, number] | null = null;
   private peak = 0;
   private loud = 0;
+  private loudRun = 0;
+  private longest = 0;
   private smooth = 0;
   private low = Infinity;
   private lowBefore = Infinity;
@@ -90,6 +92,11 @@ export class Vad {
     return (this.strict ? this.o.strictFrames : this.o.startFrames) * FRAME_MS;
   }
 
+  /** A reply is playing or has just ended, so a voice takes longer to be told from it. */
+  get guarded(): boolean {
+    return this.strict;
+  }
+
   setStrict(strict: boolean) {
     if (strict) {
       this.tail = 0;
@@ -107,6 +114,8 @@ export class Vad {
     this.echo = 0;
     this.peak = 0;
     this.loud = 0;
+    this.loudRun = 0;
+    this.longest = 0;
     this.base = this.floor;
     this.lagged = [];
     this.age = 0;
@@ -116,7 +125,7 @@ export class Vad {
 
   private leave() {
     this.tail = 0;
-    if (this.strict && !this.on && this.age >= ECHO_GRACE) this.silent = this.loud < this.age * LOUD_SHARE;
+    if (this.strict && !this.on && this.age >= ECHO_GRACE) this.silent = this.longest < this.o.strictFrames && this.loud < Math.max(this.o.strictFrames, this.age * LOUD_SHARE);
     if (this.strict && this.age) this.known = this.peak;
     this.strict = false;
     this.echo = 0;
@@ -186,7 +195,9 @@ export class Vad {
     } else if (this.strict && !this.on) {
       this.lagged.push(rms);
       this.peak = Math.max(this.peak, rms);
-      if (rms >= this.o.minRms) this.loud++;
+      this.loudRun = rms >= this.o.minRms ? this.loudRun + 1 : 0;
+      if (this.loudRun) this.loud++;
+      this.longest = Math.max(this.longest, this.loudRun);
       this.age++;
       this.echo *= this.o.echoDecay;
       if (this.lagged.length > ECHO_LAG) {

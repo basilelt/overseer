@@ -282,6 +282,21 @@ describe('Vad', () => {
       expect(feed(v, 0.12, 400)).toEqual(['start']);
     });
 
+    it('does not let a short reply with one short sound hide the start of the next answer', () => {
+      const v = after((x) => (feed(x, 0.003, 300), feed(x, 0.12, 200), feed(x, 0.003, 200)));
+      v.setStrict(true);
+      feed(v, 0.003, 300);
+      expect(feed(v, 0.12, 400)).toEqual(['start']);
+    });
+
+    it('is not fooled by an echo that only comes in bursts', () => {
+      const bursts = (v: Vad) => Array.from({ length: 5 }, () => [...feed(v, 0.006, 1700), ...feed(v, 0.05, 300)]).flat();
+      const v = after(bursts);
+      const cuts: number[] = [];
+      for (let i = 0; i < 6; i++) reply(v, () => cuts.push(bursts(v).filter((e) => e === 'start').length));
+      expect(Math.max(...cuts.slice(1))).toBeLessThanOrEqual(cuts[0]);
+    });
+
     it('lets one reply be cut when speakers replace the headphones, not the next ones', () => {
       const v = after(headphones);
       let cuts = 0;
