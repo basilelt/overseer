@@ -1478,6 +1478,7 @@ fn a_removed_acp_session_stops_hiding_its_transcript() {
     app.ok("DELETE", &path(&id, ""), Value::Null);
     std::thread::sleep(Duration::from_millis(1500));
     assert!(claude_rows(&app).contains(&"stub-1".to_string()));
+}
 
 fn terminal_grandchild(app: &App, id: &str, on_started: impl FnOnce(u32)) {
     let pidfile = app.fx.wt.join("term-pid");
