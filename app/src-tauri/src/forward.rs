@@ -228,10 +228,9 @@ impl Ports {
             };
             for (remote, local, source) in olds {
                 let old = self.inner.lock().unwrap().forwards.remove(&remote);
-                if let Some(a) = old {
-                    a.task.abort();
-                    let _ = a.task.await;
-                }
+                let Some(old) = old else { continue };
+                old.task.abort();
+                let _ = old.task.await;
                 let _ = self.forward(remote, Some(local), source).await;
             }
         }
@@ -341,16 +340,17 @@ impl Ports {
                 added = self.sync_auto().await;
             }
             Some("port.closed") => {
-                let mut g = self.inner.lock().unwrap();
-                g.detected.remove(&port);
-                if g.forwards
-                    .get(&port)
-                    .is_some_and(|a| a.info.source == "auto")
                 {
-                    if let Some(a) = g.forwards.remove(&port) {
-                        a.task.abort();
+                    let mut g = self.inner.lock().unwrap();
+                    g.detected.remove(&port);
+                    let auto = |a: &Active| a.info.source == "auto";
+                    if g.forwards.get(&port).is_some_and(auto) {
+                        if let Some(a) = g.forwards.remove(&port) {
+                            a.task.abort();
+                        }
                     }
                 }
+                added = self.sync_auto().await;
             }
             _ => return,
         }
@@ -633,8 +633,6 @@ mod tests {
         assert_eq!(p.snapshot().forwards.len(), MAX_AUTO + 1);
         let closed = serde_json::json!({"type": "port.closed", "data": {"port": port(0)}});
         p.apply_event(&closed, gen).await;
-        let next = serde_json::json!({"type": "port.opened", "data": {"port": port(MAX_AUTO + 6)}});
-        p.apply_event(&next, gen).await;
         assert_eq!(p.snapshot().forwards.len(), MAX_AUTO + 1);
         p.reset();
     }

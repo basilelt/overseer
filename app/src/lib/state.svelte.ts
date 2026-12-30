@@ -240,6 +240,7 @@ class AppState {
     this.localNet = null;
     this.conn = { phase: 'connecting', target };
     if (target.kind === 'ssh') await this.askLocalNetwork(target.host);
+    if (attempt !== this.attempt) return;
     try {
       const onState = (st: ConnState) => {
         const l = this.linkOf?.get(c);

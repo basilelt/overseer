@@ -175,6 +175,23 @@ describe('connecting', () => {
     expect(app.conn.phase).toBe('idle');
   });
 
+  it('starts nothing for an attempt that was replaced or cancelled before it reached the host', async () => {
+    let answer!: () => void;
+    const ask = vi.spyOn(m, 'localNetworkStatus').mockImplementation(() => new Promise((ok) => (answer = () => ok({ status: 'notApplicable' } as never))));
+    const connect = vi.spyOn(m, 'connect');
+    for (const next of [() => app.connect(local), () => app.disconnect()]) {
+      connect.mockClear();
+      const old = app.connect(ssh);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+      await next();
+      answer();
+      await old;
+      expect(connect.mock.calls.filter(([t]) => t.kind === 'ssh')).toEqual([]);
+      ask.mockClear();
+    }
+    expect(app.conn.phase).toBe('idle');
+  });
+
   it('opens the connect dialog on a phone with no saved host', async () => {
     m.platformInfo = { os: 'android', mobile: true };
     await app.init();

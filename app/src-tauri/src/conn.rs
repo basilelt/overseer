@@ -393,16 +393,19 @@ impl ConnManager {
     }
 
     fn end(&self) -> u64 {
-        let mine = self.supersede();
-        if let Some(r) = self.reporter.lock().unwrap().take() {
-            r.retire();
-        }
-        self.session.lock().unwrap().take();
+        let (mine, ()) = self.supersede(|| {
+            if let Some(r) = self.reporter.lock().unwrap().take() {
+                r.retire();
+            }
+            self.session.lock().unwrap().take();
+        });
         mine
     }
 
-    fn supersede(&self) -> u64 {
+    /// `step` runs in the same step as the change, before any other attempt can start.
+    fn supersede<T>(&self, step: impl FnOnce() -> T) -> (u64, T) {
         let mut mine = 0;
+        let mut out = None;
         self.epoch.send_modify(|e| {
             *e += 1;
             mine = *e;
@@ -410,8 +413,9 @@ impl ConnManager {
                 h.abort();
             }
             self.tx.send_replace(None);
+            out = Some(step());
         });
-        mine
+        (mine, out.unwrap())
     }
 
     /// Runs `f` only while no later connect or disconnect replaced the attempt `mine`.
@@ -454,13 +458,8 @@ impl ConnManager {
     }
 
     pub async fn restart_server(self: &Arc<Self>) -> Result<(), String> {
-        let (target, rep, ctx) = self
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or("not connected")?;
-        let mine = self.supersede();
+        let (mine, session) = self.supersede(|| self.session.lock().unwrap().clone());
+        let (target, rep, ctx) = session.ok_or("not connected")?;
         rep.set(ConnState {
             attempt: Some(1),
             detail: Some("restarting the server".into()),

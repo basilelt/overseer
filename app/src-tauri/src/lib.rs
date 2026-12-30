@@ -23,20 +23,6 @@ mod distribution;
 mod forward;
 mod http;
 mod install;
-#[cfg(desktop)]
-fn for_app_pages(
-    commands: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
-) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-    move |invoke| {
-        let webview = invoke.message.webview_ref();
-        if browser::is_app_page(webview.label(), webview.window_ref().label()) {
-            return commands(invoke);
-        }
-        invoke.resolver.reject("not available in this page");
-        true
-    }
-}
-
 #[cfg_attr(mobile, allow(dead_code))]
 mod localnet;
 #[cfg(target_os = "macos")]
@@ -66,6 +52,20 @@ mod window;
 mod ws;
 
 pub(crate) const MAIN: &str = "main";
+
+#[cfg(desktop)]
+fn for_app_pages(
+    commands: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let webview = invoke.message.webview_ref();
+        if browser::is_app_page(webview.label(), webview.window_ref().label()) {
+            return commands(invoke);
+        }
+        invoke.resolver.reject("not available in this page");
+        true
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

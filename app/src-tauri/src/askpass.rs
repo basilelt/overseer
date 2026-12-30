@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{oneshot, watch, Semaphore};
 
 pub const ENV_ADDR: &str = "OVERSEER_ASKPASS";
 pub const ENV_TOKEN: &str = "OVERSEER_ASKPASS_TOKEN";
@@ -48,7 +48,7 @@ pub type Handler =
 
 #[derive(Default)]
 struct Registry {
-    handlers: HashMap<String, Handler>,
+    handlers: HashMap<String, (Handler, watch::Sender<()>)>,
     pending: HashMap<u32, oneshot::Sender<Option<String>>>,
 }
 
@@ -74,7 +74,8 @@ impl Drop for Registration {
 pub async fn register(handler: Handler) -> Result<Registration, String> {
     let endpoint = ENDPOINT.get_or_init(serve).await.clone()?;
     let token = random_token();
-    reg().handlers.insert(token.clone(), handler);
+    let entry = (handler, watch::Sender::new(()));
+    reg().handlers.insert(token.clone(), entry);
     Ok(Registration { token, endpoint })
 }
 
@@ -118,8 +119,13 @@ pub fn ask_as(
     )
 }
 
-pub fn forget(id: u32) {
-    reg().pending.remove(&id);
+/// Drops the question when nobody waits for its answer any more.
+pub struct Waiting(pub u32);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        reg().pending.remove(&self.0);
+    }
 }
 
 pub fn answer(id: u32, answer: Option<String>) -> bool {
@@ -187,17 +193,20 @@ async fn handle<S: AsyncWrite + Unpin>(mut s: S, raw: Vec<u8>) {
         parts.next().unwrap_or(""),
         parts.next().unwrap_or(""),
     );
-    let handler = reg().handlers.get(token).cloned();
+    let handler = reg()
+        .handlers
+        .get(token)
+        .map(|(h, open)| (h.clone(), open.subscribe()));
     let reply = match handler {
-        Some(h) => {
+        Some((h, mut open)) => {
             let (id, p, rx) = ask(prompt.to_string(), hint);
+            let _waiting = Waiting(id);
             let fut = h(p);
-            let ans = tokio::select! {
+            tokio::select! {
                 a = rx => a.ok().flatten(),
                 a = fut => a,
-            };
-            reg().pending.remove(&id);
-            ans
+                _ = open.changed() => None,
+            }
         }
         None => None,
     };
@@ -318,6 +327,31 @@ mod tests {
         );
         assert_eq!(classify("me@host's password: ", "").0, "secret");
         assert_eq!(classify("Allow use of key ...?", "confirm").0, "confirm");
+    }
+
+    #[tokio::test]
+    async fn a_question_ends_with_the_connection_that_asked_it() {
+        let (asked, was_asked) = oneshot::channel();
+        let asked = Mutex::new(Some(asked));
+        let reg = register(Arc::new(move |p: Prompt| {
+            asked.lock().unwrap().take().unwrap().send(p.id).unwrap();
+            Box::pin(std::future::pending())
+        }))
+        .await
+        .unwrap();
+        let (client, mut server) = tokio::io::duplex(1024);
+        let request = format!("{}\n\npassword: ", reg.token).into_bytes();
+        let asking = tokio::spawn(handle(client, request));
+        let id = was_asked.await.unwrap();
+        drop(reg);
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), server.read_to_string(&mut out))
+            .await
+            .expect("the helper still waits")
+            .unwrap();
+        asking.await.unwrap();
+        assert_eq!(out, "NO\n");
+        assert!(!answer(id, Some("late".into())));
     }
 
     #[tokio::test]
