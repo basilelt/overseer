@@ -1,3 +1,4 @@
+use crate::gpumon::{self, Gpu, GpuProc};
 use crate::http::{q, respond_raw, Request};
 use crate::util::format_rfc3339;
 use crate::util::now_ms;
@@ -26,13 +27,17 @@ pub struct Point {
     pub tx: f64,
     pub read: f64,
     pub write: f64,
+    pub gpu: Option<f64>,
+    pub vram_used: u64,
+    pub vram_total: u64,
 }
 
 impl Point {
     fn to_json(self) -> Value {
         json!({"t": self.t, "cpu": self.cpu.map(r1), "memUsed": self.mem_used, "memTotal": self.mem_total,
                "swapUsed": self.swap_used, "rx": self.rx.round(), "tx": self.tx.round(),
-               "read": self.read.round(), "write": self.write.round()})
+               "read": self.read.round(), "write": self.write.round(),
+               "gpu": self.gpu.map(r1), "vramUsed": self.vram_used, "vramTotal": self.vram_total})
     }
 }
 
@@ -291,6 +296,8 @@ pub struct Snap {
     pub disks: Vec<(String, f64, f64)>,
     pub fs: Vec<Fs>,
     pub procs: Vec<Proc>,
+    pub gpus: Vec<Gpu>,
+    pub gpu_procs: Vec<GpuProc>,
 }
 
 pub struct Root {
@@ -365,6 +372,7 @@ pub fn finish(s: Snap, now: i64, roots: &[Root]) -> (Value, Point) {
         .iter()
         .fold((0.0, 0.0), |a, d| (a.0 + d.1, a.1 + d.2));
     let used = s.mem.total.saturating_sub(s.mem.available);
+    let (gpu, vram_used, vram_total) = gpumon::totals(&s.gpus);
     let point = Point {
         t: now,
         cpu: s.cpu,
@@ -375,11 +383,32 @@ pub fn finish(s: Snap, now: i64, roots: &[Root]) -> (Value, Point) {
         tx,
         read,
         write,
+        gpu,
+        vram_used,
+        vram_total,
     };
     let mut by_cpu: Vec<&Proc> = s.procs.iter().collect();
     by_cpu.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.rss.cmp(&a.rss)));
     let mut by_mem: Vec<&Proc> = s.procs.iter().collect();
     by_mem.sort_by_key(|p| std::cmp::Reverse(p.rss));
+    let mut by_gpu: Vec<&GpuProc> = s
+        .gpu_procs
+        .iter()
+        .filter(|g| s.procs.iter().any(|p| p.pid == g.pid))
+        .collect();
+    by_gpu.sort_by_key(|p| std::cmp::Reverse(p.vram));
+    let gpu_top: Vec<Value> = by_gpu
+        .iter()
+        .take(TOP)
+        .map(|g| {
+            let name = s
+                .procs
+                .iter()
+                .find(|p| p.pid == g.pid)
+                .map(|p| p.name.as_str());
+            json!({"pid": g.pid, "name": name.unwrap_or(""), "vram": g.vram})
+        })
+        .collect();
     let pressure = s
         .pressure
         .map(|[c, m, i]| json!({"cpu": c, "memory": m, "io": i}));
@@ -397,8 +426,10 @@ pub fn finish(s: Snap, now: i64, roots: &[Root]) -> (Value, Point) {
         "disks": s.disks.iter().map(|(n, r, w)| json!({"name": n, "read": r.round(), "write": w.round()})).collect::<Vec<_>>(),
         "fs": s.fs.iter().map(|f| json!({"mount": f.mount, "device": f.device, "fstype": f.fstype,
                                           "total": f.total, "used": f.used, "avail": f.avail})).collect::<Vec<_>>(),
+        "gpus": s.gpus.iter().map(Gpu::to_json).collect::<Vec<_>>(),
         "top": {"cpu": by_cpu.iter().take(TOP).map(|p| proc_json(p)).collect::<Vec<_>>(),
-                "mem": by_mem.iter().take(TOP).map(|p| proc_json(p)).collect::<Vec<_>>()},
+                "mem": by_mem.iter().take(TOP).map(|p| proc_json(p)).collect::<Vec<_>>(),
+                "gpu": gpu_top},
         "agents": agents(&s.procs, roots),
     });
     (v, point)
@@ -804,6 +835,7 @@ mod linux {
                 ]
             });
             let procs = self.procs(secs);
+            let gpu = gpumon::Gpus::read_shared();
             let snap = Snap {
                 platform: "linux",
                 uptime: read("/proc/uptime")
@@ -820,6 +852,8 @@ mod linux {
                 disks: disk_r,
                 fs: self.fs.clone(),
                 procs,
+                gpus: gpu.gpus,
+                gpu_procs: gpu.procs,
             };
             self.cpu = cpu;
             self.net = net;
@@ -1022,6 +1056,7 @@ pub mod mac {
                 self.fs = parse_df(&run("df", &["-kP"]));
                 self.fs_at = now;
             }
+            let gpu = gpumon::Gpus::read_shared();
             let total: f64 = procs.iter().map(|p| p.cpu).sum::<f64>() / sc.ncpu.max(1) as f64;
             let snap = Snap {
                 platform: "macos",
@@ -1035,6 +1070,8 @@ pub mod mac {
                 disks: vec![],
                 fs: self.fs.clone(),
                 procs,
+                gpus: gpu.gpus,
+                gpu_procs: gpu.procs,
             };
             self.net = net;
             self.at = now;
@@ -1468,6 +1505,127 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         assert!(until(|| n.load(Ordering::SeqCst) > first));
         assert!(until(|| !hub.running()));
         drop((rx, rx2));
+    }
+
+    struct CountingGpu(Arc<AtomicUsize>);
+
+    impl gpumon::Backend for CountingGpu {
+        fn read(&mut self) -> gpumon::Reading {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            gpumon::Reading {
+                gpus: vec![Gpu {
+                    id: "g0".into(),
+                    vendor: "nvidia",
+                    name: "Test".into(),
+                    util: Some(50.0),
+                    vram_used: Some(1 << 30),
+                    vram_total: Some(4 << 30),
+                }],
+                procs: vec![GpuProc { pid: 7, vram: 123 }],
+            }
+        }
+    }
+
+    struct GpuSource(gpumon::Gpus);
+
+    impl Source for GpuSource {
+        fn sample(&mut self, now: i64) -> (Value, Point) {
+            let r = self.0.read();
+            let snap = Snap {
+                platform: "linux",
+                gpus: r.gpus,
+                gpu_procs: r.procs,
+                procs: vec![p(7, 1, 0.0, 1)],
+                ..Snap::default()
+            };
+            finish(snap, now, &[])
+        }
+    }
+
+    fn gpu_hub(every_ms: u64, lease_ms: i64) -> (Arc<Hub>, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let hub = Hub::new(
+            Duration::from_millis(every_ms),
+            Duration::from_millis(1),
+            lease_ms,
+            Box::new(move || {
+                Box::new(GpuSource(gpumon::Gpus::with(vec![Box::new(CountingGpu(
+                    c.clone(),
+                ))]))) as Box<dyn Source>
+            }),
+        );
+        (hub, n)
+    }
+
+    #[test]
+    fn gpu_is_never_read_without_a_subscriber_or_lease() {
+        let (hub, n) = gpu_hub(5, 0);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        let (rx, _) = hub.subscribe();
+        assert!(until(|| n.load(Ordering::SeqCst) > 2));
+        drop(rx);
+        assert!(until(|| !hub.running()));
+        let after = n.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(n.load(Ordering::SeqCst), after);
+    }
+
+    #[test]
+    fn gpu_backend_is_read_once_per_sample() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let mut src = GpuSource(gpumon::Gpus::with(vec![Box::new(CountingGpu(n.clone()))]));
+        for i in 1..=10 {
+            src.sample(i);
+            assert_eq!(n.load(Ordering::SeqCst), i as usize);
+        }
+    }
+
+    #[test]
+    fn finish_reports_gpus_totals_and_named_gpu_processes() {
+        let gpu = |id: &str, u, used, total| Gpu {
+            id: id.into(),
+            vendor: "amd",
+            name: id.into(),
+            util: u,
+            vram_used: used,
+            vram_total: total,
+        };
+        let snap = Snap {
+            platform: "linux",
+            gpus: vec![
+                gpu("a", Some(20.0), Some(100), Some(1000)),
+                gpu("b", Some(70.56), Some(50), Some(500)),
+            ],
+            gpu_procs: vec![
+                GpuProc { pid: 2, vram: 10 },
+                GpuProc { pid: 1, vram: 90 },
+                GpuProc { pid: 9, vram: 1 },
+            ],
+            procs: vec![p(1, 0, 0.0, 1), p(2, 0, 0.0, 1)],
+            ..Snap::default()
+        };
+        let (v, pt) = finish(snap, 5, &[]);
+        assert_eq!(pt.gpu, Some(70.56));
+        assert_eq!((pt.vram_used, pt.vram_total), (150, 1500));
+        assert_eq!(v["gpus"].as_array().unwrap().len(), 2);
+        assert_eq!(v["gpus"][1]["util"], 70.6);
+        assert_eq!(v["top"]["gpu"][0]["pid"], 1);
+        assert_eq!(v["top"]["gpu"][0]["vram"], 90);
+        assert_eq!(v["top"]["gpu"].as_array().unwrap().len(), 2);
+        let j = pt.to_json();
+        assert_eq!(j["gpu"], 70.6);
+        assert_eq!(j["vramTotal"], 1500);
+    }
+
+    #[test]
+    fn finish_without_a_gpu_has_empty_gpus_and_null_point_fields() {
+        let (v, pt) = finish(Snap::default(), 1, &[]);
+        assert_eq!(v["gpus"], json!([]));
+        assert_eq!(v["top"]["gpu"], json!([]));
+        assert_eq!((pt.gpu, pt.vram_used, pt.vram_total), (None, 0, 0));
+        assert!(pt.to_json()["gpu"].is_null());
     }
 
     #[test]
