@@ -593,6 +593,33 @@ fn authentication_is_surfaced_and_unlocks_the_session() {
 }
 
 #[test]
+fn an_auth_error_on_the_first_prompt_turns_the_session_into_auth_required() {
+    let app = app("acp-auth-late", &[("QWEN", "--auth-on-prompt")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let end = say(&app, &id, "hi");
+    assert_eq!(end["stopReason"], "error");
+    let s = until(&app, &id, "auth_required");
+    assert_eq!(s["authMethods"][0]["id"], "key");
+    assert!(s["error"].as_str().unwrap().contains("Authentication"));
+    app.ok(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "key"}),
+    );
+    until(&app, &id, "ready");
+    assert_eq!(say(&app, &id, "hi again")["stopReason"], "end_turn");
+}
+
+#[test]
+fn agents_that_need_an_env_switch_get_it_from_the_catalog() {
+    let app = app("acp-env", &[("VTCODE", "--need-vt-env")]);
+    let id = start(&app, "vtcode");
+    until(&app, &id, "ready");
+    assert_eq!(say(&app, &id, "hi")["stopReason"], "end_turn");
+}
+
+#[test]
 fn startup_failures_become_a_failed_session_with_the_reason() {
     let app = app(
         "acp-fail",

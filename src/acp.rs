@@ -1173,13 +1173,25 @@ impl Session {
                 acp_catalog::install_hint(self.entry)
             )
         })?;
+        let path = crate::shellenv::path();
+        if !self.entry.needs.is_empty() && !acp_catalog::on_path(self.entry.needs, &path) {
+            return Err(format!(
+                "{} needs `{}` on the PATH: {}",
+                self.entry.name,
+                self.entry.needs,
+                acp_catalog::install_hint(self.entry)
+            ));
+        }
         let mut c = Command::new(&launch.program);
         c.args(&launch.args)
             .current_dir(&self.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", crate::shellenv::path());
+            .env("PATH", path);
+        for (k, v) in self.entry.env {
+            c.env(k, v);
+        }
         spawn_group(&mut c);
         let mut child = c
             .spawn()
@@ -1775,7 +1787,19 @@ impl Session {
                 if seed.is_some() {
                     self.inner().seed = seed;
                 }
-                finish("error", Some(e.text()))
+                let auth = matches!(&e, CallError::Rpc(c, _, _) if *c == AUTH_REQUIRED);
+                finish("error", Some(e.text()));
+                if auth {
+                    let mut g = self.inner();
+                    let has_methods = g
+                        .meta
+                        .auth_methods
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty());
+                    if has_methods && g.proc == Proc::Ready {
+                        self.set_proc(&mut g, Proc::Auth, Some(e.text()));
+                    }
+                }
             }
         }
         self.save();
