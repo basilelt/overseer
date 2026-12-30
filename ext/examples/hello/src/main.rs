@@ -29,7 +29,7 @@ impl Extension for Hello {
                 self.events
             )),
             ui::row(vec![
-                ui::input("note", "Add a note"),
+                ui::input_action("note", "Add a note", "add"),
                 ui::button("Add", "add"),
             ]),
             ui::list(&notes),

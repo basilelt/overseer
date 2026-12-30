@@ -960,6 +960,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
     }
     let dependents = remove(&reg, id)?;
     let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
+    crate::proof::purge(ctx, id);
     publish("task.deleted", json!({"id": id}));
     for d in dependents {
         publish(
@@ -1371,7 +1372,11 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.status = status::IN_PROGRESS.into();
         }
         "approve" => {
-            if let Some(text) = pr_followup(b["merge"] == true, b["approvePr"] == true) {
+            if let Some(text) = pr_followup(
+                b["merge"] == true,
+                b["approvePr"] == true,
+                crate::proof::count(ctx, id),
+            ) {
                 let term = t.live_term().ok_or_else(|| {
                     (
                         409,
@@ -1434,15 +1439,20 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     Ok(out)
 }
 
-fn pr_followup(merge: bool, approve: bool) -> Option<String> {
+fn pr_followup(merge: bool, approve: bool, proofs: usize) -> Option<String> {
     let step = match (approve, merge) {
         (false, false) => return None,
         (true, false) => "approve the pull request of this branch on the forge (`gh pr review --approve`)",
         (false, true) => "merge the pull request of this branch (`gh pr merge`), following the repository's merge rules",
         (true, true) => "approve the pull request of this branch on the forge (`gh pr review --approve`), then merge it (`gh pr merge`), following the repository's merge rules",
     };
+    let proof = if proofs > 0 {
+        " The task has visual proof: call list_proofs and put its markdown under a Visual proof heading in the pull request description (add it to an existing description)."
+    } else {
+        ""
+    };
     Some(format!(
-        "The review is approved. Push any remaining commits, open the pull request if it does not exist yet, and {step}. Report if it fails."
+        "The review is approved. Push any remaining commits, open the pull request if it does not exist yet, and {step}.{proof} Report if it fails."
     ))
 }
 
@@ -1907,13 +1917,16 @@ mod tests {
 
     #[test]
     fn pr_followup_asks_only_for_the_checked_steps() {
-        assert_eq!(pr_followup(false, false), None);
-        let approve = pr_followup(false, true).unwrap();
+        assert_eq!(pr_followup(false, false, 0), None);
+        let approve = pr_followup(false, true, 0).unwrap();
         assert!(approve.contains("gh pr review --approve") && !approve.contains("gh pr merge"));
-        let merge = pr_followup(true, false).unwrap();
+        let merge = pr_followup(true, false, 0).unwrap();
         assert!(merge.contains("gh pr merge") && !merge.contains("--approve"));
-        let both = pr_followup(true, true).unwrap();
+        let both = pr_followup(true, true, 0).unwrap();
         assert!(both.find("--approve").unwrap() < both.find("gh pr merge").unwrap());
+        assert!(!both.contains("list_proofs"));
+        let proof = pr_followup(true, false, 2).unwrap();
+        assert!(proof.contains("list_proofs") && proof.contains("Visual proof"));
     }
 
     fn dep(id: &str, status: &str, deps: &[&str]) -> Task {

@@ -2,7 +2,7 @@ mod common;
 
 use common::{exchange, git, js, wait, Fx};
 use overseer::util::percent_encode as enc;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -317,6 +317,24 @@ fn line_updates_carry_the_same_local_as_the_line_list() {
             assert_eq!(ev[k], served[k], "{k}: {ev} vs {served}");
         }
     }
+}
+
+#[test]
+fn line_title_rename_answers_with_a_body_for_a_very_long_title() {
+    let fx = Fx::new("title-long", 1);
+    let _d = fx.daemon(false);
+    let lines = js(&fx.req("GET", "/v1/lines", "").1);
+    let id = lines[0]["line"]["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/lines/{id}/title");
+    let long = "Long title ".repeat(30_000);
+    let body = json!({ "title": long }).to_string();
+    let (code, raw) = fx.req("PUT", &path, &body);
+    assert_eq!(code, 200, "{raw}");
+    let v = js(&raw);
+    assert_eq!(v["lineId"], id);
+    let set = v["titleOverride"].as_str().expect("a string title back");
+    assert!(!set.is_empty() && set.len() < 1000, "{}", set.len());
+    assert!(long.starts_with(set));
 }
 
 #[test]
