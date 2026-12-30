@@ -19,7 +19,7 @@ export function delegateOf(call: AcpToolCall): { type: string; description: stri
   const i = inputOf(call);
   const type = str(i.subagent_type) || str(i.subagentType) || str(i.agent_type);
   if (!type) return null;
-  return { type, description: str(i.description) || str(i.prompt).slice(0, 120) || call.title || type, model: str(i.model) };
+  return { type, description: (str(i.description) || str(i.prompt)).slice(0, 120) || str(call.title) || type, model: str(i.model) };
 }
 
 function stateOf(call: AcpToolCall): SubagentSummary['state'] {
@@ -46,12 +46,12 @@ export function agentSummary(b: ToolBlock): SubagentSummary | null {
 }
 
 export function planSteps(plan: AcpPlanEntry[] | null | undefined): PlanStep[] {
-  if (!plan) return [];
+  if (!Array.isArray(plan)) return [];
   const out: PlanStep[] = [];
   for (const e of plan) {
     const text = str(e?.content);
     if (!text) continue;
-    const step: PlanStep = { text, state: STATES[e.status] ?? 'pending' };
+    const step: PlanStep = { text, state: (Object.hasOwn(STATES, e.status) ? STATES[e.status] : 'pending') };
     if (e.priority && PRIORITIES.has(e.priority)) step.priority = e.priority;
     out.push(step);
   }
@@ -102,7 +102,7 @@ export function acpProgress(view: AcpView, session?: AcpSession | null): RunProg
         running++;
         if (a.startedAt && (!startedAt || a.startedAt < startedAt)) startedAt = a.startedAt;
       } else if (a.state === 'failed') failed++;
-    } else if (b.call.status !== 'completed' && b.call.status !== 'failed') activity = b.call.title ?? null;
+    } else if (b.call.status !== 'completed' && b.call.status !== 'failed') activity = str(b.call.title) || null;
   }
   const steps = planSteps(view.plan ?? session?.plan);
   let done = 0;

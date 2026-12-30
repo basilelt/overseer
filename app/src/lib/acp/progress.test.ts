@@ -76,4 +76,12 @@ describe('acpProgress', () => {
     const plain = reduce(EMPTY_VIEW, [up(1, { sessionUpdate: 'tool_call', toolCallId: 'z', title: 'ls', status: 'completed' })]);
     expect(entryOf(plain.blocks[0])?.tool?.agent).toBeUndefined();
   });
+
+  it('survives hostile payloads', () => {
+    expect(planSteps({ a: 1 } as never)).toEqual([]);
+    expect(planSteps([{ content: 'x', status: 'constructor' }] as never)[0].state).toBe('pending');
+    expect(acpProgress(EMPTY_VIEW, session({ plan: 5 as never })).steps).toEqual([]);
+    const v = reduce(EMPTY_VIEW, [prompt(1), up(2, { sessionUpdate: 'tool_call', toolCallId: 'c', title: { x: 1 } as never, status: 'in_progress' })]);
+    expect(acpProgress(v).activity).toBeNull();
+  });
 });

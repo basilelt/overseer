@@ -83,14 +83,14 @@ function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { to
   return out;
 }
 
-function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined) {
+function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined, status = 'failed') {
   for (let i = v.blocks.length - 1; i >= 0; i--) {
     const b = v.blocks[i];
     if (b.kind === 'user') return;
     if (b.kind !== 'tool' || closed(b.call)) continue;
     edit(i, (x) => {
       const t = x as Extract<Block, { kind: 'tool' }>;
-      t.call = { ...t.call, status: 'failed' };
+      t.call = { ...t.call, status };
       t.endAt = at;
       return x;
     });
@@ -138,7 +138,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
       case 'turn_end': {
         v.busy = false;
         v.prompted = false;
-        abandon(v, edit, e.at);
+        abandon(v, edit, e.at, e.stopReason === 'end_turn' && !e.error ? 'completed' : 'failed');
         if (typeof e.turn === 'number') v.turn = e.turn;
         if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: e.stopReason, error: e.error });
         break;
@@ -150,6 +150,11 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: e.message ?? '' });
         break;
       case 'state':
+        if (e.state === 'ready' && v.busy) {
+          v.busy = false;
+          v.prompted = false;
+          abandon(v, edit, e.at);
+        }
         if (e.state === 'stopped' || e.state === 'failed') {
           v.busy = false;
           v.prompted = false;
@@ -221,8 +226,11 @@ function applyUpdate(
       const id = u.toolCallId as string | undefined;
       if (!id) return;
       const todos = (u.rawInput as { todos?: unknown } | null | undefined)?.todos;
-      if (Array.isArray(todos)) v.plan = todosPlan(todos);
-      const at = v.tools.get(id);
+      const known = v.tools.get(id);
+      const prior = known === undefined ? undefined : v.blocks[known];
+      const title = typeof u.title === 'string' ? u.title : prior?.kind === 'tool' ? prior.call.title : '';
+      if (Array.isArray(todos) && /^todo[ _-]?write$/i.test(title ?? '')) v.plan = todosPlan(todos);
+      const at = known;
       if (at === undefined) {
         const call = mergeCall(undefined, u as unknown as AcpToolCall);
         push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call, at: e.at, endAt: closed(call) ? e.at : undefined });

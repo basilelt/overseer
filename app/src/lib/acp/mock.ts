@@ -201,6 +201,7 @@ export class MockAcp {
         return this.step(s, turn, gen, [
           update({ sessionUpdate: 'plan', entries: [{ content: 'explore', priority: 'high', status: 'completed' }, { content: 'write', priority: 'low', status: 'in_progress' }] }),
           update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Task', kind: 'other', status: 'in_progress', rawInput: { subagent_type: 'Explore', description: 'Map it', model: 'haiku' } }),
+          ...(text.includes('hold') ? [] : [update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' }), say('delegated')]),
         ]);
       case 'plan':
         return this.step(s, turn, gen, [

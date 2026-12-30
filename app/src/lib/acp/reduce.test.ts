@@ -153,7 +153,7 @@ describe('acp reducer', () => {
   it('lets the latest of a plan update and a todo call win', () => {
     seq = 0;
     const v = reduce(EMPTY_VIEW, [
-      upd({ sessionUpdate: 'tool_call', toolCallId: 't', rawInput: { todos: [{ content: 'old', status: 'pending' }] } }),
+      upd({ sessionUpdate: 'tool_call', toolCallId: 't', title: 'TodoWrite', rawInput: { todos: [{ content: 'old', status: 'pending' }] } }),
       upd({ sessionUpdate: 'plan', entries: [{ content: 'new', status: 'pending' }] }),
     ]);
     expect(v.plan).toEqual([{ content: 'new', status: 'pending' }]);
@@ -174,5 +174,20 @@ describe('acp reducer', () => {
     seq = 0;
     const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'prompt', turn: 2, content: [] }), ev({ t: 'turn_end', turn: 2, stopReason: 'end_turn' })]);
     expect((v.blocks[1] as { call: { status?: string } }).call.status).toBe('in_progress');
+  });
+
+  it('ignores a todos field on a tool that is not a todo tool', () => {
+    seq = 0;
+    const v = reduce(EMPTY_VIEW, [upd({ sessionUpdate: 'plan', entries: [{ content: 'keep', status: 'pending' }] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'f', title: 'POST /todos', kind: 'fetch', rawInput: { todos: [] } })]);
+    expect(v.plan).toEqual([{ content: 'keep', status: 'pending' }]);
+  });
+
+  it('marks tools still open at a normal end of turn as completed, and clears a stale busy on ready', () => {
+    seq = 0;
+    const ended = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'turn_end', turn: 1, stopReason: 'end_turn' })]);
+    expect((ended.blocks[1] as { call: { status?: string } }).call.status).toBe('completed');
+    const stale = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'state', state: 'starting' }), ev({ t: 'state', state: 'ready' })]);
+    expect(stale.busy).toBe(false);
+    expect((stale.blocks[1] as { call: { status?: string } }).call.status).toBe('failed');
   });
 });
