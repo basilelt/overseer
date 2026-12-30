@@ -124,6 +124,7 @@ const SERVER_ID = 'SSH-2.0-mock';
 export class MockServer {
   readonly client: RawTransport;
   readonly log: string[] = [];
+  private readonly watchers = new Set<() => void>();
   readonly channels = new Map<number, MockChannel>();
   sessionId: Uint8Array | null = null;
   clientDisconnected: string | null = null;
@@ -159,6 +160,23 @@ export class MockServer {
     };
     Object.defineProperty(this.client, 'onData', { get: () => this.clientOnData, set: (v) => (this.clientOnData = v) });
     Object.defineProperty(this.client, 'onClose', { get: () => this.clientOnClose, set: (v) => (this.clientOnClose = v) });
+  }
+
+  private note(entry: string): void {
+    this.log.push(entry);
+    for (const w of [...this.watchers]) w();
+  }
+
+  logged(test: (log: string[]) => boolean): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (!test(this.log)) return;
+        this.watchers.delete(check);
+        resolve();
+      };
+      this.watchers.add(check);
+      check();
+    });
   }
 
   start(): void {
@@ -258,7 +276,7 @@ export class MockServer {
         return;
       }
       case MSG.SERVICE_REQUEST:
-        this.log.push(`service:${r.text()}`);
+        this.note(`service:${r.text()}`);
         return void (await this.sendPacket(new Writer().u8(MSG.SERVICE_ACCEPT).string('ssh-userauth').finish()));
       case MSG.USERAUTH_REQUEST:
         return this.auth(p);
@@ -295,17 +313,17 @@ export class MockServer {
         return;
       }
       case MSG.UNIMPLEMENTED:
-        this.log.push(`unimplemented:${r.u32()}`);
+        this.note(`unimplemented:${r.u32()}`);
         return;
       case MSG.GLOBAL_REQUEST:
-        this.log.push(`global:${r.text()}`);
+        this.note(`global:${r.text()}`);
         if (r.bool() && !this.opts.silentKeepalive) {
           await this.sendPacket(Uint8Array.of(MSG.REQUEST_FAILURE));
-          this.log.push('answered');
+          this.note('answered');
         }
         return;
       default:
-        this.log.push(`msg:${p[0]}`);
+        this.note(`msg:${p[0]}`);
     }
   }
 
@@ -340,7 +358,7 @@ export class MockServer {
     const user = r.text();
     r.string();
     const method = r.text();
-    this.log.push(`auth:${user}:${method}`);
+    this.note(`auth:${user}:${method}`);
     if (method !== 'publickey') return void (await this.sendPacket(new Writer().u8(MSG.USERAUTH_FAILURE).nameList(['publickey']).bool(false).finish()));
     r.bool();
     const alg = r.text();
@@ -390,7 +408,7 @@ export class MockServer {
       return;
     }
     const command = r.text();
-    this.log.push(`exec:${command}`);
+    this.note(`exec:${command}`);
     if (this.opts.refuseExec) return void (await this.sendPacket(new Writer().u8(MSG.CHANNEL_FAILURE).u32(ch.clientId).finish()));
     if (want) await this.sendPacket(new Writer().u8(MSG.CHANNEL_SUCCESS).u32(ch.clientId).finish());
     this.opts.onExec?.(command, ch);

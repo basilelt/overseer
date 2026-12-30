@@ -3,6 +3,9 @@ import { render } from 'svelte/server';
 import { declOf } from '../../test/css';
 import { Scm, commitRequest, showsBranch } from './scm.svelte';
 import { gt } from './strings';
+import { command } from '../commands/commands';
+import { registerMore } from '../commands/commands-more';
+import { app } from '../state.svelte';
 import type { ScmFile, ScmStatus } from './types';
 import SourceControl from './SourceControl.svelte';
 import sourceControl from './SourceControl.svelte?raw';
@@ -166,9 +169,7 @@ describe('CSS guard: source control on touch screens', () => {
 });
 
 describe('git entry points in the palette', () => {
-  it('leaves the review modes to the palette', async () => {
-    const { command } = await import('../commands/commands');
-    const { registerMore } = await import('../commands/commands-more');
+  it('leaves the review modes to the palette', () => {
     registerMore();
     expect(command('review-beside').label!()).toBe('Review beside the agent');
     expect(command('review-close').section).toBe('actions');
@@ -176,11 +177,8 @@ describe('git entry points in the palette', () => {
     expect(command('graph').section).toBe('views');
   });
 
-  it('opens the Git tab on phone from More', async () => {
-    const { app } = await import('../state.svelte');
+  it('opens the Git tab on phone from More', () => {
     const open = vi.spyOn(app, 'openProjectTab').mockImplementation(() => {});
-    const { command } = await import('../commands/commands');
-    const { registerMore } = await import('../commands/commands-more');
     registerMore();
     command('graph').run();
     expect(open).toHaveBeenCalledWith('graph');

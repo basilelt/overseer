@@ -75,20 +75,26 @@ describe('work counter', () => {
 
 
 describe('cpu ratio', () => {
-  it('passes linear work and catches quadratic loops and regex backtracking', () => {
+  it('passes linear work', () => {
     const lin = (n: number) => () => {
       let x = 0;
       for (let i = 0; i < n; i++) x += i ^ (i >> 3);
       return x;
     };
     expect(cpuRatio(lin(20_000), lin(200_000), 30)).toBeLessThan(30);
+  });
+
+  it('catches a quadratic loop', () => {
     const quad = (n: number) => () => {
       let x = 0;
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) x += i ^ j;
       return x;
     };
-    expect(cpuRatio(quad(200), quad(2000), 30)).toBeGreaterThanOrEqual(30);
+    expect(cpuRatio(quad(100), quad(1000), 30, 3)).toBeGreaterThanOrEqual(30);
+  });
+
+  it('catches regex backtracking', () => {
     const back = (n: number) => () => void /^a*a*b/.test('a'.repeat(n));
-    expect(cpuRatio(back(300), back(3000), 30)).toBeGreaterThanOrEqual(30);
+    expect(cpuRatio(back(300), back(3000), 30, 3)).toBeGreaterThanOrEqual(30);
   });
 });
