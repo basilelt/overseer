@@ -1,6 +1,8 @@
 use crate::http::err;
 use serde_json::{json, Value};
-use std::sync::RwLock;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -17,6 +19,43 @@ pub const DSR_OK: &[u8] = b"\x1b[0n";
 pub const XTVERSION: &[u8] = b"\x1bP>|overseer\x1b\\";
 pub const DA1_GRACE_MS: u64 = 150;
 const MAX_SEQ: usize = 32;
+const MAX_LATE: usize = 256;
+
+#[derive(Default)]
+pub struct Late(Mutex<VecDeque<Instant>>);
+
+impl Late {
+    fn due(&self) -> std::sync::MutexGuard<'_, VecDeque<Instant>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // One thread sends all the replies of a terminal, each at its own time, and ends with the last.
+    pub fn after(self: &Arc<Self>, wait: Duration, send: impl Fn() + Send + Sync + 'static) {
+        let mut due = self.due();
+        if due.len() >= MAX_LATE {
+            return;
+        }
+        due.push_back(Instant::now() + wait);
+        if due.len() > 1 {
+            return;
+        }
+        drop(due);
+        let late = self.clone();
+        let started = std::thread::Builder::new().spawn(move || {
+            let mut next = late.due().front().copied();
+            while let Some(at) = next {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&send));
+                let mut due = late.due();
+                due.pop_front();
+                next = due.front().copied();
+            }
+        });
+        if started.is_err() {
+            self.due().clear();
+        }
+    }
+}
 
 pub fn current() -> Option<Theme> {
     *THEME.read().unwrap_or_else(|e| e.into_inner())
@@ -415,5 +454,32 @@ mod tests {
         assert_eq!(t, LIGHT);
         assert!(parse(&json!({"dark": true, "fg": "red", "bg": "#000000"})).is_err());
         assert!(parse(&json!({"fg": "#000000", "bg": "#000000"})).is_err());
+    }
+
+    #[test]
+    fn late_replies_of_a_terminal_share_one_thread_and_are_all_sent() {
+        let late = Arc::new(Late::default());
+        let sent = Arc::new(Mutex::new(vec![]));
+        let round = |n: usize| {
+            let started = Instant::now();
+            sent.lock().unwrap().clear();
+            for _ in 0..n {
+                let sent = sent.clone();
+                late.after(Duration::from_millis(60), move || {
+                    sent.lock().unwrap().push(std::thread::current().id())
+                });
+            }
+            while !late.due().is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(started.elapsed() >= Duration::from_millis(60));
+            let mut ids = sent.lock().unwrap().clone();
+            assert_eq!(ids.len(), n.min(MAX_LATE));
+            ids.dedup();
+            assert_eq!(ids.len(), 1);
+        };
+        round(1);
+        round(100);
+        round(MAX_LATE + 50);
     }
 }

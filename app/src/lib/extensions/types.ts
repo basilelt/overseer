@@ -22,6 +22,16 @@ export interface ExtInfo {
   error?: string;
 }
 
+export interface ExtReplace {
+  id: string;
+  name: string;
+  version: string;
+  path: string;
+  installed: { name: string; version: string; path: string | null } | null;
+  data: boolean;
+  keepData: boolean;
+}
+
 export interface UiNode {
   type: string;
   children?: UiNode[];
