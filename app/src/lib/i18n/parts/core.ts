@@ -1735,6 +1735,7 @@ export const core = {
   'system.memory': 'Memory',
   'system.gpu': 'GPU',
   'system.vram': 'VRAM',
+  'system.asleep': 'asleep',
   'system.metrics': 'Metrics',
   'system.metricsHint': 'Choose the metrics shown in the title bar and here',
   'system.topGpu': 'Top GPU memory',

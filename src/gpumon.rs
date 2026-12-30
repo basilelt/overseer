@@ -10,6 +10,7 @@ pub struct Gpu {
     pub util: Option<f64>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,
+    pub asleep: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -28,7 +29,8 @@ impl Gpu {
     pub fn to_json(&self) -> Value {
         json!({"id": self.id, "vendor": self.vendor, "name": self.name,
                "util": self.util.map(|u| (u * 10.0).round() / 10.0),
-               "vramUsed": self.vram_used, "vramTotal": self.vram_total})
+               "vramUsed": self.vram_used, "vramTotal": self.vram_total,
+               "asleep": self.asleep})
     }
 }
 
@@ -63,13 +65,14 @@ impl Gpus {
     pub fn probe() -> Self {
         #[allow(unused_mut)]
         let mut backends: Vec<Box<dyn Backend>> = vec![];
-        #[cfg(unix)]
-        let native = nvml::Nvml::open().map(|n| Box::new(n) as Box<dyn Backend>);
-        #[cfg(not(unix))]
-        let native: Option<Box<dyn Backend>> = None;
-        match native {
-            Some(n) => backends.push(n),
-            None => backends.extend(Smi::detect().map(|s| Box::new(s) as Box<dyn Backend>)),
+        #[cfg(target_os = "linux")]
+        let pci = nvidia_pci(Path::new("/sys/bus/pci/devices"));
+        #[cfg(not(target_os = "linux"))]
+        let pci: Vec<PathBuf> = vec![];
+        if pci.is_empty() {
+            backends.extend(open_nvidia());
+        } else {
+            backends.push(Box::new(Gated::new(pci, Box::new(open_nvidia))));
         }
         #[cfg(target_os = "linux")]
         {
@@ -124,6 +127,97 @@ fn text(path: &Path) -> Option<String> {
     let s = std::fs::read_to_string(path).ok()?;
     let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
+}
+
+pub fn runtime_asleep(dev: &Path) -> bool {
+    text(&dev.join("power/runtime_status")).as_deref() == Some("suspended")
+}
+
+pub fn nvidia_pci(root: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return vec![];
+    };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|d| {
+            text(&d.join("vendor")).as_deref().and_then(pci_vendor) == Some(0x10de)
+                && text(&d.join("class")).is_some_and(|c| c.starts_with("0x03"))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+pub fn open_nvidia() -> Option<Box<dyn Backend>> {
+    #[cfg(unix)]
+    if let Some(n) = nvml::Nvml::open() {
+        return Some(Box::new(n));
+    }
+    Smi::detect().map(|s| Box::new(s) as Box<dyn Backend>)
+}
+
+type Opener = Box<dyn FnMut() -> Option<Box<dyn Backend>> + Send>;
+
+pub struct Gated {
+    devs: Vec<PathBuf>,
+    open: Opener,
+    inner: Option<Box<dyn Backend>>,
+    tried: bool,
+    last: Vec<(String, String)>,
+}
+
+impl Gated {
+    pub fn new(devs: Vec<PathBuf>, open: Opener) -> Self {
+        Gated {
+            devs,
+            open,
+            inner: None,
+            tried: false,
+            last: vec![],
+        }
+    }
+}
+
+impl Backend for Gated {
+    fn read(&mut self) -> Reading {
+        if self.devs.iter().all(|d| runtime_asleep(d)) {
+            let names = if self.last.is_empty() {
+                vec![("nvidia0".to_string(), "NVIDIA GPU".to_string())]
+            } else {
+                self.last.clone()
+            };
+            let gpus = names
+                .into_iter()
+                .map(|(id, name)| Gpu {
+                    id,
+                    vendor: "nvidia",
+                    name,
+                    util: Some(0.0),
+                    asleep: true,
+                    ..Gpu::default()
+                })
+                .collect();
+            return Reading {
+                gpus,
+                procs: vec![],
+            };
+        }
+        if self.inner.is_none() && !self.tried {
+            self.tried = true;
+            self.inner = (self.open)();
+        }
+        let Some(inner) = self.inner.as_mut() else {
+            return Reading::default();
+        };
+        let r = inner.read();
+        self.last = r
+            .gpus
+            .iter()
+            .map(|g| (g.id.clone(), g.name.clone()))
+            .collect();
+        r
+    }
 }
 
 pub fn card_index(name: &str) -> Option<u32> {
@@ -188,6 +282,16 @@ impl Backend for Sysfs {
             .iter()
             .map(|c| {
                 let dev = c.dir.join("device");
+                if runtime_asleep(&dev) {
+                    return Gpu {
+                        id: c.id.clone(),
+                        vendor: c.vendor,
+                        name: c.name.clone(),
+                        util: Some(0.0),
+                        asleep: true,
+                        ..Gpu::default()
+                    };
+                }
                 let (util, used, total) = if c.vendor == "amd" {
                     (
                         num(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as f64),
@@ -210,6 +314,7 @@ impl Backend for Sysfs {
                     util,
                     vram_used: used,
                     vram_total: total,
+                    asleep: false,
                 }
             })
             .collect();
@@ -235,6 +340,7 @@ pub fn parse_smi_gpus(text: &str) -> Vec<Gpu> {
                 util: f[2].parse::<f64>().ok().map(|u| u.min(100.0)),
                 vram_used: mib(f[3]),
                 vram_total: mib(f[4]),
+                asleep: false,
             })
         })
         .collect()
@@ -331,13 +437,8 @@ pub fn parse_ioreg(text: &str) -> Vec<Gpu> {
             continue;
         }
         let name = ioreg_str(chunk, "model").unwrap_or_else(|| "GPU".to_string());
-        let vendor = if name.starts_with("Apple") {
-            "apple"
-        } else if name.contains("Intel") {
-            "intel"
-        } else {
-            "amd"
-        };
+        let class = chunk.split_whitespace().next().unwrap_or("");
+        let vendor = ioreg_vendor(class, &name);
         let total = ioreg_int(&compact, "vramFreeBytes")
             .zip(ioreg_int(&compact, "vramUsedBytes"))
             .map(|(f, u)| f + u);
@@ -348,9 +449,25 @@ pub fn parse_ioreg(text: &str) -> Vec<Gpu> {
             util,
             vram_used: used,
             vram_total: total,
+            asleep: false,
         });
     }
     out
+}
+
+fn ioreg_vendor(class: &str, name: &str) -> &'static str {
+    let any = |keys: &[&str]| keys.iter().any(|k| class.contains(k) || name.contains(k));
+    if any(&["Intel"]) {
+        "intel"
+    } else if any(&["AMD", "Radeon"]) {
+        "amd"
+    } else if any(&["NVIDIA", "GeForce"]) {
+        "nvidia"
+    } else if name.starts_with("Apple") || class.starts_with("AGX") || class.starts_with("Apple") {
+        "apple"
+    } else {
+        "unknown"
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -405,6 +522,19 @@ mod nvml {
 
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
+    struct MemV2 {
+        version: c_uint,
+        total: u64,
+        reserved: u64,
+        free: u64,
+        used: u64,
+    }
+
+    const MEM_V2_VERSION: c_uint = (std::mem::size_of::<MemV2>() as c_uint) | (2 << 24);
+    const INSUFFICIENT_SIZE: c_int = 7;
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
     struct ProcInfo {
         pid: c_uint,
         used: u64,
@@ -418,6 +548,7 @@ mod nvml {
     type Name = unsafe extern "C" fn(*mut c_void, *mut c_char, c_uint) -> c_int;
     type Rates = unsafe extern "C" fn(*mut c_void, *mut Util) -> c_int;
     type MemInfo = unsafe extern "C" fn(*mut c_void, *mut Mem) -> c_int;
+    type MemInfo2 = unsafe extern "C" fn(*mut c_void, *mut MemV2) -> c_int;
     type Procs = unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcInfo) -> c_int;
     type Shutdown = unsafe extern "C" fn() -> c_int;
 
@@ -432,6 +563,7 @@ mod nvml {
         devs: Vec<Dev>,
         rates: Rates,
         mem: MemInfo,
+        mem2: Option<MemInfo2>,
         compute: Option<Procs>,
         graphics: Option<Procs>,
         shutdown: Option<Shutdown>,
@@ -504,33 +636,75 @@ mod nvml {
                 devs,
                 rates,
                 mem,
+                mem2: sym(lib, "nvmlDeviceGetMemory_v2")
+                    .or_else(|| sym(lib, "nvmlDeviceGetMemoryInfo_v2")),
                 compute: sym(lib, "nvmlDeviceGetComputeRunningProcesses_v3"),
                 graphics: sym(lib, "nvmlDeviceGetGraphicsRunningProcesses_v3"),
                 shutdown,
             })
         }
 
-        fn procs(f: Option<Procs>, h: *mut c_void, out: &mut Vec<GpuProc>) {
-            let Some(f) = f else { return };
-            let mut buf = [ProcInfo::default(); 64];
-            let mut n: c_uint = buf.len() as c_uint;
-            if unsafe { f(h, &mut n, buf.as_mut_ptr()) } != 0 {
-                return;
-            }
-            for p in buf[..(n as usize).min(buf.len())]
-                .iter()
-                .filter(|p| p.used != u64::MAX)
-            {
-                if let Some(o) = out.iter_mut().find(|o| o.pid == p.pid) {
-                    o.vram = o.vram.max(p.used);
-                } else {
-                    out.push(GpuProc {
-                        pid: p.pid,
-                        vram: p.used,
-                    });
+        fn procs(f: Option<Procs>, h: *mut c_void) -> Vec<ProcInfo> {
+            let Some(f) = f else { return vec![] };
+            fetch_procs(|n, buf| unsafe { f(h, n, buf) })
+        }
+    }
+
+    fn fetch_procs(mut call: impl FnMut(&mut c_uint, *mut ProcInfo) -> c_int) -> Vec<ProcInfo> {
+        let mut cap = 64usize;
+        for _ in 0..4 {
+            let mut buf = vec![ProcInfo::default(); cap];
+            let mut n = cap as c_uint;
+            match call(&mut n, buf.as_mut_ptr()) {
+                0 => {
+                    buf.truncate((n as usize).min(cap));
+                    return buf;
                 }
+                INSUFFICIENT_SIZE => cap = ((n as usize).max(cap) + 16).min(65536),
+                _ => return vec![],
             }
         }
+        vec![]
+    }
+
+    fn add_device_procs(out: &mut Vec<GpuProc>, lists: &[&[ProcInfo]]) {
+        let mut per: Vec<GpuProc> = vec![];
+        for p in lists
+            .iter()
+            .flat_map(|l| l.iter())
+            .filter(|p| p.used != u64::MAX)
+        {
+            match per.iter_mut().find(|o| o.pid == p.pid) {
+                Some(o) => o.vram = o.vram.max(p.used),
+                None => per.push(GpuProc {
+                    pid: p.pid,
+                    vram: p.used,
+                }),
+            }
+        }
+        for p in per {
+            match out.iter_mut().find(|o| o.pid == p.pid) {
+                Some(o) => o.vram += p.vram,
+                None => out.push(p),
+            }
+        }
+    }
+
+    fn pick_mem(
+        v2: Option<&dyn Fn(&mut MemV2) -> c_int>,
+        v1: &dyn Fn(&mut Mem) -> c_int,
+    ) -> Option<(u64, u64)> {
+        if let Some(f) = v2 {
+            let mut m = MemV2 {
+                version: MEM_V2_VERSION,
+                ..MemV2::default()
+            };
+            if f(&mut m) == 0 {
+                return Some((m.used, m.total));
+            }
+        }
+        let mut m = Mem::default();
+        (v1(&mut m) == 0).then_some((m.used, m.total))
     }
 
     impl Backend for Nvml {
@@ -538,19 +712,24 @@ mod nvml {
             let mut r = Reading::default();
             for d in &self.devs {
                 let mut u = Util::default();
-                let mut m = Mem::default();
                 let util = (unsafe { (self.rates)(d.h, &mut u) } == 0).then_some(u.gpu as f64);
-                let mem = unsafe { (self.mem)(d.h, &mut m) } == 0;
+                let v2 = self.mem2.map(|f| move |m: &mut MemV2| unsafe { f(d.h, m) });
+                let mem = pick_mem(
+                    v2.as_ref().map(|f| f as &dyn Fn(&mut MemV2) -> c_int),
+                    &|m| unsafe { (self.mem)(d.h, m) },
+                );
                 r.gpus.push(Gpu {
                     id: d.id.clone(),
                     vendor: "nvidia",
                     name: d.name.clone(),
                     util,
-                    vram_used: mem.then_some(m.used),
-                    vram_total: mem.then_some(m.total),
+                    vram_used: mem.map(|m| m.0),
+                    vram_total: mem.map(|m| m.1),
+                    asleep: false,
                 });
-                Self::procs(self.compute, d.h, &mut r.procs);
-                Self::procs(self.graphics, d.h, &mut r.procs);
+                let c = Self::procs(self.compute, d.h);
+                let g = Self::procs(self.graphics, d.h);
+                add_device_procs(&mut r.procs, &[&c, &g]);
             }
             r
         }
@@ -564,6 +743,79 @@ mod nvml {
                 }
                 libc::dlclose(self.lib);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn pi(pid: u32, used: u64) -> ProcInfo {
+            ProcInfo {
+                pid,
+                used,
+                ..ProcInfo::default()
+            }
+        }
+
+        #[test]
+        fn process_on_two_gpus_sums_but_compute_and_graphics_do_not_double_count() {
+            let mut out = vec![];
+            add_device_procs(&mut out, &[&[pi(1, 100), pi(2, 5)], &[pi(1, 100)]]);
+            add_device_procs(&mut out, &[&[pi(1, 30)], &[pi(3, u64::MAX)]]);
+            assert_eq!(
+                out,
+                vec![GpuProc { pid: 1, vram: 130 }, GpuProc { pid: 2, vram: 5 }]
+            );
+        }
+
+        #[test]
+        fn more_than_64_processes_grow_the_buffer() {
+            let mut calls = 0;
+            let got = fetch_procs(|n, buf| {
+                calls += 1;
+                let want = 200u32;
+                if *n < want {
+                    *n = want;
+                    return INSUFFICIENT_SIZE;
+                }
+                for i in 0..want {
+                    unsafe { *buf.add(i as usize) = pi(i, 1) };
+                }
+                *n = want;
+                0
+            });
+            assert_eq!(got.len(), 200);
+            assert_eq!(calls, 2);
+        }
+
+        #[test]
+        fn other_errors_and_endless_growth_return_nothing() {
+            assert!(fetch_procs(|_, _| 3).is_empty());
+            assert!(fetch_procs(|n, _| {
+                *n += 1;
+                INSUFFICIENT_SIZE
+            })
+            .is_empty());
+        }
+
+        #[test]
+        fn memory_prefers_v2_used_which_excludes_reserved() {
+            let v2 = |m: &mut MemV2| {
+                assert_eq!(m.version >> 24, 2);
+                m.total = 4096;
+                m.used = 1516;
+                0
+            };
+            let v1 = |m: &mut Mem| {
+                m.total = 4096;
+                m.used = 1580;
+                0
+            };
+            assert_eq!(pick_mem(Some(&v2), &v1), Some((1516, 4096)));
+            assert_eq!(pick_mem(None, &v1), Some((1580, 4096)));
+            assert_eq!(pick_mem(Some(&|_| 3), &v1), Some((1580, 4096)));
+            assert_eq!(pick_mem(Some(&|_| 3), &|_| 3), None);
         }
     }
 }
@@ -784,9 +1036,144 @@ mod tests {
             util: Some(12.345),
             vram_used: None,
             vram_total: None,
+            asleep: true,
         }
         .to_json();
+        assert_eq!(j["asleep"], true);
         assert_eq!(j["util"], 12.3);
         assert!(j["vramUsed"].is_null());
+    }
+
+    #[test]
+    fn suspended_amd_card_is_not_read() {
+        let r = tmp("amd-asleep");
+        card(
+            &r,
+            "card0",
+            "0x1002",
+            &[
+                ("device/power/runtime_status", "suspended\n"),
+                ("device/gpu_busy_percent", "99\n"),
+                ("device/mem_info_vram_used", "5\n"),
+            ],
+        );
+        let g = Sysfs::detect(&r).read().gpus.remove(0);
+        assert!(g.asleep);
+        assert_eq!((g.util, g.vram_used, g.vram_total), (Some(0.0), None, None));
+        fs::write(r.join("card0/device/power/runtime_status"), "active\n").unwrap();
+        let g = Sysfs::detect(&r).read().gpus.remove(0);
+        assert!(!g.asleep);
+        assert_eq!(g.util, Some(99.0));
+    }
+
+    fn pci(root: &Path, addr: &str, vendor: &str, class: &str, status: &str) -> PathBuf {
+        let d = root.join(addr);
+        fs::create_dir_all(d.join("power")).unwrap();
+        fs::write(d.join("vendor"), vendor).unwrap();
+        fs::write(d.join("class"), class).unwrap();
+        fs::write(d.join("power/runtime_status"), status).unwrap();
+        d
+    }
+
+    #[test]
+    fn nvidia_pci_lists_only_display_functions() {
+        let r = tmp("pci");
+        pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        pci(&r, "0000:01:00.1", "0x10de\n", "0x040300\n", "active\n");
+        pci(&r, "0000:00:02.0", "0x8086\n", "0x030000\n", "active\n");
+        assert_eq!(nvidia_pci(&r), vec![r.join("0000:01:00.0")]);
+        assert!(nvidia_pci(Path::new("/nonexistent/pci")).is_empty());
+    }
+
+    struct Count(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl Backend for Count {
+        fn read(&mut self) -> Reading {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Reading {
+                gpus: vec![Gpu {
+                    id: "nvidia0".into(),
+                    vendor: "nvidia",
+                    name: "GTX".into(),
+                    util: Some(40.0),
+                    ..Gpu::default()
+                }],
+                procs: vec![],
+            }
+        }
+    }
+
+    #[test]
+    fn suspended_nvidia_is_neither_opened_nor_read_until_it_wakes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let r = tmp("gate");
+        let d = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "suspended\n");
+        let opens = Arc::new(AtomicUsize::new(0));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (o, rd) = (opens.clone(), reads.clone());
+        let mut g = Gated::new(
+            vec![d.clone()],
+            Box::new(move || {
+                o.fetch_add(1, SeqCst);
+                Some(Box::new(Count(rd.clone())) as Box<dyn Backend>)
+            }),
+        );
+        for _ in 0..3 {
+            let x = g.read().gpus.remove(0);
+            assert!(x.asleep);
+            assert_eq!((x.vendor, x.util, x.vram_used), ("nvidia", Some(0.0), None));
+        }
+        assert_eq!((opens.load(SeqCst), reads.load(SeqCst)), (0, 0));
+        fs::write(d.join("power/runtime_status"), "active\n").unwrap();
+        let x = g.read().gpus.remove(0);
+        assert!(!x.asleep);
+        assert_eq!(x.util, Some(40.0));
+        g.read();
+        assert_eq!((opens.load(SeqCst), reads.load(SeqCst)), (1, 2));
+        fs::write(d.join("power/runtime_status"), "suspended\n").unwrap();
+        let x = g.read().gpus.remove(0);
+        assert_eq!((x.asleep, x.name.as_str()), (true, "GTX"));
+        assert_eq!(reads.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn one_awake_nvidia_gpu_keeps_reading_and_a_failed_open_is_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let r = tmp("gate2");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "suspended\n");
+        let b = pci(&r, "0000:02:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let opens = Arc::new(AtomicUsize::new(0));
+        let o = opens.clone();
+        let mut g = Gated::new(
+            vec![a, b],
+            Box::new(move || {
+                o.fetch_add(1, SeqCst);
+                None
+            }),
+        );
+        for _ in 0..3 {
+            assert!(g.read().gpus.is_empty());
+        }
+        assert_eq!(opens.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn intel_mac_accelerator_without_a_model_is_not_amd() {
+        let t = r#"+-o IntelAccelerator  <class IntelAccelerator, id 0x1>
+    {
+      "PerformanceStatistics" = {"Device Utilization %"=3,"In use system memory"=1000}
+    }
++-o Mystery  <class Mystery, id 0x2>
+    {
+      "PerformanceStatistics" = {"Device Utilization %"=4}
+    }
+"#;
+        let g = parse_ioreg(t);
+        assert_eq!(g[0].vendor, "intel");
+        assert_eq!(g[1].vendor, "unknown");
+        assert_eq!(ioreg_vendor("AMDRadeonX6000", ""), "amd");
+        assert_eq!(ioreg_vendor("AGXAcceleratorG14G", ""), "apple");
+        assert_eq!(ioreg_vendor("X", "Apple M1"), "apple");
     }
 }
