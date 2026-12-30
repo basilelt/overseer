@@ -35,7 +35,23 @@ describe('patchGhostty', () => {
   });
 
   it('keeps ghostty-web out of the dev server pre-bundle so the desktop dev app runs the patched build', () => {
-    expect((config as { optimizeDeps?: { exclude?: string[] } }).optimizeDeps?.exclude).toContain('ghostty-web');
+    const resolve = config as unknown as (env: { mode: string }) => { optimizeDeps?: { exclude?: string[] } };
+    expect(resolve({ mode: 'development' }).optimizeDeps?.exclude).toContain('ghostty-web');
+    expect(resolve({ mode: 'web' }).optimizeDeps?.exclude).toContain('ghostty-web');
+  });
+
+  it('builds the web app with relative paths, a CSP, no self-updater and the SSH client selected', () => {
+    const resolve = config as unknown as (env: { mode: string }) => { base: string; plugins: { name?: string }[]; define: Record<string, string>; build: { outDir: string } };
+    const web = resolve({ mode: 'web' });
+    expect(web.base).toBe('./');
+    expect(web.build.outDir).toBe('dist-web');
+    expect(web.define.__SELF_UPDATE__).toBe('false');
+    expect(web.define['import.meta.env.VITE_WEB']).toBe('"1"');
+    expect(web.plugins.some((p) => p.name === 'web-csp')).toBe(true);
+    const app = resolve({ mode: 'production' });
+    expect(app.base).toBe('/');
+    expect(app.build.outDir).toBe('dist');
+    expect(app.plugins.some((p) => p.name === 'web-csp')).toBe(false);
   });
 
   it('fails loudly when an anchor is gone', () => {

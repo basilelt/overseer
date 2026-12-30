@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { connectHint, describeHost, emptyForm, formatDest, formFromHost, hostFromForm, parseDest } from './hosts';
+import { connectHint, describeHost, emptyForm, formatDest, formFromHost, hostFromForm, parseDest, validRelay } from './hosts';
 import type { SavedHost } from '../types';
 
 describe('saved host form', () => {
@@ -58,7 +58,36 @@ describe('connect hints', () => {
     expect(connectHint("Permission denied for u@box:22: the server did not accept this device's key. Add…")).toBe('deviceKey');
     expect(connectHint('REMOTE HOST IDENTIFICATION HAS CHANGED for box:22')).toBe('hostKeyChanged');
     expect(connectHint('ssh: connect to host box port 22: Connection timed out')).toBe('unreachable');
+    expect(connectHint('could not reach the relay at wss://r/ssh')).toBe('unreachable');
     expect(connectHint('something else')).toBeNull();
     expect(connectHint(undefined)).toBeNull();
+  });
+});
+
+describe('web hosts', () => {
+  const form = { ...emptyForm(), host: 'box', user: 'u', relay: ' wss://r.example.com/ssh ' };
+
+  it('keeps the trimmed relay address and drops the jump host', () => {
+    const r = hostFromForm({ ...form, jump: 'bastion' }, true);
+    expect(r).toMatchObject({ host: { host: 'box', relay: 'wss://r.example.com/ssh', jump: null } });
+  });
+
+  it('requires a ws or wss relay address in the browser only', () => {
+    expect(hostFromForm({ ...form, relay: '' }, true)).toEqual({ error: 'relay' });
+    expect(hostFromForm({ ...form, relay: 'https://r' }, true)).toEqual({ error: 'relay' });
+    expect('host' in hostFromForm({ ...form, relay: '' })).toBe(true);
+    expect('relay' in (hostFromForm(form) as { host: object }).host).toBe(false);
+  });
+
+  it('validates relay addresses', () => {
+    expect(validRelay('ws://127.0.0.1:8022/ssh')).toBe(true);
+    expect(validRelay('wss://')).toBe(false);
+    expect(validRelay('nonsense')).toBe(false);
+  });
+
+  it('loads the relay back into the form', () => {
+    const saved = (hostFromForm(form, true) as { host: import('../types').SavedHost }).host;
+    expect(formFromHost({ ...saved, id: 'x' }).relay).toBe('wss://r.example.com/ssh');
+    expect(formFromHost({ ...saved, id: 'x', relay: undefined }).relay).toBe('');
   });
 });

@@ -64,6 +64,10 @@ fn spec(cmd: &str) -> Option<Spec> {
             max: 1,
             ..NONE
         },
+        "relay" => Spec {
+            valued: &["--listen", "--allow", "--origin", "--max-conns"],
+            ..NONE
+        },
         "stub" | "titles" => Spec {
             min: 1,
             max: 1,
@@ -121,6 +125,9 @@ pub fn check(cmd: &str, rest: &[String]) -> Result<(), String> {
                 return Err("--interval needs a number of seconds".into());
             }
         }
+    }
+    if cmd == "relay" {
+        crate::relay::Config::parse(rest)?;
     }
     Ok(())
 }
@@ -254,6 +261,28 @@ mod tests {
         assert!(check("patch", &a("AS-1 --local --print")).is_ok());
         assert!(check("stub", &a("L1")).is_ok());
         assert!(check("titles", &a("L1 L2")).is_err());
+    }
+
+    #[test]
+    fn relay_accepts_repeated_valued_flags_and_rejects_bad_values() {
+        assert!(check("relay", &a("")).is_ok());
+        assert!(check(
+            "relay",
+            &a("--listen 127.0.0.1:0 --allow a:22 --allow b:2222 --origin https://x --max-conns 3")
+        )
+        .is_ok());
+        for bad in [
+            "--listen",
+            "--listen nope",
+            "--allow nohost",
+            "--allow h:99999",
+            "--max-conns 0",
+            "--max-conns x",
+            "--bogus",
+            "extra",
+        ] {
+            assert!(check("relay", &a(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

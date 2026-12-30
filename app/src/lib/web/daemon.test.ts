@@ -1,0 +1,443 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ConnState, SavedHost } from '../types';
+import { text, utf8 } from './bytes';
+import { UP_WAIT_MS, WebDaemon, describeSshError, type WebDeps } from './daemon';
+import { FAKE_HOST_KEY, fakeSsh, type FakeProxy, type FakeSshOptions, type Handler, type ServerWs } from './mock-server';
+import { BINARY, TEXT } from './wsframe';
+import { memoryKV } from './store';
+import { SshError } from './ssh/errors';
+import type { RawTransport, SshSession } from './ssh/types';
+
+const HOST: SavedHost = { id: 'h1', label: 'Box', host: 'box.lan', port: 22, user: 'me', auth: 'key', rememberPassword: false, relay: 'wss://relay.example.com/ssh' };
+const T = { kind: 'direct' as const, host: 'h1', label: 'Box' };
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const transport = (): RawTransport => ({ write: () => {}, onData: null, onClose: null, close: () => {} });
+const json = (v: unknown, status = 200) => ({ status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(v) });
+const base: Handler = (req) => (req.path === '/v1/version' ? json({ version: '0.40.5', protocol: 1 }) : undefined);
+
+function rig(handler: Handler, ssh: Partial<FakeSshOptions> = {}, over: Partial<WebDeps> = {}) {
+  const relays: string[] = [];
+  const sessions: SshSession[] = [];
+  const proxies: FakeProxy[] = [];
+  const deps: WebDeps = {
+    kv: memoryKV(),
+    relay: async (url) => (relays.push(url), transport()),
+    ssh: fakeSsh({ handler, onSession: (s) => sessions.push(s), onProxy: (p) => proxies.push(p), ...ssh }),
+    sleep: async () => {},
+    visible: () => true,
+    phone: () => false,
+    ...over,
+  };
+  const d = new WebDaemon(deps);
+  const states: ConnState[] = [];
+  const connect = async (host: SavedHost = HOST, to: WebDaemon = d) => {
+    await to.saveHost(host);
+    return to.connect(T, (s) => {
+      states.push(s);
+      if (s.prompt) void to.answerPrompt(s.prompt.id, 'yes');
+    });
+  };
+  return { d, deps, states, relays, sessions, proxies, connect };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe('connect', () => {
+  it('goes through the phases and ends connected with the daemon version', async () => {
+    const r = rig(base);
+    await r.connect();
+    const phases = r.states.map((s) => s.phase);
+    expect(phases[0]).toBe('connecting');
+    expect(phases.slice(-3)).toEqual(['checking', 'starting', 'connected']);
+    expect(r.states.at(-1)?.version).toBe('0.40.5');
+    expect(r.relays).toEqual(['wss://relay.example.com/ssh?to=box.lan%3A22']);
+    await r.d.disconnect();
+  });
+
+  it('asks to trust an unknown host key once and remembers the answer', async () => {
+    const r = rig(base);
+    await r.connect();
+    const prompt = r.states.find((s) => s.prompt)!.prompt!;
+    expect(prompt).toMatchObject({ kind: 'hostkey', fingerprint: FAKE_HOST_KEY.fingerprint, host: 'box.lan:22' });
+    await r.d.disconnect();
+    r.states.length = 0;
+    await r.d.connect(T, (s) => r.states.push(s));
+    expect(r.states.some((s) => s.prompt)).toBe(false);
+    await r.d.disconnect();
+  });
+
+  it('stops when the user does not trust the host key', async () => {
+    const r = rig(base);
+    await r.d.saveHost(HOST);
+    const states: ConnState[] = [];
+    await expect(r.d.connect(T, (s) => (states.push(s), s.prompt && void r.d.answerPrompt(s.prompt.id, null)))).rejects.toThrow('host key rejected');
+    expect(states.at(-1)).toMatchObject({ phase: 'error' });
+  });
+
+  it('refuses a changed host key with the OpenSSH warning', async () => {
+    const r = rig(base);
+    await r.connect();
+    await r.d.disconnect();
+    const d = new WebDaemon({ ...r.deps, ssh: fakeSsh({ handler: base, hostKey: { ...FAKE_HOST_KEY, fingerprint: 'SHA256:other' } }) });
+    await expect(d.connect(T, () => {})).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+  });
+
+  it('forgets a host key so the next connection asks again', async () => {
+    const r = rig(base);
+    await r.connect();
+    await r.d.disconnect();
+    await r.d.forgetHostKey('h1');
+    await r.d.forgetHostKey('missing');
+    r.states.length = 0;
+    await r.connect();
+    expect(r.states.some((s) => s.prompt)).toBe(true);
+    await r.d.disconnect();
+  });
+
+  it('says the server does not know the key when authentication fails', async () => {
+    const r = rig(base, { authFails: true });
+    await expect(r.connect()).rejects.toThrow("did not accept this device's key");
+  });
+
+  it('reports a server without the overseer program', async () => {
+    await expect(rig(base, { version: null }).connect()).rejects.toThrow('not installed on this host');
+  });
+
+  it('reports an error line and an unexpected line from the bootstrap', async () => {
+    await expect(rig(base, { hello: 'SB:ERROR the daemon did not start\n' }).connect()).rejects.toThrow('did not start');
+    await expect(rig(base, { hello: 'SB:HELLO x\n' }).connect()).rejects.toThrow('unexpected answer');
+  });
+
+  it('asks for a relay address when the host has none, and reports an unreachable relay', async () => {
+    await expect(rig(base).connect({ ...HOST, relay: '' })).rejects.toThrow('relay');
+    const r = rig(base, {}, { relay: async () => Promise.reject(new Error('could not reach the relay')) });
+    await expect(r.connect()).rejects.toThrow('could not reach the relay');
+  });
+
+  it('rejects an unknown server id', async () => {
+    await expect(rig(base).d.connect({ kind: 'direct', host: 'nope', label: '' }, () => {})).rejects.toThrow('unknown server');
+  });
+});
+
+describe('describeSshError', () => {
+  it('marks authentication and host key failures as final and others as retryable', () => {
+    expect(describeSshError(HOST, new SshError('auth', 'publickey'))).toMatchObject({ fatal: true });
+    expect(describeSshError(HOST, new SshError('host-key', 'changed'))).toEqual({ message: 'changed', fatal: true });
+    expect(describeSshError(HOST, new Error('reset'))).toEqual({ message: 'reset', fatal: false });
+  });
+});
+
+describe('request', () => {
+  it('sends JSON bodies and parses JSON answers', async () => {
+    const seen: string[] = [];
+    const r = rig((req) => (req.path === '/v1/tasks' ? (seen.push(`${req.headers.get('content-type')} ${text(req.body)}`), json({ id: 't1' }, 201)) : base(req)));
+    await r.connect();
+    expect(await r.d.request('POST', '/v1/tasks', { title: 'x' })).toEqual({ id: 't1' });
+    expect(seen).toEqual(['application/json {"title":"x"}']);
+    await r.d.disconnect();
+  });
+
+  it('throws a DaemonError with status and message, and handles empty and text answers', async () => {
+    const r = rig((req) => (req.path === '/v1/bad' ? json({ error: 'nope' }, 400) : req.path === '/v1/raw' ? { status: 500, body: 'oops' } : req.path === '/v1/empty' ? { status: 204 } : req.path === '/v1/text' ? { body: 'plain' } : base(req)));
+    await r.connect();
+    await expect(r.d.request('GET', '/v1/bad')).rejects.toMatchObject({ status: 400, message: 'nope' });
+    await expect(r.d.request('GET', '/v1/raw')).rejects.toMatchObject({ status: 500, message: 'HTTP 500' });
+    expect(await r.d.request('DELETE', '/v1/empty')).toBeNull();
+    expect(await r.d.request('GET', '/v1/text')).toBe('plain');
+    await r.d.disconnect();
+  });
+
+  it('fails with status 0 when it is not connected', async () => {
+    await expect(rig(base).d.request('GET', '/v1/version')).rejects.toMatchObject({ status: 0, message: 'not connected' });
+  });
+
+  it('fetches bytes and reports daemon errors', async () => {
+    const r = rig((req) => (req.path.endsWith('ok') ? { body: Uint8Array.of(1, 2, 3) } : req.path.startsWith('/v1/file') ? json({ error: 'no file' }, 404) : base(req)));
+    await r.connect();
+    expect([...new Uint8Array(await r.d.fetchBytes('/v1/file?path=ok'))]).toEqual([1, 2, 3]);
+    await expect(r.d.fetchBytes('/v1/file?path=x')).rejects.toMatchObject({ status: 404, message: 'no file' });
+    await r.d.disconnect();
+  });
+});
+
+describe('events', () => {
+  it('delivers events, then resumes after a reconnect with the last id', async () => {
+    const pushes: ((b: string) => void)[] = [];
+    const ids: (string | undefined)[] = [];
+    const r = rig((req) => (req.path === '/v1/events' ? (ids.push(req.headers.get('last-event-id')), { keep: (p) => pushes.push(p) }) : base(req)));
+    await r.connect();
+    const got: string[] = [];
+    const stop = r.d.subscribe((e) => got.push(String(e.type)));
+    await vi.waitFor(() => expect(pushes.length).toBe(1));
+    pushes[0]('id: 7\ndata: {"type":"line.updated"}\n\n');
+    await vi.waitFor(() => expect(got).toEqual(['line.updated']));
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(ids.length).toBe(2));
+    expect(ids).toEqual([undefined, '7']);
+    stop();
+    await r.d.disconnect();
+  });
+
+  it('hands bursts to the batch callback and stops after unsubscribe', async () => {
+    let push!: (b: string) => void;
+    const r = rig((req) => (req.path === '/v1/events' ? { keep: (p) => (push = p) } : base(req)));
+    await r.connect();
+    let total = 0;
+    const stop = r.d.subscribe(() => {}, (b) => (total += b.length));
+    await vi.waitFor(() => expect(push).toBeTruthy());
+    for (let i = 0; i < 4; i++) push('data: {"type":"b"}\n\n');
+    await vi.waitFor(() => expect(total).toBe(4));
+    stop();
+    push('data: {"type":"b"}\n\n');
+    await flush();
+    expect(total).toBe(4);
+    await r.d.disconnect();
+  });
+});
+
+describe('terminals', () => {
+  function termRig(over: Partial<WebDeps> = {}) {
+    const frames: [number, string][] = [];
+    let ws!: ServerWs;
+    const r = rig(
+      (req) =>
+        req.path === '/v1/terms/t1/io'
+          ? { upgrade: (w) => ((ws = w), (w.onMessage = (op, d) => frames.push([op, text(d)])), w.send(utf8('prompt$ '))) }
+          : req.path.startsWith('/v1/terms/') ? json({ error: 'term not found' }, 404) : base(req),
+      {},
+      over,
+    );
+    return { r, frames, server: () => ws };
+  }
+
+  it('attaches, reads output, writes input and resizes naming the client kind', async () => {
+    const { r, frames, server } = termRig();
+    await r.connect();
+    const out: string[] = [];
+    const io = await r.d.attachTerm('t1', (b) => out.push(text(b)));
+    await vi.waitFor(() => expect(out).toEqual(['prompt$ ']));
+    io.write('ls\r');
+    io.resize(100, 30);
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+    expect(frames).toEqual([[BINARY, 'ls\r'], [TEXT, '{"resize":{"cols":100,"rows":30},"client":"desktop"}']]);
+    server().send(utf8('more'));
+    await vi.waitFor(() => expect(out.at(-1)).toBe('more'));
+    io.close();
+    await r.d.disconnect();
+  });
+
+  it('names a phone-sized browser as a phone', async () => {
+    const { r, frames } = termRig({ phone: () => true });
+    await r.connect();
+    (await r.d.attachTerm('t1', () => {})).resize(80, 24);
+    await vi.waitFor(() => expect(frames[0]?.[1]).toContain('"client":"phone"'));
+    await r.d.disconnect();
+  });
+
+  it('batches output in the background and flushes on foreground', async () => {
+    const { r, server } = termRig();
+    await r.connect();
+    const out: string[] = [];
+    const io = await r.d.attachTerm('t1', (b) => out.push(text(b)));
+    await vi.waitFor(() => expect(out).toHaveLength(1));
+    io.background!(true);
+    server().send(utf8('a'));
+    server().send(utf8('b'));
+    await flush();
+    expect(out).toHaveLength(1);
+    await vi.waitFor(() => expect(out.at(-1)).toBe('ab'));
+    server().send(utf8('c'));
+    await flush();
+    io.background!(false);
+    expect(out.at(-1)).toBe('c');
+    io.close();
+    await r.d.disconnect();
+  });
+
+  it('tells the app when the daemon closes the terminal, not when the app does', async () => {
+    const { r, server } = termRig();
+    await r.connect();
+    const closed = vi.fn();
+    await r.d.attachTerm('t1', () => {}, closed);
+    server().close();
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    const quiet = vi.fn();
+    (await r.d.attachTerm('t1', () => {}, quiet)).close();
+    await flush();
+    expect(quiet).not.toHaveBeenCalled();
+    await r.d.disconnect();
+  });
+
+  it('reports a missing terminal as 404 and closes terminals when the link drops', async () => {
+    const { r } = termRig();
+    await r.connect();
+    await expect(r.d.attachTerm('gone', () => {})).rejects.toMatchObject({ status: 404 });
+    const closed = vi.fn();
+    await r.d.attachTerm('t1', () => {}, closed);
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled());
+    await r.d.disconnect();
+  });
+});
+
+describe('reconnecting', () => {
+  it('reports reconnecting and ends connected, with requests working again', async () => {
+    const r = rig(base);
+    await r.connect();
+    const first = r.sessions.length;
+    r.states.length = 0;
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
+    expect(r.states[0]).toMatchObject({ phase: 'reconnecting', attempt: 1 });
+    expect(r.sessions.length).toBe(first + 1);
+    expect(await r.d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
+    await r.d.disconnect();
+  });
+
+  it('keeps retrying while the network is down', async () => {
+    let down = 0;
+    const r = rig(base, {}, { relay: async () => (down-- > 0 ? Promise.reject(new Error('offline')) : transport()) });
+    await r.connect();
+    down = 2;
+    r.sessions.at(-1)!.close();
+    await expect(r.d.request('GET', '/v1/version')).resolves.toMatchObject({ version: '0.40.5' });
+    await r.d.disconnect();
+  });
+
+  it('ends in an error state when the key stops being accepted', async () => {
+    let auth = false;
+    const r = rig(base);
+    const ssh = r.deps.ssh;
+    const d = new WebDaemon({ ...r.deps, ssh: async (t, o) => (auth ? Promise.reject(new SshError('auth', 'publickey')) : ssh(t, o)) });
+    const states: ConnState[] = [];
+    await r.connect(HOST, d);
+    await d.disconnect();
+    await d.connect(T, (s) => states.push(s));
+    auth = true;
+    r.sessions.at(-1)!.close();
+    await vi.waitFor(() => expect(states.at(-1)?.phase).toBe('error'));
+    await expect(d.request('GET', '/v1/version')).rejects.toThrow('not connected');
+    await d.disconnect();
+  });
+
+  it('fails a request with status 0 when the server stays unreachable', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const r = rig(base, {}, { relay: async () => Promise.reject(new Error('offline')) });
+    (r.d as unknown as { target: unknown }).target = T;
+    const p = r.d.request('GET', '/v1/version').catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(UP_WAIT_MS + 1);
+    expect(await p).toMatchObject({ status: 0, message: 'the server is not reachable' });
+  });
+
+  it('replaces a link whose proxy cannot reach the daemon, so the bootstrap starts it again', async () => {
+    const r = rig(base);
+    await r.connect();
+    const first = r.sessions.length;
+    r.proxies[0].refuseOpen = true;
+    await expect(r.d.request('GET', '/v1/version')).rejects.toMatchObject({ status: 0, message: 'cannot reach the daemon' });
+    await vi.waitFor(() => expect(r.sessions.length).toBe(first + 1));
+    await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
+    expect(await r.d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
+    await r.d.disconnect();
+  });
+
+  it('wake probes a live link and replaces a silent one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const r = rig(base);
+    await r.connect();
+    await r.d.wake();
+    r.proxies[0].answerPings = false;
+    const first = r.sessions.length;
+    const waking = r.d.wake();
+    await vi.advanceTimersByTimeAsync(6000);
+    await waking;
+    await vi.waitFor(() => expect(r.sessions.length).toBe(first + 1));
+    await r.d.disconnect();
+  });
+
+  it('wake does nothing when never connected and nudges a pending reconnect otherwise', async () => {
+    const r = rig(base);
+    await r.d.wake();
+    await r.connect();
+    r.sessions.at(-1)!.close();
+    await r.d.wake();
+    await r.d.disconnect();
+  });
+});
+
+describe('hosts and keys', () => {
+  it('saves, edits and deletes servers, always as key auth', async () => {
+    const r = rig(base);
+    expect(await r.d.savedHosts()).toEqual([]);
+    const [a] = await r.d.saveHost({ ...HOST, id: '', auth: 'password', rememberPassword: true, jump: { host: 'j', port: 22, user: 'u' } });
+    expect(a.id).toHaveLength(8);
+    expect(a).toMatchObject({ auth: 'key', rememberPassword: false, jump: null });
+    expect((await r.d.saveHost({ ...a, label: 'Renamed' }))[0].label).toBe('Renamed');
+    await r.d.saveHost({ ...HOST, id: 'second' });
+    expect(await r.d.deleteHost(a.id)).toHaveLength(1);
+  });
+
+  it('creates, replaces and rejects bad keys, and refuses what the browser cannot do', async () => {
+    const r = rig(base);
+    const a = await r.d.deviceKey();
+    expect((await r.d.deviceKey()).fingerprint).toBe(a.fingerprint);
+    expect((await r.d.newDeviceKey('ed25519')).fingerprint).not.toBe(a.fingerprint);
+    await expect(r.d.importDeviceKey('garbage')).rejects.toThrow();
+    expect((await r.d.forgetPreviousDeviceKey()).keys).toHaveLength(1);
+    await expect(r.d.sendDeviceKey('x')).rejects.toMatchObject({ status: 501 });
+    await expect(r.d.removeOldDeviceKey('x')).rejects.toMatchObject({ status: 501 });
+  });
+
+  it('reports itself as a mobile-style web client without local network, SSH config or forwards', async () => {
+    const r = rig(base);
+    expect(await r.d.platform()).toEqual({ os: 'web', mobile: true });
+    expect(await r.d.sshHosts()).toEqual([]);
+    expect((await r.d.localNetworkStatus()).status).toBe('notApplicable');
+    await r.d.openLocalNetworkSettings();
+    await r.d.dropSlots();
+    await r.d.configurePorts({ autoForward: true, ignore: [], localhostOnly: true });
+    await r.d.unforwardPort(1);
+    await expect(r.d.forwardPort(80)).rejects.toMatchObject({ status: 501 });
+    await expect(r.d.restartServer()).rejects.toMatchObject({ status: 501 });
+    const ports = vi.fn();
+    r.d.watchPorts(ports)();
+    expect(ports).toHaveBeenCalledWith({ remote: true, detected: [], forwards: [] });
+  });
+});
+
+describe('uploads and clipboard', () => {
+  it('uploads a pasted file once through the daemon and reports progress', async () => {
+    let seen = '';
+    const r = rig((req) => (req.path.startsWith('/v1/uploads') ? ((seen = `${req.path} ${req.headers.get('content-type')} ${text(req.body)}`), json({ path: '/p/a.png', name: 'a.png', size: 3 }, 201)) : base(req)));
+    await r.connect();
+    const path = await r.d.savePaste('a b.png', utf8('png'));
+    const progress: number[] = [];
+    expect((await r.d.uploadFile(path, (p) => progress.push(p.sent))).name).toBe('a.png');
+    expect(seen).toBe('/v1/uploads?name=a%20b.png application/octet-stream png');
+    expect(progress).toEqual([0, 3]);
+    await expect(r.d.uploadFile(path)).rejects.toMatchObject({ status: 400 });
+    await r.d.disconnect();
+  });
+
+  it('reports an upload the daemon refuses and a path on this device', async () => {
+    const r = rig((req) => (req.path.startsWith('/v1/uploads') ? json({ error: 'too large' }, 413) : base(req)));
+    await r.connect();
+    await expect(r.d.uploadFile(await r.d.savePaste('x', utf8('y')))).rejects.toMatchObject({ status: 413, message: 'too large' });
+    await expect(r.d.uploadFile('/home/me/file')).rejects.toThrow('pick the file in the browser');
+    await r.d.disconnect();
+  });
+
+  it('copies and pastes through the browser clipboard and saves downloads through a link', async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal('navigator', { clipboard: { writeText, readText: async () => 'pasted' } });
+    const click = vi.fn();
+    vi.stubGlobal('document', { createElement: () => ({ click }) });
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} });
+    const r = rig(base);
+    await r.d.copyText('hi');
+    expect(writeText).toHaveBeenCalledWith('hi');
+    expect(await r.d.pasteText()).toBe('pasted');
+    expect(await r.d.saveDownload('out.txt', utf8('x'))).toBe('out.txt');
+    expect(click).toHaveBeenCalled();
+  });
+});

@@ -45,6 +45,7 @@ pub mod profiles;
 pub mod proxy;
 pub mod quorum;
 pub mod registry;
+pub mod relay;
 pub mod remote;
 pub mod review;
 pub mod runner;

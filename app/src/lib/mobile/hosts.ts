@@ -9,12 +9,13 @@ export interface HostForm {
   auth: 'key' | 'password';
   rememberPassword: boolean;
   jump: string;
+  relay: string;
 }
 
-export type FormError = 'host' | 'user' | 'port' | 'jump';
+export type FormError = 'host' | 'user' | 'port' | 'jump' | 'relay';
 
 export function emptyForm(): HostForm {
-  return { id: '', label: '', host: '', port: '22', user: '', auth: 'key', rememberPassword: false, jump: '' };
+  return { id: '', label: '', host: '', port: '22', user: '', auth: 'key', rememberPassword: false, jump: '', relay: '' };
 }
 
 export function parseDest(s: string): Endpoint | null {
@@ -59,18 +60,30 @@ export function formFromHost(h: SavedHost): HostForm {
     auth: h.auth,
     rememberPassword: h.rememberPassword,
     jump: h.jump ? formatDest(h.jump) : '',
+    relay: h.relay ?? '',
   };
 }
 
-export function hostFromForm(f: HostForm): { host: SavedHost } | { error: FormError } {
+export function validRelay(s: string): boolean {
+  try {
+    const u = new URL(s.trim());
+    return (u.protocol === 'wss:' || u.protocol === 'ws:') && !!u.hostname;
+  } catch {
+    return false;
+  }
+}
+
+export function hostFromForm(f: HostForm, web = false): { host: SavedHost } | { error: FormError } {
   const host = f.host.trim();
   const user = f.user.trim();
   if (!host || /\s/.test(host) || host.includes('@')) return { error: 'host' };
   if (!user || /\s/.test(user) || user.includes('@')) return { error: 'user' };
   const port = Number(f.port.trim() || '22');
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: 'port' };
+  const relay = f.relay.trim();
+  if (web && !validRelay(relay)) return { error: 'relay' };
   let jump: Endpoint | null = null;
-  if (f.jump.trim()) {
+  if (!web && f.jump.trim()) {
     jump = parseDest(f.jump);
     if (!jump) return { error: 'jump' };
     if (!jump.user) jump.user = user;
@@ -85,6 +98,7 @@ export function hostFromForm(f: HostForm): { host: SavedHost } | { error: FormEr
       jump,
       auth: f.auth,
       rememberPassword: f.auth === 'password' && f.rememberPassword,
+      ...(web ? { relay } : {}),
     },
   };
 }
@@ -96,6 +110,6 @@ export function connectHint(error: string | undefined): ConnectHint {
   if (error.includes('not installed on this host')) return 'notInstalled';
   if (error.includes("did not accept this device's key")) return 'deviceKey';
   if (error.includes('HOST IDENTIFICATION HAS CHANGED')) return 'hostKeyChanged';
-  if (/timed out|No route to host|Network is unreachable|Connection refused|failed to lookup|nodename nor servname/i.test(error)) return 'unreachable';
+  if (/timed out|could not reach the relay|No route to host|Network is unreachable|Connection refused|failed to lookup|nodename nor servname/i.test(error)) return 'unreachable';
   return null;
 }

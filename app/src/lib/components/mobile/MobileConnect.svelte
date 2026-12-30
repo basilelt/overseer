@@ -17,8 +17,9 @@
   import LogOut from '@lucide/svelte/icons/log-out';
   import AuthPrompt from '../overlays/AuthPrompt.svelte';
   import DeviceKey from './DeviceKey.svelte';
+  import WebKey from './WebKey.svelte';
   import { t, type Key } from '../../i18n.svelte';
-  import { isMockClient } from '../../daemon/client';
+  import { isMockClient, isWebClient } from '../../daemon/client';
   import { app } from '../../state.svelte';
   import { CONNECT_CLOSE_DELAY_MS } from '../../timing';
   import { isBusy, steps } from '../../conn';
@@ -71,6 +72,7 @@
   const current = $derived(app.conn.target.kind === 'direct' ? app.conn.target.host : undefined);
   const editing = $derived(hosts.find((h) => h.id === form.id) ?? null);
   const canClose = $derived(app.connected || isMockClient(app.client));
+  const web = $derived(isWebClient(app.client));
   const demo = isDemo();
   const canDemo = $derived(!demo && !!app.client && !isMockClient(app.client));
 
@@ -102,7 +104,7 @@
   }
 
   async function save(andConnect: boolean) {
-    const r = hostFromForm(form);
+    const r = hostFromForm(form, web);
     if ('error' in r) {
       formError = r.error;
       return;
@@ -178,9 +180,9 @@
 
   <div class="body">
     {#if screen === 'list'}
-      <p class="intro">{t('mobile.connect.intro')}</p>
+      <p class="intro">{t(web ? 'web.connect.intro' : 'mobile.connect.intro')}</p>
       {#if !hosts.length}
-        <p class="empty">{t('mobile.connect.empty')}</p>
+        <p class="empty">{t(web ? 'web.connect.empty' : 'mobile.connect.empty')}</p>
       {/if}
       <ul class="hosts">
         {#each hosts as h (h.id)}
@@ -248,6 +250,13 @@
           <span>{t('mobile.connect.label')}</span>
           <input bind:value={form.label} placeholder={form.host || t('mobile.connect.labelHint')} />
         </label>
+        {#if web}
+          <label>
+            <span>{t('web.connect.relay')}</span>
+            <input bind:value={form.relay} placeholder="wss://relay.example.com/ssh" autocapitalize="off" autocomplete="off" spellcheck="false" inputmode="url" aria-invalid={formError === 'relay'} />
+            <small class:err={formError === 'relay'}>{fieldError('relay') ?? t('web.connect.relayHint')}</small>
+          </label>
+        {:else}
         <fieldset>
           <legend>{t('mobile.connect.auth')}</legend>
           <div class="seg" role="radiogroup">
@@ -263,6 +272,7 @@
           <input bind:value={form.jump} placeholder="user@bastion:22" autocapitalize="off" autocomplete="off" spellcheck="false" aria-invalid={formError === 'jump'} />
           <small class:err={formError === 'jump'}>{fieldError('jump') ?? t('mobile.connect.jumpHint')}</small>
         </label>
+        {/if}
         {#if saveError}<p class="error" role="alert">{saveError}</p>{/if}
         <div class="stack">
           <button type="submit" class="btn primary big" disabled={saving}>{t('mobile.connect.saveConnect')}</button>
@@ -274,7 +284,7 @@
         </div>
       </form>
     {:else if screen === 'key'}
-      <DeviceKey />
+      {#if web}<WebKey />{:else}<DeviceKey />{/if}
     {:else}
       {#if app.conn.resolved}<p class="resolved mono">{app.conn.resolved}</p>{/if}
       <ol class="steps">
@@ -292,7 +302,7 @@
       {#if app.conn.phase === 'error'}
         <div class="failure" role="alert">
           <strong>{t('conn.error')}</strong>
-          {#if hint}<p class="hint">{t(`mobile.connect.hint.${hint}` as Key)}</p>{/if}
+          {#if hint}<p class="hint">{t((web ? `web.connect.hint.${hint}` : `mobile.connect.hint.${hint}`) as Key)}</p>{/if}
           <pre>{app.conn.error}</pre>
         </div>
         <div class="stack">

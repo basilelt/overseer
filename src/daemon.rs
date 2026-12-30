@@ -81,8 +81,8 @@ pub fn version() -> Value {
 
 pub(crate) const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-struct Head {
-    req: Request,
+pub(crate) struct Head {
+    pub(crate) req: Request,
     len: Option<u64>,
     chunked: bool,
 }
@@ -95,7 +95,7 @@ const MAX_BODY: u64 = 1 << 20;
 const MAX_DRAIN: u64 = 16 << 20;
 
 #[derive(Debug, PartialEq)]
-enum HeadErr {
+pub(crate) enum HeadErr {
     Io(ErrorKind),
     TooLarge(u16),
 }
@@ -124,7 +124,7 @@ fn head_line(r: &mut impl BufRead, budget: &mut usize, code: u16) -> Result<Stri
     String::from_utf8(buf).map_err(|_| HeadErr::Io(ErrorKind::InvalidData))
 }
 
-fn read_head(r: &mut impl BufRead) -> Result<Head, HeadErr> {
+pub(crate) fn read_head(r: &mut impl BufRead) -> Result<Head, HeadErr> {
     let mut budget = MAX_HEAD;
     let first = head_line(r, &mut budget, 414)?;
     let mut parts = first.split_whitespace();

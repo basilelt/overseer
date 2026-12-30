@@ -109,7 +109,7 @@
     const stopDiag = startDiagnostics(viewOf);
     let stopLayout = startLayout();
     app.init().then(() => {
-      if (app.mobile && !ui.mobileOs) {
+      if (app.mobile && !ui.mobileOs && app.os !== 'web') {
         stopLayout();
         stopLayout = startLayout(true);
       }
