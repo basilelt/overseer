@@ -177,6 +177,9 @@
         {#each placed.top as th (th.id)}<Thread {store} thread={th} showCode />{/each}
       </div>
     {/if}
+    {#if file.modes}
+      <p class="note faint">{t('review.modeChange', { from: t(`review.mode.${file.modes.from}` as Key), to: t(`review.mode.${file.modes.to}` as Key) })}</p>
+    {/if}
     {#if file.binary}
       <p class="note faint">{t('review.binary')}</p>
     {:else if file.truncated}

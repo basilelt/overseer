@@ -18,8 +18,9 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT: Duration = Duration::from_secs(20);
 const SEARCH: &str = "is:pr is:open archived:false review-requested:@me";
-const QUERY: &str = "query($q:String!){viewer{login} search(query:$q,type:ISSUE,first:100){nodes{... on PullRequest{number title url isDraft updatedAt headRefName baseRefName additions deletions changedFiles reviewDecision author{login} repository{nameWithOwner} reviews(last:50){nodes{author{login} state}}}}}}";
+const QUERY: &str = "query($q:String!){viewer{login} search(query:$q,type:ISSUE,first:100){nodes{... on PullRequest{number title url isDraft updatedAt headRefName headRefOid baseRefName additions deletions changedFiles reviewDecision author{login} repository{nameWithOwner} reviews(last:50){nodes{author{login} state}}}}}}";
 
+const HEAD_KEY: &str = "overseer-head";
 const MAX_PENDING: usize = 4;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const JOURNAL: &str = "reviews-pending";
@@ -128,6 +129,7 @@ pub fn run_with(
         RunError::Spawn(e) => (500, format!("{bin}: {e}"), "failed"),
         RunError::TimedOut(_) => (504, format!("{bin} {} timed out", args[0]), "timeout"),
         RunError::Wait(e) => (500, e.to_string(), "failed"),
+        e @ RunError::TooLarge(_) => (502, format!("{bin} {}: {e}", args[0]), "failed"),
     })?;
     let (status, stdout, stderr) = (out.status, out.stdout, out.stderr);
     if status.success() {
@@ -202,6 +204,7 @@ pub fn parse(v: &Value) -> Value {
                 "url": p["url"],
                 "author": p["author"]["login"],
                 "headRefName": p["headRefName"],
+                "headRefOid": p["headRefOid"],
                 "baseRefName": p["baseRefName"],
                 "updatedAt": p["updatedAt"],
                 "isDraft": p["isDraft"].as_bool().unwrap_or(false),
@@ -286,6 +289,88 @@ fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
     run("git", Some(Path::new(dir)), args, timeout)
 }
 
+fn verify(bin: &str, repo: &str, number: u64, sha: &str, expected: Option<&str>) -> Res<()> {
+    if expected.is_none_or(|e| e == sha) {
+        return Ok(());
+    }
+    let n = number.to_string();
+    let args = ["pr", "view", &n, "--repo", repo, "--json", "headRefOid"];
+    let now: Value = serde_json::from_str(&run(bin, None, &args, GH_TIMEOUT)?).unwrap_or_default();
+    if now["headRefOid"] == sha {
+        return Ok(());
+    }
+    Err((
+        409,
+        format!("the origin of this clone does not have the commit of {repo}#{number}"),
+        "failed",
+    ))
+}
+
+fn forward(
+    d: &str,
+    branch: &str,
+    fetched: Res<String>,
+    expected: Option<&str>,
+    verify: impl FnOnce(&str) -> Res<()>,
+) -> Res<()> {
+    let head = git(d, &["rev-parse", "HEAD"], GH_TIMEOUT)?
+        .trim()
+        .to_string();
+    let sha = match fetched {
+        Ok(s) => s,
+        Err(_) if expected == Some(head.as_str()) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    verify(&sha)?;
+    if head != sha {
+        match ahead(d, branch, &head, &sha) {
+            Tip::Ours => return Err(own(d, "commits")),
+            Tip::OnTop => return Ok(()),
+            Tip::Theirs => {}
+        }
+        let edits = git(d, &["status", "--porcelain", "-uno"], GH_TIMEOUT)?;
+        if !edits.trim().is_empty() {
+            return Err(own(d, "changes"));
+        }
+        let quiet = ["-c", "core.hooksPath=/dev/null", "reset", "--quiet"];
+        let args = [&quiet[..], &["--keep", &sha]].concat();
+        git(d, &args, FETCH_TIMEOUT)?;
+    }
+    remember(d, branch, &sha)
+}
+
+enum Tip {
+    Theirs,
+    OnTop,
+    Ours,
+}
+
+fn ahead(d: &str, branch: &str, tip: &str, sha: &str) -> Tip {
+    let within = |a, b| crate::git::git(d, &["merge-base", "--is-ancestor", a, b]).is_some();
+    let key = format!("branch.{branch}.{HEAD_KEY}");
+    let seen = crate::git::git(d, &["config", "--get", &key]);
+    if seen.as_deref() == Some(tip) || within(tip, sha) {
+        Tip::Theirs
+    } else if within(sha, tip) {
+        Tip::OnTop
+    } else {
+        Tip::Ours
+    }
+}
+
+fn remember(d: &str, branch: &str, sha: &str) -> Res<()> {
+    let key = format!("branch.{branch}.{HEAD_KEY}");
+    git(d, &["config", &key, sha], GH_TIMEOUT).map(drop)
+}
+
+fn own(at: &str, what: &str) -> (u16, String, &'static str) {
+    (
+        409,
+        format!("the pull request has new commits, but its checkout has {what} of its own: move or discard them in {at}, then start the review again"),
+        "failed",
+    )
+}
+
 pub fn prepare(
     ctx: &Ctx,
     bin: &str,
@@ -293,6 +378,7 @@ pub fn prepare(
     local: Option<String>,
     repo: &str,
     number: u64,
+    expected: Option<&str>,
 ) -> Res<Prepared> {
     let root = match local.filter(|p| Path::new(p).is_dir()) {
         Some(p) => p,
@@ -337,28 +423,18 @@ pub fn prepare(
     let pull = format!("pull/{number}/head");
     let branch = crate::layout::review_branch(number);
     let dir = crate::worktrees::store(ctx, &root).join(crate::layout::branch_dir_name(&branch));
+    let fetched = git(
+        &root,
+        &["fetch", "--quiet", "--no-tags", "origin", &pull],
+        FETCH_TIMEOUT,
+    )
+    .and_then(|_| git(&root, &["rev-parse", "FETCH_HEAD"], GH_TIMEOUT))
+    .map(|s| s.trim().to_string());
     if dir.is_dir() {
         let d = dir.to_string_lossy().into_owned();
-        if git(
-            &d,
-            &["fetch", "--quiet", "--no-tags", "origin", &pull],
-            FETCH_TIMEOUT,
-        )
-        .is_ok()
-        {
-            let _ = git(
-                &d,
-                &[
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "merge",
-                    "--ff-only",
-                    "--quiet",
-                    "FETCH_HEAD",
-                ],
-                FETCH_TIMEOUT,
-            );
-        }
+        forward(&d, &branch, fetched, expected, |sha| {
+            verify(bin, repo, number, sha, expected)
+        })?;
         let path = dir.canonicalize().unwrap_or(dir);
         return Ok(Prepared {
             root,
@@ -366,25 +442,14 @@ pub fn prepare(
             branch,
         });
     }
-    git(
-        &root,
-        &["fetch", "--quiet", "--no-tags", "origin", &pull],
-        FETCH_TIMEOUT,
-    )?;
-    let sha = git(&root, &["rev-parse", "FETCH_HEAD"], FETCH_TIMEOUT)?
-        .trim()
-        .to_string();
-    if crate::git::git(
-        &root,
-        &[
-            "rev-parse",
-            "--verify",
-            "-q",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_some()
-    {
+    let sha = fetched?;
+    verify(bin, repo, number, &sha, expected)?;
+    let tip = format!("refs/heads/{branch}");
+    if let Some(tip) = crate::git::git(&root, &["rev-parse", "--verify", "-q", &tip]) {
+        if !matches!(ahead(&root, &branch, &tip, &sha), Tip::Theirs) {
+            let at = format!("branch {branch} of {root}");
+            return Err(own(&at, "commits"));
+        }
         git(&root, &["branch", "-f", &branch, &sha], FETCH_TIMEOUT)?;
     }
     let (root, worktree, branch) = crate::worktrees::create(
@@ -398,6 +463,7 @@ pub fn prepare(
         },
     )
     .map_err(|(c, e)| (c, e, "failed"))?;
+    remember(&root, &branch, &sha)?;
     crate::worktrees::announce(root.clone(), worktree.clone());
     Ok(Prepared {
         root,
@@ -409,9 +475,6 @@ pub fn prepare(
 pub fn prompt(repo: &str, number: u64, pr: Option<&Value>) -> String {
     let s = |k: &str| pr.and_then(|p| p[k].as_str()).unwrap_or("");
     let mut head = format!("You are reviewing GitHub pull request #{number} in {repo}");
-    if !s("title").is_empty() {
-        head.push_str(&format!(" \"{}\"", s("title")));
-    }
     if !s("author").is_empty() {
         head.push_str(&format!(" by @{}", s("author")));
     }
@@ -719,6 +782,7 @@ fn run_job(
                 job["local"].as_str().map(String::from),
                 &repo,
                 number,
+                job["pr"]["headRefOid"].as_str(),
             )
             .map_err(answer)
             .and_then(|p| {
@@ -803,7 +867,7 @@ mod tests {
             7,
             Some(&json!({"title": "Fix", "author": "bob", "baseRefName": "main"})),
         );
-        assert!(p.contains("#7 in acme/api \"Fix\" by @bob"));
+        assert!(p.contains("#7 in acme/api by @bob") && !p.contains("Fix"));
         assert!(p.contains("gh pr diff 7 --repo acme/api"));
         assert!(p.contains("origin/main"));
         assert!(p.contains("Never approve on your own initiative"));

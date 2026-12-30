@@ -12,12 +12,12 @@ portable-pty = "0.9.0"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 libc = "0.2"
 hmac = "0.13"
-sha2 = "0.11"
 overseer-api = { path = "api" }
 overseer-ext = { path = "ext/sdk" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }

@@ -5,7 +5,6 @@ use super::triage::{self, Triage};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Mutex;
 
@@ -106,6 +105,23 @@ pub struct Sources {
 }
 
 fn blobs(wt: &str, specs: &[String]) -> Vec<Option<String>> {
+    let one_line: Vec<&str> = specs
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.contains('\n'))
+        .collect();
+    let mut found = batch(wt, &one_line).into_iter();
+    specs
+        .iter()
+        .map(|s| {
+            (!s.contains('\n'))
+                .then(|| found.next().flatten())
+                .flatten()
+        })
+        .collect()
+}
+
+fn batch(wt: &str, specs: &[&str]) -> Vec<Option<String>> {
     let none = || vec![None; specs.len()];
     if specs.is_empty() {
         return vec![];
@@ -179,14 +195,13 @@ fn next_blob(r: &mut impl BufRead) -> Option<Option<String>> {
     Some(text(&body))
 }
 
-fn read_capped(p: &Path) -> Option<Vec<String>> {
-    let mut b = Vec::new();
-    std::fs::File::open(p)
-        .ok()?
-        .take(FILE_BYTES_CAP as u64 + 1)
-        .read_to_end(&mut b)
-        .ok()?;
-    text(&b).map(|s| split(&s))
+fn read_capped(wt: &str, path: &str) -> Option<Vec<String>> {
+    match crate::inside::open(wt, path).ok()? {
+        crate::inside::Entry::File(f) => {
+            text(&f.read(FILE_BYTES_CAP as u64).ok()?).map(|s| split(&s))
+        }
+        crate::inside::Entry::Link(_) => None,
+    }
 }
 
 fn split(s: &str) -> Vec<String> {
@@ -246,7 +261,7 @@ pub fn sources(rv: &Review, live: bool) -> Sources {
         match f.status {
             "deleted" => {}
             "added" | "untracked" => new[i] = from_hunks(f, true),
-            _ if live => new[i] = read_capped(&Path::new(&rv.worktree).join(&f.path)),
+            _ if live => new[i] = read_capped(&rv.worktree, &f.path),
             _ => want.push((i, false, f.path.as_str())),
         }
     }
@@ -1106,8 +1121,11 @@ mod tests {
             ]
         );
         assert!(blobs(&wt, &[]).is_empty());
-        assert!(read_capped(&d.join("big.rs")).is_none());
-        assert_eq!(read_capped(&d.join("a.rs")), Some(vec!["fn a() {}".into()]));
+        assert!(read_capped(&d.to_string_lossy(), "big.rs").is_none());
+        assert_eq!(
+            read_capped(&d.to_string_lossy(), "a.rs"),
+            Some(vec!["fn a() {}".into()])
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }

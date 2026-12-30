@@ -1434,7 +1434,8 @@ and `completed` (Closed). Merged and Closed are both done; they start collapsed 
   branch (`origin/HEAD`, else `main`/`master`; `origin/<default>` when it is ahead of the local
   one): merged with a merge commit, fast-forwarded, rebased (same patches) or squashed (one
   commit with the branch's whole diff). A branch deleted after the merge is checked through
-  `origin/<branch>`. While such tasks exist, the daemon fetches the default branch at most every
+  `origin/<branch>`. A merged pull request counts when it holds the branch's last commit; one from
+  someone else's fork with the same branch name is ignored. While such tasks exist, the daemon fetches the default branch at most every
   5 minutes per repository, in the background (skipped when `worktreeFetch` is off, backed off
   for 10 minutes when offline). A task moved back by hand after that is left alone.
 - Agents move their own task through MCP `set_task_status`: `in_testing` when the work is ready
@@ -2281,7 +2282,9 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   branch only shows the entry, and one with only uncommitted changes is skipped. A folder counts
   as a submodule when `.gitmodules` names it, git tracks it as one and it is checked out there.
   File tree, unified or split diff, syntax highlighting, unchanged lines folded
-  (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
+  (click to expand), a Viewed box per file (unticked again when anything in the file changes, binary content, the part
+  past the size limit and the file kind included). A file that became executable or a symbolic link
+  says so above its diff; an untracked symbolic link shows where it points. Past about a
   million characters in one file the rest is shown without colours. A comment or string that spans tens of
   thousands of characters may lose its colour part way. Characters that do not show, or
   that reorder the text around them, appear as their code (`\u202e`) with a red outline, in the code
@@ -2412,7 +2415,8 @@ PR reviews") or, on the phone, More → PR reviews.
   then starts your default agent there and opens it next to a live review of that worktree. A
   first clone of a large repository can take a while: the tab says it is preparing and the agent
   opens by itself when it is ready. Running it again on the same PR reuses the worktree and
-  fast-forwards it to the latest head.
+  moves it to the latest head, also after a force push. When that checkout has commits or edits of
+  its own that the move would lose, the review does not start and the message says where they are.
 - The agent asks before it runs a command, whatever **Auto-approve** says in Settings, and the review
   is refused when its CLI cannot be made to ask (see **Auto-approve**). To let one
   review run them on its own, open the arrow next to the button and pick **Review, run commands

@@ -166,17 +166,30 @@ where
 }
 
 pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
-    let out = output_within(
+    match git_cut(dir, args, crate::exec::OUTPUT_CAP)? {
+        (out, false) => Ok(out),
+        (_, true) => Err(format!(
+            "git {}: {}",
+            args.first().unwrap_or(&""),
+            crate::exec::RunError::TooLarge(crate::exec::OUTPUT_CAP)
+        )),
+    }
+}
+
+pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), String> {
+    let (out, cut) = crate::exec::run_cut(
         git_env(
             command("git", dir, args)
                 .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
                 .args(args),
         ),
         limit_for(args),
+        cap,
+        |_| (),
     )
     .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    if cut || out.status.success() {
+        Ok((String::from_utf8_lossy(&out.stdout).into_owned(), cut))
     } else {
         Err(format!(
             "git {}: {}",

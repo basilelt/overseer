@@ -51,18 +51,20 @@ fn fetch(repo: &str, branch: &str) -> Value {
         "--state",
         "all",
         "--limit",
-        "1",
+        "20",
         &format!("--repo={repo}"),
         &format!("--head={branch}"),
-        "--json=number,url,state,isDraft,title,baseRefName,statusCheckRollup",
+        "--json=number,url,state,isDraft,title,baseRefName,headRefOid,isCrossRepository,headRepositoryOwner,statusCheckRollup",
     ]);
-    GH.limit_tokens(&mut cmd, repo.split('/').next().unwrap_or_default());
+    let host = repo.split('/').next().unwrap_or_default();
+    GH.limit_tokens(&mut cmd, host);
     let out = match crate::exec::run_within(crate::git::gh_env(&mut cmd), TIMEOUT) {
         Ok(o) => o,
         Err(RunError::Spawn(e)) => {
             return json!({"pr": null, "error": format!("gh unavailable: {e}")})
         }
         Err(RunError::TimedOut(_)) => return json!({"pr": null, "error": "gh timed out"}),
+        Err(e @ RunError::TooLarge(_)) => return json!({"pr": null, "error": e.to_string()}),
         Err(RunError::Wait(e)) => return json!({"pr": null, "error": e.to_string()}),
     };
     if !out.status.success() {
@@ -70,13 +72,25 @@ fn fetch(repo: &str, branch: &str) -> Value {
         return json!({"pr": null, "error": err.lines().next().unwrap_or("gh failed")});
     }
     let list: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    match list.get(0) {
+    match own(&list, || GH.user(host)) {
         Some(p) => json!({"pr": {
             "number": p["number"], "url": p["url"], "state": p["state"], "isDraft": p["isDraft"],
-            "title": p["title"], "base": p["baseRefName"], "ci": ci(&p["statusCheckRollup"]),
+            "title": p["title"], "base": p["baseRefName"], "head": p["headRefOid"], "ci": ci(&p["statusCheckRollup"]),
         }}),
         None => json!({"pr": null}),
     }
+}
+
+fn own(list: &Value, user: impl FnOnce() -> Option<String>) -> Option<&Value> {
+    let prs = list.as_array()?;
+    prs.iter()
+        .find(|p| p["isCrossRepository"] != true)
+        .or_else(|| {
+            let owner = |p: &Value| p["headRepositoryOwner"]["login"].as_str().map(String::from);
+            let me = prs.first().and_then(|_| user())?;
+            prs.iter()
+                .find(|p| owner(p).is_some_and(|o| o.eq_ignore_ascii_case(&me)))
+        })
 }
 
 fn askable(repo: &str, branch: &str) -> bool {
@@ -156,8 +170,22 @@ pub fn cached_or_fetch(repo: &str, branch: &str, done: impl FnOnce() + Send + 's
 
 #[cfg(test)]
 mod tests {
-    use super::ci;
-    use serde_json::json;
+    use super::{ci, own};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_pull_request_of_someone_elses_fork_is_not_the_branch_of_the_user() {
+        let pr = |n: u32, owner: &str, cross: bool| json!({"number": n, "isCrossRepository": cross, "headRepositoryOwner": {"login": owner}});
+        let pick = |l: Value, me: Option<&str>| {
+            own(&l, || me.map(String::from)).map(|p| p["number"].as_u64().unwrap())
+        };
+        let (eve, mine, here) = (pr(1, "eve", true), pr(2, "Me", true), pr(3, "acme", false));
+        assert_eq!(pick(json!([eve]), Some("me")), None);
+        assert_eq!(pick(json!([eve, mine]), Some("me")), Some(2));
+        assert_eq!(pick(json!([eve, mine, here]), Some("me")), Some(3));
+        assert_eq!(pick(json!([mine]), None), None);
+        assert_eq!(pick(json!([]), Some("me")), None);
+    }
 
     #[test]
     fn rollup_to_ci() {

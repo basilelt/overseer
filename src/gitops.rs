@@ -187,6 +187,23 @@ fn target_b(ctx: &Ctx, b: &Value) -> Res<String> {
     target(ctx, s("worktree"), s("lineId"))
 }
 
+fn run_files(wt: &str, args: &[&str]) -> Res<String> {
+    let mut all = vec!["--literal-pathspecs"];
+    all.extend(args);
+    run(wt, &all)
+}
+
+fn known_names(wt: &str, f: &[String]) -> Res<()> {
+    let lost = f.iter().find(|p| {
+        p.contains('\u{fffd}') && std::path::Path::new(wt).join(p).symlink_metadata().is_err()
+    });
+    lost.map_or(Ok(()), |p| {
+        Err(conflict(format!(
+            "{p} has a name that is not valid UTF-8: use git in a terminal for it"
+        )))
+    })
+}
+
 fn run(wt: &str, args: &[&str]) -> Res<String> {
     git_out(wt, args).map_err(conflict)
 }
@@ -380,6 +397,7 @@ fn clean_tree(wt: &str) -> Res<()> {
 
 pub fn stage(wt: &str, f: &Files) -> Res<Value> {
     if let Files::Some(paths) = f {
+        known_names(wt, paths)?;
         let list = entries(wt)?;
         let inner = list.iter().find(|e| {
             paths.iter().any(|p| p.trim_end_matches('/') == e.path)
@@ -395,22 +413,25 @@ pub fn stage(wt: &str, f: &Files) -> Res<Value> {
     }
     match f {
         Files::All => run(wt, &["add", "-A"])?,
-        Files::Some(f) => run(wt, &with_files(&["add", "-A"], f))?,
+        Files::Some(f) => run_files(wt, &with_files(&["add", "-A"], f))?,
     };
     reply(wt, None)
 }
 
 pub fn unstage(wt: &str, f: &Files) -> Res<Value> {
+    if let Files::Some(paths) = f {
+        known_names(wt, paths)?;
+    }
     let all = vec![".".to_string()];
     let unborn = head(wt).is_none();
     match (f, unborn) {
         (Files::All, false) => run(wt, &["reset", "-q"])?,
-        (Files::Some(f), false) => run(wt, &with_files(&["reset", "-q"], f))?,
-        (Files::All, true) => run(
+        (Files::Some(f), false) => run_files(wt, &with_files(&["reset", "-q"], f))?,
+        (Files::All, true) => run_files(
             wt,
             &with_files(&["rm", "--cached", "-r", "-q", "--ignore-unmatch"], &all),
         )?,
-        (Files::Some(f), true) => run(
+        (Files::Some(f), true) => run_files(
             wt,
             &with_files(&["rm", "--cached", "-r", "-q", "--ignore-unmatch"], f),
         )?,
@@ -432,11 +453,12 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
         }
         Files::Some(f) => f,
     };
+    known_names(wt, list)?;
     let known = entries(wt)?;
     for p in list {
         let e = known.iter().find(|e| &e.path == p);
         if e.is_some_and(|e| e.x == '?' && e.y == '?') {
-            run(wt, &["clean", "-f", "-q", "--", p])?;
+            run_files(wt, &["clean", "-f", "-q", "--", p])?;
             continue;
         }
         let mut paths = vec![p.clone()];
@@ -446,7 +468,7 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
         for one in paths {
             let in_head = !unborn && git(wt, &["cat-file", "-e", &format!("HEAD:{one}")]).is_some();
             if in_head {
-                run(
+                run_files(
                     wt,
                     &[
                         "restore",
@@ -458,7 +480,7 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
                     ],
                 )?;
             } else {
-                run(wt, &["rm", "-f", "-q", "--ignore-unmatch", "--", &one])?;
+                run_files(wt, &["rm", "-f", "-q", "--ignore-unmatch", "--", &one])?;
             }
         }
     }

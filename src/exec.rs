@@ -1,6 +1,8 @@
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+pub const OUTPUT_CAP: usize = 64 << 20;
+const ERRORS_CAP: u64 = 1 << 20;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Watchdog {
@@ -73,12 +75,14 @@ pub enum RunError {
     Spawn(std::io::Error),
     TimedOut(Duration),
     Wait(std::io::Error),
+    TooLarge(usize),
 }
 
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::Spawn(e) | RunError::Wait(e) => write!(f, "{e}"),
+            RunError::TooLarge(cap) => write!(f, "output over {} MiB", cap >> 20),
             RunError::TimedOut(d) => write!(f, "timed out after {} s", d.as_secs().max(1)),
         }
     }
@@ -93,6 +97,53 @@ pub fn run_tracked<T>(
     limit: Duration,
     track: impl FnOnce(u32) -> T,
 ) -> Result<Output, RunError> {
+    whole(run_cut(cmd, limit, OUTPUT_CAP, track)?, OUTPUT_CAP)
+}
+
+fn whole((out, cut): (Output, bool), cap: usize) -> Result<Output, RunError> {
+    if cut {
+        return Err(RunError::TooLarge(cap));
+    }
+    Ok(out)
+}
+
+fn collect(mut child: std::process::Child, cap: usize) -> std::io::Result<(Output, bool)> {
+    use std::io::Read;
+    let errors = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut buf = vec![];
+            let _ = (&mut e).take(ERRORS_CAP).read_to_end(&mut buf);
+            let _ = std::io::copy(&mut e, &mut std::io::sink());
+            buf
+        })
+    });
+    let mut stdout = vec![];
+    let read = match child.stdout.take() {
+        Some(o) => o.take(cap as u64 + 1).read_to_end(&mut stdout),
+        None => Ok(0),
+    };
+    let cut = stdout.len() > cap;
+    if cut || read.is_err() {
+        kill_group(child.id());
+        stdout.truncate(cap);
+    }
+    let status = child.wait()?;
+    read?;
+    let stderr = errors.and_then(|e| e.join().ok()).unwrap_or_default();
+    let out = Output {
+        status,
+        stdout,
+        stderr,
+    };
+    Ok((out, cut))
+}
+
+pub fn run_cut<T>(
+    cmd: &mut Command,
+    limit: Duration,
+    cap: usize,
+    track: impl FnOnce(u32) -> T,
+) -> Result<(Output, bool), RunError> {
     let child = Watchdog::guard(cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -101,7 +152,7 @@ pub fn run_tracked<T>(
         .map_err(RunError::Spawn)?;
     let _tracked = track(child.id());
     let dog = Watchdog::start(child.id(), limit);
-    let out = child.wait_with_output();
+    let out = collect(child, cap);
     if dog.finish() {
         return Err(RunError::TimedOut(limit));
     }
@@ -124,11 +175,11 @@ pub fn run_stdin(cmd: &mut Command, input: Vec<u8>, limit: Duration) -> Result<O
     if let Some(mut i) = child.stdin.take() {
         std::thread::spawn(move || i.write_all(&input));
     }
-    let out = child.wait_with_output();
+    let out = collect(child, OUTPUT_CAP);
     if dog.finish() {
         return Err(RunError::TimedOut(limit));
     }
-    out.map_err(RunError::Wait)
+    whole(out.map_err(RunError::Wait)?, OUTPUT_CAP)
 }
 
 pub fn stdout_ok(cmd: &mut Command, limit: Duration) -> Option<String> {
@@ -155,6 +206,37 @@ pub fn stdout_or(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn endless_output_stops_at_the_cap() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let start = std::time::Instant::now();
+        let limit = Duration::from_secs(60);
+        let (out, cut) = run_cut(&mut sh("yes"), limit, 1000, |_| ()).unwrap();
+        assert!(cut && out.stdout.len() == 1000);
+        let (out, cut) = run_cut(&mut sh("printf 12345"), limit, 5, |_| ()).unwrap();
+        assert!(!cut && out.stdout == b"12345" && out.status.success());
+        let noisy = sh("head -c 3000000 /dev/zero >&2; echo ok");
+        let out = run_within(&mut { noisy }, limit).unwrap();
+        assert_eq!(
+            (out.stdout.as_slice(), out.stderr.len()),
+            (&b"ok\n"[..], 1 << 20)
+        );
+        assert!(matches!(
+            run_within(&mut sh("yes"), limit),
+            Err(RunError::TooLarge(OUTPUT_CAP))
+        ));
+        assert!(matches!(
+            run_stdin(&mut sh("yes"), vec![], limit),
+            Err(RunError::TooLarge(OUTPUT_CAP))
+        ));
+        assert!(start.elapsed() < limit);
+    }
 
     #[test]
     fn a_tracked_child_is_registered_until_it_has_been_waited_for() {

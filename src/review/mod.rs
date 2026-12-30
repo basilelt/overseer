@@ -470,29 +470,36 @@ fn rel(path: &str) -> Res<&str> {
     Ok(path)
 }
 
-pub fn read_lines(wt: &str, path: &str) -> Res<Vec<String>> {
-    let full = Path::new(wt).join(rel(path)?);
-    let canon = full
-        .canonicalize()
-        .map_err(|_| (404, format!("{path} does not exist")))?;
-    let root = Path::new(wt)
-        .canonicalize()
-        .map_err(|e| (500, e.to_string()))?;
-    if !canon.starts_with(&root) {
-        return Err(bad(format!("{path} is outside the worktree")));
+const LINES_CAP: u64 = 2 << 20;
+
+fn unreadable(path: &str, e: std::io::Error) -> (u16, String) {
+    use std::io::ErrorKind::{InvalidData, InvalidInput, NotFound};
+    match e.kind() {
+        NotFound => (404, format!("{path} does not exist")),
+        InvalidData | InvalidInput => (409, format!("{path} is not a text file under 2 MiB")),
+        _ => (409, format!("{path} cannot be read in this worktree: {e}")),
     }
-    let meta = std::fs::metadata(&canon).map_err(|e| (404, e.to_string()))?;
-    if !meta.is_file() || meta.len() > 2 << 20 {
-        return Err((409, format!("{path} is not a text file under 2 MiB")));
-    }
-    let bytes = std::fs::read(&canon).map_err(|e| (404, e.to_string()))?;
+}
+
+fn text_lines(path: &str, bytes: &[u8]) -> Res<Vec<String>> {
     if bytes[..bytes.len().min(8000)].contains(&0) {
         return Err((409, format!("{path} is binary")));
     }
-    Ok(String::from_utf8_lossy(&bytes)
+    Ok(String::from_utf8_lossy(bytes)
         .split_terminator('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
         .collect())
+}
+
+pub fn read_lines(wt: &str, path: &str) -> Res<Vec<String>> {
+    rel(path)?;
+    match crate::inside::open(wt, path).map_err(|e| unreadable(path, e))? {
+        crate::inside::Entry::Link(to) => Ok(vec![to]),
+        crate::inside::Entry::File(f) => {
+            let bytes = f.read(LINES_CAP).map_err(|e| unreadable(path, e))?;
+            text_lines(path, &bytes)
+        }
+    }
 }
 
 fn viewed(reg: &Registry, wt: &str) -> Res<BTreeMap<String, String>> {
@@ -873,16 +880,22 @@ pub fn branches(t: &Target) -> Res<Value> {
             &format!("--no-merged={base}"),
             "--sort=-committerdate",
             "--count=60",
-            "--format=%(refname:short)%1f%(objectname)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(subject)",
+            "--format=%(refname:short)%00%(objectname)%00%(committerdate:unix)%00%(worktreepath)%00%(subject)%00",
             "refs/heads",
         ],
     )
     .unwrap_or_default();
-    let list: Vec<Value> = out
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split('\x1f');
-            let name = f.next().filter(|s| !s.is_empty())?;
+    let fields: Vec<&str> = out.split('\0').collect();
+    let list: Vec<Value> = fields
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .filter_map(|c| {
+            let mut f = c.iter().copied();
+            let name = f
+                .next()
+                .map(|s| s.trim_start_matches('\n'))
+                .filter(|s| !s.is_empty())?;
             let head = f.next().unwrap_or_default();
             let at = f.next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0) * 1000;
             let worktree = f.next().filter(|s| !s.is_empty());
@@ -1162,9 +1175,14 @@ fn apply(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         return Err((409, "the commented lines are outdated".into()));
     }
     let sugg = chosen(&comments(&reg, id)?, b)?;
-    let full = Path::new(&t.worktree).join(rel(&t.path)?);
-    let raw = std::fs::read_to_string(&full).map_err(|e| (409, e.to_string()))?;
-    let mut lines = read_lines(&t.worktree, &t.path)?;
+    rel(&t.path)?;
+    let opened = crate::inside::open(&t.worktree, &t.path).map_err(|e| unreadable(&t.path, e))?;
+    let crate::inside::Entry::File(file) = opened else {
+        return Err((409, format!("{} is a symbolic link", t.path)));
+    };
+    let was = file.read(LINES_CAP).map_err(|e| unreadable(&t.path, e))?;
+    let raw = std::str::from_utf8(&was).map_err(|e| (409, e.to_string()))?;
+    let mut lines = text_lines(&t.path, &was)?;
     if t.end > lines.len() || lines[t.line - 1..t.end] != t.code[..] {
         return Err((409, "the lines changed since the comment".into()));
     }
@@ -1175,7 +1193,11 @@ fn apply(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     if raw.ends_with('\n') || lines.is_empty() {
         out.push_str(eol);
     }
-    std::fs::write(&full, out).map_err(|e| (500, e.to_string()))?;
+    file.replace(&was, out.as_bytes())
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::ResourceBusy => (409, e.to_string()),
+            _ => (500, e.to_string()),
+        })?;
     let now = crate::util::now_ms();
     if let Some(a) = capture(&lines, t.line, (t.line + n).saturating_sub(1).max(t.line)) {
         if n > 0 {

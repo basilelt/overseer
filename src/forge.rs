@@ -98,6 +98,24 @@ fn chosen(yaml: &str) -> Option<String> {
         .filter(|h| !h.is_empty())
 }
 
+fn user_of(yaml: &str, host: &str) -> Option<String> {
+    let mut inside = false;
+    yaml.lines()
+        .filter(|l| !l.trim().is_empty())
+        .find_map(|l| {
+            if !l.starts_with(char::is_whitespace) {
+                inside = l
+                    .trim()
+                    .strip_suffix(':')
+                    .is_some_and(|k| bare(k.trim_matches(['"', '\''])) == host);
+                return None;
+            }
+            l.trim().strip_prefix("user:").filter(|_| inside)
+        })
+        .map(|u| u.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|u| !u.is_empty())
+}
+
 impl Cli {
     fn named(&self) -> Option<String> {
         self.host_env
@@ -122,6 +140,13 @@ impl Cli {
             .iter()
             .filter_map(|f| std::fs::read_to_string(f).ok())
             .find_map(|y| chosen(&y))
+    }
+
+    pub fn user(&self, host: &str) -> Option<String> {
+        (self.config)()
+            .iter()
+            .filter_map(|f| std::fs::read_to_string(f).ok())
+            .find_map(|y| user_of(&y, host))
     }
 
     pub fn home(&self) -> String {
@@ -160,6 +185,8 @@ mod tests {
     fn hosts_are_read_from_both_cli_configs() {
         let gh = "github.com:\n    user: me\n    users:\n        me:\n\"ghe.acme.io\":\n    git_protocol: ssh\n";
         assert_eq!(hosts(gh, None), ["github.com", "ghe.acme.io"]);
+        assert_eq!(user_of(gh, "github.com").as_deref(), Some("me"));
+        assert_eq!(user_of(gh, "ghe.acme.io"), None);
         let glab = "git_protocol: ssh\nhosts:\n    # known\n    gitlab.com:\n        token: x\n    git.acme.io:8443:\n        api_protocol: https\n        user:\nother:\n    nope.io:\n";
         assert_eq!(hosts(glab, Some("hosts")), ["gitlab.com", "git.acme.io"]);
         assert_eq!(

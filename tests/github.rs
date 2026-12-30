@@ -235,7 +235,7 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
-    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7).unwrap();
+    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
     assert_eq!(
         Path::new(&p.root),
         clones.join("acme/api").canonicalize().unwrap()
@@ -263,7 +263,7 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     )
     .unwrap();
     git(Path::new(&p.worktree), &["reset", "-q", "--hard", "HEAD~1"]);
-    let again = github::prepare(&c, &gh, &clones, None, "acme/api", 7).unwrap();
+    let again = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
     assert_eq!(again.worktree, p.worktree);
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!ran.exists());
@@ -273,11 +273,81 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
         &["worktree", "remove", "--force", &p.worktree],
     );
     git(Path::new(&p.root), &["branch", "-f", "review/pr-7", "main"]);
-    let third = github::prepare(&c, &gh, &clones, None, "acme/api", 7).unwrap();
+    let third = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
     assert_eq!(
         git(Path::new(&third.worktree), &["rev-parse", "HEAD"]),
         head
     );
+}
+
+#[test]
+fn an_existing_checkout_follows_the_pull_request_or_says_why_not() {
+    let d = setup();
+    let (bare, first) = origin(&d);
+    let gh = script(
+        &d,
+        &format!(
+            "case \"$1 $2\" in \"repo clone\") exec git clone -q {0} \"$4\" ;; \"pr view\") printf '{{\"headRefOid\":\"%s\"}}' \"$(cat {1}/now)\" ;; *) exit 9 ;; esac",
+            bare.display(),
+            d.display()
+        ),
+    );
+    let probe = Nobody;
+    let c = ctx(&d, &probe);
+    let clones = d.join("reviews");
+    let prepare = |want: Option<&str>| github::prepare(&c, &gh, &clones, None, "acme/api", 7, want);
+    let src = d.join("src");
+    let push = |file: &str, from: &str| {
+        git(&src, &["checkout", "-q", "--detach", from]);
+        std::fs::write(src.join(file), "x\n").unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", file]);
+        let spec = "+HEAD:refs/pull/7/head";
+        git(&src, &["push", "-q", bare.to_str().unwrap(), spec]);
+        git(&src, &["rev-parse", "HEAD"])
+    };
+    std::fs::write(d.join("now"), &first).unwrap();
+    let p = prepare(Some(&first)).unwrap();
+    let wt = Path::new(&p.worktree).to_path_buf();
+    let at = || git(&wt, &["rev-parse", "HEAD"]);
+
+    let forced = push("forced.txt", "main");
+    std::fs::write(d.join("now"), &forced).unwrap();
+    prepare(Some(&first)).unwrap();
+    assert_eq!(at(), forced);
+
+    let wrong = "e".repeat(40);
+    std::fs::write(d.join("now"), &wrong).unwrap();
+    let e = prepare(Some(&wrong)).err().unwrap();
+    assert!(e.0 == 409 && e.1.contains("does not have"), "{e:?}");
+
+    std::fs::write(wt.join("notes.txt"), "mine\n").unwrap();
+    std::fs::write(wt.join("a.txt"), "mine\n").unwrap();
+    prepare(None).unwrap();
+    let next = push("next.txt", &forced);
+    let e = prepare(None).err().unwrap();
+    assert!(e.0 == 409 && e.1.contains("changes of its own"), "{e:?}");
+    assert_eq!(at(), forced);
+    git(&wt, &["checkout", "-q", "a.txt"]);
+    prepare(None).unwrap();
+    assert_eq!(at(), next);
+    assert!(wt.join("notes.txt").exists());
+
+    let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let empty = ["commit", "-q", "--allow-empty", "-m", "mine"];
+    git(&wt, &[&id[..], &empty[..]].concat());
+    let own = at();
+    prepare(None).unwrap();
+    assert_eq!(at(), own);
+    push("again.txt", "main");
+    let e = prepare(None).err().unwrap();
+    assert!(e.0 == 409 && e.1.contains("commits of its own"), "{e:?}");
+    assert_eq!(at(), own);
+
+    git(&wt, &["reset", "-q", "--hard", &next]);
+    std::fs::rename(&bare, d.join("away.git")).unwrap();
+    prepare(Some(&next)).unwrap();
+    assert!(prepare(Some(&own)).is_err());
 }
 
 #[test]
@@ -304,6 +374,7 @@ fn reuses_a_known_local_clone() {
         Some(local.to_string_lossy().into_owned()),
         "acme/api",
         7,
+        None,
     )
     .unwrap();
     assert_eq!(Path::new(&p.root), local);
@@ -319,7 +390,7 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
-    assert!(github::prepare(&c, &bad, &clones, None, "acme/api", 7).is_err());
+    assert!(github::prepare(&c, &bad, &clones, None, "acme/api", 7, None).is_err());
     assert!(!clones.join("acme/api").exists());
     assert!(!clones.join("acme/api.partial").exists());
     let gh = script(
@@ -329,7 +400,7 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
             bare.display()
         ),
     );
-    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7).unwrap();
+    let p = github::prepare(&c, &gh, &clones, None, "acme/api", 7, None).unwrap();
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!clones.join("acme/api.partial").exists());
 }

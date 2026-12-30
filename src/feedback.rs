@@ -318,7 +318,7 @@ fn gh(args: &[String]) -> Res<(bool, String, String)> {
         }
         RunError::Spawn(e) => (500, format!("gh: {e}")),
         RunError::TimedOut(_) => (504, "gh timed out".into()),
-        RunError::Wait(e) => (500, e.to_string()),
+        e => (500, e.to_string()),
     })?;
     Ok((
         out.status.success(),

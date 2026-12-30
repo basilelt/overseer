@@ -55,6 +55,7 @@ export interface ReviewFile {
   truncated: boolean;
   hunks: ReviewHunk[];
   submodule?: { from: string | null; to: string | null } | null;
+  modes?: { from: string; to: string };
   risk?: number;
   residual?: number;
 }

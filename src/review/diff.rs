@@ -1,8 +1,9 @@
 use crate::git::git_out;
+use crate::inside::{Entry, Opened};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const FILE_LINES_CAP: usize = 3000;
@@ -39,6 +40,9 @@ pub struct File {
     pub hunks: Vec<Hunk>,
     pub submodule: Option<(Option<String>, Option<String>)>,
     pub sub_base: Option<String>,
+    pub modes: (String, String),
+    pub digest: String,
+    pub(super) id: OnceLock<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -73,35 +77,55 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     crate::util::fnv1a(bytes)
 }
 
-pub fn hex(h: u64) -> String {
-    format!("{h:016x}")
+fn sha256<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hunks_digest(hunks: &[Hunk]) -> String {
+    sha256(hunks.iter().flat_map(|h| {
+        std::iter::once(h.header.as_bytes()).chain(
+            h.lines
+                .iter()
+                .flat_map(|l| [l.kind.as_bytes(), l.text.as_bytes()]),
+        )
+    }))
 }
 
 impl File {
     pub fn hash(&self) -> String {
-        let mut s = format!(
-            "{}\0{}\0{}\0{}",
-            self.path, self.old_path, self.status, self.binary
+        self.id.get_or_init(|| self.fresh_hash()).clone()
+    }
+
+    fn fresh_hash(&self) -> String {
+        let (from, to) = self.submodule.clone().unwrap_or_default();
+        let flags = format!(
+            "{}{}{:?}{:?}",
+            self.binary, self.truncated, self.additions, self.deletions
         );
-        for h in &self.hunks {
-            s.push_str(&h.header);
-            for l in &h.lines {
-                s.push(match l.kind {
-                    "add" => '+',
-                    "del" => '-',
-                    _ => ' ',
-                });
-                s.push_str(&l.text);
-                s.push('\n');
-            }
-        }
-        if self.truncated {
-            s.push_str(&format!("{}+{}-", self.additions, self.deletions));
-        }
-        if let Some((a, b)) = &self.submodule {
-            s.push_str(&format!("{a:?}{b:?}"));
-        }
-        hex(fnv(s.as_bytes()))
+        sha256([
+            self.path.as_bytes(),
+            self.old_path.as_bytes(),
+            self.status.as_bytes(),
+            flags.as_bytes(),
+            self.modes.0.as_bytes(),
+            self.modes.1.as_bytes(),
+            self.digest.as_bytes(),
+            hunks_digest(&self.hunks).as_bytes(),
+            from.unwrap_or_default().as_bytes(),
+            to.unwrap_or_default().as_bytes(),
+        ])
+    }
+
+    fn cut(&mut self) {
+        self.digest = hunks_digest(&self.hunks);
+        self.hunks.clear();
+        self.truncated = true;
     }
 
     pub fn to_json(&self, viewed: bool) -> Value {
@@ -120,6 +144,10 @@ impl File {
                 }).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
+        let (from, to) = &self.modes;
+        if from != to && ![from, to].iter().any(|m| m.bytes().all(|b| b == b'0')) {
+            v["modes"] = json!({"from": from, "to": to});
+        }
         if let Some((from, to)) = &self.submodule {
             v["submodule"] = json!({"from": from, "to": to});
         }
@@ -136,7 +164,7 @@ impl Review {
             .chain(self.head.clone())
             .collect::<Vec<_>>()
             .join(",");
-        hex(fnv(s.as_bytes()))
+        sha256([s.as_bytes()])
     }
 
     pub fn file(&self, path: &str) -> Option<&File> {
@@ -254,6 +282,8 @@ struct Change {
     new: String,
     checked_out: bool,
     sub: Sub,
+    modes: (String, String),
+    blobs: (Option<String>, Option<String>),
 }
 
 fn raw_changes(z: &str) -> (Vec<Change>, &str) {
@@ -285,6 +315,8 @@ fn raw_changes(z: &str) -> (Vec<Change>, &str) {
             old: a.to_string(),
             new: b.to_string(),
             checked_out: modes[1] == "160000",
+            modes: (modes[0].to_string(), modes[1].to_string()),
+            blobs: (f.get(2).and_then(|s| sha(s)), f.get(3).and_then(|s| sha(s))),
             sub: gitlink.then(|| (f.get(2).and_then(|s| sha(s)), f.get(3).and_then(|s| sha(s)))),
         });
     }
@@ -363,6 +395,78 @@ fn sub_head(hunks: &[Hunk]) -> Option<String> {
         .and_then(|s| sha(s.trim_end_matches("-dirty")))
 }
 
+type Stamp = (u64, u64, i128, i128);
+type Digests = HashMap<std::path::PathBuf, (Stamp, String)>;
+static DIGESTS: Mutex<Option<Digests>> = Mutex::new(None);
+const DIGESTS_CAP: usize = 4096;
+const DIGEST_BYTES: u64 = 64 << 20;
+
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let at = |s: i64, n: i64| s as i128 * 1_000_000_000 + n as i128;
+        (
+            m.ino(),
+            m.len(),
+            at(m.mtime(), m.mtime_nsec()),
+            at(m.ctime(), m.ctime_nsec()),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let at = |t: std::io::Result<std::time::SystemTime>| {
+            t.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i128)
+        };
+        (0, m.len(), at(m.modified()), at(m.created()))
+    }
+}
+
+fn file_digest(wt: &str, path: &str, f: &Opened) -> String {
+    let at = stamp(&f.meta);
+    if f.meta.len() > DIGEST_BYTES {
+        return format!("{at:?}");
+    }
+    let key = Path::new(wt).join(path);
+    let hit = |d: &Option<Digests>| {
+        let (seen, v) = d.as_ref()?.get(&key)?;
+        (*seen == at).then(|| v.clone())
+    };
+    if let Some(v) = hit(&DIGESTS.lock().unwrap_or_else(|e| e.into_inner())) {
+        return v;
+    }
+    let Ok(bytes) = f.read(DIGEST_BYTES) else {
+        return format!("{at:?}");
+    };
+    let v = sha256([bytes.as_slice()]);
+    let mut g = DIGESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let m = g.get_or_insert_with(HashMap::new);
+    if m.len() >= DIGESTS_CAP {
+        m.clear();
+    }
+    m.insert(key, (at, v.clone()));
+    v
+}
+
+fn live_digest(wt: &str, path: &str) -> String {
+    match crate::inside::open(wt, path) {
+        Ok(Entry::File(f)) => file_digest(wt, path, &f),
+        Ok(Entry::Link(to)) => to,
+        Err(_) => String::new(),
+    }
+}
+
+fn mode_of(m: &std::fs::Metadata) -> &'static str {
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o100 != 0 {
+        return "100755";
+    }
+    let _ = m;
+    "100644"
+}
+
 fn untracked(wt: &str, path: &str) -> File {
     let mut f = File {
         path: path.into(),
@@ -370,28 +474,32 @@ fn untracked(wt: &str, path: &str) -> File {
         status: "untracked",
         ..Default::default()
     };
-    let p = Path::new(wt).join(path);
-    let Ok(meta) = std::fs::metadata(&p) else {
-        return f;
+    let bytes = match crate::inside::open(wt, path) {
+        Ok(Entry::Link(to)) => {
+            f.modes.1 = "120000".into();
+            to.into_bytes()
+        }
+        Ok(Entry::File(o)) => {
+            f.modes.1 = mode_of(&o.meta).into();
+            let Ok(bytes) = o.read(UNTRACKED_CAP) else {
+                f.digest = file_digest(wt, path, &o);
+                f.truncated = true;
+                return f;
+            };
+            if bytes[..bytes.len().min(8000)].contains(&0) {
+                f.digest = sha256([bytes.as_slice()]);
+                f.binary = true;
+                return f;
+            }
+            bytes
+        }
+        Err(_) => return f,
     };
-    if !meta.is_file() {
-        return f;
-    }
-    if meta.len() > UNTRACKED_CAP {
-        f.truncated = true;
-        return f;
-    }
-    let Ok(bytes) = std::fs::read(&p) else {
-        return f;
-    };
-    if bytes[..bytes.len().min(8000)].contains(&0) {
-        f.binary = true;
-        return f;
-    }
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.split_terminator('\n').collect();
     f.additions = lines.len();
     if lines.len() > FILE_LINES_CAP {
+        f.digest = sha256([text.as_bytes()]);
         f.truncated = true;
         return f;
     }
@@ -618,29 +726,27 @@ pub fn log(wt: &str, range: &str, n: usize) -> Vec<Commit> {
         wt,
         &[
             "log",
+            "-z",
             "--no-color",
             &format!("-n{n}"),
-            "--format=%H%x1f%s%x1f%an%x1f%ct%x1e",
+            "--format=%H%x00%s%x00%an%x00%ct",
             range,
             "--",
         ],
     ) else {
         return vec![];
     };
-    out.split('\x1e')
-        .filter_map(|r| {
-            let mut f = r.trim_start_matches('\n').split('\x1f');
-            let sha = f.next().filter(|s| !s.is_empty())?.to_string();
-            Some(Commit {
-                sha,
-                subject: f.next().unwrap_or_default().to_string(),
-                author: f.next().unwrap_or_default().to_string(),
-                at_ms: f
-                    .next()
-                    .and_then(|t| t.trim().parse::<i64>().ok())
-                    .unwrap_or(0)
-                    * 1000,
-            })
+    let fields: Vec<&str> = out.split('\0').collect();
+    fields
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|f| sha(f[0]).is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit())))
+        .map(|f| Commit {
+            sha: f[0].to_string(),
+            subject: f[1].to_string(),
+            author: f[2].to_string(),
+            at_ms: f[3].trim().parse::<i64>().unwrap_or(0) * 1000,
         })
         .collect()
 }
@@ -674,7 +780,11 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
     ];
     args.extend_from_slice(range);
     args.push("--");
-    let out = git_out(wt, &args)?;
+    let (mut out, cut) = crate::git::git_cut(wt, &args, crate::exec::OUTPUT_CAP)?;
+    if cut {
+        args.retain(|a| *a != "-p");
+        out = git_out(wt, &args)?;
+    }
     let mut files = vec![];
     for (change, binary, hunks) in paired(&out)? {
         let Change {
@@ -683,6 +793,8 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
             new,
             checked_out,
             sub,
+            modes,
+            blobs: (was, now),
             ..
         } = change;
         if let Some((from, to)) = sub {
@@ -721,14 +833,20 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
             binary,
             additions: count("add"),
             deletions: count("del"),
-            truncated: false,
+            truncated: cut,
             hunks,
-            submodule: None,
-            sub_base: None,
+            modes,
+            ..Default::default()
         };
+        if binary || cut {
+            let now = match now {
+                None if status != "deleted" => live_digest(wt, &f.path),
+                now => now.unwrap_or_default(),
+            };
+            f.digest = format!("{} {now}", was.unwrap_or_default());
+        }
         if f.hunks.iter().map(|h| h.lines.len()).sum::<usize>() > FILE_LINES_CAP {
-            f.hunks.clear();
-            f.truncated = true;
+            f.cut();
         }
         files.push(f);
     }
@@ -765,6 +883,7 @@ fn expand(wt: &str, sub: &str, from: &str, to: Option<&str>) -> (Vec<File>, Opti
     for f in &mut files {
         f.path = format!("{sub}/{}", f.path);
         f.old_path = format!("{sub}/{}", f.old_path);
+        f.id = OnceLock::new();
     }
     (files, base)
 }
@@ -814,8 +933,7 @@ fn cap(files: &mut [File]) -> bool {
         if size > TOTAL_CAP {
             truncated = true;
             if !f.hunks.is_empty() {
-                f.hunks.clear();
-                f.truncated = true;
+                f.cut();
             }
         }
     }

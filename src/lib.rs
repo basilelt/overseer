@@ -39,6 +39,7 @@ pub mod hooks;
 pub mod http;
 pub mod import;
 pub mod inbox;
+pub mod inside;
 pub mod install;
 pub mod layout;
 pub mod legacy;
