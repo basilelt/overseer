@@ -8,7 +8,7 @@ use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -20,6 +20,7 @@ const MAX_LINE: usize = 16 << 20;
 const STDERR_LINES: usize = 200;
 const STDERR_LINE: usize = 2048;
 const MAX_LIVE: usize = 16;
+const KEEP_STOPPED: usize = 64;
 const REPLY_CAP: usize = 64 << 10;
 const READ_CAP: u64 = 10 << 20;
 const WRITE_CAP: usize = 32 << 20;
@@ -44,6 +45,49 @@ fn init_timeout() -> Duration {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(300_000),
+    )
+}
+
+fn live_cap() -> usize {
+    std::env::var("OVERSEER_ACP_MAX_LIVE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_LIVE)
+}
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+fn acquire_permit() -> bool {
+    let cap = live_cap();
+    let mut n = LIVE.load(Ordering::SeqCst);
+    loop {
+        if n >= cap {
+            return false;
+        }
+        match LIVE.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(v) => n = v,
+        }
+    }
+}
+
+fn release_permit() {
+    let mut n = LIVE.load(Ordering::SeqCst);
+    while n > 0 {
+        match LIVE.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return,
+            Err(v) => n = v,
+        }
+    }
+}
+
+fn cap_error() -> (u16, String) {
+    (
+        429,
+        format!(
+            "at most {} ACP agents can run at once; stop one first",
+            live_cap()
+        ),
     )
 }
 
@@ -90,12 +134,24 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Conn {
     fn write(&self, v: &Value) -> Result<(), CallError> {
+        self.write_with(v, None)
+    }
+
+    fn write_with(
+        &self,
+        v: &Value,
+        hook: Option<&dyn Fn() -> Option<Value>>,
+    ) -> Result<(), CallError> {
         let mut line = serde_json::to_vec(v).map_err(|e| CallError::Write(e.to_string()))?;
         line.push(b'\n');
         let mut g = lock(&self.stdin);
         let Some(w) = g.as_mut() else {
             return Err(CallError::Closed);
         };
+        if let Some(extra) = hook.and_then(|h| h()) {
+            line.extend(serde_json::to_vec(&extra).map_err(|e| CallError::Write(e.to_string()))?);
+            line.push(b'\n');
+        }
         w.write_all(&line)
             .and_then(|_| w.flush())
             .map_err(|e| CallError::Write(e.to_string()))
@@ -107,6 +163,16 @@ impl Conn {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, CallError> {
+        self.call_with(method, params, timeout, None)
+    }
+
+    fn call_with(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+        hook: Option<&dyn Fn() -> Option<Value>>,
+    ) -> Result<Value, CallError> {
         if self.dead.load(Ordering::SeqCst) {
             return Err(CallError::Closed);
         }
@@ -117,9 +183,10 @@ impl Conn {
             lock(&self.pending).remove(&id);
             return Err(CallError::Closed);
         }
-        if let Err(e) =
-            self.write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-        {
+        if let Err(e) = self.write_with(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+            hook,
+        ) {
             lock(&self.pending).remove(&id);
             return Err(e);
         }
@@ -315,6 +382,7 @@ struct Meta {
 
 struct Inner {
     proc: Proc,
+    permit: bool,
     busy: bool,
     error: Option<String>,
     acp_id: Option<String>,
@@ -330,6 +398,7 @@ struct Inner {
     gen: u64,
     stopping: bool,
     replay: bool,
+    seed: Option<String>,
     idle_gen: u64,
     reqs: usize,
     log_lines: usize,
@@ -350,6 +419,70 @@ pub struct Session {
     inner: Mutex<Inner>,
     cv: Condvar,
     conn: Mutex<Option<Arc<Conn>>>,
+    sent_turn: AtomicU64,
+    cancel_turn: AtomicU64,
+}
+
+const SEED_CAP: usize = 24 << 10;
+const SEED_MSG: usize = 4 << 10;
+
+fn transcript(events: &VecDeque<Value>) -> Option<String> {
+    let mut turns: Vec<String> = Vec::new();
+    for e in events {
+        let (who, text) = match e["t"].as_str() {
+            Some("prompt") => (
+                "User",
+                e["content"]
+                    .as_array()
+                    .map(|b| {
+                        b.iter()
+                            .filter_map(|b| b["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default(),
+            ),
+            Some("turn_end") if e["stopReason"] != "error" => {
+                ("Assistant", e["text"].as_str().unwrap_or("").to_string())
+            }
+            _ => continue,
+        };
+        let mut text = text.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        cut(&mut text, SEED_MSG);
+        turns.push(format!("{who}: {text}"));
+    }
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for t in turns.iter().rev() {
+        size += t.len() + 2;
+        if size > SEED_CAP && !kept.is_empty() {
+            break;
+        }
+        kept.push(t.as_str());
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    kept.reverse();
+    Some(format!(
+        "[Overseer: the agent restarted and lost this session's context. The earlier conversation, for reference only:]\n\n{}\n\n[End of the earlier conversation. The current message follows.]\n\n",
+        kept.join("\n\n")
+    ))
+}
+
+fn with_context(blocks: &[Value], ctx: &str) -> Vec<Value> {
+    let mut out = blocks.to_vec();
+    match out.first_mut() {
+        Some(b) if b["type"] == "text" => {
+            let t = b["text"].as_str().unwrap_or("");
+            b["text"] = json!(format!("{ctx}{t}"));
+        }
+        _ => out.insert(0, json!({"type": "text", "text": ctx.trim_end()})),
+    }
+    out
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
@@ -460,6 +593,10 @@ impl Session {
 
     fn set_proc(&self, g: &mut Inner, p: Proc, error: Option<String>) {
         g.proc = p;
+        if matches!(p, Proc::Stopped | Proc::Failed) && g.permit {
+            g.permit = false;
+            release_permit();
+        }
         g.error = error.clone();
         let mut ev = json!({"t": "state", "state": p.name()});
         if let Some(e) = error {
@@ -1178,19 +1315,23 @@ impl Session {
         self.inner().idle_gen += 1;
     }
 
-    fn claim(&self) -> bool {
-        let mut g = self.inner();
+    fn claim_locked(&self, g: &mut Inner) -> Res<bool> {
         if !matches!(g.proc, Proc::Stopped | Proc::Failed) {
-            return false;
+            return Ok(false);
         }
-        self.set_proc(&mut g, Proc::Starting, None);
-        true
+        if !g.permit {
+            if !acquire_permit() {
+                return Err(cap_error());
+            }
+            g.permit = true;
+        }
+        self.set_proc(g, Proc::Starting, None);
+        Ok(true)
     }
 
-    pub fn boot(self: &Arc<Self>) {
-        if self.claim() {
-            self.run_boot();
-        }
+    fn claim(&self) -> Res<bool> {
+        let mut g = self.inner();
+        self.claim_locked(&mut g)
     }
 
     fn run_boot(self: &Arc<Self>) {
@@ -1224,6 +1365,21 @@ impl Session {
         self.open(&conn);
     }
 
+    fn fresh(
+        &self,
+        conn: &Arc<Conn>,
+        base: Value,
+        t: Option<Duration>,
+    ) -> Result<(String, Value), CallError> {
+        {
+            let mut g = self.inner();
+            g.acp_id = None;
+            g.seed = transcript(&g.events);
+        }
+        conn.call("session/new", base, t)
+            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+    }
+
     fn open(self: &Arc<Self>, conn: &Arc<Conn>) {
         let existing = self.inner().acp_id.clone();
         let (caps_load, caps_resume) = {
@@ -1238,36 +1394,50 @@ impl Session {
         let mut notice = None;
         let res = match existing {
             Some(id) if caps_load || caps_resume => {
-                let mut p = base.clone();
-                p["sessionId"] = json!(id);
-                let method = if caps_load {
-                    "session/load"
-                } else {
-                    "session/resume"
-                };
-                self.inner().replay = true;
-                let r = conn.call(method, p, t);
-                self.inner().replay = false;
-                match r {
-                    Ok(v) => Ok((id, v)),
-                    Err(CallError::Rpc(c, m, d)) if c != AUTH_REQUIRED => {
-                        notice = Some(format!(
-                            "the agent could not reload the session ({m}); started a fresh context"
-                        ));
-                        let _ = d;
-                        self.inner().acp_id = None;
-                        self.inner().acp_id = None;
-                        conn.call("session/new", base, t)
-                            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+                let mut methods = Vec::new();
+                if caps_load {
+                    methods.push("session/load");
+                }
+                if caps_resume {
+                    methods.push("session/resume");
+                }
+                let mut last = None;
+                let mut reloaded = None;
+                for method in methods {
+                    let mut p = base.clone();
+                    p["sessionId"] = json!(id);
+                    self.inner().replay = true;
+                    let r = conn.call(method, p, t);
+                    self.inner().replay = false;
+                    match r {
+                        Ok(v) => {
+                            reloaded = Some(Ok((id.clone(), v)));
+                            break;
+                        }
+                        Err(CallError::Rpc(c, m, _)) if c != AUTH_REQUIRED => last = Some(m),
+                        Err(e) => {
+                            reloaded = Some(Err(e));
+                            break;
+                        }
                     }
-                    Err(e) => Err(e),
+                }
+                match reloaded {
+                    Some(r) => r,
+                    None => {
+                        let m = last.unwrap_or_default();
+                        notice = Some(format!(
+                            "the agent could not reload the session ({m}); started a fresh context with the earlier conversation attached to your next message"
+                        ));
+                        self.fresh(conn, base, t)
+                    }
                 }
             }
             Some(_) => {
-                self.inner().acp_id = None;
-                notice = Some("the agent cannot reload sessions; started a fresh context".into());
-                conn.call("session/new", base, t)
-                    .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+                notice = Some(
+                    "the agent cannot reload sessions; started a fresh context with the earlier conversation attached to your next message"
+                        .into(),
+                );
+                self.fresh(conn, base, t)
             }
             None => conn
                 .call("session/new", base, t)
@@ -1373,23 +1543,29 @@ impl Session {
                 Proc::Auth => return Err((409, "the agent needs authentication".into())),
                 _ => {}
             }
+            let claimed = self.claim_locked(&mut g)?;
             g.busy = true;
             g.turn += 1;
             g.reply.clear();
-            g.turn
+            (g.turn, claimed)
         };
+        let (turn, claimed) = turn;
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("acp-turn".into())
-            .spawn(move || me.run_turn(turn, blocks));
+            .spawn(move || me.run_turn(turn, blocks, claimed));
         if let Err(e) = spawned {
-            self.inner().busy = false;
+            let mut g = self.inner();
+            g.busy = false;
+            if claimed {
+                self.set_proc(&mut g, Proc::Failed, Some(e.to_string()));
+            }
             return Err((500, e.to_string()));
         }
         Ok(json!({"turn": turn}))
     }
 
-    fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>) {
+    fn run_turn(self: &Arc<Self>, turn: u64, blocks: Vec<Value>, claimed: bool) {
         let finish = |stop: &str, error: Option<String>| {
             let mut g = self.inner();
             if !g.busy {
@@ -1407,7 +1583,9 @@ impl Session {
             self.arm_idle();
         };
         self.arm_idle_busy();
-        self.boot();
+        if claimed || self.claim().unwrap_or(false) {
+            self.run_boot();
+        }
         {
             let g = self.inner();
             let _ = self
@@ -1421,31 +1599,53 @@ impl Session {
                 return finish("error", Some(e));
             }
         };
-        let sid = self.inner().acp_id.clone().unwrap_or_default();
+        let (sid, seed) = {
+            let mut g = self.inner();
+            (g.acp_id.clone().unwrap_or_default(), g.seed.take())
+        };
         self.emit(json!({"t": "prompt", "turn": turn, "content": blocks}));
-        match conn.call(
+        let sent = match &seed {
+            Some(c) => with_context(&blocks, c),
+            None => blocks,
+        };
+        let hook = || {
+            self.sent_turn.store(turn, Ordering::SeqCst);
+            (self.cancel_turn.load(Ordering::SeqCst) == turn).then(|| {
+                json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": sid}})
+            })
+        };
+        match conn.call_with(
             "session/prompt",
-            json!({"sessionId": sid, "prompt": blocks}),
+            json!({"sessionId": sid, "prompt": sent}),
             None,
+            Some(&hook),
         ) {
             Ok(v) => {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn").to_string();
                 finish(&stop, None)
             }
-            Err(e) => finish("error", Some(e.text())),
+            Err(e) => {
+                if seed.is_some() {
+                    self.inner().seed = seed;
+                }
+                finish("error", Some(e.text()))
+            }
         }
         self.save();
     }
 
     pub fn cancel(&self) -> Res<Value> {
-        let busy = {
+        let (busy, turn, id) = {
             let mut g = self.inner();
             self.cancel_perms(&mut g);
-            g.busy
+            (g.busy, g.turn, g.acp_id.clone())
         };
         if busy {
-            if let (Some(c), Some(id)) = (self.conn(), self.inner().acp_id.clone()) {
-                c.notify("session/cancel", json!({"sessionId": id}));
+            self.cancel_turn.store(turn, Ordering::SeqCst);
+            if self.sent_turn.load(Ordering::SeqCst) == turn {
+                if let (Some(c), Some(id)) = (self.conn(), id) {
+                    c.notify("session/cancel", json!({"sessionId": id}));
+                }
             }
         }
         Ok(json!({"ok": true, "cancelling": busy}))
@@ -1548,7 +1748,7 @@ impl Session {
     }
 
     pub fn revive(self: &Arc<Self>) -> Res<()> {
-        if !self.claim() {
+        if !self.claim()? {
             return Ok(());
         }
         let me = self.clone();
@@ -1556,7 +1756,10 @@ impl Session {
             .name("acp-boot".into())
             .spawn(move || me.run_boot())
             .map(|_| ())
-            .map_err(|e| (500, e.to_string()))
+            .map_err(|e| {
+                self.fail(e.to_string());
+                (500, e.to_string())
+            })
     }
 
     pub fn is_stopped(&self) -> bool {
@@ -1643,6 +1846,7 @@ fn new_inner(
 ) -> Inner {
     Inner {
         proc: Proc::Stopped,
+        permit: false,
         busy: false,
         error: None,
         acp_id,
@@ -1658,6 +1862,7 @@ fn new_inner(
         gen: 0,
         stopping: false,
         replay: false,
+        seed: None,
         idle_gen: 0,
         reqs: 0,
         log_lines: 0,
@@ -1705,19 +1910,15 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
             ),
         ));
     }
-    let live = lock(sessions())
-        .values()
-        .filter(|x| x.inner().proc != Proc::Stopped)
-        .count();
-    if live >= MAX_LIVE {
-        return Err((
-            429,
-            format!("at most {MAX_LIVE} ACP agents can run at once; stop one first"),
-        ));
+    if !acquire_permit() {
+        return Err(cap_error());
     }
     let id = ulid(now_ms());
     let dir = acp_dir(state).join(&id);
-    std::fs::create_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        release_permit();
+        return Err((500, e.to_string()));
+    }
     let session = Arc::new(Session {
         id: id.clone(),
         entry,
@@ -1730,16 +1931,48 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
         inner: Mutex::new(new_inner(1, VecDeque::new(), open_log(&dir), None, None)),
         cv: Condvar::new(),
         conn: Mutex::new(None),
+        sent_turn: AtomicU64::new(0),
+        cancel_turn: AtomicU64::new(0),
     });
-    lock(sessions()).insert(id, session.clone());
+    {
+        let mut g = session.inner();
+        g.permit = true;
+        session.set_proc(&mut g, Proc::Starting, None);
+    }
+    {
+        let mut m = lock(sessions());
+        evict(&mut m);
+        m.insert(id, session.clone());
+    }
     session.save();
-    session.claim();
     let me = session.clone();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("acp-boot".into())
         .spawn(move || me.run_boot())
-        .map_err(|e| (500, e.to_string()))?;
+    {
+        session.fail(e.to_string());
+        return Err((500, e.to_string()));
+    }
     Ok(session)
+}
+
+fn evict(m: &mut HashMap<String, Arc<Session>>) {
+    if m.len() <= KEEP_STOPPED {
+        return;
+    }
+    let mut idle: Vec<(i64, String)> = m
+        .iter()
+        .filter(|(_, s)| Arc::strong_count(s) == 1)
+        .filter_map(|(id, s)| {
+            let g = s.inner();
+            (g.proc == Proc::Stopped && !g.busy).then(|| (g.updated_ms, id.clone()))
+        })
+        .collect();
+    idle.sort();
+    let drop = m.len() - KEEP_STOPPED;
+    for (_, id) in idle.into_iter().take(drop) {
+        m.remove(&id);
+    }
 }
 
 fn load_meta(dir: &Path) -> Option<Value> {
@@ -1787,6 +2020,11 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     let cwd = PathBuf::from(meta["cwd"].as_str().unwrap_or(""));
     let cwd = cwd.canonicalize().unwrap_or(cwd);
     let (events, next) = load_events(&dir);
+    let last_turn = events
+        .iter()
+        .filter_map(|e| e["turn"].as_u64())
+        .max()
+        .unwrap_or(0);
     let mut inner = new_inner(
         next,
         events,
@@ -1794,6 +2032,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         meta["acpSessionId"].as_str().map(String::from),
         meta["title"].as_str().map(String::from),
     );
+    inner.turn = last_turn;
     if meta["modes"].is_object() {
         inner.meta.modes = meta["modes"].clone();
     }
@@ -1813,8 +2052,11 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         inner: Mutex::new(inner),
         cv: Condvar::new(),
         conn: Mutex::new(None),
+        sent_turn: AtomicU64::new(0),
+        cancel_turn: AtomicU64::new(0),
     });
     let mut m = lock(sessions());
+    evict(&mut m);
     Ok(m.entry(id.to_string()).or_insert(s).clone())
 }
 
@@ -1959,15 +2201,18 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
             (200, json!({"ok": true}))
         }),
         ("POST", ["v1", "acp", "sessions", id, "resume"]) => get(state, id).and_then(|s| {
-            if !s.claim() {
+            if !s.claim()? {
                 let name = s.inner().proc.name();
                 return Err((409, format!("the session is {name}")));
             }
             let me = s.clone();
-            std::thread::Builder::new()
+            if let Err(e) = std::thread::Builder::new()
                 .name("acp-boot".into())
                 .spawn(move || me.run_boot())
-                .map_err(|e| (500, e.to_string()))?;
+            {
+                s.fail(e.to_string());
+                return Err((500, e.to_string()));
+            }
             Ok((202, s.json()))
         }),
         ("POST", ["v1", "acp", "sessions", id, "config"]) => get(state, id)
@@ -2152,6 +2397,8 @@ mod tests {
             inner: Mutex::new(new_inner(1, VecDeque::new(), None, Some("s1".into()), None)),
             cv: Condvar::new(),
             conn: Mutex::new(Some(conn.clone())),
+            sent_turn: AtomicU64::new(0),
+            cancel_turn: AtomicU64::new(0),
         });
         (s, conn)
     }
@@ -2377,6 +2624,32 @@ mod tests {
     }
 
     #[test]
+    fn transcript_keeps_the_newest_turns_within_its_cap_and_skips_errors() {
+        let mut ev = VecDeque::new();
+        for i in 0..40 {
+            ev.push_back(json!({"t": "prompt", "content": [{"type": "text", "text": format!("q{i} {}", "x".repeat(3000))}]}));
+            ev.push_back(
+                json!({"t": "turn_end", "stopReason": "end_turn", "text": format!("a{i}")}),
+            );
+        }
+        ev.push_back(json!({"t": "turn_end", "stopReason": "error", "text": "boom"}));
+        let t = transcript(&ev).unwrap();
+        assert!(t.len() < SEED_CAP + 1024);
+        assert!(t.contains("Assistant: a39"));
+        assert!(!t.contains("Assistant: a0\n"));
+        assert!(!t.contains("boom"));
+        assert!(transcript(&VecDeque::new()).is_none());
+    }
+
+    #[test]
+    fn context_goes_into_the_first_text_block_or_a_new_one() {
+        let b = with_context(&[json!({"type": "text", "text": "hi"})], "C: ");
+        assert_eq!(b[0]["text"], "C: hi");
+        let b = with_context(&[json!({"type": "image", "data": "x"})], "C: ");
+        assert_eq!((b.len(), b[0]["text"].as_str()), (2, Some("C:")));
+    }
+
+    #[test]
     fn cut_respects_char_boundaries() {
         let mut s = format!("{}éé", "a".repeat(REPLY_CAP - 1));
         cut(&mut s, REPLY_CAP);
@@ -2444,12 +2717,110 @@ mod tests {
     fn claim_lets_one_boot_through_at_a_time() {
         let (s, _c) = fake("claim", "sleep 5");
         s.inner().proc = Proc::Stopped;
-        assert!(s.claim());
-        assert!(!s.claim());
+        assert_eq!(s.claim(), Ok(true));
+        assert_eq!(s.claim(), Ok(false));
         s.inner().proc = Proc::Failed;
-        assert!(s.claim());
+        assert_eq!(s.claim(), Ok(true));
         s.inner().proc = Proc::Ready;
-        assert!(!s.claim());
+        assert_eq!(s.claim(), Ok(false));
+        let mut g = s.inner();
+        s.set_proc(&mut g, Proc::Stopped, None);
+    }
+
+    #[test]
+    fn evict_drops_only_idle_stopped_sessions_beyond_the_keep_limit() {
+        let mut m: HashMap<String, Arc<Session>> = HashMap::new();
+        for i in 0..(KEEP_STOPPED * 3) {
+            let (s, _c) = fake(&format!("ev{i}"), "true");
+            s.inner().proc = Proc::Stopped;
+            s.inner().updated_ms = i as i64;
+            m.insert(s.id.clone(), s);
+        }
+        let (busy, _c) = fake("evbusy", "true");
+        busy.inner().proc = Proc::Stopped;
+        busy.inner().busy = true;
+        busy.inner().updated_ms = -1;
+        m.insert(busy.id.clone(), busy.clone());
+        let (live, _c) = fake("evlive", "true");
+        live.inner().proc = Proc::Ready;
+        live.inner().updated_ms = -2;
+        m.insert(live.id.clone(), live);
+        let held = m.get("Tev0").unwrap().clone();
+        evict(&mut m);
+        assert_eq!(m.len(), KEEP_STOPPED);
+        assert!(m.contains_key("Tevbusy"));
+        assert!(m.contains_key("Tevlive"));
+        assert!(m.contains_key("Tev0"));
+        assert!(!m.contains_key("Tev1"));
+        assert!(m.contains_key(&format!("Tev{}", KEEP_STOPPED * 3 - 1)));
+        drop(held);
+    }
+
+    #[test]
+    fn evict_work_scales_linearly_with_the_map() {
+        let run = |n: usize| {
+            let mut m: HashMap<String, Arc<Session>> = HashMap::new();
+            for i in 0..n {
+                let (s, _c) = fake(&format!("ew{n}x{i}"), "true");
+                s.inner().proc = Proc::Stopped;
+                m.insert(s.id.clone(), s);
+            }
+            evict(&mut m);
+            m.len()
+        };
+        assert_eq!(run(KEEP_STOPPED * 2), KEEP_STOPPED);
+        assert_eq!(run(KEEP_STOPPED * 20), KEEP_STOPPED);
+    }
+
+    #[test]
+    fn permits_are_taken_once_per_live_agent_and_returned_on_stop() {
+        let (s, _c) = fake("permit", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        assert_eq!(s.claim(), Ok(true));
+        assert!(s.inner().permit);
+        let mut g = s.inner();
+        s.set_proc(&mut g, Proc::Failed, None);
+        assert!(!g.permit);
+        s.set_proc(&mut g, Proc::Stopped, None);
+        drop(g);
+        assert_eq!(s.claim(), Ok(true));
+        s.stop();
+        assert!(!s.inner().permit);
+    }
+
+    #[test]
+    fn a_cancel_raised_before_the_prompt_is_written_rides_right_behind_it() {
+        let d = tmp("hookout");
+        let out = d.join("wire.txt");
+        let (_s, c) = fake("hook", &format!("cat > {}", out.display()));
+        let hook = || Some(json!({"jsonrpc": "2.0", "method": "session/cancel"}));
+        let r = c.call_with(
+            "session/prompt",
+            json!({}),
+            Some(Duration::from_millis(300)),
+            Some(&hook),
+        );
+        assert!(matches!(r, Err(CallError::Timeout)));
+        std::thread::sleep(Duration::from_millis(100));
+        let text = std::fs::read_to_string(&out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("session/prompt"));
+        assert!(lines[1].contains("session/cancel"));
+    }
+
+    #[test]
+    fn cancel_before_the_prompt_is_sent_is_remembered_for_the_turn() {
+        let (s, _c) = fake("early", "sleep 5");
+        {
+            let mut g = s.inner();
+            g.proc = Proc::Ready;
+            g.busy = true;
+            g.turn = 7;
+        }
+        s.cancel().unwrap();
+        assert_eq!(s.cancel_turn.load(Ordering::SeqCst), 7);
+        assert_eq!(s.sent_turn.load(Ordering::SeqCst), 0);
     }
 
     #[test]

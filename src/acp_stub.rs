@@ -293,7 +293,7 @@ pub fn run(args: &[String]) -> i32 {
                 if !flag("--no-load") {
                     caps["loadSession"] = json!(true);
                 }
-                if flag("--resume-only") {
+                if flag("--resume-only") || flag("--load-only-fails") {
                     caps["sessionCapabilities"] = json!({"resume": {}});
                 }
                 let methods = if flag("--auth") {
@@ -330,7 +330,9 @@ pub fn run(args: &[String]) -> i32 {
                     s.fail(id, -32000, "Authentication required");
                     continue;
                 }
-                if flag("--load-fails") {
+                if flag("--load-fails")
+                    || (flag("--load-only-fails") && m["method"] == "session/load")
+                {
                     s.fail(id, -32602, "unknown session");
                     continue;
                 }
