@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Folder, Workspace } from '../types';
+import { Optimistic } from '../optimistic';
 
 const fake = vi.hoisted(() => ({
   app: {
@@ -8,6 +9,7 @@ const fake = vi.hoisted(() => ({
     sidebarMode: 'workspaces',
     workspaceId: 'w1',
     items: [] as unknown[],
+    edits: {} as unknown,
     api: { patchFolder: async (_id: string, _p: unknown): Promise<unknown> => ({}) },
     notify: vi.fn(),
     patchWorkspace: vi.fn(async () => {}),
@@ -34,6 +36,8 @@ async function load() {
 }
 
 beforeEach(() => {
+  const list = () => fake.app.ws as unknown as { folders: Folder[] };
+  fake.app.edits = { folders: new Optimistic<Folder>(() => list().folders, (folders) => (fake.app.ws = { ...fake.app.ws, folders } as never)) };
   vi.useFakeTimers();
   fake.app.ws = { workspaces: [ws('w1', ['a', 'b']), ws('w2', ['t1', 't2', 't3'])], folders: [folder('x', 1), folder('y', 2)], groups: [] };
   fake.app.items = [{ key: 't1' }, { key: 't2' }, { key: 't3' }];
@@ -118,7 +122,7 @@ describe('WsDrag with the app deps', () => {
   it('keeps what else changed while a refused folder move was under way', async () => {
     fake.app.api.patchFolder = async () => {
       const ws = fake.app.ws as unknown as { folders: Folder[]; workspaces: Workspace[] };
-      fake.app.ws = { ...ws, folders: ws.folders.map((f) => ({ ...f, name: 'renamed' })), workspaces: [...ws.workspaces, { id: 'new' }] } as never;
+      fake.app.ws = { ...ws, folders: [{ ...folder('x', 1), name: 'renamed' }, folder('y', 2)], workspaces: [...ws.workspaces, { id: 'new' }] } as never;
       throw new Error('daemon down');
     };
     const rank = (fake.app.ws.folders as Folder[]).find((f) => f.id === 'x')!.rank;

@@ -4,16 +4,24 @@ import { app } from '../state.svelte';
 import { FALLBACK_AGENTS } from '../agents';
 import type { Folder, Group, Task, Workspace } from '../types';
 import SpacesView from './sidebar/SpacesView.svelte';
+import { patchFolder } from '../workspace/ws-drag.svelte';
 import BroadcastDialog from './overlays/BroadcastDialog.svelte';
+import FeedbackSheet from './overlays/FeedbackSheet.svelte';
 import FileViewer from './overlays/FileViewer.svelte';
+import { feedback } from '../feedback/feedback.svelte';
+import * as ports from '../ports/ports.svelte';
 import KanbanView from './kanban/KanbanView.svelte';
 import TaskDetail from './kanban/TaskDetail.svelte';
+
+vi.mock('../ports/ports.svelte', async (real) => ({ ...(await real<typeof import('../ports/ports.svelte')>()) }));
 
 const before = { connected: app.connected, ws: app.ws, data: app.data, client: app.client, overlayArg: app.overlayArg, agents: app.agents, projects: app.projects, broadcastTarget: app.broadcastTarget };
 let comp: Record<string, unknown> | null = null;
 let notify: ReturnType<typeof vi.spyOn>;
 
 const api = (over: object) => vi.spyOn(app, 'api', 'get').mockReturnValue(over as typeof app.api);
+const card = { id: 't', number: 1, title: 'card', prompt: 'do it', model: '', priority: 'medium', status: 'pending', project: '/r', agent: 'claude', rank: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } as unknown as Task;
+const event = (type: string, data: object) => app.onEvent({ id: '', type, at: '', data } as never);
 const q = <T extends HTMLElement>(sel: string) => document.body.querySelector<T>(sel)!;
 const show = (c: Component<never>, props: object = {}) => {
   comp = mount(c as unknown as Component<object>, { target: document.body, props });
@@ -51,15 +59,69 @@ describe('a change the daemon did not save', () => {
     api({ patchTask });
     app.connected = true;
     app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
-    app.data = { ...app.data, tasks: [{ id: 't', number: 1, title: 'card', prompt: 'do it', model: '', priority: 'medium', status: 'pending', project: '/r', agent: 'claude', rank: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } as unknown as Task] };
+    app.data = { ...app.data, tasks: [card] };
     show(KanbanView);
     q('button.act[title*="uto"]').click();
     expect(patchTask).toHaveBeenCalledWith('t', { status: 'auto' });
     expect(app.data.tasks[0].status).toBe('auto');
-    app.data = { ...app.data, tasks: [{ ...app.data.tasks[0], title: 'renamed' }] };
+    event('task.updated', { task: { ...card, title: 'renamed' } });
     fail(new Error('disk full'));
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
     expect(app.data.tasks[0]).toMatchObject({ title: 'renamed', status: 'pending', updatedAt: '2026-01-01T00:00:00Z' });
+  });
+
+  it('keeps a card started when only its new place could not be saved', async () => {
+    api({ startTask: async () => ({ ...card, status: 'in_progress' }), patchTask: () => Promise.reject(new Error('disk full')) });
+    app.connected = true;
+    app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
+    app.data = { ...app.data, tasks: [card, { ...card, id: 'u', number: 2, status: 'in_progress', rank: 3 }] };
+    show(KanbanView);
+    const el = q('[data-task="t"]');
+    for (const key of [' ', 'ArrowRight', 'ArrowRight', ' ']) el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })), flushSync();
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
+    expect(app.data.tasks[0]).toMatchObject({ status: 'in_progress', rank: 1 });
+  });
+
+  it('puts back a card that could not be deleted and nothing else', async () => {
+    let fail!: (e: Error) => void;
+    api({ deleteTask: () => new Promise((_, r) => (fail = r)) });
+    app.connected = true;
+    app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
+    app.data = { ...app.data, tasks: [card, { ...card, id: 'u', number: 2 }] };
+    show(KanbanView);
+    const del = q('[data-task="t"] .act.del');
+    del.click();
+    flushSync();
+    del.click();
+    expect(app.data.tasks.map((x) => x.id)).toEqual(['u']);
+    event('task.updated', { task: { ...card, id: 'u', number: 2, title: 'renamed' } });
+    event('task.created', { task: { ...card, id: 'n', number: 3 } });
+    fail(new Error('disk full'));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
+    expect(app.data.tasks.map((x) => [x.id, x.title])).toEqual([['t', 'card'], ['u', 'renamed'], ['n', 'card']]);
+  });
+
+  it('does not bring back a workspace deleted while its change was being saved', async () => {
+    let save!: (w: Workspace) => void;
+    api({ patchWorkspace: () => new Promise((r) => (save = r)) });
+    vi.spyOn(app, 'wsPersistent', 'get').mockReturnValue(true);
+    const w = { id: 'w', name: 'old' } as unknown as Workspace;
+    app.ws = { workspaces: [w], folders: [], groups: [] };
+    const done = app.patchWorkspace('w', { name: 'new' });
+    event('workspace.deleted', { id: 'w' });
+    save({ ...w, name: 'new' });
+    await done;
+    expect(app.ws.workspaces).toEqual([]);
+  });
+
+  it.each(['workspaces', 'folders'] as const)('goes back to the last accepted value of %s', async (kind) => {
+    const answers = [Promise.resolve({ id: 'x', name: 'x', collapsed: true, pinned: true }), Promise.reject(new Error('no')), Promise.reject(new Error('no'))];
+    const patch = () => answers.shift()!;
+    api({ patchFolder: patch, patchWorkspace: patch });
+    vi.spyOn(app, 'wsPersistent', 'get').mockReturnValue(true);
+    app.ws = { workspaces: [], folders: [], groups: [], [kind]: [{ id: 'x', name: 'x', collapsed: false, pinned: false }] };
+    await Promise.all([true, false, true].map((on) => (kind === 'folders' ? patchFolder('x', { collapsed: on }) : app.patchWorkspace('x', { pinned: on }))));
+    expect(app.ws[kind][0]).toMatchObject(kind === 'folders' ? { collapsed: true } : { pinned: true });
   });
 
   it('unticks the notify box of a group', async () => {
@@ -81,7 +143,8 @@ describe('a change the daemon did not save', () => {
     const w = { id: 'w', name: 'old', pinned: false } as unknown as Workspace;
     app.ws = { workspaces: [w], folders: [], groups: [] };
     const done = app.patchWorkspace('w', { name: 'new' });
-    app.ws = { ...app.ws, workspaces: [{ ...app.ws.workspaces[0], pinned: true }] };
+    event('workspace.updated', { workspace: { ...w, pinned: true } });
+    expect(app.ws.workspaces[0]).toMatchObject({ name: 'new', pinned: true });
     fail(new Error('disk full'));
     await done;
     expect(app.ws.workspaces[0]).toMatchObject({ name: 'old', pinned: true });
@@ -105,6 +168,18 @@ describe('copying', () => {
     button().click();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
     expect(copyText).toHaveBeenCalledWith('/r/a.txt');
+  });
+
+  it('says that a feedback report was not copied, opens GitHub all the same and does not claim it was', async () => {
+    const outside = vi.spyOn(ports, 'openExternal').mockResolvedValue(undefined);
+    app.client = { copyText: () => Promise.reject(new Error('no clipboard')) } as unknown as typeof app.client;
+    feedback.show({ kind: 'idea', title: 'T', description: 'long '.repeat(2000) });
+    show(FeedbackSheet);
+    [...document.body.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.includes('GitHub'))!.click();
+    await vi.waitFor(() => expect(outside).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledWith('no clipboard', 'error');
+    expect(decodeURIComponent(outside.mock.calls[0][0])).toMatch(/\(truncated\)$/);
+    feedback.close();
   });
 });
 

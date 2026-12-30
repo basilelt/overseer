@@ -190,10 +190,11 @@
     const action = moveAction(prev.status, status, isSession(task));
     const moved = tasks.find((x) => x.id === task.id)!;
     const change = { status, updatedAt: moved.updatedAt, ...(reranked ? { rank } : {}) };
-    const saved = await saveTask(prev, change, async () => {
+    const saved = await saveTask(prev, change, async (accept) => {
       let next: Task | null = null;
       if (action === 'start') next = await app.api.startTask(task.id);
       else if (action === 'reject') next = await app.api.reviewTask(task.id, 'reject');
+      if (next) accept(next);
       if (next && reranked && next.rank !== rank) next = await app.api.patchTask(task.id, { rank });
       else if (!next) next = await app.api.patchTask(task.id, action === 'patch' || action === 'complete' ? { status, ...(reranked ? { rank } : {}) } : { rank });
       return next;
@@ -267,12 +268,12 @@
   }
 
   async function remove(task: Task) {
-    const before = app.data.tasks;
-    app.data = { ...app.data, tasks: before.filter((x) => x.id !== task.id) };
+    const at = app.data.tasks.findIndex((x) => x.id === task.id);
+    app.data = { ...app.data, tasks: app.data.tasks.filter((x) => x.id !== task.id) };
     try {
       await app.api.deleteTask(task.id);
     } catch (e) {
-      app.data = { ...app.data, tasks: before };
+      if (!app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks.slice(0, at), task, ...app.data.tasks.slice(at)] };
       app.notify(errorText(e), 'error');
     }
   }

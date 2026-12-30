@@ -152,4 +152,21 @@ describe('ReplyQueue watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('releases what is typed on time when the clock is set back', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      q.slot();
+      vi.advanceTimersByTime(500);
+      q.slot();
+      q.send('typed');
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(1000);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

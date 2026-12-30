@@ -267,11 +267,15 @@
   async function openGithub() {
     const p = validate(form, repo);
     if (p === 'description' || p === 'repo') return reject(problem() ?? '');
+    let copied = false;
     try {
       await app.client?.copyText(body);
       app.notify(ft('copiedForGithub'));
-    } catch {}
-    await openExternal(newIssueUrl(repo, fullTitle, body)).catch((e) => app.notify(errorText(e), 'error'));
+      copied = true;
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    }
+    await openExternal(newIssueUrl(repo, fullTitle, body, copied)).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function copyLink(url: string) {

@@ -17,7 +17,7 @@ export class ReplyQueue {
   }
 
   slot(): (data?: string) => void {
-    const entry: Entry = { open: true, until: Date.now() + this.timeout };
+    const entry: Entry = { open: true, until: performance.now() + this.timeout };
     this.line.push(entry);
     this.arm();
     return (data) => {
@@ -40,7 +40,7 @@ export class ReplyQueue {
     this.timer = setTimeout(() => {
       this.timer = null;
       head.open = false;
-      const now = Date.now();
+      const now = performance.now();
       for (const e of this.line) if (e.until <= now) e.open = false;
       this.drain(true);
     }, wait);
@@ -56,7 +56,7 @@ export class ReplyQueue {
       const { data } = this.line.shift()!;
       if (data) this.emit(data);
     }
-    this.arm(stuck && this.line[0]?.open ? this.line[0].until - Date.now() : undefined);
+    this.arm(stuck && this.line[0]?.open ? this.line[0].until - performance.now() : undefined);
   }
 
   private emit(data: string): void {

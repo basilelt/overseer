@@ -2,6 +2,7 @@
   import { holdPopup } from '../../popup.svelte';
   import type { Snippet } from 'svelte';
   import X from '@lucide/svelte/icons/x';
+  import { composing } from '../../focus';
   import { t } from '../../i18n.svelte';
   import { onBack } from '../../mobile/back';
 
@@ -28,15 +29,17 @@
     };
   });
 
-  // A control that goes away or is disabled while focused leaves the focus on the page, out of reach of the dialog.
+  const onTop = () => !document.querySelector('[role="menu"]') && [...document.querySelectorAll('[aria-modal="true"]')].at(-1) === modal;
+
+  // The focus can be outside the dialog: on the page once its control went away, or on a terminal that took it back.
   function adopt(e: KeyboardEvent) {
-    if (e.target !== document.body || document.querySelector('[role="menu"]') || [...document.querySelectorAll('[aria-modal="true"]')].at(-1) !== modal) return;
+    if ((e.key !== 'Tab' && e.key !== 'Escape') || (e.target as Element).closest?.('[role="dialog"],[role="menu"]') || !onTop()) return;
     if (e.key === 'Tab') modal.focus({ preventScroll: true });
     else if (closeOnEscape) trap(e);
   }
 
   function trap(e: KeyboardEvent) {
-    if (closeOnEscape && e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
+    if (closeOnEscape && e.key === 'Escape' && !composing(e) && !e.defaultPrevented && onTop()) {
       e.preventDefault();
       e.stopPropagation();
       return onclose();

@@ -18,7 +18,7 @@ import type { EntryKind } from './notify/notifications';
 import type { Proposal } from './workspace/organize';
 import { dispatch, type NoticeInput } from './notify/os-notify';
 import { center } from './notify/notifications.svelte';
-import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Term, TaskMessage } from './types';
+import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, Folder, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Task, TaskMessage, Term } from './types';
 import { isNoRoute } from './localnet';
 import { startupTarget } from './conn';
 import { rememberShell } from './tabs/closed-tabs';
@@ -374,7 +374,7 @@ class AppState {
         ...cur,
         lines: mergeFetched(lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
         terms: withAdded(mergeFetched(terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
-        tasks: mergeFetched(tasks, cur.tasks, 'task', (t) => t.id, this.touched, since),
+        tasks: this.edits.tasks.over(mergeFetched(tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),
       };
     }
     if (--this.refreshing === 0) {
@@ -419,7 +419,7 @@ class AppState {
   }
 
   private setWs(ws: WsData | null, projects: Project[]) {
-    this.ws = keepWs(this.ws, ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) });
+    this.ws = keepWs(this.ws, this.withEdits(ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) }));
     this.wsPersistent = !!ws;
     if (!this.workspaceStillExists()) {
       this.workspaceId = this.initialWorkspace();
@@ -545,24 +545,36 @@ class AppState {
     }
   }
 
-  private wsEdits = new Optimistic<Workspace>();
+  readonly edits = {
+    tasks: new Optimistic<Task>(
+      () => this.data.tasks,
+      (tasks) => (this.data = { ...this.data, tasks }),
+    ),
+    workspaces: new Optimistic<Workspace>(
+      () => this.ws.workspaces,
+      (workspaces) => (this.ws = { ...this.ws, workspaces }),
+    ),
+    folders: new Optimistic<Folder>(
+      () => this.ws.folders,
+      (folders) => (this.ws = { ...this.ws, folders }),
+    ),
+  };
+
+  private withEdits(ws: WsData): WsData {
+    const workspaces = this.edits.workspaces.over(ws.workspaces);
+    const folders = this.edits.folders.over(ws.folders);
+    return workspaces === ws.workspaces && folders === ws.folders ? ws : { ...ws, workspaces, folders };
+  }
 
   async patchWorkspace(id: string, patch: Parameters<Api['patchWorkspace']>[1]) {
-    const prev = this.ws.workspaces.find((w) => w.id === id);
-    if (!prev) return;
-    if (!this.wsPersistent) return this.upsertWorkspace({ ...prev, ...patch });
-    const edit = this.wsEdits.begin(prev, patch as Partial<Workspace>);
-    this.upsertWorkspace({ ...prev, ...patch });
+    if (!this.wsPersistent) {
+      const prev = this.ws.workspaces.find((w) => w.id === id);
+      return void (prev && this.upsertWorkspace({ ...prev, ...patch }));
+    }
     try {
-      const saved = await this.api.patchWorkspace(id, patch);
-      edit.accept(saved);
-      this.upsertWorkspace(saved);
+      await this.edits.workspaces.save(id, patch as Partial<Workspace>, () => this.api.patchWorkspace(id, patch));
     } catch (e) {
-      const cur = this.ws.workspaces.find((w) => w.id === id);
-      if (cur) this.upsertWorkspace(edit.undo(cur));
       this.notify(errorText(e), 'error');
-    } finally {
-      edit.end();
     }
   }
 
@@ -645,7 +657,10 @@ class AppState {
         console.error(err);
       }
     }
-    if (data !== this.data) this.data = data;
+    if (data !== this.data) {
+      const tasks = this.edits.tasks.over(data.tasks);
+      this.data = tasks === data.tasks ? data : { ...data, tasks };
+    }
     if (changed) this.settleFollow();
     for (const run of after) {
       try {
@@ -673,7 +688,7 @@ class AppState {
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {
       if (e.data?.project) this.addProject(e.data.project);
-      else this.ws = applyWsEvent(this.ws, e);
+      else this.ws = this.withEdits(applyWsEvent(this.ws, e));
       return null;
     }
     if (e.type === 'broadcast.delivered') {

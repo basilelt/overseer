@@ -55,6 +55,49 @@ describe('Modal closeOnEscape', () => {
     }
   });
 
+  it('closes when something behind it took the focus, which does not hear the key', () => {
+    document.body.insertAdjacentHTML('beforeend', '<textarea></textarea>');
+    const behind = document.querySelector('textarea')!;
+    const heard = vi.fn();
+    behind.addEventListener('keydown', heard);
+    const onclose = show();
+    behind.focus();
+    press('a');
+    expect(heard).toHaveBeenCalledOnce();
+    press('Escape');
+    expect(onclose).toHaveBeenCalledOnce();
+    expect(heard).toHaveBeenCalledOnce();
+  });
+
+  it('leaves Escape to another popup that has the focus', () => {
+    const onclose = show();
+    document.body.insertAdjacentHTML('beforeend', '<div role="dialog"><input></div>');
+    document.querySelector<HTMLElement>('[role="dialog"] > input')!.focus();
+    press('Escape');
+    expect(onclose).not.toHaveBeenCalled();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])('stays open for the Escape that ends a composition (%o)', (how) => {
+    const onclose = show();
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    for (const [k, v] of Object.entries(how)) Object.defineProperty(e, k, { value: v });
+    document.querySelector('.inside')!.dispatchEvent(e);
+    expect(onclose).not.toHaveBeenCalled();
+  });
+
+  it('keeps a dialog open while one above it or a menu is, even with the focus inside it', () => {
+    const onclose = show();
+    const inside = document.querySelector<HTMLElement>('.inside')!;
+    show();
+    inside.focus();
+    press('Escape');
+    expect(onclose).not.toHaveBeenCalled();
+    unmount(open.pop()!);
+    document.body.insertAdjacentHTML('beforeend', '<div role="menu"></div>');
+    press('Escape', inside);
+    expect(onclose).not.toHaveBeenCalled();
+  });
+
   it('leaves Escape to an open menu', () => {
     const onclose = show();
     loseFocus();

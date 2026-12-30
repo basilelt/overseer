@@ -5,7 +5,6 @@ import type { Folder, Workspace } from '../types';
 import { savedLayouts, update } from './workspace.svelte';
 import { folderDropRefusal, planFolderDrop, planWorkspaceDrop, resolveTab, type DropPos, type DropTarget, type WsData } from './workspaces';
 import { errorText } from '../error-text';
-import { Optimistic } from '../optimistic';
 
 export type SessionTarget = { type: 'session'; id: string; pos: 'before' | 'after' };
 
@@ -21,23 +20,11 @@ export interface DragDeps {
   refuse: (reason: Key) => void;
 }
 
-const folderEdits = new Optimistic<Folder>();
-
 export async function patchFolder(id: string, patch: Partial<Folder>) {
-  const prev = app.ws.folders.find((f) => f.id === id);
-  if (!prev) return;
-  const set = (to: (f: Folder) => Folder) => (app.ws = { ...app.ws, folders: app.ws.folders.map((f) => (f.id === id ? to(f) : f)) });
-  const edit = folderEdits.begin(prev, patch);
-  set((f) => ({ ...f, ...patch }));
   try {
-    const next = await app.api.patchFolder(id, patch);
-    edit.accept(next);
-    set(() => next);
+    await app.edits.folders.save(id, patch, () => app.api.patchFolder(id, patch));
   } catch (err) {
-    set(edit.undo);
     app.notify(errorText(err), 'error');
-  } finally {
-    edit.end();
   }
 }
 

@@ -16,3 +16,6 @@ export async function keepFocus<T>(el: HTMLElement | undefined, run: () => Promi
     }
   }
 }
+
+/** WebKit reports the key that ends a composition as 229 without `isComposing`. */
+export const composing = (e: { isComposing?: boolean; keyCode?: number }): boolean => !!e.isComposing || e.keyCode === 229;

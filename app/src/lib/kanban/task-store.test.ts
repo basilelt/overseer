@@ -48,7 +48,8 @@ describe('task store', () => {
     let fail!: (e: Error) => void;
     seed(() => new Promise((_, r) => (fail = r)));
     const result = patchOptimistic(app.data.tasks[0], { title: 'draft' });
-    replaceTask({ ...app.data.tasks[0], status: 'in_testing' } as Task);
+    replaceTask({ ...task('a', 'one'), status: 'in_testing' } as Task);
+    expect(app.data.tasks[0]).toMatchObject({ title: 'draft', status: 'in_testing' });
     fail(new Error('offline'));
     await result;
     expect(app.data.tasks[0]).toMatchObject({ title: 'one', status: 'in_testing' });
@@ -69,7 +70,7 @@ describe('task store', () => {
     const was = app.data.tasks[0].status;
     const ok = await saveTask(app.data.tasks[0], { status: 'completed' }, async () => {
       expect(app.data.tasks[0].status).toBe('completed');
-      replaceTask({ ...app.data.tasks[0], title: 'renamed' });
+      replaceTask({ ...task('a', 'renamed'), status: was });
       throw new Error('offline');
     });
     expect(ok).toBe(false);
