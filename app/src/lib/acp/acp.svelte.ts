@@ -1,5 +1,5 @@
 import { DaemonError } from '../daemon/client';
-import type { Api } from '../daemon/api';
+import type { AcpApi as Full } from './routes';
 import { onPresence, presence } from '../presence';
 import { EMPTY_VIEW, reduce, type AcpView } from './reduce';
 import { acpTitles, titleOf } from './titles.svelte';
@@ -7,7 +7,7 @@ import type { AcpEvent, AcpSession } from './types';
 
 export { acpTitles, titleOf };
 
-type AcpApi = Pick<Api, 'acpSession' | 'acpEvents' | 'acpPrompt' | 'acpCancel' | 'acpStop' | 'acpResume' | 'acpAuthenticate' | 'acpConfig' | 'acpPermission'>;
+type AcpApi = Pick<Full, 'acpSession' | 'acpEvents' | 'acpPrompt' | 'acpCancel' | 'acpStop' | 'acpResume' | 'acpAuthenticate' | 'acpConfig' | 'acpPermission'>;
 
 export const WAIT_MS = 25_000;
 export const PAGE = 500;

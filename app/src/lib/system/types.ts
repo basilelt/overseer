@@ -28,11 +28,12 @@ export interface SysGpuProc {
 
 export interface SysGpu {
   id: string;
-  vendor: 'nvidia' | 'amd' | 'intel' | 'apple';
+  vendor: 'nvidia' | 'amd' | 'intel' | 'apple' | 'unknown';
   name: string;
   util: number | null;
   vramUsed: number | null;
   vramTotal: number | null;
+  asleep?: boolean;
 }
 
 export type SysMetric = 'cpu' | 'ram' | 'gpu' | 'vram';

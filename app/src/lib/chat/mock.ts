@@ -138,7 +138,8 @@ export function chatPage(lineId: string, agent: string, all: ChatEntry[], q: URL
   const limit = Math.min(Number(q.get('limit') ?? 200) || 200, 500);
   const cursor = all.reduce((m, e) => Math.max(m, e.rev), 0);
   const model = [...all].reverse().find((e) => e.model)?.model ?? null;
-  const base = { lineId, agent, cursor, reset: false, model };
+  const plan = [...all].reverse().find((e) => e.kind === 'todos')?.todos ?? null;
+  const base = { lineId, agent, cursor, reset: false, model, plan };
   if (q.has('after')) {
     const after = Number(q.get('after'));
     return { ...base, more: false, entries: all.filter((e) => e.rev > after) };

@@ -1,4 +1,4 @@
-import type { ChatEntry, ChatPage } from '../types';
+import type { ChatEntry, ChatPage, Todo } from '../types';
 
 export const KEEP = 600;
 
@@ -9,6 +9,7 @@ export interface ChatState {
   model: string | null;
   loaded: boolean;
   cut?: boolean;
+  plan?: Todo[] | null;
 }
 
 export const EMPTY_CHAT: ChatState = { entries: [], cursor: 0, more: false, model: null, loaded: false, cut: false };
@@ -29,7 +30,7 @@ export function cap(entries: ChatEntry[], keep = KEEP): { entries: ChatEntry[]; 
 
 export function applyTail(s: ChatState, p: ChatPage, keep = KEEP): ChatState {
   const c = cap(p.entries, keep);
-  return { entries: c.entries, cursor: p.cursor, more: p.more || c.dropped, model: p.model ?? s.model, loaded: true, cut: false };
+  return { entries: c.entries, cursor: p.cursor, more: p.more || c.dropped, model: p.model ?? s.model, loaded: true, cut: false, plan: p.plan ?? null };
 }
 
 export function applyUpdate(s: ChatState, p: ChatPage, keep = KEEP, following = true): ChatState {
@@ -37,7 +38,7 @@ export function applyUpdate(s: ChatState, p: ChatPage, keep = KEEP, following = 
   const last = s.entries.at(-1)?.seq ?? Infinity;
   const incoming = s.cut ? p.entries.filter((e) => e.seq <= last) : p.entries;
   const merged = merge(s.entries, incoming);
-  const base = { cursor: Math.max(s.cursor, p.cursor), model: p.model ?? s.model, loaded: true };
+  const base = { cursor: Math.max(s.cursor, p.cursor), model: p.model ?? s.model, loaded: true, plan: p.plan ?? s.plan };
   if (following && !s.cut) {
     const c = cap(merged, keep);
     return { ...base, entries: c.entries, more: s.more || c.dropped, cut: false };

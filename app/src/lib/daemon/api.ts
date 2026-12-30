@@ -2,7 +2,6 @@ import { DaemonError, type DaemonClient } from './client';
 import type { StatuslineStatus } from '../usage/types';
 import type { LogTail } from '../diag/diag';
 import type { DirListing } from '../dirs';
-import type { AcpAgent, AcpEventsPage, AcpSession, NewAcpSession } from '../acp/types';
 import type { Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
 
 const enc = encodeURIComponent;
@@ -101,19 +100,6 @@ export function api(c: DaemonClient) {
       c.request<Group>('PATCH', `/v1/groups/${enc(id)}`, patch),
     deleteGroup: (id: string) => c.request('DELETE', `/v1/groups/${enc(id)}`),
     broadcast: (b: BroadcastRequest) => c.request<BroadcastResponse>('POST', '/v1/broadcast', b),
-    acpAgents: () => c.request<AcpAgent[]>('GET', '/v1/acp/agents'),
-    acpSessions: () => c.request<AcpSession[]>('GET', '/v1/acp/sessions'),
-    acpSession: (id: string) => c.request<AcpSession>('GET', `/v1/acp/sessions/${enc(id)}`),
-    acpStart: (s: NewAcpSession) => c.request<AcpSession>('POST', '/v1/acp/sessions', s),
-    acpDelete: (id: string) => c.request<{ ok: true }>('DELETE', `/v1/acp/sessions/${enc(id)}`),
-    acpEvents: (id: string, after = 0, wait = 0) => c.request<AcpEventsPage>('GET', `/v1/acp/sessions/${enc(id)}/events?after=${after}&wait=${wait}`),
-    acpPrompt: (id: string, text: string) => c.request<{ turn: number }>('POST', `/v1/acp/sessions/${enc(id)}/prompt`, { text }),
-    acpCancel: (id: string) => c.request<{ ok: true; cancelling: boolean }>('POST', `/v1/acp/sessions/${enc(id)}/cancel`),
-    acpStop: (id: string) => c.request<{ ok: true }>('POST', `/v1/acp/sessions/${enc(id)}/stop`),
-    acpResume: (id: string) => c.request<AcpSession>('POST', `/v1/acp/sessions/${enc(id)}/resume`),
-    acpAuthenticate: (id: string, methodId: string) => c.request<unknown>('POST', `/v1/acp/sessions/${enc(id)}/authenticate`, { methodId }),
-    acpConfig: (id: string, cfg: { modeId: string } | { modelId: string } | { configId: string; value: unknown }) => c.request<{ ok: true }>('POST', `/v1/acp/sessions/${enc(id)}/config`, cfg),
-    acpPermission: (id: string, reqId: string, answer: { optionId: string } | { cancelled: true }) => c.request<unknown>('POST', `/v1/acp/sessions/${enc(id)}/permissions/${enc(reqId)}`, answer),
     dirs: (path = '', hidden = false) => c.request<DirListing>('GET', `/v1/fs/dirs?${new URLSearchParams(hidden ? { path, hidden: '1' } : { path })}`),
     fileBytes: (q: Record<string, string>) => c.fetchBytes(`/v1/file?${new URLSearchParams(q)}`),
   };

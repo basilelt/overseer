@@ -1,5 +1,5 @@
 import { SvelteMap } from 'svelte/reactivity';
-import type { Api } from '../daemon/api';
+import type { AcpApi } from './routes';
 import type { AcpSession } from './types';
 
 export const acpTitles = new SvelteMap<string, string>();
@@ -12,7 +12,7 @@ let titlesLoading = false;
 let titlesAt = -Infinity;
 export const TITLES_COOLDOWN_MS = 10_000;
 
-export function ensureAcpTitles(api: (() => Pick<Api, 'acpSessions'> | null) | null, now: () => number = Date.now) {
+export function ensureAcpTitles(api: (() => Pick<AcpApi, 'acpSessions'> | null) | null, now: () => number = Date.now) {
   const a = api?.();
   if (!a || titlesLoading || now() - titlesAt < TITLES_COOLDOWN_MS) return;
   titlesLoading = true;

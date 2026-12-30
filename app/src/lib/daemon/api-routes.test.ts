@@ -1,3 +1,4 @@
+import { acpRoutes } from '../acp/routes';
 import { describe, expect, it } from 'vitest';
 import { api } from './api';
 import type { DaemonClient } from './client';
@@ -66,7 +67,7 @@ describe('daemon routes spelled by the app', () => {
 
   it('spells the ACP routes with encoded ids and query', async () => {
     const { calls, c } = capture();
-    const a = api(c);
+    const a = acpRoutes(c);
     await a.acpAgents();
     await a.acpSessions();
     await a.acpSession('a b/c');

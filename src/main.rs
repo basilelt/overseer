@@ -25,6 +25,8 @@ const USAGE: &str = "usage:
   overseer vote approve|reject <reason> [--task <id>]   (quorum vote from a task's terminal)
   overseer tool <name> [<json arguments>]               (an MCP tool from a task's terminal)
   overseer proxy                                        (stdio multiplexer for the remote app)
+  overseer relay [--listen ADDR] [--allow HOST:PORT]... [--origin ORIGIN]... [--max-conns N]
+                                                        (WebSocket to TCP relay for the web app)
   overseer uninstall [--apply]                          (remove everything Overseer added; dry run by default)
   overseer hooks install|uninstall [AGENT...] [--apply]
   overseer ext list|new|check|install|enable|disable|remove|log   (extensions)
@@ -370,6 +372,7 @@ fn main() -> ExitCode {
         "ext" => return overseer::ext_cli::run(rest),
         "proxy" => return overseer::proxy::run(),
         "acp-stub" => return ExitCode::from(overseer::acp_stub::run(rest) as u8),
+        "relay" => return overseer::relay::run(rest),
         "statusline-tap" => return overseer::statusline::tap(rest),
         "socket-path" => {
             let state = overseer::default_state_dir();

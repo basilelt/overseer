@@ -72,7 +72,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   small.error {
     color: var(--st-failed);

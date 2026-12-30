@@ -499,8 +499,8 @@
   .x {
     display: grid;
     place-items: center;
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
     border-radius: var(--radius-sm);
     color: var(--text-3);
     opacity: 0;

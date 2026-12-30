@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { acpApi } from './api';
   import '../i18n/parts/acp.use';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Modal from '../components/ui/Modal.svelte';
@@ -30,7 +31,7 @@
 
   $effect(() => {
     if (mode === 'new') {
-      app.api
+      acpApi()!
         .acpAgents()
         .then((l) => {
           agents = l;
@@ -38,7 +39,7 @@
         })
         .catch((e) => (error = message(e)));
     } else {
-      app.api
+      acpApi()!
         .acpSessions()
         .then((l) => (sessions = sortSessions(l)))
         .catch((e) => (error = t('acp.open.failed', { reason: message(e) })));
@@ -51,7 +52,7 @@
     busy = true;
     error = '';
     try {
-      const s = await app.api.acpStart({ agent: pick.id, cwd: cwd.trim(), ...(first.trim() ? { text: first.trim() } : {}) });
+      const s = await acpApi()!.acpStart({ agent: pick.id, cwd: cwd.trim(), ...(first.trim() ? { text: first.trim() } : {}) });
       acpTitles.set(s.id, titleOf(s));
       openAcpTab(s.id);
       onclose();
@@ -75,7 +76,7 @@
     }
     if (!confirm.press()) return;
     try {
-      await app.api.acpDelete(s.id);
+      await acpApi()!.acpDelete(s.id);
       forgetAcpFeed(s.id);
       acpTitles.delete(s.id);
       sessions = sessions?.filter((x) => x.id !== s.id) ?? null;

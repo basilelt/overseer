@@ -34,7 +34,7 @@
     flex: none;
   }
   .dir {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

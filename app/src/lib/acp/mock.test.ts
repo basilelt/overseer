@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonError } from '../daemon/client';
 import { MockDaemon } from '../daemon/mock';
-import { api } from '../daemon/api';
+import { acpRoutes } from './routes';
 import type { AcpEventsPage, AcpSession } from './types';
 
 let d: MockDaemon;
-let a: ReturnType<typeof api>;
+let a: ReturnType<typeof acpRoutes>;
 
 beforeEach(() => {
   vi.useFakeTimers();
   d = new MockDaemon({ delayMs: 0 });
-  a = api(d);
+  a = acpRoutes(d);
 });
 afterEach(() => vi.useRealTimers());
 

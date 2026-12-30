@@ -1,4 +1,12 @@
-import type { Api } from '../daemon/api';
 import { app } from '../state.svelte';
+import { acpRoutes, type AcpApi } from './routes';
 
-export const acpApi = (): Api | null => (app.client ? app.api : null);
+const memo = new WeakMap<object, AcpApi>();
+
+export const acpApi = (): AcpApi | null => {
+  const c = app.client;
+  if (!c) return null;
+  let a = memo.get(c);
+  if (!a) memo.set(c, (a = acpRoutes(c)));
+  return a;
+};
