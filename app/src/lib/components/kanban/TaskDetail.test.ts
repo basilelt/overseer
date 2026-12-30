@@ -53,6 +53,12 @@ describe('TaskDetail view mode', () => {
     expect(h).toContain(t('task.edit'));
   });
 
+  it('says when the agents used up their review rounds, and only then', () => {
+    const votes = { round: 5, voters: 2, needed: 2, votes: [], outcome: 'rejected' as const };
+    expect(html({ votes: { ...votes, limit: true } })).toContain(t('quorum.limit', { n: 5 }));
+    expect(html({ votes: { ...votes, limit: false } })).not.toContain(t('quorum.limit', { n: 5 }));
+  });
+
   it('does not show the edit form before the button is used', () => {
     const h = html();
     expect(h).not.toContain('class="edit');

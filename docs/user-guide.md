@@ -1572,6 +1572,10 @@ opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot 
 - When the orchestrator has to ask before it acts, its reviewers and at least one worker must be
   agents that can be made to ask (Claude Code, Codex, Gemini, opencode, Vibe); otherwise the start
   is refused and says which agent to change.
+- A round is about one state of the work. A worker that ends its turn without changing anything keeps
+  its votes; a new commit or edit starts a new round, and a vote cast after a new commit is not
+  counted. After 5 rounds without an agreement the agents stop and the orchestrator asks you: review
+  the work yourself, or send the subtask a message to allow another 5 rounds.
 - While it waits for subtasks, the orchestrator's card can sit in Review between its turns; its
   messages still reach it.
 - Agents that have the Overseer MCP (Claude Code, Codex) create subtasks with `create_task`, vote

@@ -312,6 +312,7 @@ export const core = {
   'quorum.approve': 'Approved',
   'quorum.reject': 'Rejected',
   'quorum.needed': '{needed} of {voters} votes needed',
+  'quorum.limit': 'No agreement after round {n}, so the agents stopped. Review the work yourself, or send the task a message to let them try again.',
   'quorum.config': 'Quorum',
   'quorum.configBody': 'Workers: {workers}. Reviewers: {reviewers}.',
   'task.createdByAgent': 'Created by an agent',

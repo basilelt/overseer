@@ -161,6 +161,13 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
         let sender = tasks::get(&reg, f).map_err(|_| bad(format!("from {f} is not a task")))?;
         allow_agent_message(&sender, &tasks::get(&reg, id)?)?;
     }
+    let by_user = from.is_none()
+        && ![OVERLAP_PREFIX, crate::quorum::PREFIX]
+            .iter()
+            .any(|p| body.starts_with(p));
+    if by_user {
+        crate::quorum::allow_more(ctx, &reg, id);
+    }
     post(&reg, id, from, body)
 }
 

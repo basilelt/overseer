@@ -207,6 +207,7 @@ export interface TaskVotes {
   needed: number;
   votes: Vote[];
   outcome: 'accepted' | 'rejected' | null;
+  limit?: boolean;
 }
 export type TaskBadge = 'needs_input' | 'paused';
 
