@@ -2223,8 +2223,9 @@ To put the pictures in the pull request too, turn on **Show visual proof images 
 in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
-can read the repository can see them, and on a public repository that is everyone. Only GitHub
-remotes are supported; if the push fails the agent still gets the text-only markdown, with the
+can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+remove them. Only GitHub remotes are supported, and a private repository's raw addresses need a
+login, so the pictures may not render there; if the push fails the agent still gets the text-only markdown, with the
 reason.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and

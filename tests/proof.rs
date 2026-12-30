@@ -442,6 +442,82 @@ fn opted_in_proof_images_are_pushed_to_the_orphan_branch_and_embedded() {
 }
 
 #[test]
+fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
+    let d = tempfile_dir("proof-pr-again");
+    let (app, id, base, bare) = app_with_remote("proof-pr-again", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let p = app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let meta = app
+        .fx
+        .state
+        .join("proofs")
+        .join(&id)
+        .join(format!("{}.json", p["id"].as_str().unwrap()));
+    let url = format!("{base}?pr=1");
+    app.ok("GET", &url, Value::Null);
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    m.as_object_mut().unwrap().remove("published");
+    std::fs::write(&meta, m.to_string()).unwrap();
+    let v = app.ok("GET", &url, Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert!(v["markdown"].as_str().unwrap().contains("!["));
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+
+    app.ok("POST", &base, json!({"path": f, "name": "next"}));
+    let outs: Vec<Value> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| app.ok("GET", &url, Value::Null)))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for v in outs {
+        assert!(v.get("imageError").is_none(), "{v}");
+        assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
+    }
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "2"
+    );
+}
+
+#[test]
+fn publishing_uses_the_git_config_of_the_task_repository() {
+    let d = tempfile_dir("proof-pr-cfg");
+    let (app, _id, base, bare) = app_with_remote("proof-pr-cfg", &shooter(&d), true);
+    let proj = app.fx.base.join("proj");
+    git(
+        &proj,
+        &["remote", "set-url", "origin", "fake://remote/x.git"],
+    );
+    git(
+        &proj,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            "fake://remote/x.git",
+        ],
+    );
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+    assert!(git(&proj, &["for-each-ref", "refs/overseer"])
+        .trim()
+        .is_empty());
+}
+
+#[test]
 fn a_remote_that_cannot_host_images_leaves_a_text_only_markdown_and_says_why() {
     let d = tempfile_dir("proof-pr-bad");
     let (app, _id, base, _bare) = app_with_remote("proof-pr-bad", &shooter(&d), false);

@@ -1054,7 +1054,7 @@ export class MockDaemon implements DaemonClient {
     }
     if (method === 'POST' && path === '/v1/tasks/organize') return this.organize(body);
     if (path.startsWith('/v1/organize/')) return this.organizeRoute(method, path, body);
-    if (path === '/v1/proofs/pr-images') {
+    if (path === '/v1/proofs/pr-images' && (method === 'GET' || method === 'PUT')) {
       if (method === 'PUT') {
         if (typeof body?.value !== 'boolean') throw new DaemonError(400, 'value must be a boolean');
         this.proofImagesInPr = body.value;
@@ -1988,11 +1988,12 @@ export class MockDaemon implements DaemonClient {
     if (!/^[A-Za-z0-9-]{1,40}$/.test(proof)) throw new DaemonError(404, 'no such proof');
     const hit = all.find((p) => p.meta.id === proof);
     if (!hit) throw new DaemonError(404, 'no such proof');
-    if (method === 'DELETE') {
+    if (method === 'DELETE' && !thumb) {
       this.proofs.set(id, all.filter((p) => p !== hit));
       this.emit('task.updated', { task: this.findTask(id) });
       return { deleted: proof };
     }
+    if (method !== 'GET') throw new DaemonError(404, 'not found');
     if (thumb && hit.meta.kind !== 'image') return { id: proof, none: true };
     return { id: proof, mime: hit.meta.mime, kind: hit.meta.kind, data: hit.data };
   }
