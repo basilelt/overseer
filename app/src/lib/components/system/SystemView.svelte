@@ -136,7 +136,7 @@
           <header><span>{st('gpu')}</span><span class="val mono {tone(gpu)}">{formatPct(gpu)}</span></header>
           <Spark {times} a={hist.map((p) => p.gpu ?? null)} max={100} {t1} {gapMs} tone={tone(gpu)} label={st('gpu')} />
           <div class="sub faint mono">
-            {#each gpus as g (g.id)}<span>{gpus.length > 1 ? `${g.name} ${formatPct(g.util)}` : g.name}</span>{/each}
+            {#each gpus as g (g.id)}<span>{gpus.length > 1 ? `${g.name} ${formatPct(g.util)}` : g.name}{g.asleep ? ` · ${st('asleep')}` : ''}</span>{/each}
           </div>
         </section>
       {/if}

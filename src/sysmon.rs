@@ -1520,6 +1520,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                     util: Some(50.0),
                     vram_used: Some(1 << 30),
                     vram_total: Some(4 << 30),
+                    asleep: false,
                 }],
                 procs: vec![GpuProc { pid: 7, vram: 123 }],
             }
@@ -1591,6 +1592,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             util: u,
             vram_used: used,
             vram_total: total,
+            asleep: false,
         };
         let snap = Snap {
             platform: "linux",

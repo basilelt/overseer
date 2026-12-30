@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ChatEntry, SubagentSummary } from '../types';
-import { agentName, elapsedMs, formatElapsed, formatTokens, runningAgents } from './agents';
+import type { SubagentSummary } from '../types';
+import { agentName, elapsedMs, formatElapsed, formatTokens } from './agents';
 
 const sub = (o: Partial<SubagentSummary> = {}): SubagentSummary => ({
   agentId: 'a1',
@@ -39,11 +39,8 @@ describe('subagent helpers', () => {
     expect(formatTokens(1_250_000)).toBe('1.3M');
   });
 
-  it('lists running agents in order and names them', () => {
-    const e = (id: string, a?: SubagentSummary): ChatEntry => ({ id, seq: 0, rev: 0, at: null, kind: 'tool', tool: { name: 'Agent', kind: 'task', label: id, state: 'running', agent: a } });
-    const list = runningAgents([e('t1', sub()), e('t2', sub({ state: 'done' })), e('t3'), e('t4', sub({ type: null }))]);
-    expect(list.map((r) => r.id)).toEqual(['t1', 't4']);
-    expect(agentName(list[0].agent)).toBe('Explore');
-    expect(agentName(list[1].agent)).toBe('agent');
+  it('names an agent by type and falls back to a generic name', () => {
+    expect(agentName(sub())).toBe('Explore');
+    expect(agentName(sub({ type: null }))).toBe('agent');
   });
 });
