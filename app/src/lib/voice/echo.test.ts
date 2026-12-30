@@ -194,6 +194,7 @@ describe('the reply heard back through the microphone', () => {
     ['the checks are yes', 2500],
     ['The pull request approve it', 1000],
     ['Done merge it', 900],
+    ['The pull request right', 1000],
   ])('sends an answer or a new word caught after the words of the reply: %j', (heard, at) => {
     for (const after of [100, 300]) expect(hear(PR, heard, { at, after }).text).toBe(heard);
   });
@@ -208,8 +209,28 @@ describe('the reply heard back through the microphone', () => {
     ['Everything is fine now. I fixed 3 bugs in the module.', 'I fixed three bugs', 2300],
     [PR, 'The pull request. Thank you.', 1000],
     [PR, 'Done the pull request. Thanks for watching!', 1000],
+    ['I created the worktree and started the agent.', 'I created the work tree', 1100],
+    ['I opened the work tree and started the agent.', 'I opened the worktree', 1100],
+    ['Everything works. The TypeScript build is green.', 'Everything works. The type script', 1300],
+    ['I ran the ESLint checks and they pass.', 'I ran the ES lint checks', 1100],
+    ['I set up the VM and the runner.', 'I set up the V M', 1100],
+    ["The tests don't pass on Windows.", 'The tests do not pass', 1000],
+    ['Coverage is at 85% now, one point more.', 'Coverage is at 85 percent', 1100],
+    ['I updated echo.ts and the tests pass.', 'I updated echo dot ts', 1100],
+    ['I fixed src/app.ts and pushed.', 'I fixed src slash app', 1100],
+    ['I will now write the tests.', 'I will now right the tests', 1000],
+    [PR, 'The pull request [BLANK_AUDIO]', 1000],
+    [PR, 'The pull request (upbeat music)', 1000],
+    ['La branche est à jour. Je lance les tests.', "La branche est à jour. Merci d'avoir regardé cette vidéo.", 1200],
+    ['La branche est à jour. Je lance les tests.', "La branche est à jour. Sous-titrage ST' 501", 1200],
   ])('holds the echo of %j heard as %j', (reply, heard, at) => {
     for (const after of [100, 300]) expect(hear(reply, heard, { at, after }).ignored).toBe(heard);
+  });
+
+  it('judges a recognizer stuck on one word at once', () => {
+    const t0 = performance.now();
+    for (const w of [' bye', ' thank you.', '!']) hear(PR, `The pull request${w.repeat(300)} now`, { at: 1000, after: 300 });
+    expect(performance.now() - t0).toBeLessThan(1000);
   });
 
   it('judges a sound against the reply it was heard over, even once another one plays', () => {

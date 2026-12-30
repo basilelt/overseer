@@ -365,7 +365,7 @@ export class VoiceSession {
       this.keep({ to, sound, draft, judge });
       return this.dispatch({ type: 'sttFailed', error: code });
     }
-    const drafted = !partial || this.draft(partial, to, false);
+    const drafted = !partial || this.draft(partial, to, false, !!judge(partial).ignored);
     if (!drafted) return this.dispatch({ type: 'noSpeech' });
     this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? code : partial ? 'stt-partial' : 'stt-lost' });
   }
