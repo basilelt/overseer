@@ -207,7 +207,7 @@ describe('kitty graphics work', () => {
 });
 
 describe('painting once the images are gone from the screen', () => {
-  it('reads the screen a few times a second however often it is painted, and finds an image that comes back', () => {
+  it('reads the screen a few times a second however often it is painted, finds an image that comes back, and never reads a freed screen', () => {
     vi.useFakeTimers();
     vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));
     const draws: string[] = [];
@@ -249,6 +249,17 @@ describe('painting once the images are gone from the screen', () => {
       vi.advanceTimersByTime(RESCAN_MS);
       expect(draws.length).toBe(1);
       expect(paints(20)).toBe(20);
+
+      first = blank;
+      let live: object = buf;
+      bindImages(renderer, g, () => live);
+      render.call(renderer, buf, false, 0, null);
+      render.call(renderer, buf, false, 0, null);
+      getViewport.mockClear();
+      live = {};
+      g.placed++;
+      vi.advanceTimersByTime(RESCAN_MS);
+      expect(getViewport).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

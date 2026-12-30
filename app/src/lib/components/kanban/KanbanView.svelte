@@ -16,7 +16,7 @@
   import { saveSettings, settings } from '../../settings/settings.svelte';
   import { holdAll } from '../../workspace/wsactions';
   import { t, type Key } from '../../i18n.svelte';
-  import { autoSummary, blockers, byId, canDrop, cardStatus, chainOf, columns, dropTarget, edgeSpeed, insertIndex, isSession, matrix, moveTask, nextUp, organizing, QUADRANTS, quadrantFlags, rankAt, revertTask, shiftStatus, moveAction, shownCount, grown, newTaskId, CARD_EST, frameLoop, insertBefore, type Quadrant } from '../../kanban/kanban';
+  import { autoSummary, blockers, byId, canDrop, cardStatus, chainOf, columns, dropTarget, edgeSpeed, insertIndex, isSession, matrix, moveTask, nextUp, organizing, QUADRANTS, quadrantFlags, rankAt, shiftStatus, moveAction, shownCount, grown, newTaskId, CARD_EST, frameLoop, insertBefore, type Quadrant } from '../../kanban/kanban';
   import { reveal } from '../../reveal';
   import { inFlight, single } from '../../daemon/inflight';
   import { agentName } from '../../agents';
@@ -37,7 +37,7 @@
   import { fallbackProjectColor } from './project-colors';
   import { errorText } from '../../error-text';
   import { lineKey, termKey } from '../../session/keys';
-  import { patchOptimistic, replaceTask } from '../../kanban/task-store';
+  import { patchOptimistic, replaceTask, saveTask } from '../../kanban/task-store';
 
   let search = $state('');
   let project = $state(app.sidebarMode === 'workspaces' && app.currentWorkspace ? (app.currentWorkspace.path ?? '') : '');
@@ -185,22 +185,20 @@
     }
     const { next: tasks, prev } = moveTask(app.data.tasks, task.id, status, undefined, rank);
     if (!prev) return;
-    app.data = { ...app.data, tasks };
     live = t('kanban.moved', { n: task.number, col: colLabel(status) });
     const reranked = rank !== undefined && rank !== prev.rank;
-    try {
-      const action = moveAction(prev.status, status, isSession(task));
+    const action = moveAction(prev.status, status, isSession(task));
+    const moved = tasks.find((x) => x.id === task.id)!;
+    const change = { status, updatedAt: moved.updatedAt, ...(reranked ? { rank } : {}) };
+    const saved = await saveTask(prev, change, async () => {
       let next: Task | null = null;
       if (action === 'start') next = await app.api.startTask(task.id);
       else if (action === 'reject') next = await app.api.reviewTask(task.id, 'reject');
       if (next && reranked && next.rank !== rank) next = await app.api.patchTask(task.id, { rank });
       else if (!next) next = await app.api.patchTask(task.id, action === 'patch' || action === 'complete' ? { status, ...(reranked ? { rank } : {}) } : { rank });
-      replaceTask(next);
-      if (action === 'complete') holdSession(task);
-    } catch (e) {
-      app.data = { ...app.data, tasks: revertTask(app.data.tasks, prev) };
-      app.notify(errorText(e), 'error');
-    }
+      return next;
+    });
+    if (saved && action === 'complete') holdSession(task);
   }
 
   async function setQuadrant(task: Task, q: Quadrant) {

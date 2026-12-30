@@ -28,6 +28,13 @@
     };
   });
 
+  // A control that goes away or is disabled while focused leaves the focus on the page, out of reach of the dialog.
+  function adopt(e: KeyboardEvent) {
+    if (e.target !== document.body || document.querySelector('[role="menu"]') || [...document.querySelectorAll('[aria-modal="true"]')].at(-1) !== modal) return;
+    if (e.key === 'Tab') modal.focus({ preventScroll: true });
+    else if (closeOnEscape) trap(e);
+  }
+
   function trap(e: KeyboardEvent) {
     if (closeOnEscape && e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
       e.preventDefault();
@@ -49,6 +56,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydowncapture={adopt} />
 
 <div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
   <div class="modal" class:fill role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={modal} onkeydown={trap} style:width="{width}px">

@@ -34,15 +34,16 @@ export class ReplyQueue {
     this.line = [];
   }
 
-  private arm(): void {
+  private arm(wait = this.timeout): void {
     if (this.timer || !this.line[0]?.open) return;
     const head = this.line[0];
     this.timer = setTimeout(() => {
       this.timer = null;
       head.open = false;
-      for (const e of this.line) if (e.until <= Date.now()) e.open = false;
-      this.drain();
-    }, this.timeout);
+      const now = Date.now();
+      for (const e of this.line) if (e.until <= now) e.open = false;
+      this.drain(true);
+    }, wait);
   }
 
   private disarm(): void {
@@ -50,12 +51,12 @@ export class ReplyQueue {
     this.timer = null;
   }
 
-  private drain(): void {
+  private drain(stuck = false): void {
     while (this.line.length && !this.line[0].open) {
       const { data } = this.line.shift()!;
       if (data) this.emit(data);
     }
-    this.arm();
+    this.arm(stuck && this.line[0]?.open ? this.line[0].until - Date.now() : undefined);
   }
 
   private emit(data: string): void {

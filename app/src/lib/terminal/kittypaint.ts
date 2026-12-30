@@ -25,8 +25,8 @@ interface Painter {
 type Proto = Record<string, unknown>;
 
 const PATCHED = Symbol.for('overseer.kittyImages');
-const sources = new WeakMap<object, KittyGraphics>();
-const empties = new WeakMap<object, { placed: number; viewportY: number; at: number; again: ReturnType<typeof setTimeout> | null }>();
+const sources = new WeakMap<object, { gfx: KittyGraphics; live?: () => unknown }>();
+const empties = new WeakMap<object, { placed: number; viewportY: number; at: number; again: ReturnType<typeof setTimeout> | null; paint: () => void }>();
 export const RESCAN_MS = 250;
 const overlays = new WeakMap<object, { el: HTMLCanvasElement; width: number; height: number; drawn: boolean }>();
 
@@ -37,10 +37,13 @@ export function clearOverlay(renderer: object | null | undefined): void {
   o.drawn = false;
 }
 
-export function bindImages(renderer: object | null | undefined, gfx: KittyGraphics | null): void {
+export function bindImages(renderer: object | null | undefined, gfx: KittyGraphics | null, live?: () => unknown): void {
   if (!renderer) return;
-  if (gfx) sources.set(renderer, gfx);
-  else sources.delete(renderer);
+  if (gfx) return void sources.set(renderer, { gfx, live });
+  sources.delete(renderer);
+  const e = empties.get(renderer);
+  if (e?.again) clearTimeout(e.again);
+  empties.delete(renderer);
 }
 
 export function installKittyImages(mod: { CanvasRenderer?: { prototype: object } }): boolean {
@@ -51,11 +54,12 @@ export function installKittyImages(mod: { CanvasRenderer?: { prototype: object }
   const render = p.render as (...a: unknown[]) => unknown;
   p.render = function (this: Painter, buf: Buffer, force: unknown, viewportY: unknown, provider: unknown, ...rest: unknown[]) {
     const out = render.call(this, buf, force, viewportY, provider, ...rest);
-    const gfx = sources.get(this);
-    if (gfx) {
+    const source = sources.get(this);
+    if (source) {
       const paint = () => {
         try {
-          if (sources.get(this) === gfx) paintUnlessEmpty(this, gfx, buf, typeof viewportY === 'number' ? viewportY : 0, (provider ?? null) as Provider | null, paint);
+          // A resize or a new attach frees the buffer of an earlier frame; the one after it paints for itself.
+          if (sources.get(this) === source && (!source.live || source.live() === buf)) paintUnlessEmpty(this, source.gfx, buf, typeof viewportY === 'number' ? viewportY : 0, (provider ?? null) as Provider | null, paint);
         } catch (e) {
           console.warn('kitty graphics: paint failed', e);
         }
@@ -73,16 +77,17 @@ function paintUnlessEmpty(r: Painter, gfx: KittyGraphics, buf: Buffer, viewportY
   const last = empties.get(r);
   const wait = last && last.placed === gfx.placed && last.viewportY === viewportY ? last.at + RESCAN_MS - Date.now() : 0;
   if (last && wait > 0) {
+    last.paint = again;
     last.again ??= setTimeout(() => {
       last.again = null;
-      again();
+      last.paint();
     }, wait);
     return;
   }
   if (last?.again) clearTimeout(last.again);
   paintImages(r, gfx, buf, viewportY, sb);
   if (overlays.get(r)?.drawn || !gfx.hasPlacements()) empties.delete(r);
-  else empties.set(r, { placed: gfx.placed, viewportY, at: Date.now(), again: null });
+  else empties.set(r, { placed: gfx.placed, viewportY, at: Date.now(), again: null, paint: again });
 }
 
 function overlayFor(r: Painter, cols: number, rows: number): { el: HTMLCanvasElement; ctx: CanvasRenderingContext2D; dpr: number } | null {

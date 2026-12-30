@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../state.svelte';
 import type { Task } from '../types';
-import { patchOptimistic, replaceTask } from './task-store';
+import { patchOptimistic, replaceTask, saveTask } from './task-store';
 
 const task = (id: string, title: string) => ({ id, title }) as unknown as Task;
 const data = app.data;
@@ -62,5 +62,17 @@ describe('task store', () => {
     fail(new Error('offline'));
     await result;
     expect(titles()).toEqual(['two']);
+  });
+
+  it('puts a card back in its column without undoing what an event changed', async () => {
+    seed(() => Promise.reject(new Error('unused')));
+    const was = app.data.tasks[0].status;
+    const ok = await saveTask(app.data.tasks[0], { status: 'completed' }, async () => {
+      expect(app.data.tasks[0].status).toBe('completed');
+      replaceTask({ ...app.data.tasks[0], title: 'renamed' });
+      throw new Error('offline');
+    });
+    expect(ok).toBe(false);
+    expect(app.data.tasks[0]).toMatchObject({ title: 'renamed', status: was });
   });
 });

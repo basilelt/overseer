@@ -10,14 +10,13 @@
   import { visibleClock } from '../../visible-clock';
   import { app, NO_WORKSPACE } from '../../state.svelte';
   import { aggregate, byRank } from '../../workspace/workspaces';
-  import { WsDrag } from '../../workspace/ws-drag.svelte';
+  import { WsDrag, patchFolder } from '../../workspace/ws-drag.svelte';
   import { WS_COLOR } from '../../workspace/ws-color';
   import { loadKnown } from '../../tabs/known-tabs';
   import { stableTabs, tabOrder } from '../../tabs/tab-order';
   import { allTabs, savedLayouts, workspace } from '../../workspace/workspace.svelte';
   import { createGroup, folderMenu, groupMenu, itemMenuAt, otherMenu, selectSession, startIn, workspaceMenu } from '../../workspace/wsactions';
   import type { Workspace } from '../../types';
-  import { errorText } from '../../error-text';
   import AttentionBanner from './AttentionBanner.svelte';
   import SpaceBlock from './SpaceBlock.svelte';
   import SpaceFolder from './SpaceFolder.svelte';
@@ -63,19 +62,11 @@
     if (next) saveSettings({ spacesOpen: { ...settings.spacesOpen, [hostKey(app.conn.target)]: next } });
   }
 
-  async function toggleFolder(id: string) {
+  function toggleFolder(id: string) {
     if (drag.suppressed) return;
     if (q) return;
     const f = app.ws.folders.find((x) => x.id === id);
-    if (!f) return;
-    const collapse = (collapsed: boolean) => (app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === id ? { ...x, collapsed } : x)) });
-    collapse(!f.collapsed);
-    try {
-      await app.api.patchFolder(id, { collapsed: !f.collapsed });
-    } catch (e) {
-      collapse(f.collapsed);
-      app.notify(errorText(e), 'error');
-    }
+    if (f) void patchFolder(id, { collapsed: !f.collapsed });
   }
 
   const kidsFor = (w: Workspace | null) =>

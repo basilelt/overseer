@@ -111,8 +111,20 @@ describe('WsDrag with the app deps', () => {
       throw new Error('daemon down');
     };
     await drag('folder', 'x', el({ drop: 'folder', id: 'y' }));
-    expect(fake.app.ws).toBe(before);
+    expect(fake.app.ws).toEqual(before);
     expect(fake.app.notify).toHaveBeenCalledWith('daemon down', 'error');
+  });
+
+  it('keeps what else changed while a refused folder move was under way', async () => {
+    fake.app.api.patchFolder = async () => {
+      const ws = fake.app.ws as unknown as { folders: Folder[]; workspaces: Workspace[] };
+      fake.app.ws = { ...ws, folders: ws.folders.map((f) => ({ ...f, name: 'renamed' })), workspaces: [...ws.workspaces, { id: 'new' }] } as never;
+      throw new Error('daemon down');
+    };
+    const rank = (fake.app.ws.folders as Folder[]).find((f) => f.id === 'x')!.rank;
+    await drag('folder', 'x', el({ drop: 'folder', id: 'y' }));
+    expect((fake.app.ws.folders as Folder[]).find((f) => f.id === 'x')).toMatchObject({ name: 'renamed', rank, parentId: null });
+    expect((fake.app.ws.workspaces as Workspace[]).some((w) => w.id === 'new')).toBe(true);
   });
 
   it('tells the user why a folder dropped onto its own sub-folder is refused', async () => {

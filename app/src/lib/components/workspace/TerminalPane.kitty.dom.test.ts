@@ -7,12 +7,14 @@ const tap = vi.fn();
 const write = vi.fn();
 const attachTerm = vi.fn(() => ({ write, close() {}, resize() {} }));
 const notify = vi.fn();
+const copyText = vi.fn(async () => {});
 const conn: Record<string, unknown> = { target: { kind: 'local' } };
+const selectionManager: { copyToClipboard?: (text: string) => void } = {};
 let typed: (data: string) => void = () => {};
 
 vi.mock('../../terminal/terminal', () => {
   const Terminal = function () {
-    return new Proxy({ cols: 80, rows: 24, onData: (cb: typeof typed) => ((typed = cb), { dispose() {} }) }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
+    return new Proxy({ cols: 80, rows: 24, selectionManager, onData: (cb: typeof typed) => ((typed = cb), { dispose() {} }) }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
   };
   const FitAddon = function () {
     return { proposeDimensions: () => ({ cols: 80, rows: 24 }) };
@@ -22,7 +24,7 @@ vi.mock('../../terminal/terminal', () => {
     termTheme: () => ({}),
   };
 });
-vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, get conn() { return conn; }, requireClient: () => ({ attachTerm }), client: null, notify: (...a: unknown[]) => notify(...a), openUrl: () => {} } }));
+vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, get conn() { return conn; }, requireClient: () => ({ attachTerm }), client: null, copyText: (...a: []) => copyText(...a), notify: (...a: unknown[]) => notify(...a), openUrl: () => {} } }));
 vi.mock('../../theme/fonts', async (orig) => ({ ...(await orig<object>()), loadFonts: async () => {} }));
 
 import TerminalPane from './TerminalPane.svelte';
@@ -87,5 +89,14 @@ describe('TerminalPane terminal reports', () => {
       typed('x\x1b[0n');
       expect(write.mock.calls.map(([d]) => d).join('')).toBe(answers ? 'x\x1b[0n' : 'x');
     });
+  });
+});
+
+describe('TerminalPane selection', () => {
+  it('hands the text of a mouse selection to the copy that reports failures', async () => {
+    selectionManager.copyToClipboard = () => {};
+    await open();
+    selectionManager.copyToClipboard!('picked');
+    expect(copyText).toHaveBeenCalledWith('picked');
   });
 });

@@ -134,4 +134,22 @@ describe('ReplyQueue watchdog', () => {
       vi.useRealTimers();
     }
   });
+
+  it('waits for a slot opened behind a stuck one only until its own timeout', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      q.slot();
+      vi.advanceTimersByTime(500);
+      q.slot();
+      q.send('typed');
+      vi.advanceTimersByTime(999);
+      expect(sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

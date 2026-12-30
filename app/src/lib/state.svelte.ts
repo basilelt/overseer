@@ -35,7 +35,7 @@ import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
 import { extensions, reloadExtensions } from './extensions/extensions.svelte';
 import { errorText } from './error-text';
-import { undoPatch } from './undo-patch';
+import { Optimistic } from './optimistic';
 import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
 export type View = 'agents' | 'kanban' | 'browser';
@@ -545,17 +545,22 @@ class AppState {
     }
   }
 
+  private wsEdits = new Optimistic<Workspace>();
+
   async patchWorkspace(id: string, patch: Parameters<Api['patchWorkspace']>[1]) {
     const prev = this.ws.workspaces.find((w) => w.id === id);
     if (!prev) return;
+    if (!this.wsPersistent) return this.upsertWorkspace({ ...prev, ...patch });
+    const edit = this.wsEdits.begin(prev, patch as Partial<Workspace>);
     this.upsertWorkspace({ ...prev, ...patch });
-    if (!this.wsPersistent) return;
     try {
       this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
     } catch (e) {
       const cur = this.ws.workspaces.find((w) => w.id === id);
-      if (cur) this.upsertWorkspace(undoPatch(cur, prev, patch as Partial<Workspace>));
+      if (cur) this.upsertWorkspace(edit.undo(cur));
       this.notify(errorText(e), 'error');
+    } finally {
+      edit.end();
     }
   }
 

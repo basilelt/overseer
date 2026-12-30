@@ -320,7 +320,7 @@
         const tl = term;
         const sm = (tl as unknown as { selectionManager?: Parameters<typeof guardAutoScroll>[0] & Parameters<typeof routeCopies>[0] }).selectionManager;
         guardAutoScroll(sm);
-        routeCopies(sm, (text) => app.client?.copyText(text) ?? Promise.resolve());
+        routeCopies(sm, (text) => app.copyText(text));
         tl.registerLinkProvider({
           provideLinks(y, cb) {
             const line = tl.buffer.active.getLine(y);
