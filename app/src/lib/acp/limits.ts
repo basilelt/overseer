@@ -13,6 +13,8 @@ export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 
 export const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 
 export const MAX_STR = 20_000;
+export const MAX_KEY = 100;
+export const MAX_PATH = 4000;
 export const PART_TEXT = 20_000;
 export const CALL_BUDGET = 200_000;
 
@@ -25,7 +27,7 @@ function trim(v: unknown, depth: number): unknown {
   let n = 0;
   for (const k of Object.keys(v)) {
     if (k === '__proto__') continue;
-    out[clip(k, 100)] = trim((v as Record<string, unknown>)[k], depth + 1);
+    out[clip(k, MAX_KEY)] = trim((v as Record<string, unknown>)[k], depth + 1);
     if (++n >= 100) break;
   }
   return out;

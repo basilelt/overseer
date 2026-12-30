@@ -1,4 +1,5 @@
 import type { ChatEntry } from '../types';
+import { visible } from './visible';
 
 export interface PromptOption {
   label: string;
@@ -25,15 +26,17 @@ export interface PromptCard {
   cancel?: boolean;
 }
 
-const BOX = /^\s*[│┃|╭╮╰╯▌]|[\s│┃|╭╮╰╯▌]+$/g;
+const BOX = /^\s*[│┃╭╮╰╯▌]|[\s│┃╭╮╰╯▌]+$/g;
 const MARK = /^[❯›>▶●◉]\s*/;
 const NUMBERED = /^(?:[❯›>▶●◉]\s*)?(\d{1,2})[.)]\s+(.+)$/;
 const SHORTCUT = /\s*\((y|n|a|p|esc|enter)\)\s*$/i;
 const RULE = /^[─━═╌\-\s]+$/;
-const TABS = /^\s*←.*→\s*$/;
+const TABS = /^ {0,2}←.*[☐□◻☒■◼✔✓].*→\s*$/;
 const TAB = /([☐□◻☒■◼✔✓])\s+(.+?)(?=\s+[☐□◻☒■◼✔✓]\s|\s*→|$)/g;
 const EDGE = /^[─━═]{8,}\s*$/;
-const TURN = /^[•●⏺✻✽✢›❯>]\s/;
+const TURN = /^[•●⏺✻✽✢›❯]\s/;
+const REVIEW = /^ {0,2}Review your answers\s*$/;
+const LIVE = /^\s*[⠀-⣿✻✽✢✶✳◐◓◑◒]\s/;
 const HEADER = /^\s*[☐□◻☒■◼]\s/;
 const OPENER = /^ {0,2}(Would you like|Do you want|Allow) /;
 const CHECK = /^\[([ ✔✓x×])\]\s*/;
@@ -59,7 +62,7 @@ type Reader = (first: number, form?: boolean) => Above;
 function dedent(lines: string[]): string {
   const text = lines.filter((l) => !/^\s*[─━═╌]+\s*$/.test(l));
   const pad = Math.min(...text.filter((l) => l.trim()).map((l) => l.search(/\S/)));
-  return text.map((l) => l.slice(pad).trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return visible(text.map((l) => l.slice(pad).trimEnd()).join('\n')).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function reader(lines: string[], from: number, agent: string, rows: number): Reader {
@@ -68,20 +71,21 @@ function reader(lines: string[], from: number, agent: string, rows: number): Rea
     let i = end - 1;
     while (i >= 0 && !lines[i].trim()) i--;
     const last = i;
-    while (i >= 0 && !EDGE.test(lines[i]) && !TABS.test(lines[i]) && !(i < last && TURN.test(lines[i])) && !(form && HEADER.test(lines[i]))) i--;
+    while (i >= 0 && !EDGE.test(lines[i]) && !(form && TABS.test(lines[i])) && !(i < last && TURN.test(lines[i])) && !(form && HEADER.test(lines[i]))) i--;
     let top = i + 1;
     let bounded = i >= 0;
+    const full = rows > 0 && lines.length >= rows - 6;
     if (agent === 'codex') {
-      const opener = lines.findIndex((l, j) => j >= top && j < end && OPENER.test(l));
+      const opener = lines.findIndex((l, j) => j >= top && j < end && OPENER.test(l) && (j === 0 || !lines[j - 1].trim()));
       if (opener >= 0) {
         top = opener;
-        bounded = true;
+        bounded ||= opener > 0 || !full;
       }
     }
     const out: Above = { question: dedent(lines.slice(top, end)) };
     if (!bounded) {
       out.open = true;
-      if (rows && lines.length >= rows - 2) out.cut = true;
+      if (full) out.cut = true;
     }
     return out;
   };
@@ -100,10 +104,16 @@ function above(lines: string[], first: number, re: RegExp): number {
   return -1;
 }
 
-function tabs(lines: string[], first: number, review: boolean): PromptTab[] | undefined {
+// The tab line opens a question: only a rule or the agent's last words stand right above it.
+function tabLine(lines: string[], first: number): number {
   const at = above(lines, first, TABS);
-  if (at < 0) return undefined;
-  const line = lines[at];
+  if (at < 0) return -1;
+  let i = at - 1;
+  while (i >= 0 && !lines[i].trim()) i--;
+  return i < 0 || EDGE.test(lines[i]) || TURN.test(lines[i]) ? at : -1;
+}
+
+function tabs(line: string, review: boolean): PromptTab[] | undefined {
   const out = [...line.replace(/[←→]/g, '').matchAll(TAB)].map((m) => ({ label: m[2].trim(), done: m[1] === '☒' || m[1] === '■' || m[1] === '◼', current: false }));
   if (!out.length) return undefined;
   const now = review ? out.length - 1 : out.findIndex((t, i) => !t.done && i < out.length - 1);
@@ -153,8 +163,10 @@ function numbered(lines: string[], agent: string, read: Reader): PromptCard | nu
     }
   }
   const field = chat ? group[group.length - 2] : multi ? last : group.find((g) => TYPE.test(g.text.replace(CHECK, '').replace(MARK, '')));
-  const review = above(lines, group[0].i, /Review your answers/);
-  const head = tabs(lines, group[0].i, review >= 0);
+  const strip = tabLine(lines, group[0].i);
+  const reviewed = strip < 0 ? -1 : lines.findIndex((l, i) => i > strip && l.trim() && !RULE.test(l.trim()));
+  const review = reviewed >= 0 && reviewed < group[0].i && REVIEW.test(lines[reviewed]) ? reviewed : -1;
+  const head = strip < 0 ? undefined : tabs(lines[strip], review >= 0);
   const ask = !!(chat || field || head || submitAt >= 0);
   const at = group.find((g) => g.cursor);
   const submitN = body.n + 1;
@@ -241,6 +253,16 @@ export function parsePrompt(screen: string, agent: string, rows = 0): PromptCard
   const tail = lines.slice(from);
   const read = reader(lines, from, agent, rows);
   return numbered(tail, agent, read) ?? letters(tail, read) ?? cursorMenu(tail, read) ?? yesNo(tail, read);
+}
+
+/** What the card shows, without the counters of the running line that may stand above it. */
+export function cardKey(card: PromptCard | null): string {
+  if (!card) return '';
+  const question = card.question
+    .split('\n')
+    .map((l) => (LIVE.test(l) ? l.replace(LIVE, '').replace(/\d+/g, '0') : l))
+    .join('\n');
+  return JSON.stringify({ ...card, question });
 }
 
 export const PICKER_PROBES_MS = [400, 800, 1300];

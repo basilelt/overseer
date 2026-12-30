@@ -1,6 +1,7 @@
 import { miniDiff, type MiniLine } from '../chat/tools';
-import { commandOf, filesOf, safeJson, textOf } from './entries';
-import { CALL_BUDGET, isObj, MAX_LOCATIONS, MAX_PARTS, MAX_STR, PART_TEXT } from './limits';
+import { visible } from '../chat/visible';
+import { commandOf, filesOf, safeJson, textOf, type CallFile } from './entries';
+import { CALL_BUDGET, isObj, MAX_KEY, MAX_LOCATIONS, MAX_PARTS, MAX_PATH, MAX_STR, PART_TEXT } from './limits';
 import type { AcpToolCall } from './types';
 
 export interface AskRun {
@@ -43,15 +44,16 @@ function trimmed(v: unknown): boolean {
   if (typeof v === 'string') return v.length >= MAX_STR;
   if (Array.isArray(v)) return v.length >= 200 || v.some(trimmed);
   if (!isObj(v)) return false;
-  const values = Object.values(v);
-  return values.length >= 100 || values.some(trimmed);
+  const entries = Object.entries(v);
+  return entries.length >= 100 || entries.some(([k, x]) => k.length >= MAX_KEY || trimmed(x));
 }
 
 // The conversation keeps shortened copies of large calls; a value at a limit may not be whole.
 function shortened(content: AcpToolCall['content'], locations: AcpToolCall['locations'], raw: unknown): boolean {
   let total = 0;
-  let long = (content?.length ?? 0) >= MAX_PARTS || (locations?.length ?? 0) >= MAX_LOCATIONS;
+  let long = (content?.length ?? 0) >= MAX_PARTS || (locations?.length ?? 0) >= MAX_LOCATIONS || !!locations?.some((l) => l.path.length >= MAX_PATH);
   for (const p of content ?? []) {
+    if (p.type === 'other' || (p.type === 'content' && p.content.type !== 'text') || (p.type === 'diff' && p.path.length >= MAX_PATH)) long = true;
     const texts = p.type === 'diff' ? [p.oldText ?? '', p.newText] : p.type === 'content' ? [p.content.text ?? ''] : [];
     for (const x of texts) {
       total += x.length;
@@ -62,43 +64,82 @@ function shortened(content: AcpToolCall['content'], locations: AcpToolCall['loca
 }
 
 const some = <T>(v: T | undefined | null): T | undefined => (v === null || v === undefined || (Array.isArray(v) && !v.length) || (isObj(v) && !Object.keys(v).length) ? undefined : v);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
+const optional = (v: unknown): boolean => v === undefined || v === null || typeof v === 'string';
+
+function readable(p: unknown): boolean {
+  if (!isObj(p)) return false;
+  if (p.type === 'diff') return typeof p.path === 'string' && !!p.path && optional(p.oldText) && optional(p.newText) && !!(p.oldText || p.newText);
+  return p.type === 'content' && isObj(p.content) && p.content.type === 'text' && typeof p.content.text === 'string';
+}
+
+const located = (l: unknown): boolean => isObj(l) && typeof l.path === 'string' && !!l.path;
+
+function json(v: unknown): string {
+  const whole = safeJson(v);
+  if (whole.length < 4000 || !isObj(v)) return whole;
+  // Images and attachments travel as base64, which nobody can read.
+  const short = (x: unknown): unknown => (isObj(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, (k === 'data' || k === 'blob') && typeof y === 'string' ? `(${y.length} characters)` : short(y)])) : x);
+  return safeJson(short(v));
+}
+
+const PATHS = new Set(['path', 'file', 'file_path', 'filePath', 'filepath', 'filename', 'abs_path', 'absolute_path', 'target_file', 'uri']);
+const OLD = new Set(['old_string', 'oldString', 'old_str', 'old_text', 'oldText']);
+const NEW = new Set(['new_string', 'newString', 'new_str', 'new_text', 'newText', 'content', 'contents', 'file_text']);
+const SAID = new Set(['description', 'message', 'text', 'content', 'prompt', 'reason', 'plan']);
+
+function untick(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && s[a] === '`') a++;
+  while (b > a && s[b - 1] === '`') b--;
+  return s.slice(a, b).trim();
+}
+
+function fileOf({ path, diff }: CallFile): AskFile {
+  if (!diff) return { path: visible(path), added: 0, removed: 0, runs: [] };
+  const d = miniDiff(diff, Infinity, true)!;
+  const out = runs(d.lines);
+  if (diff.old && diff.new && diff.old.endsWith('\n') !== diff.new.endsWith('\n')) out.push({ kind: diff.old.endsWith('\n') ? 'add' : 'del', text: '\\ No newline at end of file' });
+  return { path: visible(path), added: d.added, removed: d.removed, runs: out.map((r) => ({ kind: r.kind, text: visible(r.text) })) };
+}
 
 export function askDetails(asked: AcpToolCall | undefined, known: AcpToolCall | undefined, title: string, plan = ''): AskDetails {
-  const content = some(asked?.content);
-  const locations = some(asked?.locations);
+  const parts = list(asked?.content);
+  const places = list(asked?.locations);
+  const odd = [...parts.filter((p) => !readable(p)), ...places.filter((l) => !located(l))];
+  const content = some(parts.filter(readable) as NonNullable<AcpToolCall['content']>);
+  const locations = some(places.filter(located) as NonNullable<AcpToolCall['locations']>);
   const rawInput = some(asked?.rawInput);
   const call: AcpToolCall = { toolCallId: '', content: content ?? known?.content, locations: locations ?? known?.locations, rawInput: rawInput ?? known?.rawInput };
   const raw = isObj(call.rawInput) ? call.rawInput : {};
   const command = commandOf(call) ?? '';
-  const cwdKey = ['cwd', 'workdir'].find((k) => typeof raw[k] === 'string');
+  const cwdKey = ['cwd', 'workdir'].find((k) => typeof raw[k] === 'string' && raw[k]);
   const cwd = cwdKey ? (raw[cwdKey] as string) : '';
-  const changes = filesOf(call);
-  const files = changes.map(({ path, diff }): AskFile => {
-    const d = diff ? miniDiff(diff, Infinity) : null;
-    return { path, added: d?.added ?? 0, removed: d?.removed ?? 0, runs: d ? runs(d.lines) : [] };
-  });
+  const files = filesOf(call);
   const text = plan ? '' : textOf(call);
-  const shown = new Set<unknown>([command, cwd, text, plan, '', ...changes.flatMap((f) => [f.path, f.diff?.old, f.diff?.new])]);
   const named = raw.command !== undefined && raw.command !== null ? 'command' : 'cmd';
-  const args = isObj(call.rawInput)
-    ? Object.entries(raw)
-        .filter(([k, v]) => v !== null && v !== undefined && !(command && k === named) && !shown.has(typeof v === 'string' && k === 'plan' ? v.trim() : v))
-        .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : safeJson(v)}`)
-        .join('\n')
-    : call.rawInput === undefined || call.rawInput === null
-      ? ''
-      : typeof call.rawInput === 'string'
-        ? call.rawInput
-        : safeJson(call.rawInput);
-  const own = title.trim().replace(/^`+|`+$/g, '').trim();
+  const shown = (k: string, v: unknown): boolean => {
+    if (v === null || v === undefined || k === cwdKey || (command && k === named)) return true;
+    if (typeof v !== 'string') return false;
+    if (SAID.has(k) && v.trim() && (v.trim() === text.trim() || v.trim() === plan || v === command)) return true;
+    return (PATHS.has(k) && files.some((f) => f.path === v)) || (OLD.has(k) && files.some((f) => f.diff?.old === v)) || (NEW.has(k) && files.some((f) => f.diff?.new === v));
+  };
+  const args: string[] = [];
+  const kind = asked?.kind ?? known?.kind;
+  if (!command && (kind === 'delete' || kind === 'move')) args.push(`kind: ${kind}`);
+  if (isObj(call.rawInput)) for (const [k, v] of Object.entries(raw)) if (!shown(k, v)) args.push(`${k}: ${typeof v === 'string' && v ? v : json(v)}`);
+  if (!isObj(call.rawInput) && call.rawInput !== undefined && call.rawInput !== null) args.push(typeof call.rawInput === 'string' ? call.rawInput : json(call.rawInput));
+  for (const p of odd) args.push(json(p));
+  const own = untick(title.trim());
   return {
-    title: own === command.trim() || own === text.trim() ? '' : title,
-    command,
-    cwd,
-    text,
-    files,
-    args,
+    title: own === command.trim() || own === text.trim() ? '' : visible(title),
+    command: visible(command),
+    cwd: visible(cwd),
+    text: visible(text),
+    files: files.map(fileOf),
+    args: visible(args.join('\n')),
     cut: shortened(content ? undefined : known?.content, locations ? undefined : known?.locations, rawInput ? undefined : known?.rawInput),
-    empty: !command && !text && !plan && !files.length && !args,
+    empty: !command && !cwd && !text && !plan && !files.length && !args.length,
   };
 }

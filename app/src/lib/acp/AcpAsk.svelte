@@ -3,6 +3,7 @@
   import Hand from '@lucide/svelte/icons/hand';
   import { t } from '../i18n.svelte';
   import Markdown from '../components/chat/Markdown.svelte';
+  import { visible } from '../chat/visible';
   import { askDetails } from './ask';
   import type { Block } from './reduce';
   import type { AcpToolCall } from './types';
@@ -16,7 +17,8 @@
     if (!o) return null;
     if (o.outcome !== 'selected') return t('acp.perm.cancelled');
     const opt = ask.options.find((x) => x.optionId === o.optionId);
-    const name = opt?.name ?? o.optionId;
+    const full = visible(opt?.name ?? o.optionId);
+    const name = full.length > 200 ? `${full.slice(0, 200)}…` : full;
     return t(opt?.kind.startsWith('reject') ? 'acp.perm.denied' : 'acp.perm.allowed', { name });
   });
   const plan = $derived.by(() => {
@@ -62,7 +64,7 @@
     {#if info.cut}<div class="none">{t('acp.perm.cut')}</div>{/if}
     <div class="opts">
       {#each ask.options as o (o.optionId)}
-        <button class="btn" class:primary={o === primary} disabled={busy} data-option={o.optionId} onclick={() => onanswer(o.optionId)}>{o.name}</button>
+        <button class="btn" class:primary={o === primary} disabled={busy} data-option={o.optionId} onclick={() => onanswer(o.optionId)}>{visible(o.name)}</button>
       {/each}
       <button class="btn" disabled={busy} data-cancel onclick={() => onanswer(null)}>{t('acp.perm.cancel')}</button>
     </div>
@@ -92,6 +94,8 @@
     font-size: var(--fs-md);
     overflow-wrap: anywhere;
     color: var(--text);
+    max-height: 6lh;
+    overflow-y: auto;
   }
   .ask > * {
     flex-shrink: 0;
@@ -162,6 +166,17 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .opts .btn {
+    max-width: 100%;
+    height: auto;
+    min-height: 28px;
+    max-height: 8lh;
+    padding-block: 4px;
+    overflow-y: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
   .done {
     font-size: var(--fs-sm);

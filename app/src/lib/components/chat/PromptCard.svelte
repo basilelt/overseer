@@ -7,7 +7,7 @@
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { enterAction } from '../../chat/composer';
-  import { parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
+  import { cardKey, parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
   import { errorText } from '../../error-text';
 
   let { lineId, agent, waiting, probe = 0, command = '', onterminal }: { lineId: string; agent: string; waiting: boolean; probe?: number; command?: string; onterminal: () => void } = $props();
@@ -18,7 +18,8 @@
   let card = $state<PromptCard | null>(null);
   let excerpt = $state('');
   let loading = $state(false);
-  let sending = $state(false);
+  let posting = $state(false);
+  let settling = $state(false);
   let hidden = $state(false);
   let answer = $state('');
   let picker = $state(false);
@@ -28,6 +29,7 @@
   let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const sending = $derived(posting || settling);
   const multi = $derived(!!card?.submit);
   const open = $derived((waiting || picker) && !hidden);
 
@@ -57,12 +59,12 @@
   }
 
   async function unchanged(id: string): Promise<boolean> {
-    const seen = JSON.stringify(card);
+    const seen = cardKey(card);
     const mine = ++turn;
     const s = await app.api.screen(id);
     if (mine !== turn) return false;
     const now = read(s);
-    if (JSON.stringify(now) === seen) return true;
+    if (now && cardKey(now) === seen) return true;
     show(now, s.text);
     if (now || waiting) changed = true;
     else picker = false;
@@ -71,7 +73,12 @@
 
   function later() {
     clearTimeout(timer);
-    timer = setTimeout(() => void refresh(true), SETTLE_MS);
+    const id = lineId;
+    settling = true;
+    timer = setTimeout(async () => {
+      await refresh(true);
+      if (id === lineId) settling = false;
+    }, SETTLE_MS);
   }
 
   $effect(() => {
@@ -85,7 +92,7 @@
         show(null, '');
         answer = '';
         picker = false;
-        sending = false;
+        posting = settling = false;
         changed = false;
       }
       hidden = false;
@@ -141,13 +148,14 @@
 
   async function run(fn: (id: string) => Promise<void>) {
     const id = lineId;
-    sending = true;
+    if (sending) return;
+    posting = true;
     try {
       if (await unchanged(id)) await fn(id);
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
-      if (id === lineId) sending = false;
+      if (id === lineId) posting = false;
     }
   }
 

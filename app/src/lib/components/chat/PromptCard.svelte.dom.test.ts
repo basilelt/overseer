@@ -47,6 +47,32 @@ describe('prompt card', () => {
     expect(api.keys).toHaveBeenCalledExactlyOnceWith('a', ['1']);
   });
 
+  it('takes no second answer until the screen was read again', async () => {
+    api.screen.mockResolvedValue(prompt('make'));
+    await open();
+    button('1. Yes').click();
+    button('1. Yes').click();
+    await settle();
+    expect(button('1. Yes').disabled).toBe(true);
+    button('1. Yes').click();
+    await settle();
+    expect(api.keys).toHaveBeenCalledTimes(1);
+    api.screen.mockResolvedValue(prompt('make install'));
+    await vi.advanceTimersByTimeAsync(500);
+    flushSync();
+    expect(text()).toContain('make install');
+    expect(button('1. Yes').disabled).toBe(false);
+  });
+
+  it('answers a prompt below a line that keeps counting', async () => {
+    let n = 0;
+    api.screen.mockImplementation(async () => ({ text: `⠋ Thinking ${++n}s\n\nRun make?\n❯ Yes\n  No`, rows: 40 }));
+    await open({ agent: 'opencode' });
+    button('Yes').click();
+    await settle();
+    expect(api.keys).toHaveBeenCalledExactlyOnceWith('a', ['enter']);
+  });
+
   it('ignores the reply of the session that was left', async () => {
     let late = (_: unknown) => {};
     api.screen.mockImplementation((id: string) => (id === 'a' ? new Promise((r) => (late = r)) : Promise.resolve(prompt('command-b'))));

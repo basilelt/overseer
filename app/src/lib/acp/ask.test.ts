@@ -87,4 +87,61 @@ describe('what a permission request asks for', () => {
     for (const bad of [{ content: 'x' }, { content: [null, { type: 'diff' }] }, { locations: { a: 1 } }, { rawInput: ['a'] }, { rawInput: 'text' }, { rawInput: 4 }]) expect(() => askDetails({ toolCallId: 'c', ...bad } as never, undefined, '')).not.toThrow();
     expect(askDetails(call({ rawInput: 'text' }), undefined, '').args).toBe('text');
   });
+
+  it('hides an argument only where it is already shown', () => {
+    const d = askDetails(call({ rawInput: { command: 'sync', cwd: '/etc', delete_target: '/etc', also: 'sync' } }), undefined, '');
+    expect(d.args).toBe('delete_target: /etc\nalso: sync');
+    expect(askDetails(call({ rawInput: { file_path: '/a', content: '' } }), undefined, '').args).toBe('file_path: /a\ncontent: ""');
+  });
+
+  it('prints the parts it cannot read, and still takes the rest from the tool call', () => {
+    const known = call({ rawInput: { command: 'make' }, content: [{ type: 'content', content: { type: 'text', text: 'known' } }] });
+    const d = askDetails({ toolCallId: 'c', content: [{ type: 'content', content: { type: 'resource', uri: 'file:///x' } }, { type: 'diff' }, 7], locations: { a: 1 } } as never, known, '');
+    for (const s of ['file:///x', '"type": "diff"', '7', '"a": 1']) expect(d.args).toContain(s);
+    expect(d).toMatchObject({ command: 'make', text: 'known', files: [] });
+    expect(askDetails({ toolCallId: 'c', content: 'oops' } as never, known, '')).toMatchObject({ command: 'make', args: '"oops"' });
+    const image = askDetails({ toolCallId: 'c', content: [{ type: 'content', content: { type: 'image', data: 'x'.repeat(9000) } }] } as never, undefined, '');
+    expect(image.args).toContain('(9000 characters)');
+  });
+
+  it('says that the tool call held a part it did not keep', () => {
+    const v = (content: unknown[]) => {
+      const b = reduce(EMPTY_VIEW, [{ seq: 1, t: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'c', content } }]).blocks[0];
+      return askDetails(call({}), b.kind === 'tool' ? b.call : undefined, '').cut;
+    };
+    expect(v([{ type: 'content', content: { type: 'image', data: 'x' } }])).toBe(true);
+    expect(v([{ type: 'later', x: 1 }])).toBe(true);
+    expect(v([{ type: 'content', content: { type: 'text', text: 'x' } }])).toBe(false);
+  });
+
+  it('counts long paths and argument names as shortened', () => {
+    const known = (u: object) => {
+      const b = reduce(EMPTY_VIEW, [{ seq: 1, t: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'c', ...u } }]).blocks[0];
+      return b.kind === 'tool' ? b.call : undefined;
+    };
+    expect(askDetails(call({}), known({ locations: [{ path: `/${'a'.repeat(5000)}` }] }), '').cut).toBe(true);
+    expect(askDetails(call({}), known({ rawInput: { ['k'.repeat(200)]: 1 } }), '').cut).toBe(true);
+  });
+
+  it('names a deletion or a move, and a folder on its own', () => {
+    expect(askDetails(call({ kind: 'delete', locations: [{ path: '/a' }] }), undefined, '').args).toBe('kind: delete');
+    expect(askDetails(call({ rawInput: { cwd: '/srv' } }), undefined, '')).toMatchObject({ cwd: '/srv', empty: false });
+  });
+
+  it('separates distant changes and shows a changed final newline', () => {
+    const old = Array.from({ length: 30 }, (_, i) => `l${i}`);
+    const now = old.map((l, i) => (i === 2 || i === 25 ? `${l}!` : l));
+    const text = (o: string, n: string) => askDetails(call({ content: [{ type: 'diff', path: '/a', oldText: o, newText: n }] }), undefined, '').files[0].runs.map((r) => r.text).join('\n');
+    expect(text(old.join('\n'), now.join('\n'))).toContain('l4\n  ⋯\n  l23');
+    expect(text('a\n', 'a')).toBe('\\ No newline at end of file');
+  });
+
+  it('spells out characters that would not show, but not Windows line ends', () => {
+    expect(askDetails(call({ rawInput: { command: 'a\u202eb\rc\r\nd' } }), undefined, 'x\u200by')).toMatchObject({ command: 'a\\u202eb\\u000dc\r\nd', title: 'x\\u200by' });
+  });
+
+  it('trims a title of many backticks quickly', () => {
+    const title = `x${'`'.repeat(400_000)}x`;
+    expect(askDetails(undefined, undefined, title).title).toBe(title);
+  });
 });

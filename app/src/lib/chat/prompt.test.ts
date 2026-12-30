@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MOCK_QUESTION, MOCK_SCREEN } from './mock';
-import { isPickerCommand, parsePicker, parsePrompt, pendingCommand } from './prompt';
+import { cardKey, isPickerCommand, parsePicker, parsePrompt, pendingCommand } from './prompt';
 
 describe('prompt card', () => {
   it('maps a Claude Code permission menu to digit keys', () => {
@@ -285,5 +285,44 @@ describe('the command an agent is waiting to run', () => {
     expect(pendingCommand([tool({ command: 'a' }), tool({})])).toBe('');
     expect(pendingCommand([tool({ command: 'a', truncated: true })])).toBe('');
     expect(pendingCommand([tool({ command: 'é'.repeat(4096) })])).toBe('');
+  });
+});
+
+describe('request text that looks like something else', () => {
+  const rule = '─'.repeat(40);
+  const ends = ['', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No'];
+  const permission = (...command: string[]) => parsePrompt([rule, ' Bash command', '', ...command.map((l) => `   ${l}`), ...ends].join('\n'), 'claude', 24)!;
+
+  it('keeps the lines above a tab line or a review heading inside the command', () => {
+    for (const odd of ['← x →', '←  ☐ x  →', 'Review your answers', '> y', '• z']) {
+      const p = permission('make clean', odd, 'echo hi');
+      expect(p.question).toBe(` Bash command\n\n  make clean\n  ${odd}\n  echo hi\n\nDo you want to proceed?`.trim());
+      expect(p.tabs).toBeUndefined();
+      expect(p.options.map((o) => o.keys)).toEqual([['1'], ['2']]);
+    }
+  });
+
+  it('keeps pipes at either end of a line', () => {
+    expect(permission('cat list \\', '  | xargs -n1 make', 'a |', 'b ||', 'c').question).toContain('  cat list \\\n    | xargs -n1 make\n  a |\n  b ||\n  c');
+  });
+
+  it('keeps quoted lines above a y/n question', () => {
+    expect(parsePrompt('Run this:\n> make clean\n> echo done\nContinue? [y/N]', 'gemini', 24)!.question).toBe('Run this:\n> make clean\n> echo done\nContinue? [y/N]');
+  });
+
+  it('spells out characters that would not show', () => {
+    expect(permission('echo a\u202eb\u200bc').question).toContain('echo a\\u202eb\\u200bc');
+  });
+
+  it('says when a Codex request may begin above the screen', () => {
+    const reason = ['  Reason: long', '  Allow it because', ...Array.from({ length: 16 }, (_, i) => `  line ${i}`), '', '› 1. Yes', '  2. No'].join('\n');
+    expect(parsePrompt(reason, 'codex', 24)!.cut).toBe(true);
+  });
+
+  it('compares cards without the counters of a running line, and nothing else', () => {
+    const at = (line: string, q = 'Run make 3?') => cardKey(parsePrompt(`${line}\n${q}\n❯ Yes\n  No`, 'opencode', 24));
+    expect(at('⠋ Thinking 3s')).toBe(at('⠙ Thinking 4s'));
+    expect(at('⠋ Thinking 3s')).not.toBe(at('⠋ Reading 3s'));
+    expect(at('⠋ Thinking 3s')).not.toBe(at('⠋ Thinking 3s', 'Run make 4?'));
   });
 });
