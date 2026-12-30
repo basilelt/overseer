@@ -8,12 +8,14 @@ interface Entry {
   info: ExtInfo;
   granted: string[];
   notes: string[];
+  from: string | null;
 }
 
 function hello(): Entry {
   return {
     granted: [],
     notes: [],
+    from: null,
     info: {
       id: 'hello',
       name: 'Hello',
@@ -95,7 +97,18 @@ export class MockExtensions {
     const path = body?.path;
     if (typeof path !== 'string' || !path) throw new DaemonError(400, 'path is required');
     if (!path.endsWith('/hello')) throw new DaemonError(404, `${path} does not exist`);
-    const fresh = hello();
+    const fresh = { ...hello(), from: path };
+    const old = this.list.find((e) => e.info.id === 'hello');
+    if (old) {
+      const { name, version } = old.info;
+      const keepData = old.from === null || old.from === path;
+      const data = old.notes.length > 0;
+      if (body.replace !== true) {
+        const error = 'an extension with the id hello is already installed; confirm to replace it (`overseer ext install --replace`)';
+        throw new DaemonError(409, error, { error, replaces: { id: 'hello', name: fresh.info.name, version: fresh.info.version, path, installed: { name, version, path: old.from }, data, keepData } });
+      }
+      if (body.keepData ?? keepData) fresh.notes = old.notes;
+    }
     this.list = [...this.list.filter((e) => e.info.id !== 'hello'), fresh];
     this.changed('hello');
     return structuredClone(fresh.info);

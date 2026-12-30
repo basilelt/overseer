@@ -78,14 +78,18 @@ export async function rescanFolders() {
 
 export async function createFolder(parentId: string | null = null) {
   askName(t('ws.newFolder'), t('ws.name'), '', async (name) => {
+    const here = app.here();
     const f = await app.api.createFolder({ name, parentId });
+    if (!here()) return;
     app.ws = { ...app.ws, folders: [...app.ws.folders.filter((x) => x.id !== f.id), f] };
   });
 }
 
 export async function createGroup(keys: string[]) {
   askName(t('grp.new'), t('ws.name'), '', async (name) => {
+    const here = app.here();
     const g = await app.api.createGroup({ name, members: keys });
+    if (!here()) return;
     app.ws = { ...app.ws, groups: [...app.ws.groups.filter((x) => x.id !== g.id), g] };
     app.multi = new Set();
   });
@@ -271,7 +275,7 @@ function runLineAction(a: LineAction, key: string, keys: string[]) {
   if (a === 'close') return holdAll({ kind: 'items', keys }, 'close');
   if (a === 'hold') return holdAll({ kind: 'items', keys }, 'hold');
   return (a === 'resume' ? app.resumeLine(item) : app.openTerm(item))
-    .then(() => app.select(key))
+    .then((term) => term !== null && app.select(key))
     .catch(fail);
 }
 

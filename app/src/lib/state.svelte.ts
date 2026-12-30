@@ -57,6 +57,7 @@ export interface ToastAction {
 const LOCAL: HostTarget = { kind: 'local', label: 'Local' };
 // Bounded backoff after a failed workspaces load (e.g. SQLite locked during an upgrade), then stop.
 const WS_RETRY_MS = [1000, 2000, 5000, 10000];
+const REFRESH_RETRY_MS = [...WS_RETRY_MS, 30_000, 60_000, 300_000];
 
 function withAdded(terms: Term[], added: Map<string, Term>): Term[] {
   const missing = [...added.values()].filter((t) => !terms.some((x) => x.id === t.id));
@@ -155,6 +156,16 @@ class AppState {
   /** @internal */
   touched: Touched = new Map();
 
+  private refreshAttempt = 0;
+  private refreshRetry: ReturnType<typeof setTimeout> | undefined;
+  private refreshWait: (() => void) | null = null;
+
+  /** Call it before a request: it then tells whether the answer is still about the open host. */
+  here(): () => boolean {
+    const epoch = this.epoch;
+    return () => epoch === this.epoch;
+  }
+
   requireClient(): DaemonClient {
     if (!this.client) throw new Error('not connected');
     return this.client;
@@ -235,6 +246,7 @@ class AppState {
     this.unsubscribe?.();
     this.cancelWsRetry();
     this.epoch++;
+    this.refreshAttempt = 0;
     this.connected = false;
     this.synced = false;
     this.localNet = null;
@@ -305,6 +317,7 @@ class AppState {
   /** @internal */
   resetHost() {
     this.epoch++;
+    this.refreshAttempt = 0;
     this.data = EMPTY_SNAPSHOT;
     this.agents = [];
     this.installing.clear();
@@ -354,19 +367,21 @@ class AppState {
       if (extensions.list.some((e) => e.needsApproval)) void import('./extensions/approval').then((m) => m.askApproval(this, hostKey(this.conn.target)));
     });
     this.refreshing++;
-    const epoch = this.epoch;
+    const here = this.here();
     const since = this.eventSeq;
     let complete = true;
-    const stale = <T>(v: T) => ((complete = false), v);
+    let failed = false;
+    const keep = <T>(e: unknown, v: T) => ((failed ||= !(e instanceof DaemonError && e.status === 404)), v);
+    const stale = <T>(e: unknown, v: T) => ((complete = false), keep(e, v));
     const [lines, terms, tasks, projects, agents, ws] = await Promise.all([
-      a.lines().catch(() => stale(this.data.lines)),
-      a.terms().catch(() => stale(this.data.terms)),
-      a.tasks().catch(() => this.data.tasks),
-      a.projects().catch(() => this.projects),
-      a.agents().catch((e) => (e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
+      a.lines().catch((e) => stale(e, this.data.lines)),
+      a.terms().catch((e) => stale(e, this.data.terms)),
+      a.tasks().catch((e) => keep(e, this.data.tasks)),
+      a.projects().catch((e) => keep(e, this.projects)),
+      a.agents().catch((e) => keep(e, e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
       this.loadWs(a),
     ]);
-    const fresh = epoch === this.epoch;
+    const fresh = here();
     if (fresh) {
       const cur = this.data;
       this.data = {
@@ -381,6 +396,8 @@ class AppState {
       this.added.clear();
     }
     if (!fresh) return;
+    if (failed) this.retryRefresh();
+    else this.refreshAttempt = 0;
     this.settleFollow();
     if (complete) {
       this.synced = true;
@@ -402,18 +419,53 @@ class AppState {
     await Promise.all(live.map((l) => this.loadActivity(l.line.id)));
   }
 
+  private retryRefresh() {
+    this.cancelRefreshRetry();
+    const here = this.here();
+    const run = () => {
+      if (here() && this.connected && this.conn.phase === 'connected') void this.refresh();
+    };
+    this.refreshRetry = setTimeout(() => {
+      if (presence().visible) return run();
+      this.refreshWait = onPresence((p) => {
+        if (!p.visible) return;
+        this.cancelRefreshRetry();
+        run();
+      });
+    }, REFRESH_RETRY_MS[Math.min(this.refreshAttempt++, REFRESH_RETRY_MS.length - 1)]);
+  }
+
+  private cancelRefreshRetry() {
+    clearTimeout(this.refreshRetry);
+    this.refreshWait?.();
+    this.refreshWait = null;
+  }
+
+  private uploading = false;
+
   private async uploadLegacyProjects() {
     const legacy = settings.extraProjects;
-    if (!legacy?.length) return;
-    const colors = { ...settings.projectColors };
+    if (!legacy?.length || this.uploading) return;
+    const a = this.api;
+    this.uploading = true;
+    const colors: Record<string, string> = {};
     const added: Project[] = [];
+    const done = new Set<string>();
+    const here = this.here();
     for (const p of legacy) {
-      const created = await this.api.createProject(p.path).catch(() => null);
+      const created = await a.createProject(p.path).catch((e) => {
+        if (e instanceof DaemonError && e.status === 400) done.add(p.path);
+        return null;
+      });
       if (!created) continue;
       added.push(created);
+      done.add(p.path);
       if (p.color) colors[created.path] = p.color;
     }
-    saveSettings({ extraProjects: [], projectColors: colors });
+    this.uploading = false;
+    if (!done.size) return;
+    saveSettings({ extraProjects: settings.extraProjects.filter((p) => !done.has(p.path)), projectColors: { ...settings.projectColors, ...colors } });
+    if (!here()) return;
     for (const p of added) this.addProject(p);
   }
 
@@ -427,12 +479,13 @@ class AppState {
   }
 
   private async loadWs(a: Api): Promise<WsData | null> {
+    const here = this.here();
     this.cancelWsRetry();
     this.wsAttempt = 0;
     try {
       return await fetchWs(a);
     } catch {
-      this.retryWs();
+      if (here()) this.retryWs();
       return this.wsPersistent ? this.ws : null;
     }
   }
@@ -448,18 +501,20 @@ class AppState {
   async reloadWs() {
     if (!this.connected) return;
     const attempt = this.wsAttempt;
+    const here = this.here();
     try {
       const ws = await fetchWs(this.api);
       // A disconnect or a full refresh since this attempt owns the state now.
-      if (this.connected && attempt === this.wsAttempt) this.setWs(ws, this.projects);
+      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws, this.projects);
     } catch {
-      if (this.connected && attempt === this.wsAttempt) this.retryWs();
+      if (this.connected && here() && attempt === this.wsAttempt) this.retryWs();
     }
   }
 
   /** @internal */
   cancelWsRetry() {
     clearTimeout(this.wsRetry);
+    this.cancelRefreshRetry();
     this.wsRetry = undefined;
   }
 
@@ -540,10 +595,12 @@ class AppState {
     if (!prev) return;
     this.upsertWorkspace({ ...prev, ...patch });
     if (!this.wsPersistent) return;
+    const here = this.here();
     try {
-      this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
+      const next = await this.api.patchWorkspace(id, patch);
+      if (here()) this.upsertWorkspace(next);
     } catch (e) {
-      this.upsertWorkspace(prev);
+      if (here()) this.upsertWorkspace(prev);
       this.notify(errorText(e), 'error');
     }
   }
@@ -571,10 +628,11 @@ class AppState {
   private probeProject(path: unknown) {
     if (typeof path !== 'string' || !path.startsWith('/') || this.projects.some((p) => p.path === path) || this.probedProjects.has(path)) return;
     this.probedProjects.add(path);
+    const here = this.here();
     void this.api
       .projects()
       .then((list) => {
-        if (this.connected && list.some((p) => !this.projects.some((x) => x.path === p.path))) this.projects = list;
+        if (this.connected && here() && list.some((p) => !this.projects.some((x) => x.path === p.path))) this.projects = list;
       })
       .catch(() => this.probedProjects.delete(path));
   }
@@ -585,15 +643,15 @@ class AppState {
 
   async loadProfiles() {
     if (!this.connected) return;
-    try {
-      this.profiles = await this.api.profiles();
-    } catch {
-      this.profiles = null;
-    }
+    const here = this.here();
+    const profiles = await this.api.profiles().catch(() => null);
+    if (here()) this.profiles = profiles;
   }
 
   async saveProfiles(patch: Parameters<Api['saveProfiles']>[0]) {
-    this.profiles = await this.api.saveProfiles(patch);
+    const here = this.here();
+    const profiles = await this.api.saveProfiles(patch);
+    if (here()) this.profiles = profiles;
   }
 
   onEvent(e: DaemonEvent) {
@@ -757,9 +815,9 @@ class AppState {
     if (!this.connected) return null;
     const line = this.data.lines.find((l) => l.line.id === lineId);
     if (line && !sessionsAvailable(this.agents, line.line.agent)) return null;
-    const epoch = this.epoch;
+    const here = this.here();
     const act = await this.api.activity(lineId).catch(() => null);
-    if (!act || epoch !== this.epoch || act.transcript === false) return null;
+    if (!act || !here() || act.transcript === false) return null;
     const stale = (l: LocalLine) => l.line.id === lineId && (l.local?.needsInput !== act.needsInput || (act.busy !== undefined && l.local?.busy !== act.busy));
     const lines = this.data.lines.some(stale) ? this.data.lines.map((l) => (stale(l) ? { ...l, local: { ...l.local, needsInput: act.needsInput, busy: act.busy ?? l.local?.busy } } : l)) : this.data.lines;
     const prev = this.data.activity[lineId];
@@ -771,7 +829,9 @@ class AppState {
   async openTerm(item: SidebarItem): Promise<string | null> {
     if (item.termId) return item.termId;
     if (!item.lineId) return null;
+    const here = this.here();
     const term = await this.api.attach(item.lineId);
+    if (!here()) return null;
     this.upsertTerm(term);
     return term.id;
   }
@@ -780,7 +840,9 @@ class AppState {
     const held = item.lineId && this.data.lines.find((l) => l.line.id === item.lineId)?.line.state === 'held';
     if (item.termId && !held) return item.termId;
     if (!item.lineId) return null;
+    const here = this.here();
     const term = await this.api.resume(item.lineId);
+    if (!here()) return null;
     this.upsertTerm(term);
     return term.id;
   }
@@ -797,8 +859,11 @@ class AppState {
     const ended = terms.filter((x) => x.exited && this.installing.has(x.id)).map((x) => ({ id: this.installing.get(x.id)!, ok: x.exitCode === 0 }));
     if (!ended.length) return;
     for (const x of terms) if (x.exited) this.installing.delete(x.id);
+    const here = this.here();
     try {
-      this.agents = await this.api.rescanAgents();
+      const agents = await this.api.rescanAgents();
+      if (!here()) return;
+      this.agents = agents;
     } catch (e) {
       this.notify(errorText(e), 'error');
       return;
@@ -819,7 +884,9 @@ class AppState {
     const size = { ...DEFAULT_PTY, ...(worktree ? { worktree: true } : {}) };
     const profile = isShellId(agent) ? undefined : (opts.profile ?? this.nextProfile ?? undefined);
     const from = `${this.sidebarMode}|${this.workspaceId}`;
+    const here = this.here();
     const term = await this.api.createTerm(isShellId(agent) ? { cwd, ...(opts.install ? { install: opts.install } : {}), ...(subject ? { workspaceId: subject } : {}), ...size } : { agent, cwd, ...(subject ? { workspaceId: subject } : {}), model: opts.model || undefined, effort: opts.effort, ...(profile ? { profile } : {}), ...size });
+    if (!here()) return term;
     if (profile && !opts.profile) this.nextProfile = null;
     if (from === `${this.sidebarMode}|${this.workspaceId}`) this.followSession(term, false);
     else this.upsertTerm(term);
