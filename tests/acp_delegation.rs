@@ -350,3 +350,103 @@ fn a_read_only_delegation_can_be_messaged_after_a_daemon_restart() {
     wait(|| session(&app, &sid)["lastReply"] == "echo: again");
     assert_eq!(session(&app, &sid)["modes"]["currentModeId"], "plan");
 }
+
+#[test]
+fn a_read_only_delegation_stays_read_only_for_good_when_its_parent_is_deleted() {
+    let mut app = app(
+        "acpd-ro-orphan",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    app.ok("DELETE", &format!("/v1/tasks/{parent}"), Value::Null);
+    app.crash_and_restart();
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/resume"), json!({}));
+    wait(|| session(&app, &sid)["state"] == "ready");
+    let marker = app.fx.wt.join("orphan.txt");
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/prompt"),
+        json!({"text": format!("term touch {}", marker.display())}),
+    );
+    wait(|| {
+        session(&app, &sid)["state"] == "ready" && session(&app, &sid)["lastReply"] != "echo: hi"
+    });
+    assert!(!marker.exists(), "{}", session(&app, &sid));
+}
+
+#[test]
+fn the_session_list_keeps_the_parent_of_a_delegation_after_a_daemon_restart() {
+    let mut app = app("acpd-list-parent", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    app.crash_and_restart();
+    let list = app.ok("GET", "/v1/acp/sessions", Value::Null);
+    let row = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == sid.as_str())
+        .unwrap();
+    assert_eq!(row["parent"], parent.as_str(), "{row}");
+}
+
+fn delegate_call(app: &App, own: &str, args: Value) -> Value {
+    let out = common::mcp(
+        app,
+        Some(own),
+        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "delegate_task", "arguments": args}})],
+    );
+    out[0].clone()
+}
+
+#[test]
+fn delegate_task_with_acp_runs_an_agent_that_also_has_a_terminal_mode_as_an_acp_session() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-mcp-both",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_ACP_OPENCODE", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let out = delegate_call(
+        &app,
+        &parent,
+        json!({"title": "t", "description": "say hi", "agent": "opencode", "acp": true}),
+    );
+    let v = out["result"]["structuredContent"].clone();
+    let id = v["id"].as_str().unwrap_or_default();
+    assert!(id.starts_with("acp:"), "{out}");
+    let sid = id.trim_start_matches("acp:");
+    wait(|| status(&app, &parent, sid)["done"] == true);
+    assert_eq!(session(&app, sid)["agent"], "opencode");
+    assert_eq!(session(&app, sid)["parent"], parent.as_str());
+}
+
+#[test]
+fn delegate_task_without_acp_still_starts_a_terminal_task_for_an_agent_with_both_modes() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-mcp-term",
+        json!({"autoConcurrency": 4}),
+        &[("OVERSEER_ACP_OPENCODE", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let out = delegate_call(
+        &app,
+        &parent,
+        json!({"title": "t", "description": "d", "agent": "opencode"}),
+    );
+    let v = out["result"]["structuredContent"].clone();
+    assert!(
+        !v["id"].as_str().unwrap_or_default().starts_with("acp:"),
+        "{out}"
+    );
+    assert_eq!(v["agent"], "opencode", "{out}");
+}

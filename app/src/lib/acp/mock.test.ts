@@ -206,4 +206,12 @@ describe('mock acp daemon', () => {
     for (let i = 0; i < 16; i++) await a.acpStart({ agent: 'goose', cwd: '/w' });
     expect((await err(a.acpStart({ agent: 'goose', cwd: '/w' }))).status).toBe(429);
   });
+
+  it('carries the delegating task in the session list once the daemon links it, and never takes it from the request body', async () => {
+    const s = await a.acpStart({ agent: 'goose', cwd: '/work', parent: 'T1' } as never);
+    expect(s.parent).toBeNull();
+    d.acp.delegate(s.id, 'T1');
+    expect((await a.acpSessions()).find((x) => x.id === s.id)?.parent).toBe('T1');
+    expect((await a.acpSession(s.id)).parent).toBe('T1');
+  });
 });

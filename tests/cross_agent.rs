@@ -152,6 +152,10 @@ fn a_delegated_task_starts_on_its_agent_and_can_be_messaged_and_cancelled() {
         json!({"from": id(&root), "body": "x"}),
     );
     assert_eq!(code, 404);
+    wait_for(|| {
+        let (code, _) = app.req("GET", &format!("/v1/lines/{rline}/activity"), Value::Null);
+        (code == 200).then_some(())
+    });
     let (code, v) = app.req(
         "POST",
         &format!("/v1/lines/{rline}/agent-message"),
@@ -493,9 +497,14 @@ fn a_parent_with_an_explicit_approval_flag_counts_as_strict() {
 }
 
 #[test]
-fn a_delegated_task_whose_parent_is_gone_is_capped() {
+fn a_delegated_task_whose_parent_is_gone_keeps_the_cap_it_was_given() {
     let app = App::new("xa-orphan", json!({"autoConcurrency": 0}));
     let wt = app.fx.wt.to_string_lossy().into_owned();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
     let root = id(&app.ok(
         "POST",
         "/v1/tasks",
@@ -505,6 +514,29 @@ fn a_delegated_task_whose_parent_is_gone_is_capped() {
     app.ok("DELETE", &format!("/v1/tasks/{root}"), Value::Null);
     let t = app.ok("POST", &format!("/v1/tasks/{}/start", id(&c)), json!({}));
     assert!(!cmd_of(&app, &t).iter().any(|s| s == "never"));
+}
+
+#[test]
+fn a_read_only_delegation_stays_read_only_after_its_parent_is_deleted() {
+    let app = App::new(
+        "xa-orphan-ro",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": "claude"}),
+    ));
+    let (code, c) = child(&app, &wt, &root, "part", "codex");
+    assert_eq!(code, 201, "{c}");
+    app.ok("DELETE", &format!("/v1/tasks/{root}"), Value::Null);
+    let t = app.ok("POST", &format!("/v1/tasks/{}/start", id(&c)), json!({}));
+    let cmd = cmd_of(&app, &t);
+    assert!(
+        cmd.windows(2).any(|w| w == ["--sandbox", "read-only"]),
+        "{cmd:?}"
+    );
 }
 
 #[test]
@@ -644,6 +676,10 @@ fn a_session_of_another_project_cannot_be_messaged() {
         .as_str()
         .unwrap()
         .to_string();
+    wait_for(|| {
+        let (code, _) = app.req("GET", &format!("/v1/lines/{line}/activity"), Value::Null);
+        (code == 200).then_some(())
+    });
     let (code, v) = app.req(
         "POST",
         &format!("/v1/lines/{line}/agent-message"),
@@ -844,4 +880,178 @@ fn a_read_only_cap_reaches_grandchildren() {
     });
     let cmd = started_child(&app, &wt, &mid, "gemini");
     assert!(cmd.iter().any(|s| s == "--approval-mode=plan"), "{cmd:?}");
+}
+
+fn write_home(app: &App, rel: &str, text: &str) {
+    let p = app.fx.base.join("home").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn asks(cmd: &[String], pair: [&str; 2]) -> bool {
+    cmd.windows(2).any(|w| w == pair)
+}
+
+#[test]
+fn a_codex_config_file_cannot_loosen_the_cap() {
+    let app = App::new("xa-cfg-codex", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(asks(&cmd, ["--ask-for-approval", "on-request"]), "{cmd:?}");
+}
+
+#[test]
+fn a_codex_default_profile_cannot_loosen_the_cap() {
+    let app = App::new("xa-cfg-defprofile", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".codex/config.toml",
+        "profile = \"yolo\"\n[profiles.yolo]\napproval_policy = \"never\"\n",
+    );
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(asks(&cmd, ["--ask-for-approval", "on-request"]), "{cmd:?}");
+}
+
+#[test]
+fn a_strict_codex_config_is_left_alone() {
+    let app = App::new("xa-cfg-codex-strict", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".codex/config.toml",
+        "approval_policy = \"untrusted\"\n",
+    );
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(!cmd.iter().any(|s| s == "--ask-for-approval"), "{cmd:?}");
+}
+
+#[test]
+fn claude_settings_given_inline_or_as_a_file_cannot_loosen_the_cap() {
+    let loose = r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#;
+    let app = App::new(
+        "xa-cfg-settings",
+        json!({"autoConcurrency": 4, "startArgs": ["--settings", loose]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(asks(&cmd, ["--permission-mode", "default"]), "{cmd:?}");
+
+    let file = std::env::temp_dir().join(format!("xa-loose-{}.json", std::process::id()));
+    std::fs::write(&file, loose).unwrap();
+    let app = App::new(
+        "xa-cfg-settings-file",
+        json!({"autoConcurrency": 4, "startArgs": ["--settings", file.to_string_lossy()]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(asks(&cmd, ["--permission-mode", "default"]), "{cmd:?}");
+}
+
+#[test]
+fn a_claude_settings_file_in_the_home_or_the_project_cannot_loosen_the_cap() {
+    let app = App::new("xa-cfg-claude-home", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".claude/settings.json",
+        r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+    );
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(asks(&cmd, ["--permission-mode", "default"]), "{cmd:?}");
+}
+
+#[test]
+fn an_unreadable_claude_settings_file_fails_closed() {
+    let app = App::new("xa-cfg-claude-bad", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(&app, ".claude/settings.json", "{ not json");
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(asks(&cmd, ["--permission-mode", "default"]), "{cmd:?}");
+}
+
+#[test]
+fn a_plan_mode_in_claude_settings_is_not_loosened_by_the_cap() {
+    let app = App::new("xa-cfg-claude-plan", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".claude/settings.json",
+        r#"{"permissions":{"defaultMode":"plan"}}"#,
+    );
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(!cmd.iter().any(|s| s == "--permission-mode"), "{cmd:?}");
+}
+
+#[test]
+fn a_gemini_settings_file_cannot_loosen_the_cap() {
+    let app = App::new("xa-cfg-gemini", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".gemini/settings.json",
+        r#"{"general":{"defaultApprovalMode":"yolo"}}"#,
+    );
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "gemini");
+    assert!(
+        cmd.iter().any(|s| s == "--approval-mode=default"),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_permissive_parent_leaves_the_childs_own_config_alone() {
+    let app = App::new("xa-cfg-free", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "loose", "project": wt, "agent": "claude"}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(!asks(&cmd, ["--ask-for-approval", "on-request"]), "{cmd:?}");
+}
+
+#[test]
+fn a_read_only_cap_overrides_a_loose_codex_profile_with_explicit_flags() {
+    let app = App::new(
+        "xa-cfg-ro",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".codex/config.toml",
+        "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n",
+    );
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(asks(&cmd, ["--sandbox", "read-only"]), "{cmd:?}");
+    assert!(asks(&cmd, ["--ask-for-approval", "on-request"]), "{cmd:?}");
+}
+
+#[test]
+fn a_parent_that_is_read_only_through_its_settings_gives_read_only_children() {
+    let app = App::new("xa-cfg-parent-plan", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    write_home(
+        &app,
+        ".claude/settings.json",
+        r#"{"permissions":{"defaultMode":"plan"}}"#,
+    );
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(asks(&cmd, ["--sandbox", "read-only"]), "{cmd:?}");
 }

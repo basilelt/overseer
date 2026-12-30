@@ -729,6 +729,16 @@ pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
     level
 }
 
+pub fn explicit_level(id: &str, extra: &[String]) -> Option<Level> {
+    let hits = scan(id, extra);
+    let approval = hits.iter().filter(|h| h.approval).filter_map(|h| h.level);
+    let level = approval.min();
+    if hits.iter().any(|h| h.level == Some(Level::ReadOnly)) {
+        return Some(Level::ReadOnly);
+    }
+    level
+}
+
 pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
     match id {
         "claude" => Some(&["--permission-mode", "plan"]),

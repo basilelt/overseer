@@ -527,6 +527,7 @@ impl Session {
             "resumeSession": !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
             "mcp": self.mcp,
             "parent": self.parent,
+            "readOnly": self.read_only.load(std::sync::atomic::Ordering::SeqCst),
             "modes": g.meta.modes,
             "createdAt": self.created_ms,
             "updatedAt": g.updated_ms,
@@ -1533,8 +1534,10 @@ impl Session {
     }
 
     pub fn set_read_only(&self, on: bool) {
-        self.read_only
-            .store(on, std::sync::atomic::Ordering::SeqCst);
+        let was = self.read_only.swap(on, std::sync::atomic::Ordering::SeqCst);
+        if was != on {
+            self.save();
+        }
     }
 
     fn refuse_read_only(&self) -> Result<(), Rpc> {
@@ -1809,7 +1812,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         created_ms: meta["createdAt"].as_i64().unwrap_or_else(now_ms),
         mcp: meta["mcp"].as_bool().unwrap_or(false),
         parent: meta["parent"].as_str().map(String::from),
-        read_only: Default::default(),
+        read_only: meta["readOnly"].as_bool().unwrap_or(false).into(),
         inner: Mutex::new(inner),
         cv: Condvar::new(),
         conn: Mutex::new(None),
@@ -1845,6 +1848,7 @@ pub fn list(state: &Path) -> Value {
                     "agent": m["agent"],
                     "name": acp_catalog::get(m["agent"].as_str().unwrap_or("")).map(|a| a.name),
                     "cwd": m["cwd"],
+                    "parent": m["parent"],
                     "state": "stopped",
                     "title": m["title"],
                     "createdAt": m["createdAt"],

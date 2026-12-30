@@ -1,11 +1,24 @@
+import type { AcpSession } from '../acp/types';
 import type { Task } from '../types';
 
-export interface Delegation {
-  task: Task;
-  depth: number;
-}
+export type Delegation = { depth: number } & ({ task: Task; acp?: undefined } | { acp: AcpSession; task?: undefined });
+
+export type AcpDelegationState = 'running' | 'input' | 'done' | 'stopped' | 'failed';
 
 const MAX_DEPTH = 8;
+
+export function acpDelegationState(s: Pick<AcpSession, 'state' | 'needsInput'>): AcpDelegationState {
+  if (s.state === 'failed' || s.state === 'auth_required') return 'failed';
+  if (s.state === 'stopped') return 'stopped';
+  if (s.needsInput) return 'input';
+  return s.state === 'ready' ? 'done' : 'running';
+}
+
+const startedAt = (d: Delegation): number => {
+  const c = d.task ? d.task.createdAt : d.acp.createdAt;
+  const n = typeof c === 'number' ? c : Date.parse(String(c ?? ''));
+  return Number.isNaN(n) ? 0 : n;
+};
 
 export function delegatedBy(tasks: readonly Task[], task: Task | undefined): Task | undefined {
   if (!task || task.origin !== 'agent' || !task.parentId || task.status === 'pending') return undefined;
@@ -13,25 +26,30 @@ export function delegatedBy(tasks: readonly Task[], task: Task | undefined): Tas
   return parent?.quorum ? undefined : parent;
 }
 
-export function delegations(tasks: readonly Task[], root: Task | undefined): Delegation[] {
+export function delegations(tasks: readonly Task[], root: Task | undefined, acp: readonly AcpSession[] = []): Delegation[] {
   if (!root) return [];
-  const kids = new Map<string, Task[]>();
+  const kids = new Map<string, Delegation[]>();
   const quorums = new Set(tasks.filter((t) => t.quorum).map((t) => t.id));
+  const add = (parent: string, d: Delegation) => {
+    const list = kids.get(parent);
+    if (list) list.push(d);
+    else kids.set(parent, [d]);
+  };
   for (const t of tasks) {
     if (t.origin !== 'agent' || !t.parentId || t.status === 'pending' || quorums.has(t.parentId)) continue;
-    const list = kids.get(t.parentId);
-    if (list) list.push(t);
-    else kids.set(t.parentId, [t]);
+    add(t.parentId, { task: t, depth: 0 });
   }
+  for (const s of acp) if (s.parent && !quorums.has(s.parent)) add(s.parent, { acp: s, depth: 0 });
   const out: Delegation[] = [];
   const seen = new Set([root.id]);
   const walk = (id: string, depth: number) => {
     if (depth > MAX_DEPTH) return;
-    for (const t of (kids.get(id) ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
-      if (seen.has(t.id)) continue;
-      seen.add(t.id);
-      out.push({ task: t, depth });
-      walk(t.id, depth + 1);
+    for (const d of (kids.get(id) ?? []).sort((a, b) => startedAt(a) - startedAt(b))) {
+      const own = d.task ? d.task.id : d.acp.id;
+      if (seen.has(own)) continue;
+      seen.add(own);
+      out.push({ ...d, depth });
+      if (d.task) walk(own, depth + 1);
     }
   };
   walk(root.id, 1);
@@ -39,10 +57,10 @@ export function delegations(tasks: readonly Task[], root: Task | undefined): Del
 }
 
 export function delegatedCost(list: readonly Delegation[]): number | null {
-  const known = list.map((d) => d.task.cost?.cost).filter((c): c is number => typeof c === 'number');
+  const known = list.map((d) => d.task?.cost?.cost).filter((c): c is number => typeof c === 'number');
   return known.length ? known.reduce((a, b) => a + b, 0) : null;
 }
 
 export function live(list: readonly Delegation[]): number {
-  return list.filter((d) => d.task.status === 'auto' || d.task.status === 'in_progress').length;
+  return list.filter((d) => (d.task ? d.task.status === 'auto' || d.task.status === 'in_progress' : d.acp.state === 'starting' || d.acp.state === 'busy' || (d.acp.needsInput && d.acp.state !== 'stopped'))).length;
 }

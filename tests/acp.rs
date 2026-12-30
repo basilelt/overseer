@@ -664,8 +664,14 @@ fn a_session_that_is_working_or_waiting_for_a_permission_is_not_reaped() {
         json!({"autoConcurrency": 0}),
         &[("OVERSEER_ACP_IDLE_MS", "300")],
     );
-    let id = ready(&app);
-    app.ok("POST", &path(&id, "/prompt"), json!({"text": "perm"}));
+    let id = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": cwd(&app), "text": "perm"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     common::wait(|| state(&app, &id)["needsInput"] == true);
     std::thread::sleep(Duration::from_millis(900));
     assert_eq!(state(&app, &id)["needsInput"], true);
