@@ -2239,7 +2239,7 @@ file is too big.
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
 `/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
-as base64, 404 when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
 embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
 (`{value}`).
 

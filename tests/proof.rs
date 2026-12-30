@@ -500,13 +500,14 @@ fn without_a_thumbnail_small_files_serve_themselves_and_big_ones_have_none() {
         Value::Null,
     );
     assert_eq!(t["data"], "dGlueQ==");
-    for (p, code) in [(&b, 404), (&c, 404)] {
-        let (got, _) = app.req(
+    for p in [&b, &c] {
+        let t = app.ok(
             "GET",
             &format!("{base}/{}/thumb", p["id"].as_str().unwrap()),
             Value::Null,
         );
-        assert_eq!(got, code);
+        assert_eq!(t["none"], true);
+        assert!(t.get("data").is_none());
     }
     assert_eq!(
         app.req("GET", &format!("{base}/nope/thumb"), Value::Null).0,

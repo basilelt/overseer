@@ -20,8 +20,9 @@ export type Called = <T>(method: string, path: string) => Promise<T>;
 
 export async function loadProofFile(call: Called, base: string, p: Pick<Proof, 'id'>, thumb: boolean): Promise<ProofFile | 'failed' | 'none'> {
   try {
-    return await call<ProofFile>('GET', `${base}/${encodeURIComponent(p.id)}${thumb ? '/thumb' : ''}`);
-  } catch (e) {
-    return thumb && (e as { status?: number })?.status === 404 ? 'none' : 'failed';
+    const got = await call<ProofFile & { none?: boolean }>('GET', `${base}/${encodeURIComponent(p.id)}${thumb ? '/thumb' : ''}`);
+    return got.none ? 'none' : got;
+  } catch {
+    return 'failed';
   }
 }

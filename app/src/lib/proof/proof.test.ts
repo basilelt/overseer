@@ -127,7 +127,7 @@ describe('proof writes of the mock daemon', () => {
     expect(cap.name.length).toBe(80);
     const clip = await m.request<Proof>('POST', base, { path: '/tmp/e2e/clip.webm', note: ' ok ' });
     expect(clip).toMatchObject({ kind: 'video', source: 'attach', name: 'clip', note: 'ok' });
-    await expect(m.request('GET', `${base}/${clip.id}/thumb`)).rejects.toMatchObject({ status: 404, message: 'no thumbnail' });
+    expect(await m.request('GET', `${base}/${clip.id}/thumb`)).toEqual({ id: clip.id, none: true });
     for (let i = 0; i < 25; i++) await m.request('POST', base, { path: '/tmp/e2e/run.png' });
     expect((m.proofs.get(task.id) ?? []).length).toBe(20);
   });

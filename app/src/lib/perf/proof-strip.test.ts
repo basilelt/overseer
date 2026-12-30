@@ -46,10 +46,10 @@ describe('visual proof strip transfer', () => {
   });
 
   it('draws a placeholder when a proof has no thumbnail and reports a real failure otherwise', async () => {
-    const none = (async () => Promise.reject(Object.assign(new Error('no thumbnail'), { status: 404 }))) as Called;
+    const none = (async () => ({ id: 'x', none: true })) as Called;
     const down = (async () => Promise.reject(Object.assign(new Error('down'), { status: 500 }))) as Called;
     expect(await loadProofFile(none, '/b', { id: 'x' }, true)).toBe('none');
-    expect(await loadProofFile(none, '/b', { id: 'x' }, false)).toBe('failed');
     expect(await loadProofFile(down, '/b', { id: 'x' }, true)).toBe('failed');
+    expect(await loadProofFile(down, '/b', { id: 'x' }, false)).toBe('failed');
   });
 });

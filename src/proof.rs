@@ -569,11 +569,11 @@ pub fn thumb(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
     {
         let f = meta["file"].as_str().filter(|f| plain_name(f));
         (
-            dir.join(f.ok_or((404, "no thumbnail".to_string()))?),
+            dir.join(f.ok_or((404, "no such proof".to_string()))?),
             meta["mime"].as_str().unwrap_or("image/png").to_string(),
         )
     } else {
-        return Err((404, "no thumbnail".into()));
+        return Ok(json!({"id": id, "none": true}));
     };
     let mut bytes = Vec::new();
     std::fs::File::open(path)

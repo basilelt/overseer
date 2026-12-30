@@ -1993,7 +1993,7 @@ export class MockDaemon implements DaemonClient {
       this.emit('task.updated', { task: this.findTask(id) });
       return { deleted: proof };
     }
-    if (thumb && hit.meta.kind !== 'image') throw new DaemonError(404, 'no thumbnail');
+    if (thumb && hit.meta.kind !== 'image') return { id: proof, none: true };
     return { id: proof, mime: hit.meta.mime, kind: hit.meta.kind, data: hit.data };
   }
 
