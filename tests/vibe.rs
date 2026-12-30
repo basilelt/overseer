@@ -549,21 +549,33 @@ fn a_vibe_session_is_a_line_from_its_lease_before_its_first_prompt_saves_a_store
 }
 
 fn wait_busy(app: &App, sid: &str, tid: &str, busy: bool) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
+    assert!(
+        busy_within(app, sid, tid, busy, 20),
+        "busy never became {busy}\nline: {:?}",
+        vibe_line(app, sid)
+    );
+}
+
+fn busy_within(app: &App, sid: &str, tid: &str, busy: bool, secs: u64) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
         let line = vibe_line(app, sid);
         if line
             .as_ref()
             .is_some_and(|l| l["local"]["termId"] == tid && l["local"]["busy"] == busy)
         {
-            return;
-        }
-        if std::time::Instant::now() > end {
-            let term = app.ok("GET", &format!("/v1/terms/{tid}"), Value::Null);
-            panic!("busy never became {busy}\nline: {line:?}\nterm: {term}");
+            return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    false
+}
+
+fn signal_children(pid: u64, sig: &str) {
+    Command::new("pkill")
+        .args([sig, "-P", &pid.to_string()])
+        .status()
+        .unwrap();
 }
 
 #[test]
@@ -600,7 +612,23 @@ fn a_busy_terminal_detector_is_cleared_once_the_store_says_the_turn_is_over() {
     let mut ws = app.ws(&tid);
     read_until(&mut ws, "> ");
     send(&mut ws, "spin\r");
-    wait_busy(&app, sid, &tid, true);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    signal_children(pid, "-STOP");
+    std::thread::sleep(std::time::Duration::from_millis(4600));
+    signal_children(pid, "-CONT");
+    let mut seen = false;
+    for _ in 0..3 {
+        send(&mut ws, "spin\r");
+        seen = busy_within(&app, sid, &tid, true, 8);
+        if seen {
+            break;
+        }
+    }
+    assert!(
+        seen,
+        "busy never became true\nline: {:?}",
+        vibe_line(&app, sid)
+    );
     std::fs::OpenOptions::new()
         .append(true)
         .open(&journal)

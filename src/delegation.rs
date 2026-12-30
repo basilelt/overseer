@@ -586,9 +586,6 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     if sender.line_id.as_deref() == Some(l.id.as_str()) {
         return Err(bad("a session cannot message itself"));
     }
-    if !crate::agents::get(l.agent).is_some_and(|a| a.coding()) {
-        return Err((409, format!("line {} is not a coding agent session", l.id)));
-    }
     let project = tasks::main_root(&mut crate::git::Git::default(), &l.cwd).map(|(r, _)| r);
     if project.as_deref() != Some(sender.project.as_str()) {
         return Err((
@@ -598,6 +595,9 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 l.id
             ),
         ));
+    }
+    if !crate::agents::get(l.agent).is_some_and(|a| a.coding()) {
+        return Err((409, format!("line {} is not a coding agent session", l.id)));
     }
     let ch = crate::deliver::channel(l)
         .ok_or_else(|| (409, format!("line {} has no live terminal", l.id)))?;
