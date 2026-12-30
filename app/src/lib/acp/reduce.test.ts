@@ -127,7 +127,7 @@ describe('acp reducer', () => {
     const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }];
     const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'x' }] }), ev({ t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'c' }, options }), ev({ t: 'state', state })]);
     expect(pendingAsks(v)).toEqual([]);
-    expect(v.busy).toBe(false);
+    expect(v.busy).toBe(state === 'starting');
     expect(v.blocks[1]).toMatchObject({ kind: 'permission', outcome: { outcome: 'cancelled' } });
   });
 
