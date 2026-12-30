@@ -1392,6 +1392,12 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
   `send_session_message` (type a message into another running session of the project that is not
   waiting for an answer, `POST /v1/lines/{id}/agent-message {"from": "<task>", "body": "..."}`).
+  Every ACP session gets the same server through ACP `mcpServers` (stdio, which every ACP agent
+  must support), with its own session id as its identity (`OVERSEER_TASK_ID`) and the daemon's
+  state dir, so an ACP agent delegates, awaits, cancels and messages with the same caps and
+  limits as a task agent; what it delegates is listed under its tab's run strip. An agent that
+  rejects the server on `session/new` still starts, without it; `"mcp": false` on
+  `POST /v1/acp/sessions` turns it off for one session.
   Agents without MCP can run the same tools with `overseer tool <name> '<json>'`. Limits, enforced
   by the daemon with a 429: 3 levels of delegation, 8 running delegations per task, 16 running
   agent-made tasks per project (finished, pending and quorum tasks do not count); a task can only

@@ -896,6 +896,7 @@ impl Session {
             "loadSession": g.meta.caps["loadSession"].as_bool().unwrap_or(false),
             "resumeSession": !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
             "mcp": self.mcp,
+            "mcpOff": !self.mcp,
             "parent": self.parent,
             "readOnly": self.read_only.load(std::sync::atomic::Ordering::SeqCst),
             "modes": g.meta.modes,
@@ -1552,15 +1553,54 @@ impl Session {
         if !self.mcp {
             return json!([]);
         }
-        match std::env::current_exe() {
-            Ok(exe) => json!([{
-                "name": "overseer",
-                "command": exe.to_string_lossy(),
-                "args": ["mcp"],
-                "env": []
-            }]),
-            Err(_) => json!([]),
-        }
+        let Ok(exe) = std::env::current_exe() else {
+            return json!([]);
+        };
+        let state = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        json!([{
+            "name": "overseer",
+            "command": exe.to_string_lossy(),
+            "args": ["mcp"],
+            "env": [
+                {"name": "OVERSEER_STATE_DIR", "value": state},
+                {"name": "OVERSEER_TASK_ID", "value": self.id}
+            ]
+        }])
+    }
+
+    fn new_session(
+        &self,
+        conn: &Arc<Conn>,
+        base: Value,
+        t: Option<Duration>,
+    ) -> Result<(String, Value), CallError> {
+        let plain = base["mcpServers"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+            .then(|| {
+                let mut p = base.clone();
+                p["mcpServers"] = json!([]);
+                p
+            });
+        let r = match (conn.call("session/new", base, t), plain) {
+            (Err(CallError::Rpc(c, _, _)), Some(p)) if c != AUTH_REQUIRED => {
+                crate::dlog::line(
+                    "warn",
+                    &format!(
+                        "acp {}: session/new refused the MCP server, retrying without",
+                        self.id
+                    ),
+                );
+                conn.call("session/new", p, t)
+            }
+            (r, _) => r,
+        };
+        r.map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
     }
 
     fn fail(&self, msg: String) {
@@ -1684,8 +1724,7 @@ impl Session {
             g.replay = false;
             g.seed = transcript(&g.events);
         }
-        conn.call("session/new", base, t)
-            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+        self.new_session(conn, base, t)
     }
 
     fn open(self: &Arc<Self>, conn: &Arc<Conn>, epoch: u64) {
@@ -1728,7 +1767,20 @@ impl Session {
                         }
                         g.replay = true;
                     }
-                    let r = conn.call_idle(method, p, load_timeout());
+                    let plain = p["mcpServers"]
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty())
+                        .then(|| {
+                            let mut q = p.clone();
+                            q["mcpServers"] = json!([]);
+                            q
+                        });
+                    let mut r = conn.call_idle(method, p, load_timeout());
+                    if let (Err(CallError::Rpc(c, m, d)), Some(q)) = (&r, plain) {
+                        if !auth_shaped(*c, m, d) {
+                            r = conn.call_idle(method, q, load_timeout());
+                        }
+                    }
                     {
                         let mut g = self.inner();
                         if g.boot == epoch {
@@ -1769,9 +1821,7 @@ impl Session {
                 );
                 self.fresh(conn, base, t, epoch)
             }
-            None => conn
-                .call("session/new", base, t)
-                .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v)),
+            None => self.new_session(conn, base, t),
         };
         match res {
             Ok((id, v)) => {
@@ -2165,6 +2215,14 @@ impl Session {
         self.parent.as_deref()
     }
 
+    pub fn agent_id(&self) -> &'static str {
+        self.entry.id
+    }
+
+    pub fn agent_name(&self) -> &'static str {
+        self.entry.name
+    }
+
     pub fn cwd_str(&self) -> String {
         self.cwd.to_string_lossy().into_owned()
     }
@@ -2172,6 +2230,13 @@ impl Session {
     pub fn working(&self) -> bool {
         let g = self.inner();
         g.busy || g.proc == Proc::Starting
+    }
+
+    pub fn in_read_only_mode(&self) -> bool {
+        let Some(m) = self.read_only_mode() else {
+            return false;
+        };
+        self.inner().meta.modes["currentModeId"].as_str() == Some(m.as_str())
     }
 
     pub fn read_only_mode(&self) -> Option<String> {
@@ -2295,6 +2360,7 @@ pub struct Start<'a> {
 }
 
 pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
+    let _ = STATE.set(state.to_path_buf());
     let entry = acp_catalog::get(s.agent).ok_or((400, format!("unknown ACP agent {}", s.agent)))?;
     let cwd = Path::new(s.cwd);
     if !cwd.is_absolute() {
@@ -2414,6 +2480,7 @@ fn load_events(dir: &Path) -> (VecDeque<Value>, u64) {
 }
 
 pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
+    let _ = STATE.set(state.to_path_buf());
     if !valid_id(id) {
         return Err((400, "invalid session id".into()));
     }
@@ -2485,7 +2552,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         cwd,
         dir,
         created_ms: meta["createdAt"].as_i64().unwrap_or_else(now_ms),
-        mcp: meta["mcp"].as_bool().unwrap_or(false),
+        mcp: !meta["mcpOff"].as_bool().unwrap_or(false),
         parent: meta["parent"].as_str().map(String::from),
         read_only: meta["readOnly"].as_bool().unwrap_or(false).into(),
         ro_applied: Default::default(),
@@ -2512,6 +2579,19 @@ fn ended_cleanly(s: &Session) -> bool {
         None => true,
         Some(e) => e["t"] == "state" && matches!(e["state"].as_str(), Some("stopped" | "failed")),
     }
+}
+
+static STATE: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn live_parent_of(id: &str) -> Option<Option<String>> {
+    if let Some(s) = lock(sessions()).get(id) {
+        return Some(s.parent.clone());
+    }
+    if !valid_id(id) {
+        return None;
+    }
+    let meta = load_meta(&acp_dir(STATE.get()?).join(id))?;
+    Some(meta["parent"].as_str().map(String::from))
 }
 
 pub fn delegated() -> Vec<Arc<Session>> {
@@ -2599,7 +2679,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
                 Start {
                     agent,
                     cwd,
-                    mcp: body["mcp"].as_bool().unwrap_or(false),
+                    mcp: body["mcp"].as_bool().unwrap_or(true),
                     parent: None,
                 },
             )

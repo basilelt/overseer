@@ -29,18 +29,58 @@ fn working(t: &Task) -> bool {
     t.status == status::AUTO || t.status == status::IN_PROGRESS
 }
 
+pub const ACP_OWNER: &str = "acp-session";
+
+pub fn is_acp_owner(t: &Task) -> bool {
+    t.task_type.as_deref() == Some(ACP_OWNER)
+}
+
+pub fn acp_owner(ctx: &Ctx, id: &str) -> Option<Task> {
+    let s = crate::acp::get(&ctx.state_dir, id).ok()?;
+    let cwd = s.cwd_str();
+    let project = tasks::main_root(&mut crate::git::Git::default(), &cwd)
+        .map(|r| r.0)
+        .unwrap_or(cwd);
+    let now = crate::util::now_ms();
+    Some(Task {
+        id: s.id.clone(),
+        title: format!("{} session", s.agent_name()),
+        project,
+        status: if s.is_stopped() {
+            status::COMPLETED
+        } else {
+            status::IN_PROGRESS
+        }
+        .into(),
+        agent: s.agent_id().into(),
+        task_type: Some(ACP_OWNER.into()),
+        parent_id: s.parent().map(String::from),
+        cap: (s.is_read_only() || s.in_read_only_mode()).then(|| Cap::ReadOnly.name().into()),
+        created_ms: now,
+        updated_ms: now,
+        ..Default::default()
+    })
+}
+
+pub fn owner(ctx: &Ctx, reg: &Registry, id: &str) -> Res<Task> {
+    match tasks::get(reg, id) {
+        Ok(t) => Ok(t),
+        Err(e) => acp_owner(ctx, id).ok_or(e),
+    }
+}
+
 pub fn depth(all: &[Task], t: &Task) -> usize {
     let mut n = 0;
-    let mut cur = t.parent_id.as_deref();
+    let mut cur = t.parent_id.clone();
     while let Some(p) = cur {
         n += 1;
         if n > MAX_CHAIN {
             break;
         }
-        cur = all
-            .iter()
-            .find(|x| x.id == p)
-            .and_then(|x| x.parent_id.as_deref());
+        cur = match all.iter().find(|x| x.id == p) {
+            Some(x) => x.parent_id.clone(),
+            None => crate::acp::live_parent_of(&p).flatten(),
+        };
     }
     n
 }
@@ -177,10 +217,14 @@ fn derive(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, String> {
         let Some(pid) = cur.parent_id.clone() else {
             return Ok(cap);
         };
-        let Ok(parent) = tasks::get(reg, &pid) else {
+        let Ok(parent) = owner(ctx, reg, &pid) else {
             return Ok(cap.max(Cap::Ask));
         };
-        cap = cap.max(of_level(level_of(ctx, reg, &parent)?));
+        cap = cap.max(if is_acp_owner(&parent) {
+            Cap::Ask
+        } else {
+            of_level(level_of(ctx, reg, &parent)?)
+        });
         if let Some(c) = stored(&parent) {
             return Ok(cap.max(c));
         }
@@ -280,7 +324,7 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         Value::Null => {}
         Value::String(from) => {
             let sender =
-                tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
+                owner(ctx, &reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
             if sender.id == t.id {
                 return Err(bad("a task cannot cancel itself"));
             }
@@ -330,16 +374,38 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
 
 pub fn stop_acp_children(parents: &[String]) -> usize {
     let mut n = 0;
-    for s in crate::acp::delegated() {
-        if s.parent().is_some_and(|p| parents.iter().any(|x| x == p)) {
-            if s.working() {
-                n += 1;
+    let mut family: Vec<String> = parents.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    let mut grew = true;
+    while grew && seen.len() <= MAX_CHAIN * MAX_LIVE_CHILDREN {
+        grew = false;
+        for s in crate::acp::delegated() {
+            if !seen.contains(&s.id) && s.parent().is_some_and(|p| family.iter().any(|x| x == p)) {
+                seen.insert(s.id.clone());
+                family.push(s.id.clone());
+                grew = true;
+                if s.working() {
+                    n += 1;
+                }
+                let _ = s.cancel();
+                s.stop();
             }
-            let _ = s.cancel();
-            s.stop();
         }
     }
     n
+}
+
+fn cancel_tasks_of(ctx: &Ctx, owners: &[String]) {
+    let Ok(reg) = db(ctx) else { return };
+    let Ok(all) = tasks::all(&reg) else { return };
+    for t in all.iter().filter(|t| {
+        t.parent_id
+            .as_deref()
+            .is_some_and(|p| owners.iter().any(|o| o == p))
+            && live(t)
+    }) {
+        let _ = cancel(ctx, &t.id, &json!({}));
+    }
 }
 
 const ACP_BOOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -393,8 +459,8 @@ fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()
         .map_err(|(_, e)| (409, format!("cannot make {name} read-only: {e}")))
 }
 
-fn live_parent(reg: &Registry, id: &str) -> Res<Task> {
-    let t = tasks::get(reg, id)?;
+fn live_parent(ctx: &Ctx, reg: &Registry, id: &str) -> Res<Task> {
+    let t = owner(ctx, reg, id)?;
     if !live(&t) {
         return Err((
             409,
@@ -406,7 +472,7 @@ fn live_parent(reg: &Registry, id: &str) -> Res<Task> {
 
 pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
     let reg = db(ctx)?;
-    let parent = live_parent(&reg, parent_id)?;
+    let parent = live_parent(ctx, &reg, parent_id)?;
     let agent = b["agent"].as_str().unwrap_or_default();
     let entry =
         crate::acp_catalog::get(agent).ok_or_else(|| bad(format!("unknown ACP agent {agent}")))?;
@@ -453,7 +519,7 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
             crate::acp::Start {
                 agent,
                 cwd: &parent.project,
-                mcp: false,
+                mcp: true,
                 parent: Some(&parent.id),
             },
         )?
@@ -489,7 +555,7 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
 
 fn acp_owned(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<std::sync::Arc<crate::acp::Session>> {
     let reg = db(ctx)?;
-    tasks::get(&reg, parent_id)?;
+    owner(ctx, &reg, parent_id)?;
     let s = crate::acp::get(&ctx.state_dir, sid)?;
     let all = tasks::all(&reg)?;
     let mut family: Vec<String> = descendants(&all, parent_id)
@@ -526,13 +592,26 @@ pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let was = !s.is_stopped();
     let _ = s.cancel();
     s.stop();
+    let mut family = vec![sid.to_string()];
+    let mut i = 0;
+    while i < family.len() && family.len() <= MAX_CHAIN * MAX_LIVE_CHILDREN {
+        let cur = family[i].clone();
+        for k in crate::acp::delegated() {
+            if k.parent() == Some(cur.as_str()) && !family.contains(&k.id) {
+                family.push(k.id.clone());
+            }
+        }
+        i += 1;
+    }
+    stop_acp_children(&[sid.to_string()]);
+    cancel_tasks_of(ctx, &family);
     Ok(json!({"id": sid, "cancelled": was}))
 }
 
 pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
     let reg = db(ctx)?;
-    let parent = live_parent(&reg, s.parent().unwrap_or(parent_id))?;
+    let parent = live_parent(ctx, &reg, s.parent().unwrap_or(parent_id))?;
     let body = b["body"]
         .as_str()
         .map(str::trim)
@@ -580,7 +659,7 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .ok_or_else(|| bad("from must be the id of your own task"))?;
     let reg = db(ctx)?;
-    let sender = tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
+    let sender = owner(ctx, &reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
     let lines = crate::daemon::cached_lines(ctx, Some(id)).map_err(|e| (500, e))?;
     let l = crate::actions::find_line(&lines, id).map_err(|e| (404, e))?;
     if sender.line_id.as_deref() == Some(l.id.as_str()) {

@@ -76,6 +76,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--resume-only",
                 "--load-fails",
                 "--load-only-fails",
+                "--no-mcp",
                 "--auth-on-prompt",
                 "--auth-on-prompt-no-methods",
                 "--busy-on-prompt",
