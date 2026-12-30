@@ -459,4 +459,69 @@ fn a_quorum_with_an_agent_that_cannot_ask_is_refused_when_it_starts() {
     let why = votes["votes"][0]["reason"].as_str().unwrap();
     assert!(why.starts_with("could not start: "), "{why}");
     assert_eq!(votes["outcome"], "rejected");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(app.req("POST", &format!("/v1/tasks/{root}/cancel"), json!({})));
+    });
+    let (code, v) = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("tasks still answer after the failed start");
+    assert_eq!(code, 200, "{v}");
+}
+
+#[test]
+fn a_task_without_a_session_yet_starts_again_with_its_prompt_and_limits() {
+    let mut app = App::new("ll-fresh", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let tasks: Vec<(Value, String)> = ["codex", "vibe"]
+        .iter()
+        .map(|a| {
+            let t = started(&app, &id(&root), a);
+            let term = t["termId"].as_str().unwrap().to_string();
+            (t, term)
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    app.crash_and_restart();
+    for (t, term) in &tasks {
+        let ready = wait_for(|| {
+            let now = app.task(&id(t));
+            let (code, x) = app.req("GET", &format!("/v1/terms/{term}"), Value::Null);
+            (now["status"] == "in_progress" && code == 200 && x["exited"] == false).then_some(now)
+        });
+        assert_eq!(ready["termId"], term.as_str(), "it keeps its terminal");
+    }
+    let c = cmd(&app, &tasks[0].1);
+    assert!(has(&c, ["--ask-for-approval", "on-request"]), "{c:?}");
+    let log = wait_for(|| {
+        let l = std::fs::read_to_string(app.fx.base.join("stub.log")).unwrap();
+        (l.matches("vibe ").count() >= 2).then_some(l)
+    });
+    assert!(!log.contains("<prompt>"), "{log}");
+}
+
+#[test]
+fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
+    let app = App::new("ll-many", json!({"autoConcurrency": 0}));
+    let root = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt(&app), "agent": "claude",
+               "quorum": {"workers": ["claude"], "reviewers": ["claude"]}}),
+    ));
+    let child = |n: usize| {
+        let body = json!({"title": format!("part {n}"), "project": wt(&app), "parentId": root});
+        app.req("POST", "/v1/tasks", body)
+    };
+    let mut last = Value::Null;
+    for n in 0..32 {
+        let (code, v) = child(n);
+        assert_eq!(code, 201, "{v}");
+        last = v;
+    }
+    let path = format!("/v1/tasks/{}", id(&last));
+    app.ok("PATCH", &path, json!({"status": "pending"}));
+    app.ok("PATCH", &path, json!({"status": "auto"}));
+    assert_eq!(child(33).0, 429);
 }

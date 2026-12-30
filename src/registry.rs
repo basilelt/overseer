@@ -24,6 +24,7 @@ pub struct Marks {
     pub workspace_id: Option<String>,
     pub hold_pending: bool,
     pub held_at: Option<String>,
+    pub task_id: Option<String>,
     pub notes: Vec<serde_json::Value>,
 }
 
@@ -193,6 +194,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("workspaces", "parent_id", "TEXT"),
     ("lines", "hold_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("lines", "held_at", "TEXT"),
+    ("lines", "task_id", "TEXT"),
     ("lines", "notes", "TEXT"),
     ("tasks", "rank", "REAL"),
     ("tasks", "origin", "TEXT"),
@@ -355,7 +357,7 @@ impl Registry {
         self.conn
             .query_row(
                 "SELECT id, ticket_override, pinned, held_by_user, closed_at IS NOT NULL, launch_args,
-                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes
+                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes, task_id
                  FROM lines WHERE agent = ?1 AND session_id = ?2",
                 params![agent, session_id],
                 |r| {
@@ -375,6 +377,7 @@ impl Registry {
                         workspace_id: r.get(10)?,
                         hold_pending: r.get(11)?,
                         held_at: r.get(12)?,
+                        task_id: r.get(14)?,
                         notes: crate::notes::parse(r.get::<_, Option<String>>(13)?.as_deref()),
                     })
                 },
@@ -557,6 +560,7 @@ impl Registry {
             "hold_pending" => "UPDATE lines SET hold_pending = COALESCE(?2, 0) WHERE id = ?1",
             "held_at" => "UPDATE lines SET held_at = ?2 WHERE id = ?1",
             "env_ref" => "UPDATE lines SET env_ref = ?2 WHERE id = ?1",
+            "task_id" => "UPDATE lines SET task_id = ?2 WHERE id = ?1",
             "title_override" => "UPDATE lines SET title_override = ?2 WHERE id = ?1",
             "workspace_id" => "UPDATE lines SET workspace_id = ?2 WHERE id = ?1",
             "state" => "UPDATE lines SET state = ?2 WHERE id = ?1",
@@ -801,6 +805,35 @@ mod tests {
                 .unwrap()
                 .pinned
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_session_in_the_terminal_of_a_task_keeps_belonging_to_it() {
+        let dir = std::env::temp_dir().join(format!("sb-reg-task-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        reg.conn
+            .execute_batch(
+                "INSERT INTO tasks (id, number, title, description, project, status, agent, model, effort, created_ms, updated_ms, cap, line_id)
+                   VALUES ('t1', 1, 'x', '', '/p', 'completed', 'claude', '', 'high', 5, 5, 'ask', 'first');",
+            )
+            .unwrap();
+        let line = Line {
+            agent: "claude",
+            session_id: "s2".into(),
+            state: "idle",
+            ..Default::default()
+        };
+        let (id, _) = reg.upsert_line(&line, None, None, 1000).unwrap();
+        assert!(crate::tasks::of_line(&reg, &id).unwrap().is_none());
+        reg.set_mark(&id, "task_id", Some("t1")).unwrap();
+        let marks = reg.marks("claude", "s2").unwrap();
+        assert_eq!(marks.task_id.as_deref(), Some("t1"));
+        assert_eq!(crate::tasks::of_line(&reg, &id).unwrap().unwrap().id, "t1");
+        let limited = crate::tasks::limited_places(&reg).unwrap();
+        assert!(limited.contains(&id) && limited.contains("first"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

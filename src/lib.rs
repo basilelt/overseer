@@ -1618,6 +1618,15 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
+        // The agent can move to a new session in its terminal (/clear): the task goes with it.
+        let task = l
+            .term_id
+            .as_deref()
+            .and_then(term::get)
+            .and_then(|t| t.info().task_id);
+        if task.is_some() && task != marks.task_id {
+            reg.set_mark(&l.id, "task_id", task.as_deref())?;
+        }
         let in_limits = [Some(&l.id), l.term_id.as_ref()]
             .into_iter()
             .flatten()

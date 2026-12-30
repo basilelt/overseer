@@ -307,8 +307,15 @@ fn task_of(reg: &Registry, s: &Saved) -> Result<Option<crate::tasks::Task>, Stri
     read().map_err(|(_, e)| e)
 }
 
-fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> (Vec<Saved>, Relaunches) {
+struct Wanted {
+    keep: Vec<Saved>,
+    how: Relaunches,
+    again: Vec<crate::tasks::Unstarted>,
+}
+
+fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
     let mut how = Relaunches::new();
+    let mut again = vec![];
     let keep = saved.into_iter().filter_map(|mut s| {
         let by_hand = s.task_id.is_none();
         let refused = |why: &str| {
@@ -333,6 +340,20 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> (Vec<Sav
             refused("its task was cancelled");
             return None;
         }
+        // No session to resume yet: the saved command has neither the prompt nor today's limits.
+        if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
+            if t.status == crate::status::IN_PROGRESS && t.term_id.as_ref() == Some(&s.id) {
+                again.push(crate::tasks::Unstarted {
+                    task_id: t.id,
+                    term_id: s.id,
+                    line_id: None,
+                    session: String::new(),
+                    size: (s.cols.max(20), s.rows.max(5)),
+                });
+                return None;
+            }
+            s.launch = vec![];
+        }
         if let Some(agent) = s.agent.clone() {
             match crate::delegation::relaunch(ctx, reg, &agent, Some(&t), &s.flags, &s.cwd) {
                 Ok(r) => {
@@ -348,7 +369,7 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> (Vec<Sav
         Some(s)
     });
     let keep = keep.collect();
-    (keep, how)
+    Wanted { keep, how, again }
 }
 
 pub fn continue_prompt(cause: &str) -> String {
@@ -414,8 +435,8 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
     let saved = remap_codex_roots(&codex_dir, state_dir, saved);
     let probe = crate::procs::System;
-    let (saved, how) = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
-    let (saved, restart) = triage(saved, |agent, sid| {
+    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
+    let (saved, mut restart) = triage(keep, |agent, sid| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
             &codex_dir,
@@ -425,6 +446,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         )
         .is_some()
     });
+    restart.extend(again);
     let restart = if mode == AfterReboot::Agents {
         restart
     } else {
