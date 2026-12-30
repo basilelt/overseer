@@ -95,6 +95,7 @@ describe.each(keyboards)('%s', (_, send) => {
   it('sends several lines as one paste, or as Enter presses when the program takes none', () => {
     expect(send('one\ntwo', true)).toBe(`${START}one\ntwo${END}`);
     expect(send('one\ntwo', false)).toBe('one\rtwo');
+    expect(send('one\r\ntwo', false)).toBe('one\rtwo');
   });
 });
 

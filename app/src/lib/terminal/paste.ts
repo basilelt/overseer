@@ -9,5 +9,5 @@ export function bracketed(text: string, on: boolean): string {
 // A keyboard can commit a whole clipboard entry or a dictated paragraph as typed text.
 export function typedText(text: string, on: boolean): string {
   if (text.length < 2 || !CONTROL.test(text)) return text;
-  return bracketed(on ? text : text.replace(/\n/g, '\r'), on);
+  return bracketed(on ? text : text.replace(/\r?\n/g, '\r'), on);
 }

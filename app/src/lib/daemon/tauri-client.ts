@@ -82,11 +82,31 @@ export class TauriDaemon implements DaemonClient {
       else if (m.length === 0) onClose?.();
     };
     const attach = await invoke<number>(CMD.termAttach, this.s({ termId, onData: channel }));
+    // Tauri runs concurrent commands in any order, so typed text goes out one command at a time.
+    let queued = '';
+    let sending = false;
+    const flush = () => {
+      if (!queued) return;
+      const data = queued;
+      queued = '';
+      sending = true;
+      const done = () => {
+        sending = false;
+        flush();
+      };
+      invoke(CMD.termWrite, this.s({ attach, data })).then(done, done);
+    };
     return {
-      write: (data) => void invoke(CMD.termWrite, this.s({ attach, data })).catch(() => {}),
+      write: (data) => {
+        queued += data;
+        if (!sending) flush();
+      },
       resize: (cols, rows, cell) => void invoke(CMD.termResize, this.s({ attach, cols, rows, cellWidth: cell?.width, cellHeight: cell?.height })).catch(() => {}),
       background: (on) => void invoke(CMD.termBackground, this.s({ attach, background: on })).catch(() => {}),
-      close: () => void invoke(CMD.termDetach, this.s({ attach })).catch(() => {}),
+      close: () => {
+        flush();
+        void invoke(CMD.termDetach, this.s({ attach })).catch(() => {});
+      },
     };
   }
 
