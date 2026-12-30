@@ -450,3 +450,110 @@ fn delegate_task_without_acp_still_starts_a_terminal_task_for_an_agent_with_both
     );
     assert_eq!(v["agent"], "opencode", "{out}");
 }
+
+#[test]
+fn a_message_never_lowers_the_stored_read_only_flag() {
+    let mut app = app(
+        "acpd-brk-recompute",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    assert_eq!(v["readOnly"], true, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    let meta = app.fx.state.join("acp").join(&sid).join("meta.json");
+    eprintln!(
+        "BRKX2 meta before {:?}",
+        std::fs::read_to_string(&meta).map(|s| s.contains("\"readOnly\":true"))
+    );
+    let p = app.fx.state.join("config.json");
+    let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    c.as_object_mut().unwrap().remove("startArgs");
+    std::fs::write(&p, c.to_string()).unwrap();
+    app.crash_and_restart();
+    let marker = app.fx.wt.join("brk.txt");
+    let m = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": format!("term touch {}", marker.display())}),
+    );
+    eprintln!("BRKX2 message {m:?}");
+    wait(|| {
+        session(&app, &sid)["state"] == "ready" && session(&app, &sid)["lastReply"] != "echo: hi"
+    });
+    eprintln!("BRKX2 session {}", session(&app, &sid));
+    assert!(!marker.exists(), "stored read-only was dropped");
+}
+
+#[test]
+fn a_revived_read_only_child_is_put_back_in_its_read_only_mode() {
+    let mut app = app(
+        "acpd-brk-resume",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["lastReply"] == "echo: hi");
+    let modes = |app: &App| {
+        let v = app.ok(
+            "GET",
+            &format!("/v1/acp/sessions/{sid}/events?after=0"),
+            Value::Null,
+        );
+        v.to_string().matches("current_mode_update").count()
+    };
+    let before = modes(&app);
+    app.crash_and_restart();
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/resume"), json!({}));
+    wait(|| session(&app, &sid)["state"] == "ready");
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/prompt"),
+        json!({"text": "yo"}),
+    );
+    wait(|| session(&app, &sid)["lastReply"] == "echo: yo");
+    let after = modes(&app);
+    eprintln!(
+        "BRKX3 before {before} after {after} shown {}",
+        session(&app, &sid)["modes"]["currentModeId"]
+    );
+    assert!(
+        after > before,
+        "no session/set_mode after the reload: before {before}, after {after}"
+    );
+}
+
+#[test]
+fn an_acp_session_of_a_terminal_agent_is_refused_when_its_own_defaults_are_looser_than_the_cap() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-loose-defaults",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "default"]}),
+        &[("OVERSEER_ACP_CODEX", cmd.as_str())],
+    );
+    let parent = root(&app, "claude", "boss");
+    let home = app.fx.base.join("home/.codex");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("config.toml"), "approval_policy = \"never\"\n").unwrap();
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations"),
+        json!({"agent": "codex", "acp": true, "title": "t", "description": "d"}),
+    );
+    assert_eq!(code, 409, "{v}");
+    std::fs::write(
+        home.join("config.toml"),
+        "approval_policy = \"untrusted\"\n",
+    )
+    .unwrap();
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations"),
+        json!({"agent": "codex", "acp": true, "title": "t", "description": "d"}),
+    );
+    assert_eq!(code, 201, "{v}");
+}

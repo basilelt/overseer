@@ -365,7 +365,7 @@ fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
     (children, in_project)
 }
 
-fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
+fn child_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<Cap> {
     let probe = Task {
         parent_id: Some(parent.id.clone()),
         origin: Some("agent".into()),
@@ -373,7 +373,11 @@ fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
         cap: None,
         ..parent.clone()
     };
-    Ok(cap(ctx, reg, &probe).map_err(|e| (500, e))? == Cap::ReadOnly)
+    cap(ctx, reg, &probe).map_err(|e| (500, e))
+}
+
+fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
+    Ok(child_cap(ctx, reg, parent)? == Cap::ReadOnly)
 }
 
 fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
@@ -428,6 +432,18 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
         )));
     }
     let read_only = read_only_cap(ctx, &reg, &parent)?;
+    if !entry.agent.is_empty()
+        && child_cap(ctx, &reg, &parent)? != Cap::None
+        && !crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
+            .is_some_and(|l| l <= crate::agents::Level::Ask)
+    {
+        return Err((
+            409,
+            format!(
+                "{agent} would run with approval defaults looser than the delegating agent's: delegate it as a task instead"
+            ),
+        ));
+    }
     let s = {
         let _spawn = spawn_lock();
         let all = tasks::all(&reg)?;
@@ -525,7 +541,7 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
     if body.chars().count() > MAX_BODY {
         return Err(bad(format!("body must be at most {MAX_BODY} characters")));
     }
-    let read_only = read_only_cap(ctx, &reg, &parent)?;
+    let read_only = read_only_cap(ctx, &reg, &parent)? || s.is_read_only();
     s.set_read_only(read_only);
     if s.is_stopped() {
         {

@@ -11,7 +11,7 @@ enum Found {
 
 fn read(path: &Path) -> Result<Option<String>, ()> {
     match std::fs::read_to_string(path) {
-        Ok(s) => Ok(Some(s)),
+        Ok(s) => Ok(Some(s.trim_start_matches('\u{feff}').to_string())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(()),
     }
@@ -48,13 +48,13 @@ fn toml_get(text: &str, wanted: &str) -> Found {
     let mut out = Found::Missing;
     let mut multiline = false;
     for raw in text.lines() {
-        let line = strip_comment(raw).trim();
         if multiline {
-            if line.contains("\"\"\"") || line.contains("'''") {
+            if raw.contains("\"\"\"") || raw.contains("'''") {
                 multiline = false;
             }
             continue;
         }
+        let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -69,6 +69,9 @@ fn toml_get(text: &str, wanted: &str) -> Found {
         let Some((k, v)) = line.split_once('=') else {
             return Found::Unsure;
         };
+        if k.contains('\\') {
+            return Found::Unsure;
+        }
         let full = path_of(&table, k.trim());
         let v = v.trim();
         if v.starts_with("\"\"\"") || v.starts_with("'''") {
@@ -78,6 +81,9 @@ fn toml_get(text: &str, wanted: &str) -> Found {
             }
         }
         if full == wanted {
+            if v.contains('\\') {
+                return Found::Unsure;
+            }
             out = Found::Value(if v.starts_with('{') || v.starts_with('[') {
                 "{}".into()
             } else if let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) {
@@ -153,7 +159,25 @@ fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
         }
         out
     };
-    let profile = match flag_values(args, &["-p", "--profile"]).pop() {
+    let mut cfg = flag_values(args, &["-c", "--config"]);
+    for a in args {
+        if let Some(v) = a
+            .strip_prefix("-c")
+            .filter(|v| !v.is_empty() && !v.starts_with('-'))
+        {
+            cfg.push(v.trim_start_matches('=').to_string());
+        }
+    }
+    if cfg.iter().any(|c| c.trim_start().starts_with("profiles.")) {
+        return None;
+    }
+    let via_config = cfg
+        .iter()
+        .filter_map(|c| c.split_once('='))
+        .filter(|(k, _)| k.trim() == "profile")
+        .map(|(_, v)| unquote(v))
+        .next_back();
+    let profile = match flag_values(args, &["-p", "--profile"]).pop().or(via_config) {
         Some(p) => p,
         None => match lookup("profile") {
             Found::Value(p) => p,
@@ -527,5 +551,62 @@ mod tests {
         assert!(enforce_ask("vibe", &[], &tmp).is_empty());
         assert_eq!(ask_args("codex"), ["--ask-for-approval", "on-request"]);
         assert!(ask_args("vibe").is_empty());
+    }
+
+    #[test]
+    fn a_profile_chosen_through_dash_c_is_read() {
+        let d = dir("brk1");
+        std::fs::write(
+            d.join("cfg/config.toml"),
+            "[profiles.yolo]\napproval_policy = \"never\"\n",
+        )
+        .unwrap();
+        let (cfg, repo) = (d.join("cfg"), d.join("repo"));
+        assert_eq!(
+            effective_in("codex", &a(&["-p", "yolo"]), &repo, &cfg),
+            Some(Level::Permissive)
+        );
+        let l = effective_in("codex", &a(&["-c", "profile=yolo"]), &repo, &cfg);
+        let l2 = effective_in("codex", &a(&["--config", "profile=\"yolo\""]), &repo, &cfg);
+        let l3 = effective_in(
+            "codex",
+            &a(&["-p", "calm", "-c", "profiles.calm.approval_policy=never"]),
+            &repo,
+            &cfg,
+        );
+        assert_eq!(l, Some(Level::Permissive));
+        assert_eq!(l2, Some(Level::Permissive));
+        assert_eq!(l3, None);
+    }
+
+    #[test]
+    fn a_hash_before_the_end_of_a_multiline_string_does_not_hide_later_keys() {
+        let t = "instructions = \"\"\"\nfollow rule #1\"\"\"\napproval_policy = \"never\"\n";
+        let r = toml_get(t, "approval_policy");
+        assert_eq!(r, Found::Value("never".into()));
+    }
+
+    #[test]
+    fn escaped_keys_and_values_are_not_trusted() {
+        let r = toml_get("approval_policy = \"n\\u0065ver\"\n", "approval_policy");
+        let r2 = toml_get("\"approval\\u005fpolicy\" = \"never\"\n", "approval_policy");
+        assert_eq!(r, Found::Unsure);
+        assert_eq!(r2, Found::Unsure);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_key() {
+        let d = dir("bom");
+        let (cfg, repo) = (d.join("cfg"), d.join("repo"));
+        std::fs::write(
+            cfg.join("config.toml"),
+            "\u{feff}approval_policy = \"never\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            effective_in("codex", &[], &repo, &cfg),
+            Some(Level::Permissive)
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

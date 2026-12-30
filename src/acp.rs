@@ -416,6 +416,7 @@ pub struct Session {
     mcp: bool,
     parent: Option<String>,
     read_only: std::sync::atomic::AtomicBool,
+    ro_applied: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     cv: Condvar,
     conn: Mutex<Option<Arc<Conn>>>,
@@ -1341,6 +1342,7 @@ impl Session {
             Err(e) if e.is_empty() => return,
             Err(e) => return self.fail(e),
         };
+        self.ro_applied.store(false, Ordering::SeqCst);
         let init = conn.call("initialize", self.init_params(), Some(init_timeout()));
         let init = match init {
             Ok(v) => v,
@@ -1600,6 +1602,21 @@ impl Session {
                 return finish("error", Some(e));
             }
         };
+        if self.read_only.load(Ordering::SeqCst) && !self.ro_applied.load(Ordering::SeqCst) {
+            let Some(mode) = self.read_only_mode() else {
+                return finish(
+                    "error",
+                    Some("this session is read-only but the agent has no read-only mode".into()),
+                );
+            };
+            if let Err((_, e)) = self.configure(&json!({"modeId": mode})) {
+                return finish(
+                    "error",
+                    Some(format!("cannot make the session read-only: {e}")),
+                );
+            }
+            self.ro_applied.store(true, Ordering::SeqCst);
+        }
         let (sid, seed) = {
             let mut g = self.inner();
             (g.acp_id.clone().unwrap_or_default(), g.seed.take())
@@ -1738,6 +1755,10 @@ impl Session {
         if was != on {
             self.save();
         }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only.load(Ordering::SeqCst)
     }
 
     fn refuse_read_only(&self) -> Result<(), Rpc> {
@@ -1931,6 +1952,7 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
         mcp: s.mcp,
         parent: s.parent.map(String::from),
         read_only: Default::default(),
+        ro_applied: Default::default(),
         inner: Mutex::new(new_inner(1, VecDeque::new(), open_log(&dir), None, None)),
         cv: Condvar::new(),
         conn: Mutex::new(None),
@@ -2052,6 +2074,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         mcp: meta["mcp"].as_bool().unwrap_or(false),
         parent: meta["parent"].as_str().map(String::from),
         read_only: meta["readOnly"].as_bool().unwrap_or(false).into(),
+        ro_applied: Default::default(),
         inner: Mutex::new(inner),
         cv: Condvar::new(),
         conn: Mutex::new(None),
@@ -2398,6 +2421,7 @@ mod tests {
             mcp: false,
             parent: None,
             read_only: Default::default(),
+            ro_applied: Default::default(),
             inner: Mutex::new(new_inner(1, VecDeque::new(), None, Some("s1".into()), None)),
             cv: Condvar::new(),
             conn: Mutex::new(Some(conn.clone())),

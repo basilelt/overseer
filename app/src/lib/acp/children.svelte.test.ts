@@ -21,6 +21,24 @@ describe('acp children store', () => {
     expect(acpKids.list.map((x) => x.id)).toEqual(['a']);
   });
 
+  it('defers a refresh asked inside the cooldown to its end, once', async () => {
+    vi.useFakeTimers();
+    try {
+      const acpSessions = vi.fn(async () => [s('a', 'T1')]);
+      const api = () => ({ acpSessions });
+      await refreshAcpKids(api);
+      await refreshAcpKids(api);
+      await refreshAcpKids(api);
+      expect(acpSessions).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(KIDS_COOLDOWN_MS + 1);
+      expect(acpSessions).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(KIDS_COOLDOWN_MS * 3);
+      expect(acpSessions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('asks the daemon once per cooldown and once at a time', async () => {
     const acpSessions = vi.fn(async () => [s('a', 'T1')]);
     let now = 0;

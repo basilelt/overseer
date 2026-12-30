@@ -137,7 +137,7 @@ describe('delegated children in the strip', () => {
     expect(p.running).toBe(3);
     expect(p.failed).toBe(2);
     expect(p.agents[7].description).toBe('done work');
-    expect(p.agents[5].activity).toBe('needs input');
+    expect(p.agents[5].activity).toBe('Needs input');
     expect(p.startedAt).toBe('2026-01-01T00:00:00.000Z');
     expect(visible(p, false)).toBe(true);
   });

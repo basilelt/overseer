@@ -1,5 +1,7 @@
 import type { ChatEntry, Todo, SubagentSummary } from '../types';
 import { elapsedMs } from './agents';
+import '../i18n/parts/delegation.use';
+import { t } from '../i18n.svelte';
 import type { Delegation } from '../panel/delegations';
 import { acpDelegationState } from '../panel/delegations';
 
@@ -166,7 +168,7 @@ export function delegatedAgents(list: readonly Delegation[]): ProgressAgent[] {
       endedAt: state === 'running' ? null : iso(s.updatedAt),
       tokens: 0,
       toolCount: 0,
-      activity: st === 'input' ? 'needs input' : null,
+      activity: st === 'input' ? t('delegation.acp.input') : null,
     };
   });
 }
