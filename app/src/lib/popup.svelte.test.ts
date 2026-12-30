@@ -100,7 +100,7 @@ const COVERED_ELSEWHERE = new Set([
   'SourceControl',
   'Tour',
 ]);
-const NOT_A_POPUP = new Set(['AuthPrompt', 'Boundary', 'KanbanView', 'RecordPill', 'Toast']);
+const NOT_A_POPUP = new Set(['AuthPrompt', 'Boundary', 'KanbanView', 'RecordPill', 'Toast', 'VoicePill']);
 
 describe('floating surfaces', () => {
   it('every component that floats above the page holds the native webviews hidden, or is listed with its reason', () => {

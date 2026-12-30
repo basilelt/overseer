@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import { onMount } from 'svelte';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';

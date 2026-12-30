@@ -94,16 +94,16 @@ describe('tour store', () => {
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'extensions']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'crossAgent', 'runProgress', 'systemGpu', 'extensions', 'kittyGraphics', 'visualProof', 'voice']);
     ui.layout = layout;
   });
 
   it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     const saved = [...STEPS];
-    STEPS.splice(0, STEPS.length, ...saved.filter((s) => s.id !== 'extensions'));
+    STEPS.splice(0, STEPS.length, ...saved.filter((s) => !['extensions', 'kittyGraphics', 'visualProof', 'voice'].includes(s.id)));
     try {
       saveSettings({ tourSeen: '0.39' });
-      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips'].includes(n));
+      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'delegations', 'panel'].includes(n));
       expect(tour.phase).toBeNull();
       expect(settings.tourSeen).toBe(TOUR_VERSION);
     } finally {
@@ -135,7 +135,7 @@ describe('tour store', () => {
 
   it('only keeps steps whose target is on screen', async () => {
     await tour.start('full', (n) => n === 'host' || n === 'kanban');
-    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'extensions']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'extensions', 'visualProof']);
   });
 
   it('upgrades an old numeric version to the current release when finished', () => {

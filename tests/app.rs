@@ -628,6 +628,13 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     assert_eq!(r["commit"].as_str().unwrap().len(), 40);
     let msg = common::git(Path::new(&wtp), &["log", "-1", "--format=%s"]);
     assert_eq!(msg.trim(), "task #1: busy");
+    let shot = Path::new(&wtp).join("shot.png");
+    std::fs::write(&shot, b"png").unwrap();
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{id}/proofs"),
+        json!({"path": shot, "name": "after"}),
+    );
     let r = app.ok(
         "POST",
         &format!("/v1/tasks/{id}/review"),
@@ -635,6 +642,7 @@ fn task_start_runs_the_agent_in_a_term_and_goes_in_testing() {
     );
     assert_eq!(r["task"]["status"], "completed");
     read_until(&mut ws, "then merge it (`gh pr merge`)");
+    read_until(&mut ws, "call list_proofs");
     app.ok(
         "POST",
         &format!("/v1/tasks/{id}/review"),
@@ -1661,7 +1669,7 @@ fn mcp_server_talks_to_the_daemon() {
         .collect();
     assert_eq!(replies.len(), 6, "{replies:?}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 19);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 27);
     let child = &replies[2]["result"]["structuredContent"];
     assert_eq!(child["status"], "pending");
     assert_eq!(child["origin"], "agent");
@@ -1996,6 +2004,36 @@ fn transcript_growth_emits_line_activity() {
         .any(|e| e["kind"] == "todos"));
     assert_eq!(paged["plan"][0]["text"], "Wire it");
     assert_eq!(paged["plan"][1]["state"], "pending");
+    for (id, name, input) in [
+        (
+            "toolu_tc1",
+            "TaskCreate",
+            json!({"subject": "Draft", "description": "d"}),
+        ),
+        ("toolu_tc2", "TaskCreate", json!({"subject": "Ship"})),
+        (
+            "toolu_tu1",
+            "TaskUpdate",
+            json!({"taskId": "5", "status": "in_progress"}),
+        ),
+    ] {
+        let e = json!({"type": "assistant", "sessionId": sid, "timestamp": ts, "message": {"content": [
+            {"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        writeln!(f, "{e}").unwrap();
+        if id == "toolu_tc1" {
+            let r = json!({"type": "user", "uuid": "tc1-res", "sessionId": sid, "timestamp": ts, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "Task #5 created successfully: Draft"}]}});
+            writeln!(f, "{r}").unwrap();
+        }
+    }
+    let todos = wait_for(|| {
+        let a = app.ok("GET", &format!("/v1/lines/{line}/activity"), Value::Null);
+        (a["todos"][0]["text"] == "Draft").then(|| a["todos"].clone())
+    });
+    assert_eq!(
+        todos,
+        json!([{"text": "Draft", "state": "in_progress"}, {"text": "Ship", "state": "pending"}])
+    );
     assert_eq!(added["tool"]["kind"], "edit");
     assert_eq!(added["tool"]["state"], "running");
     let (code, _) = app.req(

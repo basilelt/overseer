@@ -58,6 +58,8 @@ is done. Agent tabs also have a **Chat** view rebuilt live from the agent's sess
 Terminals can optionally be drawn on the GPU with WebGL (Settings, Terminal, **GPU rendering**,
 off by default and experimental), which keeps long output smooth. Clicking in the line you are
 typing, in a shell or an agent like Claude Code or Codex, moves the cursor there like in a text editor.
+Terminals can also show images that programs draw with the kitty graphics protocol (Settings,
+Terminal, **Terminal images**, off by default): they stay in the scrollback and come back after a reconnect.
 The **+** menus list only the agents you have installed; the rest wait under **Not installed**,
 where one click runs an agent's install command in a new terminal, then it is ready to start.
 Coming from Switchboard, the old name of Overseer? When its data is found, Overseer offers to import
@@ -108,7 +110,14 @@ radius, contract changes, where the agent struggled, untested or not yet seen co
 keyboard drives it: J and K walk the files hottest first, the arrows move across the map, Enter
 opens a diff, Esc clears the selection and M switches between list and map.
 
+Agents can also leave visual proof: a screenshot of the running app (taken by Overseer with a
+headless Chromium, Chrome or Edge from the dev server's localhost address) or a screenshot or
+recording of their own. The proof is kept with the task and shown as thumbnails above the diff when
+you review it, so you see the change working before you read the code. Open one full size, delete
+it, or copy it as markdown for the pull request description.
+
 ![Live review](app/docs/screenshots/review-light.png)
+![Visual proof above the diff](app/docs/screenshots/visual-proof-light.png)
 ![Review map](app/docs/screenshots/review-map-dark.png)
 
 <details>
@@ -194,6 +203,11 @@ review work as in the apps; port forwarding does not. Details and the threat mod
 
   ![Run progress strip open above the chat box](app/docs/screenshots/run-progress-dark.png)
 
+- **Hands-free voice**: opt in from the palette and talk to the open session like in a
+  conversation. Overseer waits for you to pause, sends what you said, then reads a short summary
+  of the agent's reply (never the code) and lets you interrupt it by speaking. A pill shows when
+  it is listening, with an instant mute, and the microphone closes when the window is hidden.
+  Recognition uses the browser's or your own OpenAI-compatible transcription server.
 - **Notifications** when an agent needs input or finishes, from agent hooks Overseer can
   install for you.
 - **Agent profiles**: save each CLI's supported model and effort choices, plus named subagent models
@@ -207,9 +221,11 @@ review work as in the apps; port forwarding does not. Details and the threat mod
   Caveman (terse replies) or Ponytail (simplest code that works) for Claude Code, Codex, Gemini CLI,
   opencode, Copilot CLI, Cursor Agent, Amp, Antigravity or Mistral Vibe, from Settings → Agents or the command
   palette. The install runs in a terminal you can watch.
-- **Agents stay in their project**: task agents message each other only within the same
-  project, so they coordinate on shared files without spending tokens on unrelated repositories.
-  Settings → Defaults → Agents message each other turns their messages off entirely.
+- **Agents call other agents**: any agent can hand work to an agent of another CLI or provider (Claude
+  Code to Codex, Gemini to Claude, and so on), wait for its result, cancel it, or message another
+  running session of its project, with no setting to change first. The side panel lists what a
+  session delegated, who runs it and what it cost. Delegation is limited in depth and fan-out, and
+  stays inside the project.
 - **Side tasks or autonomous agents**: when an agent finds a bug outside its task while working,
   merging or reviewing, it can file it as a new task on the board or fix it itself. Settings →
   Defaults → Agents file what they find as tasks picks which.

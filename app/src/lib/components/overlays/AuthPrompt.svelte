@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import ShieldAlert from '@lucide/svelte/icons/shield-alert';
   import KeyRound from '@lucide/svelte/icons/key-round';
   import { t } from '../../i18n.svelte';

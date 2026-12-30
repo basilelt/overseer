@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import Check from '@lucide/svelte/icons/check';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import MessageSquare from '@lucide/svelte/icons/message-square';

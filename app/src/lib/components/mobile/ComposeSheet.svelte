@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import { untrack } from 'svelte';
   import { t } from '../../i18n.svelte';
   import { composeOutcome, composeRequest, composeTarget, type ComposeMode } from '../../mobile/compose';

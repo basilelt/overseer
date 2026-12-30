@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/mobile.use';
   import { atEdge, recall, type Recall } from '../../chat/history';
   import { dropZone } from '../../drop';
   import Mic from '@lucide/svelte/icons/mic';
@@ -396,6 +398,11 @@
   }
   :global(.phone) textarea {
     font-size: var(--fs-xl);
+  }
+  @media (max-height: 500px) and (min-width: 560px) {
+    :global(:root.phone) textarea {
+      min-height: 44px;
+    }
   }
   .ask {
     display: flex;

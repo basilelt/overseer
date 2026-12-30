@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import Menu from '@lucide/svelte/icons/menu';
   import X from '@lucide/svelte/icons/x';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
@@ -457,6 +458,14 @@
     .top {
       padding-top: calc(var(--safe-top) + 2px);
       padding-bottom: 2px;
+    }
+  }
+  @media (max-height: 500px) and (min-width: 560px) {
+    :global(:root.kb) .top {
+      display: none;
+    }
+    :global(:root.kb) .mshell {
+      padding-top: var(--safe-top);
     }
   }
 </style>

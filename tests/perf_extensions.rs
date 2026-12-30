@@ -22,9 +22,17 @@ fn ext_threads(pid: u32) -> usize {
 }
 
 fn children(pid: u32) -> usize {
-    std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .filter(|t| {
+            t.file_name().to_string_lossy() == pid.to_string()
+                || std::fs::read_to_string(t.path().join("comm"))
+                    .is_ok_and(|c| c.trim() == "ovx-spawn")
+        })
+        .filter_map(|t| std::fs::read_to_string(t.path().join("children")).ok())
         .map(|c| c.split_whitespace().count())
-        .unwrap_or(0)
+        .sum()
 }
 
 fn fds(pid: u32) -> usize {
@@ -120,7 +128,7 @@ fn an_enabled_idle_extension_costs_no_process_and_a_used_one_is_bounded_and_goes
 fn a_burst_of_unrelated_events_does_not_wake_an_extension() {
     let app = App::new("perf-ext-events", json!({"autoConcurrency": 0}));
     let pid = app.daemon_pid();
-    install(&app);
+    install_with(&app, |m| m["events"] = json!(["nothing.*"]));
     app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
     let dir = app.fx.base.join("w");
     std::fs::create_dir_all(&dir).unwrap();
@@ -139,13 +147,21 @@ fn crashing_extensions_leak_neither_threads_nor_descriptors() {
         m["events"] = json!([]);
     });
     app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
-    app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+    app.ok(
+        "POST",
+        "/v1/extensions/hello/tools/echo",
+        json!({"arguments": {"text": "x"}}),
+    );
     wait(|| children(pid) == 1);
     let base_fds = fds(pid);
     for _ in 0..12 {
         let (code, _) = app.req("POST", "/v1/extensions/hello/commands/die", json!({}));
         assert_eq!(code, 502);
-        app.ok("POST", "/v1/extensions/hello/commands/greet", json!({}));
+        app.ok(
+            "POST",
+            "/v1/extensions/hello/tools/echo",
+            json!({"arguments": {"text": "x"}}),
+        );
     }
     app.ok("POST", "/v1/extensions/hello/disable", Value::Null);
     wait(|| ext_threads(pid) == 0);

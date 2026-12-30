@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import { untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import PanelRight from '@lucide/svelte/icons/panel-right';
@@ -184,5 +185,10 @@
     flex: none;
     width: 44px;
     height: 44px;
+  }
+  @media (max-height: 500px) and (min-width: 560px) {
+    :global(:root.kb) .chips {
+      display: none;
+    }
   }
 </style>

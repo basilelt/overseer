@@ -26,6 +26,7 @@ export interface Settings {
   lineHeight: number;
   scrollbackLines: number;
   gpuTerminal: boolean;
+  kittyGraphics: boolean;
   sidebarWidth: number;
   panelWidth: number;
   panelOrder: string[];
@@ -35,7 +36,6 @@ export interface Settings {
   autoConcurrency: number;
   autoConcurrencySynced?: boolean;
   autoOrganize: boolean;
-  agentMessaging: boolean;
   agentTasks: boolean;
   kanbanView: 'board' | 'matrix';
   recentHosts: HostTarget[];
@@ -86,6 +86,14 @@ export interface Settings {
   hostAsk: boolean;
   hostChoice: Record<string, HostChoice>;
   hostReconnect: boolean;
+  voiceAutostart?: boolean;
+  voiceBackground?: boolean;
+  voiceSpeak?: boolean;
+  voiceSilenceMs?: number;
+  voiceStt?: 'auto' | 'browser' | 'endpoint';
+  voiceSttUrl?: string;
+  voiceSttModel?: string;
+  voiceSttKey?: string;
   windowHosts?: HostTarget[];
   hostsFolded?: string[];
 }
@@ -102,6 +110,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lineHeight: 1,
   scrollbackLines: DEFAULT_SCROLLBACK_LINES,
   gpuTerminal: false,
+  kittyGraphics: false,
   sidebarWidth: 288,
   panelWidth: 340,
   panelOrder: [],
@@ -110,7 +119,6 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultEffort: 'high',
   autoConcurrency: 2,
   autoOrganize: false,
-  agentMessaging: true,
   agentTasks: true,
   kanbanView: 'board',
   recentHosts: [],
