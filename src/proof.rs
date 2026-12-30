@@ -16,6 +16,10 @@ pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const STALE: Duration = Duration::from_secs(30 * 24 * 3600);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+const THUMB_LIMIT: Duration = Duration::from_secs(10);
+const THUMB_W: u32 = 240;
+const THUMB_H: u32 = 152;
+pub const THUMB_INLINE_MAX: u64 = 96 * 1024;
 const BROWSERS: [&str; 7] = [
     "chromium",
     "chromium-browser",
@@ -99,6 +103,23 @@ pub fn list(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
     Ok(meta_files(&task_dir(ctx, task)))
 }
 
+pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
+    let mut proofs = list(ctx, task)?;
+    let mut out = json!({});
+    let on = crate::registry::Registry::open(&ctx.state_dir)
+        .map(|r| pr_images(&r))
+        .unwrap_or(false);
+    if pr && on && proofs.iter().any(|p| p["kind"] == "image") {
+        match publish_images(ctx, task) {
+            Ok(p) => proofs = p,
+            Err((_, e)) => out["imageError"] = json!(e),
+        }
+    }
+    out["markdown"] = json!(markdown(&proofs));
+    out["proofs"] = json!(proofs);
+    Ok(out)
+}
+
 pub fn count(ctx: &Ctx, task: &str) -> usize {
     meta_files(&task_dir(ctx, task)).len()
 }
@@ -127,6 +148,7 @@ fn remove_proof(dir: &Path, id: &str) {
             let _ = std::fs::remove_file(dir.join(f));
         }
     }
+    let _ = std::fs::remove_file(dir.join(format!("{id}.thumb.png")));
     let _ = std::fs::remove_file(meta);
 }
 
@@ -160,12 +182,16 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
     let file = format!("{id}.{}", n.ext);
     let dest = dir.join(&file);
     std::fs::copy(from, &dest).map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+    let thumb = kind == "image" && make_thumb(&dest, &dir.join(format!("{id}.thumb.png")));
     let at = now_ms();
     let mut v = json!({
         "id": id, "taskId": n.task.id, "name": n.name, "kind": kind, "mime": mime,
         "file": file, "size": size, "source": n.source, "createdMs": at,
         "createdAt": format_rfc3339(at),
     });
+    if thumb {
+        v["thumb"] = json!(true);
+    }
     if let Some(note) = n.note {
         v["note"] = json!(note);
     }
@@ -182,11 +208,76 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
         .and_then(|_| std::fs::rename(&tmp, &meta))
         .map_err(|e| {
             let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(dir.join(format!("{id}.thumb.png")));
             (500, format!("{}: {e}", meta.display()))
         })?;
     evict(&dir);
     changed(ctx, n.task);
     Ok(v)
+}
+
+fn file_url(p: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in p.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn thumb_page(img: &Path) -> String {
+    format!(
+        "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"display:block;width:{THUMB_W}px;height:{THUMB_H}px;object-fit:cover\">",
+        file_url(img)
+    )
+}
+
+fn make_thumb(src: &Path, dest: &Path) -> bool {
+    let Some(bin) = browser() else {
+        return false;
+    };
+    let work = root_of(dest).join(format!(".capture-{}", ulid(now_ms())));
+    if crate::mkdir_private(&work).is_err() {
+        return false;
+    }
+    let page = work.join("thumb.html");
+    let shot = work.join("thumb.png");
+    let ok = std::fs::write(&page, thumb_page(src)).is_ok() && {
+        let mut cmd = Command::new(&bin);
+        cmd.args([
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-dev-shm-usage",
+        ])
+        .arg(format!("--window-size={THUMB_W},{THUMB_H}"))
+        .arg(format!(
+            "--user-data-dir={}",
+            work.join("profile").display()
+        ))
+        .arg(format!("--screenshot={}", shot.display()))
+        .arg(file_url(&page))
+        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+        crate::exec::run_within(&mut cmd, THUMB_LIMIT).is_ok_and(|o| o.status.success())
+            && std::fs::metadata(&shot)
+                .is_ok_and(|m| m.len() > 0 && m.len() <= THUMB_INLINE_MAX * 4)
+            && std::fs::rename(&shot, dest).is_ok()
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    ok
+}
+
+fn root_of(dest: &Path) -> PathBuf {
+    dest.parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
 }
 
 fn changed(ctx: &Ctx, t: &crate::tasks::Task) {
@@ -226,6 +317,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
         .and_then(|s| s.to_str())
         .unwrap_or("proof")
         .to_string();
+    let _g = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     record(
         ctx,
         New {
@@ -459,6 +551,37 @@ pub fn file(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
     }))
 }
 
+pub fn thumb(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
+    task_exists(ctx, task)?;
+    if !plain_id(id) {
+        return Err((404, "no such proof".into()));
+    }
+    let dir = task_dir(ctx, task);
+    let meta: Value = std::fs::read_to_string(dir.join(format!("{id}.json")))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .ok_or((404, "no such proof".to_string()))?;
+    let own = dir.join(format!("{id}.thumb.png"));
+    let (path, mime) = if own.is_file() {
+        (own, "image/png".to_string())
+    } else if meta["kind"] == "image"
+        && meta["size"].as_u64().unwrap_or(u64::MAX) <= THUMB_INLINE_MAX
+    {
+        let f = meta["file"].as_str().filter(|f| plain_name(f));
+        (
+            dir.join(f.ok_or((404, "no thumbnail".to_string()))?),
+            meta["mime"].as_str().unwrap_or("image/png").to_string(),
+        )
+    } else {
+        return Err((404, "no thumbnail".into()));
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(THUMB_INLINE_MAX * 4).read_to_end(&mut bytes))
+        .map_err(|_| (410, "the proof file is gone".to_string()))?;
+    Ok(json!({"id": id, "mime": mime, "kind": "image", "data": base64(&bytes)}))
+}
+
 pub fn delete(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
     task_exists(ctx, task)?;
     if !plain_id(id) || !task_dir(ctx, task).join(format!("{id}.json")).is_file() {
@@ -477,6 +600,172 @@ pub fn purge(ctx: &Ctx, task: &str) {
     }
 }
 
+const PR_IMAGES_KEY: &str = "proofImagesInPr";
+pub const PROOF_BRANCH: &str = "overseer-proofs";
+const GIT_LIMIT: Duration = Duration::from_secs(120);
+
+pub fn pr_images(reg: &crate::registry::Registry) -> bool {
+    matches!(reg.get(PR_IMAGES_KEY), Ok(Some(v)) if v == "true")
+}
+
+pub fn set_pr_images(reg: &crate::registry::Registry, value: &Value) -> Res<bool> {
+    let on = value
+        .as_bool()
+        .ok_or_else(|| bad("value must be a boolean"))?;
+    reg.put(PR_IMAGES_KEY, if on { "true" } else { "false" })
+        .map_err(|e| (500, e))?;
+    Ok(on)
+}
+
+pub fn raw_base(remote: &str) -> Option<String> {
+    if let Some(b) = std::env::var("OVERSEER_PROOF_RAW_BASE")
+        .ok()
+        .filter(|b| !b.is_empty())
+    {
+        return Some(b.trim_end_matches('/').to_string());
+    }
+    let r = remote.trim().trim_end_matches('/');
+    let path = r
+        .strip_prefix("git@github.com:")
+        .or_else(|| r.strip_prefix("ssh://git@github.com/"))
+        .or_else(|| r.strip_prefix("https://github.com/"))
+        .or_else(|| r.strip_prefix("http://github.com/"))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    let plain = |x: &str| {
+        !x.is_empty()
+            && x.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (plain(owner) && plain(repo))
+        .then(|| format!("https://raw.githubusercontent.com/{owner}/{repo}/{PROOF_BRANCH}"))
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut c = Command::new("git");
+    crate::git::git_env(c.arg("-C").arg(dir).args(args));
+    let out = crate::exec::output_within(&mut c, GIT_LIMIT)?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(crate::dlog::redact(
+            String::from_utf8_lossy(&out.stderr).trim(),
+        ))
+    }
+}
+
+fn write_meta(dir: &Path, v: &Value) -> bool {
+    let id = v["id"].as_str().unwrap_or("");
+    let tmp = dir.join(format!("{id}.json.tmp"));
+    std::fs::write(&tmp, v.to_string())
+        .and_then(|_| std::fs::rename(&tmp, dir.join(format!("{id}.json"))))
+        .is_ok()
+}
+
+pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
+    let t = task_exists(ctx, task)?;
+    let mut proofs = meta_files(&task_dir(ctx, task));
+    let repo = t
+        .worktree_path
+        .as_deref()
+        .filter(|p| Path::new(p).is_dir())
+        .unwrap_or(&t.project)
+        .to_string();
+    let remote = git_in(Path::new(&repo), &["remote", "get-url", "origin"])
+        .map(|s| s.trim().to_string())
+        .map_err(|_| {
+            (
+                424,
+                "the project has no origin remote to publish proof images to".to_string(),
+            )
+        })?;
+    let base = raw_base(&remote).ok_or_else(|| {
+        (
+            424,
+            "proof images can only be published to a github.com remote".to_string(),
+        )
+    })?;
+    let dir = task_dir(ctx, task);
+    let fresh: Vec<usize> = (0..proofs.len())
+        .filter(|&i| proofs[i]["kind"] == "image" && proofs[i]["published"] != true)
+        .collect();
+    if !fresh.is_empty() {
+        let _g = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
+        let work = root(&ctx.state_dir).join(format!(".publish-{}", ulid(now_ms())));
+        crate::mkdir_private(&work).map_err(|e| (500, format!("{}: {e}", work.display())))?;
+        let result = push_images(&work, &remote, &dir, task, &proofs, &fresh);
+        let _ = std::fs::remove_dir_all(&work);
+        result.map_err(|e| (502, format!("could not publish the proof images: {e}")))?;
+        for i in fresh {
+            proofs[i]["published"] = json!(true);
+            write_meta(&dir, &proofs[i]);
+        }
+    }
+    for p in proofs.iter_mut().filter(|p| p["published"] == true) {
+        if let (Some(f), true) = (p["file"].as_str(), plain_id(task)) {
+            p["rawUrl"] = json!(format!("{base}/{task}/{f}"));
+        }
+    }
+    Ok(proofs)
+}
+
+fn push_images(
+    work: &Path,
+    remote: &str,
+    dir: &Path,
+    task: &str,
+    proofs: &[Value],
+    fresh: &[usize],
+) -> Result<(), String> {
+    git_in(work, &["init", "-q"])?;
+    git_in(work, &["remote", "add", "origin", remote])?;
+    let have = git_in(
+        work,
+        &[
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--depth",
+            "1",
+            "origin",
+            PROOF_BRANCH,
+        ],
+    )
+    .is_ok();
+    if have {
+        git_in(work, &["checkout", "-q", "-b", PROOF_BRANCH, "FETCH_HEAD"])?;
+    } else {
+        git_in(work, &["checkout", "-q", "--orphan", PROOF_BRANCH])?;
+    }
+    let dest = work.join(task);
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    for &i in fresh {
+        let f = proofs[i]["file"]
+            .as_str()
+            .filter(|f| plain_name(f))
+            .ok_or("a proof has no file")?;
+        std::fs::copy(dir.join(f), dest.join(f)).map_err(|e| format!("{f}: {e}"))?;
+    }
+    git_in(work, &["add", "-A"])?;
+    git_in(
+        work,
+        &[
+            "-c",
+            "user.name=Overseer",
+            "-c",
+            "user.email=overseer@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            &format!("proof images of task {task}"),
+        ],
+    )?;
+    git_in(work, &["push", "-q", "origin", PROOF_BRANCH])?;
+    Ok(())
+}
+
 pub fn markdown(proofs: &[Value]) -> String {
     let mut out = String::from("## Visual proof\n");
     for p in proofs {
@@ -490,6 +779,9 @@ pub fn markdown(proofs: &[Value]) -> String {
         }
         if let Some(n) = p["note"].as_str() {
             out.push_str(&format!(": {n}"));
+        }
+        if let Some(u) = p["rawUrl"].as_str() {
+            out.push_str(&format!("\n\n  ![{name}]({u})"));
         }
     }
     out.push('\n');
@@ -514,7 +806,7 @@ pub fn sweep(state: &Path, now: std::time::SystemTime) {
             && reg
                 .as_ref()
                 .is_some_and(|r| matches!(crate::tasks::get(r, &name), Err((404, _))));
-        if (name.starts_with(".capture-") && stale) || orphan || (stale && !name.starts_with('.')) {
+        if (name.starts_with(".capture-") && stale) || orphan {
             let _ = std::fs::remove_dir_all(p);
         }
     }

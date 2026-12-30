@@ -494,8 +494,7 @@ fn organize_one(ctx: &Ctx, reg: &Registry, project: &str) -> Res<Task> {
     match tasks::start_with(ctx, &t.id, None, true) {
         Ok(started) => Ok(started),
         Err(e) => {
-            let _ = reg.conn.execute("DELETE FROM tasks WHERE id = ?1", [&t.id]);
-            publish("task.deleted", json!({"id": t.id}));
+            tasks::discard(ctx, reg, &t.id);
             Err(e)
         }
     }
