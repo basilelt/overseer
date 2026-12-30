@@ -857,6 +857,66 @@ describe('VoiceSession', () => {
       expect(r.deps.send).toHaveBeenLastCalledWith(said, 'l1', expect.any(AbortSignal));
     });
 
+    async function failedEcho() {
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
+      await speaking(r);
+      r.startSpeech();
+      const say = r.sess.finish.getMockImplementation()!;
+      r.sess.finish.mockImplementationOnce(async () => Promise.reject(new SttError('stt-offline', 'down')));
+      r.frames(QUIET, 2000);
+      vi.setSystemTime(Date.now() + 2000);
+      r.frames(0.4, 400);
+      r.frames(QUIET, 1200);
+      await settle();
+      await settle();
+      expect(r.v.state).toMatchObject({ error: 'stt-offline', kept: 1 });
+      r.sess.finish.mockImplementation(say);
+      vi.setSystemTime(Date.now() + 20_000);
+      return r;
+    }
+
+    it('does not send an echo whose transcription failed with the next sentence', async () => {
+      const r = await failedEcho();
+      r.sess.finish.mockResolvedValueOnce('use staging').mockResolvedValueOnce('I edit.');
+      r.frames(QUIET, 3000);
+      await r.say();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenLastCalledWith('use staging', 'l1', expect.any(AbortSignal));
+      expect(r.deps.draft).toHaveBeenCalledWith('I edit.', 'l1', true);
+      expect(r.v.state).toMatchObject({ kept: 0, ignored: null });
+    });
+
+    it('shows an echo in the pill instead of sending it on Retry, and sends real words', async () => {
+      const r = await failedEcho();
+      r.sess.finish.mockResolvedValueOnce('I edit.');
+      r.v.retry();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.v.state).toMatchObject({ kept: 0, pending: 0, error: null, phase: 'listening', ignored: { text: 'I edit.', to: 'l1' } });
+      r.v.dispatch({ type: 'sendIgnored' });
+      await settle();
+      expect(r.deps.send).toHaveBeenLastCalledWith('I edit.', 'l1', expect.any(AbortSignal));
+      const again = await failedEcho();
+      again.sess.finish.mockResolvedValueOnce('No, stop.');
+      again.v.retry();
+      await settle();
+      await settle();
+      expect(again.deps.send).toHaveBeenLastCalledWith('No, stop.', 'l1', expect.any(AbortSignal));
+    });
+
+    it('leaves an echo in the message box on Retry once voice is off', async () => {
+      const r = await failedEcho();
+      r.v.dispatch({ type: 'disable' });
+      r.sess.finish.mockResolvedValueOnce('I edit.');
+      r.v.retry();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.deps.draft).toHaveBeenCalledWith('I edit.', 'l1', true);
+    });
+
     it('puts what it took for the reply in the message box when the user goes on or stops voice', async () => {
       const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);

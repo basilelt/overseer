@@ -1,4 +1,4 @@
-import { cutsIn, EchoGuard, OPENING_MS, silly } from './echo';
+import { cutsIn, EchoGuard, OPENING_MS, silly, type Judged } from './echo';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttError, SttSession, Utterance } from './stt';
@@ -27,6 +27,8 @@ interface Job {
   text?: string;
   sound?: Utterance;
   draft?: boolean;
+  /** Tells the words of the user from the reply that played when it was recorded. */
+  judge?: (text: string) => Judged;
   /** Its session was closed: only the user can say where it goes. */
   gone?: boolean;
 }
@@ -314,6 +316,7 @@ export class VoiceSession {
     this.sess = null;
     if (!sess || !mic || !stt) return this.dispatch({ type: 'noSpeech' });
     const heard = { from: this.heardAt, after: Math.max(0, this.frames * FRAME_MS - this.vad.gapMs) };
+    const judge = this.echo.hold(heard);
     const split = this.split > 0;
     const { turn } = this;
     const got = mic.stopCapture().then(async (sound) => {
@@ -329,14 +332,14 @@ export class VoiceSession {
       try {
         const { text } = await got;
         if (this.kept.length) await this.deliverKept(false);
-        const { text: own, ignored } = this.echo.judge(text, heard);
+        const { text: own, ignored } = judge(text);
         if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
         const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
         if (noise) this.dispatch({ type: 'speechEnd' });
       } catch (e) {
-        this.failed(e, stt, (e as Lost).sound, to, draft);
+        this.failed(e, stt, (e as Lost).sound, to, draft, judge);
       }
     });
   }
@@ -354,10 +357,10 @@ export class VoiceSession {
     }
   }
 
-  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean) {
+  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, judge: (text: string) => Judged) {
     const { code, partial } = e as Lost;
     if (stt.kind === 'endpoint' && sound) {
-      this.keep({ to, sound, draft });
+      this.keep({ to, sound, draft, judge });
       return this.dispatch({ type: 'sttFailed', error: code });
     }
     const drafted = !partial || this.draft(partial, to, false);
@@ -397,7 +400,10 @@ export class VoiceSession {
           continue;
         }
         const text = await this.transcribe(stt.start(), job.sound!);
-        if (this.drops === drops) this.dispatch({ type: 'recovered', text, to, draft: job.draft, send: asked && !job.draft });
+        if (this.drops !== drops) continue;
+        const { text: own, ignored } = job.judge?.(text) ?? { text, ignored: '' };
+        if (ignored) this.dispatch({ type: 'ignored', text: ignored, to, late: true });
+        else this.dispatch({ type: 'recovered', text: own, to, draft: job.draft, send: asked && !job.draft });
       } catch (e) {
         left.push(job);
         failure = (e as Lost).code ?? 'stt-offline';

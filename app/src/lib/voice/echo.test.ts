@@ -186,6 +186,28 @@ describe('the reply heard back through the microphone', () => {
     expect(hear(MERGE, said, { at, after: 300 }).text).toBe(said);
   });
 
+  it.each([
+    ['Done the yes', 900],
+    ['The pull request okay', 1000],
+    ['The pull request merge it', 1000],
+    ['checks are staging', 3000],
+    ['the checks are yes', 2500],
+  ])('sends an answer or a new word caught after the words of the reply: %j', (heard, at) => {
+    for (const after of [100, 300]) expect(hear(PR, heard, { at, after }).text).toBe(heard);
+  });
+
+  it('judges a sound against the reply it was heard over, even once another one plays', () => {
+    const g = new EchoGuard(() => t);
+    t = 1000;
+    g.begin(LOGIN);
+    t = 1400;
+    g.end();
+    const judge = g.hold({ from: 1100, after: 100 });
+    t = 90_000;
+    g.begin(PR);
+    expect(judge('I edit.')).toEqual({ text: '', ignored: 'I edit.' });
+  });
+
   it('does not send the last words that ring on when the reply ends', () => {
     expect(hear(PR, 'soon as they finish.', { ended: true, after: 100 })).toEqual({ text: '', ignored: 'soon as they finish.' });
   });

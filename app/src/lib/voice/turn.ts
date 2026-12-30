@@ -37,7 +37,7 @@ export type TurnEvent =
   | { type: 'speechEnd' }
   | { type: 'noSpeech' }
   | ({ type: 'transcript'; draft?: boolean } & Said)
-  | ({ type: 'ignored' } & Said)
+  | ({ type: 'ignored'; late?: boolean } & Said)
   | { type: 'sendIgnored' }
   | ({ type: 'recovered'; draft?: boolean; send?: boolean } & Said)
   | { type: 'retry' }
@@ -177,9 +177,11 @@ export function step(s: TurnState, e: TurnEvent): Step {
       return rest({ ...s, pending: Math.max(0, s.pending - 1) });
     case 'transcript':
       return said(s, e);
-    case 'ignored':
-      if (s.phase === 'off') return rest({ ...s, pending: Math.max(0, s.pending - 1) }, spill({ ...s, ignored: { text: e.text, to: e.to } }));
-      return rest({ ...s, pending: Math.max(0, s.pending - 1), ignored: { text: e.text, to: e.to } }, spill(s));
+    case 'ignored': {
+      const pending = e.late ? s.pending : Math.max(0, s.pending - 1);
+      if (s.phase === 'off') return rest({ ...s, pending }, spill({ ...s, ignored: { text: e.text, to: e.to } }));
+      return rest({ ...s, pending, ignored: { text: e.text, to: e.to } }, spill(s));
+    }
     case 'sendIgnored':
       if (!s.ignored) return stay(s);
       return said({ ...s, pending: s.pending + 1, ignored: null }, s.ignored);

@@ -127,6 +127,7 @@ export class EchoGuard {
     const early = elapsed * 1000 < ONSET_MS;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => r === w || (soundsAs(w, r) && !keys.includes(r))))) return false;
+    if (!silly(text) && adds(keys, reply)) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
@@ -139,11 +140,53 @@ export class EchoGuard {
     return echoed.length * 2 >= keys.length;
   }
 
+  /** Judges what was heard against the reply of now, even once another one plays. */
+  hold(h: Heard): (transcript: string) => Judged {
+    const then = new EchoGuard(this.now);
+    Object.assign(then, { spoken: this.spoken, from: this.from, until: this.until });
+    return (transcript) => then.judge(transcript, h);
+  }
+
   judge(transcript: string, h: Heard): Judged {
     const text = transcript.trim();
     if (!this.spoken || !text || h.from >= this.until + ECHO_TAIL_MS) return { text, ignored: '' };
     return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
+}
+
+const SOUNDS: [RegExp, string][] = [
+  [/^(?:th|ph|[fv])/, 'f'],
+  [/^(?:wr|[rwl])/, 'r'],
+  [/^(?:kn|[mn])/, 'n'],
+  [/^[aeiouhy]/, 'a'],
+  [/^[pb]/, 'p'],
+  [/^[td]/, 't'],
+  [/^[ckqgj]/, 'k'],
+  [/^[sz]/, 's'],
+];
+const onset = (w: string) => SOUNDS.find(([re]) => re.test(w))?.[1] ?? w[0];
+
+/** Whether a word follows words of the reply and is not the next one misheard: those keep how they start. */
+function adds(keys: string[], reply: string[]): boolean {
+  let best = 0;
+  let found = false;
+  for (let i = 0; i < reply.length; i++) {
+    let at = i - 1;
+    let hits = 0;
+    let own = false;
+    for (const k of keys) {
+      const next = hits ? reply.slice(at + 1, at + 4) : reply.slice(i, i + 1);
+      const j = next.findIndex((r) => close(k, r));
+      if (j >= 0) {
+        at += j + 1;
+        hits++;
+      } else if (hits && next.length) own ||= !REFUSAL.includes(k) && (INTERJECTION.has(k) ? k[0] !== next[0][0] : hits > 1 && !FUNCTION.has(k) && onset(k) !== onset(next[0]));
+      else own ||= hits > 1;
+    }
+    if (hits > best || (hits === best && !own)) found = own;
+    best = Math.max(best, hits);
+  }
+  return found;
 }
 
 /** Whether a cut or misheard `r` can come out as `w`, as "stopped" does as "stop". */
