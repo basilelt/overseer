@@ -18,7 +18,7 @@ const hoisted = vi.hoisted(() => {
     },
     visible: { value: true },
     handlers: null as MicHandlers | null,
-    mic: { startCapture: vi.fn(), stopCapture: vi.fn(), discardCapture: vi.fn(), close: vi.fn() },
+    mic: { startCapture: vi.fn(), stopCapture: vi.fn(), close: vi.fn() },
   };
 });
 
@@ -36,6 +36,7 @@ const { vstate } = await import('./voice-state.svelte');
 const { settings } = await import('../settings/settings.svelte');
 
 beforeEach(() => {
+  vi.stubGlobal('webkitSpeechRecognition', class {});
   hoisted.visible.value = true;
   vi.clearAllMocks();
 });

@@ -39,6 +39,7 @@ export class Vad {
   private floor = 0.004;
   private run = 0;
   private quiet = 0;
+  private lastGap = 0;
   private on = false;
   private strict = false;
   private warm = 0;
@@ -63,6 +64,16 @@ export class Vad {
 
   get echoLevel(): number {
     return this.echo;
+  }
+
+  /** Silence since the last sound of this turn, or the pause that ended it. */
+  get gapMs(): number {
+    return this.on ? this.quiet : this.lastGap;
+  }
+
+  /** How long a sound lasts before it counts as speech. */
+  get startMs(): number {
+    return (this.strict ? this.o.strictFrames : this.o.startFrames) * FRAME_MS;
   }
 
   setStrict(strict: boolean) {
@@ -177,6 +188,7 @@ export class Vad {
     this.quiet += FRAME_MS;
     if (this.quiet >= this.o.hangMs) {
       this.on = false;
+      this.lastGap = this.quiet;
       this.quiet = 0;
       return 'end';
     }

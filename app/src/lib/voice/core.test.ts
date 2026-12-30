@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, speakBudgetMs, STT_TIMEOUT_MS } from './core';
+import { MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply } from './core';
 import { QUIET, rig, SPEECH } from './mock-rig';
 import { SttError } from './stt';
 
@@ -17,7 +17,7 @@ describe('VoiceSession', () => {
     await settle();
     await settle();
     expect(r.mic.startCapture).toHaveBeenCalledTimes(1);
-    expect(r.deps.send).toHaveBeenCalledWith('fix the bug');
+    expect(r.deps.send).toHaveBeenCalledWith('fix the bug', 'l1');
     expect(r.deps.reply).toHaveBeenCalled();
     await settle();
     expect(r.v.state.phase).toBe('speaking');
@@ -128,22 +128,23 @@ describe('VoiceSession', () => {
     expect(r.v.state.phase).toBe('listening');
   });
 
-  it('mutes instantly: discards the turn, closes the microphone, sends nothing', async () => {
+  it('mutes instantly and leaves the half sentence in the message box instead of sending it', async () => {
     const r = rig();
     await r.start();
     r.frames(SPEECH, 400);
     expect(r.v.state.phase).toBe('hearing');
     r.v.dispatch({ type: 'mute' });
-    expect(r.mic.discardCapture).toHaveBeenCalled();
+    expect(r.mic.stopCapture).toHaveBeenCalled();
     expect(r.mic.close).toHaveBeenCalled();
     await settle();
     expect(r.deps.send).not.toHaveBeenCalled();
+    expect(r.deps.draft).toHaveBeenCalledWith('fix the bug', 'l1', true);
     r.v.dispatch({ type: 'unmute' });
     await settle();
     expect(r.deps.open).toHaveBeenCalledTimes(2);
   });
 
-  it('drops a transcript that comes back after muting', async () => {
+  it('still sends a finished sentence whose transcript comes back after muting', async () => {
     let resolve: (t: string) => void = () => {};
     const r = rig();
     r.sess.finish.mockImplementation(() => new Promise<string>((res) => (resolve = res)));
@@ -153,7 +154,7 @@ describe('VoiceSession', () => {
     r.v.dispatch({ type: 'mute' });
     resolve('late words');
     await settle();
-    expect(r.deps.send).not.toHaveBeenCalled();
+    expect(r.deps.send).toHaveBeenCalledWith('late words', 'l1');
   });
 
   it('closes the microphone when hidden and reopens it when visible', async () => {
@@ -203,8 +204,9 @@ describe('VoiceSession', () => {
 
   it('turns voice off when no recognizer is available', async () => {
     const r = rig({ stt: () => null });
-    await r.start();
-    r.frames(SPEECH, 400);
+    r.v.dispatch({ type: 'enable' });
+    await settle();
+    expect(r.deps.open).not.toHaveBeenCalled();
     expect(r.v.state).toMatchObject({ phase: 'off', error: 'stt-unsupported' });
   });
 
@@ -220,7 +222,7 @@ describe('VoiceSession', () => {
     slow.sess.finish.mockImplementation(() => new Promise(() => {}));
     await slow.start();
     await slow.say();
-    await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 10);
+    await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 1010);
     expect(slow.v.state.phase).toBe('listening');
     expect(slow.deps.send).not.toHaveBeenCalled();
     const unsupported = rig();
@@ -249,7 +251,7 @@ describe('VoiceSession', () => {
 
   it('aborts the wait for a reply when stopped', async () => {
     let signal!: AbortSignal;
-    const r = rig({ reply: vi.fn((_t, s: AbortSignal) => ((signal = s), new Promise<string>(() => {}))) });
+    const r = rig({ reply: vi.fn((_t, s: AbortSignal) => ((signal = s), new Promise<null>(() => {}))) });
     await r.start();
     await r.say();
     await settle();
@@ -294,15 +296,16 @@ describe('VoiceSession', () => {
 
   it('publishes the final state when an effect raises another event', async () => {
     const r = rig({ stt: () => null });
-    await r.start();
-    r.frames(SPEECH, 400);
+    r.v.dispatch({ type: 'enable' });
+    await settle();
+    expect(r.deps.open).not.toHaveBeenCalled();
     expect(r.v.state.phase).toBe('off');
     expect(r.states.at(-1)?.phase).toBe('off');
     expect(r.states.at(-1)?.error).toBe('stt-unsupported');
   });
 
   it('does not stay on speaking when the reply has nothing to say', async () => {
-    const r = rig({ reply: vi.fn(async () => '![](x.png)') });
+    const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: '![](x.png)' })) });
     r.speaker.speak.mockImplementation((_t, _l, _r, end) => (end(), () => {}));
     await r.start();
     await r.say();
@@ -312,13 +315,257 @@ describe('VoiceSession', () => {
     expect(r.states.at(-1)?.phase).toBe('listening');
   });
 
-  it('never sends a turn that hit the length cap and recalibrates', async () => {
-    const r = rig();
-    await r.start();
-    r.frames(SPEECH, MAX_TURN_MS + 1000);
-    await settle();
-    await settle();
-    expect(r.deps.send).not.toHaveBeenCalled();
+  describe('nothing the user says is lost', () => {
+    const texts = (r: ReturnType<typeof rig>, ...list: string[]) => {
+      for (const x of list) r.sess.finish.mockResolvedValueOnce(x);
+    };
+    const quiet = () => vi.advanceTimersByTimeAsync(0).then(settle);
+
+    it('sends a sentence of more than a minute whole, as one message', async () => {
+      const r = rig();
+      await r.start();
+      texts(r, 'the first minute', 'and the end');
+      r.frames(SPEECH, SPLIT_MS + 5000);
+      expect(r.mic.stopCapture).toHaveBeenCalledTimes(1);
+      expect(r.mic.startCapture).toHaveBeenCalledTimes(2);
+      await quiet();
+      expect(r.v.state.phase).toBe('hearing');
+      expect(r.deps.send).not.toHaveBeenCalled();
+      r.frames(QUIET, 600);
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.deps.send).toHaveBeenCalledWith('the first minute and the end', 'l1');
+    });
+
+    it('splits at a pause between words when there is one', async () => {
+      const r = rig();
+      await r.start();
+      r.frames(SPEECH, SPLIT_FROM_MS + 1000);
+      expect(r.mic.stopCapture).not.toHaveBeenCalled();
+      r.frames(QUIET, 200);
+      expect(r.mic.stopCapture).toHaveBeenCalledTimes(1);
+      expect(r.v.state.phase).toBe('hearing');
+    });
+
+    it('does not split what the browser itself is transcribing', async () => {
+      const r = rig();
+      Object.assign(r.stt, { kind: 'browser' });
+      await r.start();
+      r.frames(SPEECH, SPLIT_MS + 5000);
+      expect(r.mic.stopCapture).not.toHaveBeenCalled();
+      expect(r.v.state.phase).toBe('hearing');
+    });
+
+    it('stops hearing when a minute of sound had no word in it', async () => {
+      const r = rig();
+      await r.start();
+      texts(r, '', '');
+      r.frames(SPEECH, SPLIT_MS + 1000);
+      await quiet();
+      expect(r.v.state.phase).not.toBe('hearing');
+      r.frames(SPEECH, 60_000);
+      await quiet();
+      expect(r.v.state.phase).toBe('listening');
+      expect(r.deps.send).not.toHaveBeenCalled();
+    });
+
+    it('sends a sentence to the session it was started in, though another one is open by the end', async () => {
+      const r = rig();
+      await r.start();
+      r.frames(SPEECH, 400);
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
+      r.frames(QUIET, 600);
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledWith('fix the bug', 'l1');
+    });
+
+    it('sends two sentences in the order they were said even when the second is transcribed first', async () => {
+      const r = rig();
+      await r.start();
+      let first!: (t: string) => void;
+      r.sess.finish.mockImplementationOnce(() => new Promise<string>((res) => (first = res)));
+      texts(r, 'two');
+      await r.say();
+      await settle();
+      await r.say();
+      await quiet();
+      first('one');
+      await quiet();
+      expect((r.deps.send as ReturnType<typeof vi.fn>).mock.calls).toEqual([['one two', 'l1']]);
+    });
+
+    it('keeps the audio when the server is down and sends it on Retry', async () => {
+      const r = rig();
+      await r.start();
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down')).mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+      await r.say();
+      await quiet();
+      expect(r.v.state).toMatchObject({ error: 'stt-offline', kept: 1 });
+      r.v.retry();
+      expect(r.v.state).toMatchObject({ error: null, phase: 'transcribing' });
+      await quiet();
+      expect(r.v.state).toMatchObject({ error: 'stt-offline', kept: 1, phase: 'listening' });
+      texts(r, 'saved words');
+      r.v.retry();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledWith('saved words', 'l1');
+      expect(r.v.state).toMatchObject({ error: null, kept: 0 });
+      r.v.retry();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the kept audio with the next sentence once the server is back', async () => {
+      const r = rig();
+      await r.start();
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+      await r.say();
+      await quiet();
+      texts(r, 'new words', 'old words');
+      await r.say();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledWith('old words new words', 'l1');
+      expect(r.v.state).toMatchObject({ error: null, kept: 0 });
+    });
+
+    it('closes the microphone rather than keep recording for a server that stays down', async () => {
+      const r = rig({ pcmMs: MAX_KEPT_MS });
+      await r.start();
+      r.sess.finish.mockRejectedValue(new SttError('stt-offline', 'down'));
+      await r.say();
+      await quiet();
+      expect(r.v.state.muted).toBe(false);
+      await r.say();
+      await quiet();
+      expect(r.v.state).toMatchObject({ muted: true, kept: 2 });
+    });
+
+    it('puts what the browser heard before failing in the message box', async () => {
+      const r = rig();
+      Object.assign(r.stt, { kind: 'browser' });
+      await r.start();
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'network', 'half a')).mockRejectedValueOnce(new SttError('stt-offline', 'network'));
+      await r.say();
+      await quiet();
+      expect(r.deps.draft).toHaveBeenCalledWith('half a', 'l1', false);
+      expect(r.v.state).toMatchObject({ error: 'stt-partial', kept: 0 });
+      await r.say();
+      await quiet();
+      expect(r.v.state.error).toBe('stt-lost');
+    });
+
+    it('puts a message the agent did not take in the message box of its session', async () => {
+      const r = rig({ send: vi.fn(async () => Promise.reject(new Error('refused'))) });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(r.deps.draft).toHaveBeenCalledWith('fix the bug', 'l1', false);
+      expect(r.v.state).toMatchObject({ error: 'send-failed', kept: 0 });
+    });
+
+    it('keeps words said with no session open, and sends them to the one opened next', async () => {
+      const target = vi.fn((): string | null => null);
+      const r = rig({ target });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(r.deps.send).not.toHaveBeenCalled();
+      expect(r.v.state).toMatchObject({ error: 'no-session', kept: 1 });
+      r.v.retry();
+      await quiet();
+      expect(r.v.state).toMatchObject({ error: 'no-session', kept: 1 });
+      target.mockReturnValue('l9');
+      r.v.retry();
+      await quiet();
+      expect(r.deps.send).toHaveBeenCalledWith('fix the bug', 'l9');
+    });
+
+    it('never moves the words of a closed session to another one unless asked', async () => {
+      const send = vi.fn(async (_t: string, to: string) => (to === 'l1' ? Promise.reject(new NoSession('gone')) : { lineId: to, cursor: 1 }));
+      const r = rig({ send });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(r.v.state).toMatchObject({ error: 'no-session', kept: 1 });
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
+      texts(r, 'for two');
+      await r.say();
+      await quiet();
+      expect(send.mock.calls.filter((c) => c[1] === 'l2')).toEqual([['for two', 'l2']]);
+      r.v.retry();
+      await quiet();
+      expect(send).toHaveBeenLastCalledWith('fix the bug', 'l2');
+    });
+
+    it('keeps the last words when the microphone is unplugged or voice is stopped mid-sentence', async () => {
+      for (const end of [(r: ReturnType<typeof rig>) => r.handlers().onLost(), (r: ReturnType<typeof rig>) => r.v.dispatch({ type: 'disable' })]) {
+        const r = rig({ draft: vi.fn(() => false) });
+        await r.start();
+        r.frames(SPEECH, 400);
+        end(r);
+        await quiet();
+        expect(r.deps.draft).toHaveBeenCalledWith('fix the bug', 'l1', true);
+        expect(r.v.state).toMatchObject({ phase: 'off', kept: 1 });
+        r.v.dispatch({ type: 'dismissError' });
+        r.v.retry();
+        await quiet();
+        expect(r.v.state).toMatchObject({ kept: 0, error: null });
+      }
+    });
+  });
+
+  describe('replies are read whatever the user does meanwhile', () => {
+    it('reads a question of the agent, then its reply, each once', async () => {
+      let more!: (r: Reply) => void;
+      let done!: (r: Reply | null) => void;
+      const r = rig({ reply: vi.fn((_t, _s, m) => ((more = m), new Promise<Reply | null>((res) => (done = res)))) });
+      await r.start();
+      await r.say();
+      await settle();
+      await settle();
+      more({ id: 'q', text: 'May I run it?' });
+      more({ id: 'q', text: 'May I run it?' });
+      expect(r.speaker.speak).toHaveBeenCalledTimes(1);
+      r.endSpeech();
+      expect(r.v.state.phase).toBe('waiting');
+      done({ id: 'a', text: 'It ran.' });
+      await settle();
+      expect(r.speaker.speak).toHaveBeenLastCalledWith('It ran.', 'en', 1, expect.any(Function), expect.any(Function));
+      r.endSpeech();
+      expect(r.v.state.phase).toBe('listening');
+    });
+
+    it('reads two replies that carry the same id and the same words', async () => {
+      const r = rig({ reply: vi.fn(async () => ({ id: 'a:0', text: 'Done.' })) });
+      await r.start();
+      for (let i = 0; i < 2; i++) {
+        await r.say();
+        await settle();
+        await settle();
+        r.endSpeech();
+        r.frames(QUIET, 3000);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
+      expect(r.speaker.speak).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads the first reply after a second message was sent, then the second', async () => {
+      const done: ((r: Reply) => void)[] = [];
+      const r = rig({ reply: vi.fn(() => new Promise<Reply | null>((res) => void done.push(res))) });
+      await r.start();
+      for (let i = 0; i < 2; i++) {
+        await r.say();
+        await settle();
+        await settle();
+      }
+      expect(done).toHaveLength(2);
+      done[0]({ id: '1', text: 'First.' });
+      done[1]({ id: '2', text: 'Second.' });
+      await settle();
+      r.endSpeech();
+      r.endSpeech();
+      expect(r.speaker.speak.mock.calls.map((c) => c[0])).toEqual(['First.', 'Second.']);
+    });
   });
 
   it('reports the server as offline when recognition times out and cancels it', async () => {
@@ -326,7 +573,7 @@ describe('VoiceSession', () => {
     r.sess.finish.mockImplementation(() => new Promise(() => {}));
     await r.start();
     await r.say();
-    await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 10);
+    await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 1010);
     expect(r.sess.cancel).toHaveBeenCalled();
     expect(r.v.state).toMatchObject({ phase: 'listening', error: 'stt-offline' });
   });
@@ -384,18 +631,17 @@ describe('VoiceSession', () => {
       expect(r.v.state.phase).toBe('speaking');
     }
 
-    async function interrupt(r: ReturnType<typeof rig>, heard: string) {
+    async function interrupt(r: ReturnType<typeof rig>, heard: string, ms = 600) {
       r.sess.finish.mockResolvedValue(heard);
       r.frames(QUIET, 2000);
-      r.frames(0.4, 500);
-      r.frames(0.4, 100);
+      r.frames(0.4, ms);
       r.frames(QUIET, 1200);
       await settle();
       await settle();
     }
 
     it('does not send its own reply back to the session when the microphone hears it', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
       r.startSpeech();
       await interrupt(r, 'I added the regression test in the login test file. It fails on the URL code and passes with a fix.');
@@ -404,29 +650,30 @@ describe('VoiceSession', () => {
     });
 
     it('does not send the garbled start of its own reply', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
-      await interrupt(r, 'I edit.');
+      await interrupt(r, 'I edit.', 400);
       expect(r.deps.send).toHaveBeenCalledTimes(1);
+      expect(r.v.state.ignored).toEqual({ text: 'I edit.', to: 'l1' });
     });
 
     it('does not send a recognizer hallucination heard over the reply', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
-      await interrupt(r, 'Thank you very much.');
+      await interrupt(r, 'Thank you very much.', 400);
       expect(r.deps.send).toHaveBeenCalledTimes(1);
     });
 
     it('delivers what the user said over the reply without the echo', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
       await interrupt(r, 'Wait, stop that is the wrong approach. It fails on the old code and passes with the fix.');
       expect(r.speaker.stop).toHaveBeenCalled();
-      expect(r.deps.send).toHaveBeenLastCalledWith(expect.stringMatching(/^Wait, stop that is the wrong approach\.?$/));
+      expect(r.deps.send).toHaveBeenLastCalledWith(expect.stringMatching(/^Wait, stop that is the wrong approach\.?$/), 'l1');
     });
 
     it('delivers the same words once the reply is over, even when they quote it', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
       r.endSpeech();
       await vi.advanceTimersByTimeAsync(2000);
@@ -435,11 +682,11 @@ describe('VoiceSession', () => {
       await r.say();
       await settle();
       await settle();
-      expect(r.deps.send).toHaveBeenLastCalledWith('Fix the old code so it passes with the fix.');
+      expect(r.deps.send).toHaveBeenLastCalledWith('Fix the old code so it passes with the fix.', 'l1');
     });
 
     it('keeps filtering after the reply was cut short by the interruption itself', async () => {
-      const r = rig({ reply: vi.fn(async () => REPLY) });
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
       r.frames(QUIET, 2000);
       r.frames(0.4, 600);

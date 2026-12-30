@@ -23,6 +23,7 @@ export class SttError extends Error {
   constructor(
     readonly code: 'stt-unsupported' | 'stt-offline',
     message: string,
+    readonly partial = '',
   ) {
     super(message);
   }
@@ -83,7 +84,9 @@ export function endpointStt(c: SttConfig, fetcher: typeof fetch): Stt {
           }
           if (!res.ok) throw new SttError('stt-offline', `HTTP ${res.status}`);
           const body = (await res.json().catch(() => null)) as { text?: unknown } | null;
-          return typeof body?.text === 'string' ? body.text.trim() : '';
+          if (ctl.signal.aborted) return '';
+          if (typeof body?.text !== 'string') throw new SttError('stt-offline', 'the answer has no text');
+          return body.text.trim();
         },
       };
     },
@@ -95,10 +98,14 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
     kind: 'browser',
     start() {
       let rec: Recognition | null = null;
+      let before = '';
       let text = '';
+      let quick = 0;
+      let startedAt = 0;
       let failed: SttError | null = null;
       let done: (() => void) | null = null;
       let ended = false;
+      let cancelled = false;
       try {
         rec = new Ctor();
         rec.continuous = true;
@@ -107,7 +114,7 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
         rec.onresult = (ev) => {
           let s = '';
           for (let i = 0; i < ev.results.length; i++) s += ev.results[i][0].transcript;
-          text = s;
+          text = `${before} ${s}`.trim();
         };
         rec.onerror = (ev) => {
           const code = ev.error;
@@ -115,21 +122,34 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
           else if (code === 'network') failed = new SttError('stt-offline', code);
         };
         rec.onend = () => {
+          // Chrome ends a long recognition by itself while the user is still talking.
+          if (!done && !failed && !cancelled && (quick = Date.now() - startedAt < 1000 ? quick + 1 : 0) < 3) {
+            before = text;
+            try {
+              begin();
+              return;
+            } catch {}
+          }
           ended = true;
           done?.();
         };
-        rec.start();
+        const begin = () => {
+          startedAt = Date.now();
+          rec!.start();
+        };
+        begin();
       } catch (e) {
         failed = new SttError('stt-unsupported', errorText(e));
         ended = true;
       }
       return {
         cancel() {
+          cancelled = true;
           rec?.abort();
         },
         finish() {
           return new Promise<string>((resolve, reject) => {
-            const settle = () => (failed ? reject(failed) : resolve(text.trim()));
+            const settle = () => (failed ? reject(new SttError(failed.code, failed.message, text.trim())) : resolve(text.trim()));
             if (ended) return settle();
             done = settle;
             try {

@@ -75,9 +75,14 @@ describe('endpointStt', () => {
     await expect(bad.start().finish(utt)).rejects.toBeInstanceOf(SttError);
   });
 
-  it('returns empty text for an unreadable body and nothing when cancelled', async () => {
-    const odd = endpointStt({ ...cfg, url: 'u' }, vi.fn(async () => new Response('nope')) as unknown as typeof fetch);
-    expect(await odd.start().finish(utt)).toBe('');
+  it('reports an answer without text as a failure, so the words are not lost', async () => {
+    for (const body of ['nope', '{}']) {
+      const odd = endpointStt({ ...cfg, url: 'u' }, vi.fn(async () => new Response(body)) as unknown as typeof fetch);
+      await expect(odd.start().finish(utt)).rejects.toMatchObject({ code: 'stt-offline' });
+    }
+  });
+
+  it('returns nothing when cancelled', async () => {
     let reject: (e: unknown) => void = () => {};
     const slow = endpointStt({ ...cfg, url: 'u' }, vi.fn(() => new Promise((_, r) => (reject = r))) as unknown as typeof fetch);
     const s = slow.start();
@@ -97,11 +102,41 @@ describe('browserStt', () => {
     expect(await s.finish(utt)).toBe('bonjour le monde');
   });
 
-  it('settles when recognition already ended', async () => {
+  it('goes on with everything heard so far when the browser ends recognition by itself', async () => {
     const s = browserStt(Fake, '').start();
-    Fake.last.onresult?.({ results: [[{ transcript: 'hi' }]] });
-    Fake.last.onend?.();
+    const r = Fake.last;
+    r.onresult?.({ results: [[{ transcript: 'first part' }]] });
+    r.started = false;
+    r.onend?.();
+    expect(r.started).toBe(true);
+    r.onresult?.({ results: [[{ transcript: 'second part' }]] });
+    expect(await s.finish(utt)).toBe('first part second part');
+  });
+
+  it('gives up restarting a recognition that ends at once every time, and settles with what it has', async () => {
+    const s = browserStt(Fake, '').start();
+    const r = Fake.last;
+    r.onresult?.({ results: [[{ transcript: 'hi' }]] });
+    let starts = 0;
+    r.start = () => void starts++;
+    for (let i = 0; i < 10; i++) r.onend?.();
+    expect(starts).toBe(2);
     expect(await s.finish(utt)).toBe('hi');
+  });
+
+  it('does not start again after a cancel or a failure', async () => {
+    const s = browserStt(Fake, '').start();
+    s.cancel();
+    Fake.last.started = false;
+    Fake.last.onend?.();
+    expect(Fake.last.started).toBe(false);
+    const f = browserStt(Fake, '').start();
+    Fake.last.onresult?.({ results: [[{ transcript: 'half a sentence' }]] });
+    Fake.last.onerror?.({ error: 'network' });
+    Fake.last.started = false;
+    Fake.last.onend?.();
+    expect(Fake.last.started).toBe(false);
+    await expect(f.finish(utt)).rejects.toMatchObject({ code: 'stt-offline', partial: 'half a sentence' });
   });
 
   it('maps service errors to unsupported or offline', async () => {
