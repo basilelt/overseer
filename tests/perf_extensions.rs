@@ -151,6 +151,7 @@ fn a_burst_of_unrelated_events_does_not_wake_an_extension() {
     app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
     let dir = app.fx.base.join("w");
     std::fs::create_dir_all(&dir).unwrap();
+    common::git(&dir, &["init", "-q", "-b", "main"]);
     for i in 0..20 {
         app.ok("POST", "/v1/projects", json!({"path": dir, "n": i}));
     }
