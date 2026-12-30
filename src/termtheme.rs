@@ -11,7 +11,8 @@ pub struct Theme {
 
 static THEME: RwLock<Option<Theme>> = RwLock::new(None);
 
-const DA1: &[u8] = b"\x1b[?62;22c";
+pub const DA1: &[u8] = b"\x1b[?62;22c";
+pub const DA1_GRACE_MS: u64 = 150;
 const MAX_SEQ: usize = 32;
 
 pub fn current() -> Option<Theme> {
@@ -162,6 +163,7 @@ fn classify(s: &[u8]) -> Seq {
 pub struct Scanner {
     carry: Vec<u8>,
     graphics: bool,
+    pub deferred: bool,
     pub notify: bool,
 }
 
@@ -206,7 +208,9 @@ impl Scanner {
                 }
                 Seq::Graphics => self.graphics = true,
                 Seq::Da1(n) => {
-                    if !(self.graphics && attached) {
+                    if self.graphics && attached {
+                        self.deferred = true;
+                    } else {
                         out.extend_from_slice(DA1);
                     }
                     self.graphics = false;
@@ -316,7 +320,10 @@ mod tests {
     fn leaves_da1_to_the_attached_client_after_a_graphics_query() {
         let mut s = Scanner::default();
         assert!(s.feed(ICAT, None, true).is_empty());
+        assert!(s.deferred);
+        s.deferred = false;
         assert_eq!(s.feed(b"\x1b[c", None, true), DA1.to_vec());
+        assert!(!s.deferred);
     }
 
     #[test]

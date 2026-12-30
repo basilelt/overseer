@@ -15,10 +15,11 @@ export interface KittyLimits {
   image: number;
   total: number;
   placements: number;
+  images: number;
 }
 
-export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, image: 32 << 20, total: 96 << 20, placements: 4096 };
-export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, image: 12 << 20, total: 32 << 20, placements: 1024 };
+export const DESKTOP_LIMITS: KittyLimits = { payload: 24 << 20, image: 32 << 20, total: 96 << 20, placements: 4096, images: 1024 };
+export const PHONE_LIMITS: KittyLimits = { payload: 8 << 20, image: 12 << 20, total: 32 << 20, placements: 1024, images: 256 };
 
 export interface KittyHost {
   cell(): { width: number; height: number } | null;
@@ -423,7 +424,7 @@ export class KittyGraphics {
       return this.fail(keys, 'ENOMEM', 'too many images waiting to be decoded', given, muted);
     }
     this.queued += data.length;
-    const settle = muted ? undefined : this.host.slot?.();
+    const settle = muted || this.reply(keys, given, 'E', false, false) === null ? undefined : this.host.slot?.();
     const send = settle ?? ((d: string) => this.host.reply(d));
     this.queue = this.queue.then(async () => {
       try {
@@ -471,7 +472,7 @@ export class KittyGraphics {
   }
 
   private evict(keep: KittyImage): void {
-    while (this.total > this.limits.total) {
+    while (this.total > this.limits.total || this.images.size > this.limits.images) {
       let oldest: KittyImage | null = null;
       for (const img of this.images.values()) if (img !== keep && (!oldest || img.used < oldest.used)) oldest = img;
       if (!oldest) return;

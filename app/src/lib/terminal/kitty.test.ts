@@ -464,6 +464,23 @@ describe('transmission', () => {
     await vi.waitFor(() => expect(got).toEqual([undefined]));
   });
 
+  it('keeps the number of stored images under the cap, dropping the oldest', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, images: 3 });
+    for (let i = 1; i <= 5; i++) r.feed(apc(`a=t,f=24,s=1,v=1,q=2,i=${i}`, rgb(1, 1)));
+    expect([...r.g.images.keys()]).toEqual([3, 4, 5]);
+    await settle();
+  });
+
+  it('opens no reply slot for a transmission that can never be answered', () => {
+    const slot = vi.fn(() => () => {});
+    const r = rig(DESKTOP_LIMITS, { slot });
+    r.feed(apc('a=t,f=24,s=1,v=1,q=2,i=1', rgb(1, 1)));
+    r.feed(apc('a=t,f=24,s=1,v=1', rgb(1, 1)));
+    expect(slot).not.toHaveBeenCalled();
+    r.feed(apc('a=t,f=24,s=1,v=1,i=2', rgb(1, 1)));
+    expect(slot).toHaveBeenCalledTimes(1);
+  });
+
   it('inflates compressed data and rejects a bomb', async () => {
     const raw = new Uint8Array(4 * 4 * 4).fill(9);
     const z = new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'));

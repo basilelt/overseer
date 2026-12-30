@@ -129,7 +129,7 @@ fn terms_report_the_cell_size_in_pixels_for_kitty_icat() {
 const PROBE: &str = "python3 -c 'import os,select,termios,tty;fd=os.open(\"/dev/tty\",os.O_RDWR);old=termios.tcgetattr(fd);tty.setraw(fd);os.write(fd,b\"\\x1b_Gi=1,a=q,t=d,s=1,v=1,f=24;AAAA\\x1b\\\\\\x1b[c\");r=select.select([fd],[],[],1.5)[0];b=os.read(fd,64) if r else b\"\";termios.tcsetattr(fd,termios.TCSADRAIN,old);print(\"probe\",len(b))'\n";
 
 #[test]
-fn the_daemon_leaves_da1_to_the_attached_client_after_a_graphics_query() {
+fn the_daemon_answers_da1_late_after_a_graphics_query_nobody_answered() {
     let app = App::new("termgfx", json!({}));
     let wt = app.fx.wt.to_string_lossy().into_owned();
     let t = app.ok(
@@ -140,7 +140,7 @@ fn the_daemon_leaves_da1_to_the_attached_client_after_a_graphics_query() {
     let id = t["id"].as_str().unwrap().to_string();
     let mut a = app.ws(&id);
     send(&mut a, PROBE);
-    read_until(&mut a, "probe 0");
+    read_until(&mut a, "probe 9");
 }
 
 #[test]

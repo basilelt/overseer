@@ -470,6 +470,8 @@
       link?.dispose();
       replay.dispose();
       painting.end();
+      void kitty?.then((k) => k.dispose()).catch(() => {});
+      kitty = null;
       link = null;
       io = null;
       term?.dispose();

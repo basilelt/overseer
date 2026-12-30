@@ -736,7 +736,7 @@ fn partial_query_len(data: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
-fn pump(t: &Term, reader: Reader, gen: u64, mut handshake: bool) {
+fn pump(t: &Arc<Term>, reader: Reader, gen: u64, mut handshake: bool) {
     let Reader { mut r, fd } = reader;
     #[cfg(unix)]
     let pump = gate::Pump::enter(fd.is_some());
@@ -781,17 +781,27 @@ fn pump(t: &Term, reader: Reader, gen: u64, mut handshake: bool) {
                         }
                     }
                 }
-                if let Err(p) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.push(chunk)))
-                {
-                    crate::dlog::line(
-                        "error",
-                        &format!(
-                            "term {}: output handling panicked ({}); still streaming",
-                            t.info().id,
-                            crate::util::panic_text(p.as_ref())
-                        ),
-                    );
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.push(chunk))) {
+                    Ok(true) => {
+                        let t = t.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(
+                                crate::termtheme::DA1_GRACE_MS,
+                            ));
+                            t.late_da1();
+                        });
+                    }
+                    Ok(false) => {}
+                    Err(p) => {
+                        crate::dlog::line(
+                            "error",
+                            &format!(
+                                "term {}: output handling panicked ({}); still streaming",
+                                t.info().id,
+                                crate::util::panic_text(p.as_ref())
+                            ),
+                        );
+                    }
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
@@ -952,7 +962,7 @@ impl Term {
             .map_or_else(|| crate::screen::render(&[], cols, rows), |s| s.grid())
     }
 
-    fn push(&self, b: &[u8]) {
+    fn push(&self, b: &[u8]) -> bool {
         let mut o = lock(&self.out);
         o.total += b.len() as u64;
         let now = now_ms();
@@ -967,11 +977,18 @@ impl Term {
         o.subs.retain(|s| s.feed(&chunk));
         let attached = !o.subs.is_empty();
         let reply = o.scan.feed(b, crate::termtheme::current(), attached);
+        let deferred = std::mem::take(&mut o.scan.deferred);
         drop(o);
         if !reply.is_empty() {
             let mut w = lock(&self.writer);
             let _ = w.write_all(&reply).and_then(|_| w.flush());
         }
+        deferred
+    }
+
+    fn late_da1(&self) {
+        let mut w = lock(&self.writer);
+        let _ = w.write_all(crate::termtheme::DA1).and_then(|_| w.flush());
     }
 
     fn notify_theme(&self, dark: bool) {
