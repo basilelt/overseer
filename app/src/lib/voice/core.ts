@@ -59,8 +59,8 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
-  /** The computer whose sessions are on screen. */
-  host?: () => string;
+  /** The computer whose sessions are on screen, once known. */
+  host?: () => string | undefined;
   /** Whether the session is open. */
   takes?: (to: string) => boolean;
   saved?: KeptStore;
@@ -167,12 +167,19 @@ export class VoiceSession {
   /** The session on screen. */
   private target(): string | null {
     const to = this.d.target();
-    if (to && this.d.host) this.hosts.set(to, this.d.host());
+    const host = this.d.host?.();
+    if (to && host) this.hosts.set(to, host);
     return to;
   }
 
-  private away({ host }: Job): boolean {
-    return !!host && !!this.d.host && host !== this.d.host();
+  private away({ host }: Pick<Job, 'host'>): boolean {
+    const now = this.d.host?.();
+    return !!host && !!now && host !== now;
+  }
+
+  /** Why words for this session are kept. */
+  private unsent(to: string | null | undefined): Unsent {
+    return !to ? 'no-session' : this.away({ host: this.hosts.get(to) }) ? 'other-host' : 'not-sent';
   }
 
   /** Saves how the speakers were heard once a reply is over. */
@@ -486,7 +493,7 @@ export class VoiceSession {
     this.kept = [...jobs, ...this.kept];
     this.dispatch({ type: 'kept', n: this.kept.length });
     const { sound, gone } = jobs[0];
-    this.dispatch({ type: 'unsent', error: sound ? 'stt-offline' : gone ? 'not-sent' : 'no-session' });
+    this.dispatch({ type: 'unsent', error: this.away(jobs[0]) ? 'other-host' : sound ? 'stt-offline' : this.unsent(gone) });
   }
 
   /** Tries again what could not be transcribed or had no session to go to. */
@@ -510,7 +517,7 @@ export class VoiceSession {
   private draft(text: string, to: string | null, tell: boolean, echo?: boolean): boolean {
     if (to && this.put(text, to, tell)) return true;
     this.keep({ to: null, text, draft: true, echo, gone: to ?? undefined });
-    this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
+    this.dispatch({ type: 'unsent', error: this.unsent(to) });
     return false;
   }
 
@@ -543,7 +550,7 @@ export class VoiceSession {
     } catch (e) {
       const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
       if (!drafted) this.keep({ to: null, text, gone: to ?? undefined });
-      this.dispatch({ type: 'sendFailed', reason: !drafted ? (to ? 'not-sent' : 'no-session') : e instanceof Unsure ? 'send-unsure' : undefined });
+      this.dispatch({ type: 'sendFailed', reason: !drafted ? this.unsent(to) : e instanceof Unsure ? 'send-unsure' : undefined });
       return null;
     }
   }

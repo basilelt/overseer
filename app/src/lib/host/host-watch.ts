@@ -52,7 +52,7 @@ export async function load(link: HostLink) {
   };
   const [lines, terms, tasks, projects, w] = await Promise.all([a.lines().catch(() => null), a.terms().catch(() => null), a.tasks().catch(() => null), a.projects().catch(() => null), ws()]);
   if (seq !== loads.get(link) || !link.watching) return;
-  link.data = { lines: lines ?? link.data.lines, terms: terms ?? link.data.terms, tasks: tasks ?? link.data.tasks, activity: {} };
+  link.data = { lines: lines ?? link.data.lines, terms: terms ?? link.data.terms, tasks: tasks ?? link.data.tasks, activity: {}, host: lines ? link.key : link.data.host };
   if (projects) link.projects = projects;
   if (w) link.ws = w;
 }

@@ -387,6 +387,7 @@ class AppState {
       const cur = this.data;
       this.data = {
         ...cur,
+        host: lines ? hostKey(this.conn.target) : cur.host,
         lines: mergeFetched(lines ?? cur.lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
         terms: withAdded(mergeFetched(terms ?? cur.terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
         tasks: this.edits.tasks.over(mergeFetched(tasks ?? cur.tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),

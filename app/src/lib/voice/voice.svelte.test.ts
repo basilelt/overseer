@@ -10,7 +10,6 @@ const hoisted = vi.hoisted(() => {
     ch,
     pres,
     app: {
-      conn: { target: { kind: 'local' } },
       selected: { lineId: 'l1' } as { lineId: string } | null,
       data: { lines: [{ line: { id: 'l1', agent: 'claude' }, local: { busy: false } }] as { line: { id: string; agent?: string; state?: string }; local?: { busy?: boolean; needsInput?: boolean } }[] },
       api: { broadcast: vi.fn(async () => ({ id: 'b', results: [{ target: 'l1', result: 'sent' }] })), chat: vi.fn(async () => ({ cursor: 3, entries: [] })) },
