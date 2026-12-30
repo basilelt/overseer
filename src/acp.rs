@@ -345,6 +345,8 @@ pub struct Session {
     dir: PathBuf,
     created_ms: i64,
     mcp: bool,
+    parent: Option<String>,
+    read_only: std::sync::atomic::AtomicBool,
     inner: Mutex<Inner>,
     cv: Condvar,
     conn: Mutex<Option<Arc<Conn>>>,
@@ -486,6 +488,7 @@ impl Session {
             "agent": self.entry.id,
             "name": self.entry.name,
             "cwd": self.cwd.to_string_lossy(),
+            "parent": self.parent,
             "state": Session::state_name(&g),
             "needsInput": !g.perms.is_empty(),
             "error": g.error,
@@ -523,6 +526,8 @@ impl Session {
             "loadSession": g.meta.caps["loadSession"].as_bool().unwrap_or(false),
             "resumeSession": !g.meta.caps["sessionCapabilities"]["resume"].is_null(),
             "mcp": self.mcp,
+            "parent": self.parent,
+            "modes": g.meta.modes,
             "createdAt": self.created_ms,
             "updatedAt": g.updated_ms,
         });
@@ -694,6 +699,7 @@ impl Session {
 
     fn fs_write(&self, p: &Value) -> Result<Value, Rpc> {
         self.check_session(p)?;
+        self.refuse_read_only()?;
         let path = p["path"]
             .as_str()
             .ok_or((INVALID_PARAMS, "path is required".into()))?;
@@ -713,6 +719,7 @@ impl Session {
 
     fn term_create(&self, p: &Value) -> Result<Value, Rpc> {
         self.check_session(p)?;
+        self.refuse_read_only()?;
         let cmd = p["command"]
             .as_str()
             .filter(|c| !c.is_empty())
@@ -1525,6 +1532,70 @@ impl Session {
         json!({"events": out, "next": next, "gap": gap && after != 0 && after + 1 < first, "state": Session::state_name(&g), "needsInput": !g.perms.is_empty()})
     }
 
+    pub fn set_read_only(&self, on: bool) {
+        self.read_only
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn refuse_read_only(&self) -> Result<(), Rpc> {
+        if self.read_only.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err((
+                INVALID_PARAMS,
+                "this session is read-only: its delegating agent may not change anything".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn revive(self: &Arc<Self>) -> Res<()> {
+        if !self.claim() {
+            return Ok(());
+        }
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("acp-boot".into())
+            .spawn(move || me.run_boot())
+            .map(|_| ())
+            .map_err(|e| (500, e.to_string()))
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        matches!(self.inner().proc, Proc::Stopped | Proc::Failed)
+    }
+
+    pub fn parent(&self) -> Option<&str> {
+        self.parent.as_deref()
+    }
+
+    pub fn cwd_str(&self) -> String {
+        self.cwd.to_string_lossy().into_owned()
+    }
+
+    pub fn working(&self) -> bool {
+        let g = self.inner();
+        g.busy || g.proc == Proc::Starting
+    }
+
+    pub fn read_only_mode(&self) -> Option<String> {
+        let g = self.inner();
+        g.meta.modes["availableModes"]
+            .as_array()?
+            .iter()
+            .find(|m| {
+                let t = format!(
+                    "{} {}",
+                    m["id"].as_str().unwrap_or(""),
+                    m["name"].as_str().unwrap_or("")
+                )
+                .to_ascii_lowercase();
+                t.contains("plan")
+                    || t.contains("read-only")
+                    || t.contains("readonly")
+                    || t.contains("read only")
+            })
+            .and_then(|m| m["id"].as_str().map(String::from))
+    }
+
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let g = self.inner();
         let (g, r) = self
@@ -1611,6 +1682,7 @@ pub struct Start<'a> {
     pub agent: &'a str,
     pub cwd: &'a str,
     pub mcp: bool,
+    pub parent: Option<&'a str>,
 }
 
 pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
@@ -1653,6 +1725,8 @@ pub fn start(state: &Path, s: Start) -> Res<Arc<Session>> {
         dir: dir.clone(),
         created_ms: now_ms(),
         mcp: s.mcp,
+        parent: s.parent.map(String::from),
+        read_only: Default::default(),
         inner: Mutex::new(new_inner(1, VecDeque::new(), open_log(&dir), None, None)),
         cv: Condvar::new(),
         conn: Mutex::new(None),
@@ -1720,6 +1794,9 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         meta["acpSessionId"].as_str().map(String::from),
         meta["title"].as_str().map(String::from),
     );
+    if meta["modes"].is_object() {
+        inner.meta.modes = meta["modes"].clone();
+    }
     inner.meta.caps = json!({
         "loadSession": meta["loadSession"].as_bool().unwrap_or(false),
         "sessionCapabilities": if meta["resumeSession"].as_bool().unwrap_or(false) { json!({"resume": {}}) } else { json!({}) }
@@ -1731,12 +1808,22 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         dir,
         created_ms: meta["createdAt"].as_i64().unwrap_or_else(now_ms),
         mcp: meta["mcp"].as_bool().unwrap_or(false),
+        parent: meta["parent"].as_str().map(String::from),
+        read_only: Default::default(),
         inner: Mutex::new(inner),
         cv: Condvar::new(),
         conn: Mutex::new(None),
     });
     let mut m = lock(sessions());
     Ok(m.entry(id.to_string()).or_insert(s).clone())
+}
+
+pub fn delegated() -> Vec<Arc<Session>> {
+    lock(sessions())
+        .values()
+        .filter(|s| s.parent.is_some())
+        .cloned()
+        .collect()
 }
 
 pub fn list(state: &Path) -> Value {
@@ -1815,6 +1902,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
                     agent,
                     cwd,
                     mcp: body["mcp"].as_bool().unwrap_or(false),
+                    parent: None,
                 },
             )
             .map(|s| {
@@ -2017,6 +2105,7 @@ mod tests {
                     agent,
                     cwd,
                     mcp: false,
+                    parent: None,
                 },
             )
             .err()
@@ -2058,6 +2147,8 @@ mod tests {
             dir: d,
             created_ms: 0,
             mcp: false,
+            parent: None,
+            read_only: Default::default(),
             inner: Mutex::new(new_inner(1, VecDeque::new(), None, Some("s1".into()), None)),
             cv: Condvar::new(),
             conn: Mutex::new(Some(conn.clone())),
