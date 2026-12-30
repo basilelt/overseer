@@ -270,6 +270,74 @@ fn connections_over_the_limit_get_503_and_slots_come_back() {
     assert!(c.is_some(), "slot was not released");
 }
 
+fn in_two_halves(addr: &str, req: &str) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let (first, rest) = req.split_at(req.len() / 2);
+    s.write_all(first.as_bytes()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    s.write_all(rest.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out)
+        .unwrap_or_else(|e| panic!("{e} after {out:?}"));
+    out
+}
+
+#[test]
+fn a_refusal_reaches_a_client_that_is_still_sending() {
+    let e = echo();
+    let r = relay(&["--allow", &e, "--max-conns", "1"]);
+    let held = open(&r, "/ssh");
+    let resp = in_two_halves(&r.addr, "GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert_eq!(status(&resp), 503, "{resp}");
+    assert!(
+        resp.ends_with(r#"{"error":"too many connections"}"#),
+        "{resp}"
+    );
+    drop(held);
+}
+
+#[test]
+fn a_reply_closes_the_connection_without_waiting_for_the_head_deadline() {
+    let e = echo();
+    let r = relay(&["--allow", &e]);
+    let started = std::time::Instant::now();
+    for (req, code) in [
+        ("GET /healthz HTTP/1.1\r\n\r\n", 200),
+        ("GET /other HTTP/1.1\r\n\r\n", 404),
+        ("GET /ssh HTTP/1.1\r\n\r\n", 403),
+    ] {
+        let mut s = TcpStream::connect(&r.addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out)
+            .unwrap_or_else(|e| panic!("{req}: {e} after {out:?}"));
+        assert_eq!(status(&out), code, "{out}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(9),
+        "a closed reply kept its socket open: {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_target_that_never_answers_gets_a_502() {
+    use std::os::fd::AsRawFd;
+    let full = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert_eq!(unsafe { libc::listen(full.as_raw_fd(), 0) }, 0);
+    let to = full.local_addr().unwrap();
+    let mut queued = vec![];
+    while let Ok(s) = TcpStream::connect_timeout(&to, Duration::from_millis(500)) {
+        queued.push(s);
+    }
+    let r = relay(&["--allow", &to.to_string()]);
+    let resp = raw(&r.addr, &upgrade_req("/ssh", Some(ORIGIN)));
+    assert_eq!(status(&resp), 502, "{resp}");
+}
+
 fn sink() -> (String, std::sync::mpsc::Receiver<usize>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap().to_string();
