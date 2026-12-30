@@ -6,7 +6,6 @@ export type StepState = Todo['state'];
 export interface PlanStep {
   text: string;
   state: StepState;
-  priority?: 'high' | 'medium' | 'low';
 }
 
 export interface ProgressAgent {
@@ -20,8 +19,6 @@ export interface ProgressAgent {
   tokens: number;
   toolCount: number;
   activity: string | null;
-  harness?: string;
-  model?: string;
 }
 
 export interface RunProgress {

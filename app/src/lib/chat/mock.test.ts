@@ -9,7 +9,7 @@ describe('mock chat routes', () => {
   it('sends the latest plan even when its entry is outside the page', async () => {
     const a = api(quietMock());
     const full = await a.chat('ln_03', { limit: 500 });
-    const idx = full.entries.findLastIndex((e) => e.kind === 'todos');
+    const idx = full.entries.map((e) => e.kind).lastIndexOf('todos');
     expect(idx).toBeGreaterThanOrEqual(0);
     const page = await a.chat('ln_03', { limit: 1 });
     expect(page.plan).toEqual(full.entries[idx].todos);

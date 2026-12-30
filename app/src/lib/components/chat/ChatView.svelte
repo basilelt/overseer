@@ -392,7 +392,7 @@
     {:else if !following}
       <button class="jump round" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>
     {/if}
-    {#if showProgress}<RunProgress {progress} {lineId} onreveal={reveal} />{/if}
+    {#if showProgress}{#key lineId}<RunProgress {progress} {lineId} onreveal={reveal} />{/key}{/if}
     <PromptCard {lineId} {agent} {waiting} {probe} onterminal={toTerminal} />
     {#if alive}
       <Composer {lineId} {agent} {local} {phone} history={sentHistory(chat.entries)} onsent={(text) => { if (isPickerCommand(text)) probe++; }} />

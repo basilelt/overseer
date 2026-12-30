@@ -121,6 +121,13 @@ impl Sub {
     }
 }
 
+struct PlanItem {
+    call: String,
+    id: String,
+    text: String,
+    state: String,
+}
+
 struct Chat {
     agent: String,
     kind: Option<Transcript>,
@@ -139,7 +146,7 @@ struct Chat {
     rev: u64,
     model: Option<String>,
     plan: Option<Value>,
-    items: Vec<(String, String, String)>,
+    items: Vec<PlanItem>,
     created: u64,
     used_ms: i64,
     last_msg: Option<(String, String)>,
@@ -309,6 +316,8 @@ impl Chat {
         })
     }
 }
+
+const MAX_PLAN: usize = 200;
 
 fn cap(s: &str, n: usize) -> (String, bool) {
     if s.len() <= n {
@@ -601,44 +610,76 @@ impl Chat {
         self.upsert(id, json!({"kind": "tool", "at": at_json(at), "tool": t}));
     }
 
-    fn task_plan(&mut self, name: &str, input: &Value) {
-        let status = |v: &Value| match v.as_str() {
-            Some(s @ ("pending" | "in_progress" | "completed" | "deleted")) => s.to_string(),
-            _ => "pending".to_string(),
-        };
+    fn task_plan(&mut self, call: &str, name: &str, input: &Value) {
         if name == "TaskCreate" {
             let Some(text) = input["subject"].as_str() else {
                 return;
             };
             self.created += 1;
-            self.items.push((
-                self.created.to_string(),
-                text.to_string(),
-                "pending".to_string(),
-            ));
+            self.items.push(PlanItem {
+                call: call.to_string(),
+                id: self.created.to_string(),
+                text: text.to_string(),
+                state: "pending".to_string(),
+            });
+            if self.items.len() > MAX_PLAN {
+                let i = self
+                    .items
+                    .iter()
+                    .position(|x| x.state == "completed")
+                    .unwrap_or(0);
+                self.items.remove(i);
+            }
         } else {
             let id = input["taskId"]
                 .as_str()
                 .map(str::to_string)
                 .or_else(|| input["taskId"].as_u64().map(|n| n.to_string()));
-            let Some(i) = id.and_then(|id| self.items.iter().position(|x| x.0 == id)) else {
+            let Some(i) = id.and_then(|id| self.items.iter().position(|x| x.id == id)) else {
                 return;
             };
-            if input["status"] == "deleted" {
-                self.items.remove(i);
-            } else {
-                if !input["status"].is_null() {
-                    self.items[i].2 = status(&input["status"]);
+            match input["status"].as_str() {
+                Some("deleted") => {
+                    self.items.remove(i);
                 }
-                if let Some(t) = input["subject"].as_str() {
-                    self.items[i].1 = t.to_string();
+                st => {
+                    if let Some(st @ ("pending" | "in_progress" | "completed")) = st {
+                        self.items[i].state = st.to_string();
+                    }
+                    if let Some(t) = input["subject"].as_str() {
+                        self.items[i].text = t.to_string();
+                    }
                 }
             }
         }
+        self.sync_plan();
+    }
+
+    fn task_result(&mut self, call: &str, failed: bool, out: &str) {
+        let Some(i) = self.items.iter().position(|x| x.call == call) else {
+            return;
+        };
+        if failed {
+            self.items.remove(i);
+        } else if let Some(n) = out
+            .split_once('#')
+            .map(|(_, r)| {
+                r.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            })
+            .filter(|n| !n.is_empty())
+        {
+            self.items[i].id = n;
+        }
+        self.sync_plan();
+    }
+
+    fn sync_plan(&mut self) {
         self.plan = Some(Value::Array(
             self.items
                 .iter()
-                .map(|(_, t, st)| json!({"text": t, "state": st}))
+                .map(|x| json!({"text": x.text, "state": x.state}))
                 .collect(),
         ));
     }
@@ -653,6 +694,7 @@ impl Chat {
     }
 
     fn finish(&mut self, id: &str, failed: bool, out: &str) {
+        self.task_result(id, failed, out);
         self.update(id, |v| {
             let t = &mut v["tool"];
             t["state"] = json!(if failed { "failed" } else { "done" });
@@ -966,7 +1008,9 @@ impl Chat {
                                 _ => {
                                     self.push_tool(&id, at, claude_tool(name, input));
                                     match name {
-                                        "TaskCreate" | "TaskUpdate" => self.task_plan(name, input),
+                                        "TaskCreate" | "TaskUpdate" => {
+                                            self.task_plan(&id, name, input)
+                                        }
                                         "Task" | "Agent" => self.start_sub(&id, at, input),
                                         "SendMessage" => self.resume_sub(input["to"].as_str()),
                                         "TaskStop" => {
@@ -2139,6 +2183,24 @@ mod tests {
                 {"text": "Wrap up", "state": "pending"}
             ])
         );
+        append(&p, &line("c4", "TaskCreate", json!({"subject": "Blocked"})));
+        append(&p, &line("c5", "TaskCreate", json!({"subject": "Real"})));
+        let res = |id: &str, text: &str, err: bool| {
+            json!({"type": "user", "uuid": format!("r-{id}"), "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": err}]}}).to_string() + "\n"
+        };
+        append(&p, &res("c4", "denied", true));
+        append(&p, &res("c5", "Task #7 created successfully: Real", false));
+        append(
+            &p,
+            &line(
+                "u5",
+                "TaskUpdate",
+                json!({"taskId": "7", "status": "completed"}),
+            ),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"].as_array().unwrap().len(), 3);
+        assert_eq!(v["plan"][2], json!({"text": "Real", "state": "completed"}));
         append(
             &p,
             &line(
@@ -2149,7 +2211,7 @@ mod tests {
         );
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(v["plan"][0]["state"], "completed");
-        assert_eq!(v["plan"].as_array().unwrap().len(), 2);
+        assert_eq!(v["plan"].as_array().unwrap().len(), 3);
     }
 
     #[test]
