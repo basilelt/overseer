@@ -7,6 +7,8 @@ import { app } from '../../state.svelte';
 import type { DaemonClient } from '../../daemon/client';
 import type { DeviceKey } from '../../types';
 
+vi.mock('../../state.svelte', () => ({ app: { client: null as unknown, notify: () => {} } }));
+
 const key = (publicKey: string): DeviceKey => ({ publicKey, fingerprint: 'SHA256:abc', installCommand: `echo ${publicKey} >> ~/.ssh/authorized_keys`, kind: 'ed25519', weak: false, keys: [], previous: [], hosts: [] });
 
 function rig(over: Partial<Record<'deviceKey' | 'newDeviceKey' | 'importDeviceKey', unknown>> = {}) {
