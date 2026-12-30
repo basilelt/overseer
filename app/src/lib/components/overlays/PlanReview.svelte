@@ -31,7 +31,7 @@
   const icon = (r: Result) => (r.status === 'done' ? CircleCheck : r.status === 'skipped' ? CircleMinus : CircleX);
 </script>
 
-<Modal title={t('org.title')} onclose={() => organizer.close()} width={640}>
+<Modal closeOnEscape title={t('org.title')} onclose={() => organizer.close()} width={640}>
   <div class="plan">
     <p class="summary">
       {#if proposal.summary}<span>{proposal.summary}</span>{/if}

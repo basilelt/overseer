@@ -81,6 +81,7 @@ function freshApp() {
     here: () => () => true,
     open: vi.fn(),
     notify: vi.fn(),
+    edits: { folders: { over: (rows: unknown[]) => rows } },
     progress: vi.fn(),
     refresh: vi.fn(async () => {}),
     select: vi.fn(),
