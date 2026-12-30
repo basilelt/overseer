@@ -75,7 +75,9 @@ Host calls are rate limited per extension with a token bucket; past the limit th
 
 Requests time out after 30 s (agent tools 120 s). Three timeouts in a row stop the extension; it
 starts again on the next use. An extension that exits or crashes fails the call in progress and
-restarts on the next one. **Exit when stdin closes** (the SDK does): that is how Overseer stops you,
+restarts on the next one; when it dies within 10 seconds twice in a row without answering a call, Overseer
+waits 4 s before the next start, then twice as long each time, up to 64 s (turning it off and on again
+starts it at once). Events wait in a queue of 256; an extension that leaves it full for 30 s is stopped. **Exit when stdin closes** (the SDK does): that is how Overseer stops you,
 including when the daemon itself dies. On Linux Overseer also asks the kernel to kill the process when the daemon is killed (`PR_SET_PDEATHSIG`), puts it in its own process group, and at the next daemon start kills any process left in the pid files under `extension-pids/`; on macOS the closed pipe is the signal, so an extension that blocks forever without reading stdin lives until that next start.
 
 ## Panels
