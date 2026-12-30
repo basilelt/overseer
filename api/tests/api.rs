@@ -1,5 +1,6 @@
+use overseer_api::serve::{serve, Limits, MAX_BODY_BYTES};
 use overseer_api::util::{sha256, sign};
-use overseer_api::{router, App};
+use overseer_api::App;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -108,6 +109,10 @@ fn ids(v: &Value) -> Vec<String> {
 
 impl Srv {
     fn start() -> Srv {
+        Srv::limited(Limits::default())
+    }
+
+    fn limited(limits: Limits) -> Srv {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "sb-api-test-{}-{}",
@@ -135,7 +140,7 @@ impl Srv {
         let a = app.clone();
         rt.spawn(async move {
             a.start(None);
-            axum::serve(listener, router(a)).await.unwrap();
+            serve(listener, a, limits).await;
         });
         Srv {
             app,
@@ -1371,4 +1376,185 @@ fn the_owner_notice_names_the_side_that_is_not_an_api_user() {
     );
     let n = notice("bob@example.com").as_str().unwrap().to_string();
     assert!(n.ends_with("set \"owner\": \"bob\" in config.json"), "{n}");
+}
+
+fn first_line(s: &mut TcpStream) -> String {
+    let mut out = [0u8; 12];
+    s.read_exact(&mut out).unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn unfinished_body(srv: &Srv, token: &str) -> TcpStream {
+    let mut s = TcpStream::connect(&srv.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        s,
+        "POST /v1/stations HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{{"
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn a_request_without_a_valid_token_is_answered_before_its_body() {
+    let srv = Srv::start();
+    let mut s = unfinished_body(&srv, "nope");
+    assert_eq!(first_line(&mut s), "HTTP/1.1 401");
+    let (st, v) = srv.http("POST", "/v1/lines", None, None);
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (401, Some("missing or invalid token"))
+    );
+    assert_eq!(srv.http("GET", "/healthz", None, None).0, 200);
+}
+
+#[test]
+fn a_body_over_the_limit_is_refused_with_its_size() {
+    let srv = Srv::start();
+    let mut s = TcpStream::connect(&srv.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        s,
+        "POST /v1/users HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {ADMIN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        MAX_BODY_BYTES + 1
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+    assert!(out.contains("request body over 2 MiB"), "{out}");
+    let big = "x".repeat(MAX_BODY_BYTES - 100);
+    let (st, v) = srv.http("POST", "/v1/users", Some(ADMIN), Some(json!({"name": big})));
+    assert_eq!(st, 400, "{v}");
+}
+
+#[test]
+fn a_connection_that_does_not_finish_its_headers_is_closed() {
+    let srv = Srv::limited(Limits {
+        head: Duration::from_millis(300),
+        ..Limits::default()
+    });
+    let token = srv.user("bob");
+    let mut slow = TcpStream::connect(&srv.addr).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(slow, "GET /v1/lines HTTP/1.1\r\nHost: t").unwrap();
+    let mut out = vec![];
+    slow.read_to_end(&mut out).unwrap();
+    let mut events = srv.sse(&token, "", None);
+    std::thread::sleep(Duration::from_millis(600));
+    let station = srv.enrol("vm-1", "vm");
+    srv.station("vm-1", &station).unwrap().hello("vm-1", 0);
+    assert_eq!(events.next().unwrap().1, "station.online");
+}
+
+#[test]
+fn a_kept_alive_connection_with_a_token_may_stay_idle_between_requests() {
+    let srv = Srv::limited(Limits {
+        head: Duration::from_millis(200),
+        ..Limits::default()
+    });
+    let token = srv.user("bob");
+    let mut s = TcpStream::connect(&srv.addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    for _ in 0..2 {
+        write!(
+            s,
+            "GET /v1/lines HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer {token}\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = vec![];
+        while !out.ends_with(b"[]") {
+            let mut b = [0u8; 256];
+            let n = s.read(&mut b).unwrap();
+            assert!(n > 0, "closed after {:?}", String::from_utf8_lossy(&out));
+            out.extend(&b[..n]);
+        }
+        assert!(out.starts_with(b"HTTP/1.1 200"));
+        std::thread::sleep(Duration::from_millis(600));
+    }
+}
+
+#[test]
+fn surplus_connections_without_a_token_make_room_for_clients_with_one() {
+    let srv = Srv::limited(Limits {
+        waiting: 4,
+        grace: Duration::from_millis(50),
+        ..Limits::default()
+    });
+    let user = srv.user("bob");
+    let token = srv.enrol("vm-1", "vm");
+    let mut events = srv.sse(&user, "", None);
+    let mut station = srv.station("vm-1", &token).unwrap();
+    station.hello("vm-1", 0);
+    let mut idle: Vec<TcpStream> = (0..12)
+        .map(|_| TcpStream::connect(&srv.addr).unwrap())
+        .collect();
+    assert_eq!(srv.http("GET", "/v1/lines", Some(&user), None).0, 200);
+    for s in &mut idle[..8] {
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(s.read(&mut [0u8; 1]).unwrap(), 0);
+    }
+    assert_eq!(station.others()["kind"], "stations");
+    assert_eq!(events.next().unwrap().1, "station.online");
+}
+
+#[test]
+fn a_burst_of_clients_above_the_waiting_limit_is_served() {
+    let srv = Srv::limited(Limits {
+        waiting: 4,
+        ..Limits::default()
+    });
+    let user = srv.user("bob");
+    std::thread::scope(|s| {
+        for _ in 0..40 {
+            s.spawn(|| assert_eq!(srv.http("GET", "/v1/lines", Some(&user), None).0, 200));
+        }
+    });
+}
+
+#[test]
+fn an_admin_lists_users_and_webhooks_without_their_secrets() {
+    let srv = Srv::start();
+    let bob = srv.user("bob");
+    srv.user("eve");
+    let (st, hook) = srv.http(
+        "POST",
+        "/v1/webhooks",
+        Some(ADMIN),
+        Some(json!({ "url": "http://hub.test/in", "types": ["line.created"] })),
+    );
+    assert_eq!(st, 201);
+    let gone = srv.http("DELETE", "/v1/users/eve/token", Some(ADMIN), None);
+    assert_eq!(gone.0, 204);
+    let at = "2026-10-26T07:33:20Z";
+    let users = srv.http("GET", "/v1/users", Some(ADMIN), None);
+    let hooks = srv.http("GET", "/v1/webhooks", Some(ADMIN), None);
+    assert_eq!(
+        users,
+        (
+            200,
+            json!([
+                { "name": "bob", "createdAt": at, "revoked": false },
+                { "name": "eve", "createdAt": at, "revoked": true, "revokedAt": at },
+            ])
+        )
+    );
+    assert_eq!(
+        hooks,
+        (
+            200,
+            json!([{ "id": hook["id"], "url": "http://hub.test/in", "types": ["line.created"], "createdAt": at }])
+        )
+    );
+    for path in ["/v1/users", "/v1/webhooks"] {
+        assert_eq!(srv.http("GET", path, Some(&bob), None).0, 403, "{path}");
+        assert_eq!(srv.http("GET", path, None, None).0, 401, "{path}");
+    }
+    srv.advance(60_000);
+    srv.user("eve");
+    let (_, users) = srv.http("GET", "/v1/users", Some(ADMIN), None);
+    assert_eq!(
+        users[1],
+        json!({ "name": "eve", "createdAt": "2026-10-26T07:34:20Z", "revoked": false })
+    );
 }
