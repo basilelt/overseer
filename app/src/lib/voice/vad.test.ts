@@ -104,4 +104,22 @@ describe('Vad', () => {
     expect(feed(v, 0.003, 40)).toEqual(['drop']);
     expect(feed(v, 0.2, 400)).toEqual(['pre', 'start']);
   });
+
+  it('lets the user barge in after a few seconds of playback even when they started loud', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.03, 6000);
+    feed(v, 0.2, 200);
+    feed(v, 0.02, 20);
+    expect(feed(v, 0.2, 8000)).toEqual(['start']);
+  });
+
+  it('still blocks playback whose audio begins late after speech was requested', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.003, 600);
+    expect(feed(v, 0.05, 12000)).toEqual([]);
+  });
 });

@@ -1,7 +1,9 @@
 export const FRAME_MS = 20;
 export const WARM_FRAMES = 25;
-export const ECHO_LAG = 18;
+export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
+export const ECHO_JUMP = 2.5;
+export const ECHO_ONSET = 75;
 
 export interface VadOptions {
   minRms: number;
@@ -40,6 +42,7 @@ export class Vad {
   private strict = false;
   private warm = 0;
   private echo = 0;
+  private base = 0;
   private lagged: number[] = [];
   private age = 0;
   private pre = false;
@@ -64,6 +67,7 @@ export class Vad {
     if (strict === this.strict) return;
     this.strict = strict;
     this.echo = 0;
+    this.base = this.floor;
     this.lagged = [];
     this.age = 0;
     this.pre = false;
@@ -88,7 +92,10 @@ export class Vad {
       this.lagged.push(rms);
       this.age++;
       this.echo *= this.o.echoDecay;
-      if (this.lagged.length > ECHO_LAG) this.echo = Math.max(this.echo, this.lagged.shift()!);
+      if (this.lagged.length > ECHO_LAG) {
+        const v = this.lagged.shift()!;
+        if ((this.echo < this.base * this.o.onRatio && this.age < ECHO_ONSET) || v <= this.echo * ECHO_JUMP) this.echo = Math.max(this.echo, v);
+      }
       if (this.age < ECHO_GRACE) return null;
     }
     const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, this.echo * this.o.echoRatio);

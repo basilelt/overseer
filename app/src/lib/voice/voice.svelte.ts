@@ -46,6 +46,7 @@ function syncPill() {
       .then(({ default: VoicePill }) => {
         if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
       })
+      .catch(() => {})
       .finally(() => (mounting = false));
   }
 }

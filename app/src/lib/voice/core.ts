@@ -79,6 +79,7 @@ export class VoiceSession {
       this.draining = false;
     }
     this.vad.setStrict(this.state.phase === 'speaking');
+    if (this.early && this.state.phase !== 'listening') this.dropEarly();
     if (this.state !== before) this.d.onState(this.state);
   }
 

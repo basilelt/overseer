@@ -33,7 +33,7 @@ describe('VoiceSession', () => {
     await settle();
     await settle();
     expect(r.v.state.phase).toBe('speaking');
-    r.frames(QUIET, 1000);
+    r.frames(QUIET, 2000);
     r.frames(SPEECH, 200);
     expect(r.v.state.phase).toBe('speaking');
     r.frames(SPEECH, 400);
@@ -54,6 +54,18 @@ describe('VoiceSession', () => {
     expect(r.speaker.stop).not.toHaveBeenCalled();
     r.frames(0.4, 400);
     expect(r.v.state.phase).toBe('hearing');
+  });
+
+  it('drops the early recognition when the reply starts being spoken', async () => {
+    const r = rig();
+    await r.start();
+    await r.say();
+    r.frames(SPEECH, 40);
+    await settle();
+    await settle();
+    await settle();
+    r.frames(QUIET, 2000);
+    expect(r.sess.cancel).toHaveBeenCalled();
   });
 
   it('does not read the reply aloud when speaking is off', async () => {

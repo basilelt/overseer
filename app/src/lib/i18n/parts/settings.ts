@@ -141,7 +141,7 @@ export const settingsEn = {
   'settings.voice.paletteUnmute': 'Unmute the microphone',
   'settings.voiceSttDetect': 'Detect',
   'settings.voiceSttDetectHint': 'Look for a local whisper.cpp or faster-whisper server on this computer.',
-  'settings.voiceSttFound': 'Found a local transcription server and set its URL.',
+  'settings.voiceSttFound': 'Something answers on a usual transcription port; its URL is filled in. Check it is your whisper server.',
   'settings.voiceSttNone': 'No server found on ports 8000, 8080, 8178 or 9000. Start one, e.g. a faster-whisper-server container, then detect again.',
   'settings.voiceSttKey': 'Transcription API key',
   'settings.voice.listening': 'Listening',
