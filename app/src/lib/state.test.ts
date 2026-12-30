@@ -752,13 +752,13 @@ describe('daemon events', () => {
   });
 
   it('asks about agent files when the review it started stops on them, and records it otherwise', async () => {
-    const data = { repo: 'o/r', number: 5, error: 'the pull request changes files', code: 'agent_config', files: ['.mcp.json'], head: 'abc' };
+    const data = { repo: 'o/r', number: 5, error: 'the pull request changes files', code: 'agent_config', files: ['.mcp.json'], accept: 'abc' };
     app.onEvent(event('review.failed', data));
     await vi.waitFor(() => expect(center.entries).toHaveLength(1));
     const pr = { repo: 'o/r', number: 5 } as never;
     asked.set('o/r#5', { pr, autoApprove: true });
     app.onEvent(event('review.failed', data));
-    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], head: 'abc' }));
+    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], accept: 'abc' }));
     expect(center.entries).toHaveLength(1);
     review.ask = null;
   });

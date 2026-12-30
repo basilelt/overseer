@@ -62,6 +62,8 @@ pub struct Saved {
     pub busy: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unstarted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
 }
 
 impl From<&Info> for Saved {
@@ -83,6 +85,7 @@ impl From<&Info> for Saved {
             launch: vec![],
             busy: false,
             unstarted: false,
+            asks: i.asks,
         }
     }
 }
@@ -392,6 +395,14 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
             }
             _ => applied,
         };
+        let asker = crate::agents::of_launch_argv(&r.cmd).filter(|_| s.asks);
+        let applied = match asker {
+            Some(a) => crate::profiles::Applied {
+                env: crate::agents::capped_env(a.id, applied.env.clone()),
+                ..applied
+            },
+            None => applied,
+        };
         let env = match &s.task_id {
             Some(task) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
             _ => applied.env,
@@ -399,8 +410,12 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let spawned = crate::term::spawn(crate::term::Spec {
             id: Some(s.id.clone()),
             cwd: s.cwd.clone(),
-            cmd: r.cmd,
+            cmd: asker.map_or_else(
+                || r.cmd.clone(),
+                |a| crate::approval_cfg::keep_asking(a.id, &r.cmd, Path::new(&s.cwd)),
+            ),
             env,
+            asks: s.asks,
             cols: s.cols.max(20),
             rows: s.rows.max(5),
             title: Some(s.title.clone()).filter(|t| !t.is_empty()),
@@ -460,6 +475,10 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
     }
 }
 
+pub fn asks_key(line: &str) -> String {
+    format!("asks:{line}")
+}
+
 pub fn persist(state_dir: &Path, lines: &[Line]) {
     let infos: Vec<Info> = crate::term::all().iter().map(|t| t.info()).collect();
     let text = serde_json::to_string(&snapshot(&infos, lines)).unwrap_or_default();
@@ -467,8 +486,18 @@ pub fn persist(state_dir: &Path, lines: &[Line]) {
     if last.as_deref() == Some(text.as_str()) {
         return;
     }
+    let asking = lines.iter().filter(|l| {
+        infos
+            .iter()
+            .any(|i| i.asks && l.term_id.as_deref() == Some(i.id.as_str()))
+    });
     if Registry::open(state_dir)
-        .and_then(|r| r.put(TERMS_KEY, &text))
+        .and_then(|r| {
+            for l in asking {
+                r.put(&asks_key(&l.id), "true")?;
+            }
+            r.put(TERMS_KEY, &text)
+        })
         .is_ok()
     {
         *last = Some(text);
@@ -552,6 +581,7 @@ mod tests {
             launch: vec![],
             busy: false,
             unstarted: false,
+            asks: false,
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -847,6 +877,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            asks: false,
         }
     }
 

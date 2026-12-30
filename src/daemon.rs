@@ -701,10 +701,23 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     let applied = crate::agents::get(l.agent)
         .map(|a| crate::profiles::for_resume(&ctx.state_dir, a, &plan.cwd))
         .unwrap_or_default();
+    let asks = crate::registry::Registry::open(&ctx.state_dir)
+        .and_then(|r| r.get(&crate::lifecycle::asks_key(&l.id)))
+        .map_or(true, |v| v.is_some());
+    let (cmd, env) = if asks {
+        let cwd = std::path::Path::new(&plan.cwd);
+        (
+            crate::approval_cfg::keep_asking(l.agent, &plan.argv, cwd),
+            crate::agents::capped_env(l.agent, applied.env),
+        )
+    } else {
+        (plan.argv.clone(), applied.env)
+    };
     let t = crate::term::spawn(crate::term::Spec {
         cwd: plan.cwd.clone(),
-        cmd: plan.argv.clone(),
-        env: applied.env,
+        cmd,
+        env,
+        asks,
         cols: size.0,
         rows: size.1,
         title: l.title.clone(),

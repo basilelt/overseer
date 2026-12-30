@@ -21,10 +21,10 @@
   }
 
   async function start() {
-    const { pr, head, autoApprove } = ask;
+    const { pr, accept, autoApprove } = ask;
     close();
     try {
-      await startReview(pr, { acceptConfig: head, ...(autoApprove ? { autoApprove } : {}) });
+      await startReview(pr, { acceptConfig: accept, ...(autoApprove ? { autoApprove } : {}) });
     } catch (e) {
       app.notify(gt('startFailed', { error: ghError(e).message }), 'error');
     }

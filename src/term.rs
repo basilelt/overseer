@@ -49,6 +49,7 @@ pub struct Info {
     pub workspace_id: Option<String>,
     pub resume: Option<(String, String)>,
     pub agent_pending: bool,
+    pub asks: bool,
 }
 
 impl From<Info> for crate::upgrade::SavedTerm {
@@ -74,6 +75,7 @@ impl From<Info> for crate::upgrade::SavedTerm {
             profile: i.profile,
             workspace_id: i.workspace_id,
             agent_pending: i.agent_pending,
+            asks: i.asks,
             ..Default::default()
         }
     }
@@ -103,6 +105,7 @@ impl From<crate::upgrade::SavedTerm> for Info {
             workspace_id: s.workspace_id,
             resume: None,
             agent_pending: s.agent_pending,
+            asks: s.asks,
         }
     }
 }
@@ -304,6 +307,7 @@ pub struct Spec {
     pub profile: Option<crate::profiles::Chip>,
     pub id: Option<String>,
     pub workspace_id: Option<String>,
+    pub asks: bool,
 }
 
 #[cfg(test)]
@@ -703,6 +707,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
             profile: s.profile,
             workspace_id: s.workspace_id,
             resume: None,
+            asks: s.asks,
         }),
         out: Mutex::default(),
         writer: Mutex::new(writer),
@@ -1652,6 +1657,7 @@ mod tests {
             workspace_id: Some("w".into()),
             resume: None,
             agent_pending: true,
+            asks: true,
         };
         let saved = crate::upgrade::SavedTerm::from(info);
         let again = crate::upgrade::SavedTerm::from(Info::from(saved.clone()));
@@ -1661,7 +1667,7 @@ mod tests {
         assert_eq!(saved.workspace_id.as_deref(), Some("w"));
         assert!(saved.exited && saved.exit_code == Some(2));
         assert!(
-            saved.agent_pending,
+            saved.agent_pending && saved.asks,
             "a hot upgrade keeps an agent not seen yet pending"
         );
     }
@@ -1735,6 +1741,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            asks: false,
         };
         assert!(may_resize(&i, Some("phone")));
         assert!(may_resize(&i, Some("desktop")));

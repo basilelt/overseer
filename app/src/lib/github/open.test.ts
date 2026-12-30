@@ -157,13 +157,13 @@ describe('opening PR reviews', () => {
     expect(request.mock.calls[0][2]).toMatchObject({ agent: 'claude', model: undefined, effort: undefined });
   });
 
-  const config = { error: 'x', code: 'agent_config', files: ['.claude/settings.json'], head: 'abc' };
+  const config = { error: 'x', code: 'agent_config', files: ['.claude/settings.json'], accept: 'abc' };
 
   it('asks before a pull request that changes agent files, then starts with that head', async () => {
     request.mockRejectedValueOnce(new DaemonError(409, 'x', config));
     expect(await startReview(pr, { autoApprove: true })).toBeNull();
     expect(request.mock.calls[0][2]).toMatchObject({ autoApprove: true });
-    expect(prReview.ask).toEqual({ pr, autoApprove: true, files: config.files, head: 'abc' });
+    expect(prReview.ask).toEqual({ pr, autoApprove: true, files: config.files, accept: 'abc' });
     expect(askConfig({ ...config, repo: pr.repo, number: pr.number })).toBe(true);
     prReview.ask = null;
     request.mockResolvedValue({ term: term('r4', 'PR #42'), worktree: '/wt/42', project: '/p', branch: 'fix' });
@@ -177,8 +177,27 @@ describe('opening PR reviews', () => {
     request.mockResolvedValue({ pending: true, title: 'PR #42' });
     await startReview(pr);
     expect(askConfig({ ...config, repo: pr.repo, number: pr.number })).toBe(true);
-    expect(prReview.ask).toMatchObject({ files: config.files, head: 'abc', autoApprove: false });
+    expect(prReview.ask).toMatchObject({ files: config.files, accept: 'abc', autoApprove: false });
     prReview.ask = null;
+  });
+
+  it('still asks when the app reloads while the review is being prepared', async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('sessionStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    request.mockResolvedValue({ pending: true, title: 'PR #42' });
+    await startReview(pr, { autoApprove: true });
+    vi.resetModules();
+    const fresh = await import('./ask.svelte');
+    const event = { ...config, repo: pr.repo, number: pr.number };
+    expect(fresh.askConfig(event)).toBe(true);
+    expect(fresh.review.ask).toMatchObject({ pr: { number: pr.number }, autoApprove: true, accept: 'abc' });
+    expect(fresh.askConfig({ ...event, number: 7 })).toBe(false);
+    vi.resetModules();
+    expect((await import('./ask.svelte')).asked.size).toBe(0);
+    expect(askConfig(event)).toBe(true);
+    prReview.ask = null;
+    vi.unstubAllGlobals();
+    vi.resetModules();
   });
 
   it('passes other failures on', async () => {

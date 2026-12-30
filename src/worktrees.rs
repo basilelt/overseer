@@ -363,6 +363,7 @@ pub struct New<'a> {
     pub base: Option<&'a str>,
     pub slug: Option<&'a str>,
     pub agent: Option<&'a str>,
+    pub skip_hooks: bool,
 }
 
 pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
@@ -425,27 +426,20 @@ pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
     }
     std::fs::create_dir_all(&store).map_err(|e| (500, format!("{}: {e}", store.display())))?;
     let d = dir.to_string_lossy();
+    let add = |args: &[&str]| {
+        let hooks: &[&str] = if n.skip_hooks {
+            &["-c", "core.hooksPath=/dev/null"]
+        } else {
+            &[]
+        };
+        git_out(&root, &[hooks, &["worktree", "add"], args].concat())
+    };
     let r = if has_ref(&root, &format!("refs/heads/{branch}")) {
-        git_out(&root, &["worktree", "add", &d, &branch])
+        add(&[&d, &branch])
     } else if explicit.is_some() && has_ref(&root, &format!("refs/remotes/origin/{branch}")) {
-        git_out(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                &branch,
-                &d,
-                &format!("origin/{branch}"),
-            ],
-        )
+        add(&["--track", "-b", &branch, &d, &format!("origin/{branch}")])
     } else {
-        git_out(
-            &root,
-            &["worktree", "add", "--no-track", "-b", &branch, &d, &start],
-        )
-        .inspect(|_| {
+        add(&["--no-track", "-b", &branch, &d, &start]).inspect(|_| {
             let key = format!("branch.{branch}.{}", crate::review::diff::BASE_KEY);
             let _ = git_out(&root, &["config", &key, &start]);
         })
@@ -1117,6 +1111,7 @@ pub fn for_term(ctx: &Ctx, cwd: &str, agent: &str, opt: &Value) -> Res<String> {
             base: s("base"),
             slug: s("slug"),
             agent: Some(agent),
+            ..Default::default()
         },
     )
     .map_err(|(c, e)| (if c == 400 { 400 } else { 409 }, e))?;
@@ -1141,6 +1136,7 @@ pub fn routes(ctx: &Ctx, method: &str, segs: &[&str], body: &Value) -> Option<(u
                     base: s("base"),
                     slug: s("slug"),
                     agent: s("agent"),
+                    ..Default::default()
                 },
             )
             .and_then(|(root, path, _)| {

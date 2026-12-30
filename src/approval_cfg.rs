@@ -313,6 +313,72 @@ pub fn enforce_ask(id: &str, args: &[String], cwd: &Path) -> Vec<String> {
     }
 }
 
+fn reviews_by_itself(cwd: &Path, home: &Path) -> bool {
+    let mut files = vec![home.join("config.toml")];
+    files.extend(ancestors_with(cwd, ".codex/config.toml"));
+    files.iter().any(|f| match read(f) {
+        Ok(t) => t.is_some_and(|t| t.contains("approvals_reviewer")),
+        Err(()) => true,
+    })
+}
+
+pub fn ask_first(id: &str, args: &[String], cwd: &Path) -> Vec<String> {
+    ask_first_in(id, args, cwd, &crate::agents::config_dir(id))
+}
+
+fn ask_first_in(id: &str, args: &[String], cwd: &Path, home: &Path) -> Vec<String> {
+    if id != crate::agents::CODEX {
+        return enforce_ask(id, args, cwd);
+    }
+    if effective_in(id, args, cwd, home) == Some(Level::ReadOnly) {
+        return vec![];
+    }
+    let mut out = vec!["--ask-for-approval".to_string(), "untrusted".to_string()];
+    if reviews_by_itself(cwd, home) {
+        out.extend(["-c".to_string(), "approvals_reviewer=user".to_string()]);
+    }
+    out
+}
+
+pub fn keep_asking(id: &str, cmd: &[String], cwd: &Path) -> Vec<String> {
+    let mut out = cmd.to_vec();
+    if !cmd.is_empty() && crate::agents::explicit_level(id, &cmd[1..]).is_none() {
+        out.extend(ask_first(id, &cmd[1..], cwd));
+    }
+    out
+}
+
+pub fn never_asks(id: &str) -> bool {
+    match id {
+        crate::agents::AMP => true,
+        crate::agents::CURSOR => {
+            let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+            let dir = var("CURSOR_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| var("XDG_CONFIG_HOME").map(|v| Path::new(&v).join("cursor")))
+                .unwrap_or_else(|| crate::agents::config_dir(id));
+            !asks_in(&dir.join("cli-config.json"), "approvalMode", &["allowlist"])
+        }
+        "agy" => {
+            let file = crate::home().join(".gemini/antigravity-cli/settings.json");
+            !asks_in(&file, "toolPermission", &["request-review", "strict"])
+        }
+        _ => false,
+    }
+}
+
+fn asks_in(file: &Path, key: &str, asking: &[&str]) -> bool {
+    match json_file(file) {
+        Ok(None) => true,
+        Ok(Some(v)) => match &v[key] {
+            Value::Null => true,
+            Value::String(s) => asking.contains(&s.as_str()),
+            _ => false,
+        },
+        Err(()) => false,
+    }
+}
+
 pub fn config_read_only(id: &str, args: &[String], cwd: &Path) -> bool {
     effective(id, args, cwd) == Some(Level::ReadOnly)
 }
@@ -551,6 +617,46 @@ mod tests {
         assert!(enforce_ask("vibe", &[], &tmp).is_empty());
         assert_eq!(ask_args("codex"), ["--ask-for-approval", "on-request"]);
         assert!(ask_args("vibe").is_empty());
+    }
+
+    #[test]
+    fn a_setting_counts_as_asking_only_when_it_says_so() {
+        let d = dir("asks");
+        let f = d.join("cli.json");
+        let asks = || asks_in(&f, "mode", &["allowlist"]);
+        assert!(asks(), "no file: the default asks");
+        for (text, want) in [
+            ("{}", true),
+            (r#"{"mode":"allowlist"}"#, true),
+            (r#"{"mode":"unrestricted"}"#, false),
+            (r#"{"mode":"auto-review"}"#, false),
+            (r#"{"mode":1}"#, false),
+            ("{", false),
+        ] {
+            std::fs::write(&f, text).unwrap();
+            assert_eq!(asks(), want, "{text}");
+        }
+        assert!(never_asks("amp") && !never_asks("claude"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_run_that_asks_first_keeps_a_stricter_choice() {
+        let d = dir("first");
+        let (repo, cfg) = (d.join("repo"), d.join("cfg"));
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let first = |args: &[&str]| ask_first_in("codex", &v(args), &repo, &cfg);
+        assert_eq!(first(&[]), ["--ask-for-approval", "untrusted"]);
+        assert!(first(&["--sandbox", "read-only"]).is_empty());
+        std::fs::write(
+            cfg.join("config.toml"),
+            "approvals_reviewer = \"auto_review\"\n",
+        )
+        .unwrap();
+        assert_eq!(first(&[])[2..], ["-c", "approvals_reviewer=user"]);
+        let cmd = v(&["codex", "resume", "--ask-for-approval", "untrusted", "s"]);
+        assert_eq!(keep_asking("codex", &cmd, &repo), cmd);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

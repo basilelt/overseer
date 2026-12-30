@@ -2,6 +2,8 @@ use crate::exec::RunError;
 use crate::http::Request;
 use crate::Ctx;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -292,7 +294,6 @@ pub fn prepare(
     repo: &str,
     number: u64,
 ) -> Res<Prepared> {
-    let _g = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
     let root = match local.filter(|p| Path::new(p).is_dir()) {
         Some(p) => p,
         None => {
@@ -392,6 +393,7 @@ pub fn prepare(
         &crate::worktrees::New {
             branch: Some(&branch),
             base: Some(&sha),
+            skip_hooks: true,
             ..Default::default()
         },
     )
@@ -434,18 +436,97 @@ pub struct AgentConfig {
     pub files: Vec<String>,
 }
 
-fn in_tree(wt: &Path, link: &Path) -> Option<String> {
-    let target = std::fs::read_link(wt.join(link)).ok()?;
-    let mut out = PathBuf::new();
-    for c in link.parent()?.join(target).components() {
-        match c {
-            Component::ParentDir => out.pop().then_some(())?,
-            Component::Normal(n) => out.push(n),
-            Component::CurDir => {}
-            _ => return None,
+const MAX_LINKS: usize = 40;
+const MAX_CONFIG_FILE: u64 = 1 << 20;
+const MAX_CONFIG_HOPS: usize = 5;
+
+fn follow(wt: &Path, link: &str) -> Vec<String> {
+    let parts = |p: &Path| -> Vec<OsString> {
+        let mut v: Vec<OsString> = p.components().map(|c| c.as_os_str().into()).collect();
+        v.reverse();
+        v
+    };
+    let mut todo = parts(Path::new(link));
+    let (mut at, mut seen) = (PathBuf::new(), vec![]);
+    while let Some(c) = todo.pop() {
+        match Path::new(&c).components().next() {
+            Some(Component::Normal(n)) => at.push(n),
+            Some(Component::ParentDir) if at.pop() => continue,
+            Some(Component::CurDir) => continue,
+            _ => return seen,
+        }
+        let Ok(target) = std::fs::read_link(wt.join(&at)) else {
+            continue;
+        };
+        seen.push(at.to_string_lossy().into_owned());
+        if seen.len() > MAX_LINKS {
+            return seen;
+        }
+        at.pop();
+        todo.extend(parts(&target));
+    }
+    seen.push(at.to_string_lossy().into_owned());
+    seen.retain(|p| !p.is_empty());
+    seen
+}
+
+fn named_in(file: &str, text: &str, known: &HashSet<String>) -> Vec<String> {
+    let lower = file.to_ascii_lowercase();
+    let prose = lower.ends_with(".md") || lower.ends_with(".mdc");
+    let mut dirs = vec![];
+    let mut dir = file;
+    while let Some((d, _)) = dir.rsplit_once('/') {
+        dirs.push(d);
+        dir = d;
+    }
+    let word = |c: char| c.is_alphanumeric() || "_-./@+".contains(c);
+    let mut out = vec![];
+    for token in text.split(|c| !word(c)) {
+        let token = token.trim_end_matches('.');
+        let token = match token.strip_prefix('@') {
+            Some(t) => t,
+            None if prose => continue,
+            None => token,
+        };
+        if !token.contains(['/', '.']) {
+            continue;
+        }
+        let mut tail = Some(token);
+        while let Some(t) = tail {
+            let there = dirs.iter().map(|d| format!("{d}/{t}"));
+            out.extend(there.chain([t.to_string()]).filter(|p| known.contains(p)));
+            tail = t.split_once('/').map(|(_, rest)| rest);
         }
     }
-    Some(out.to_string_lossy().into_owned()).filter(|p| !p.is_empty())
+    out
+}
+
+fn text_of(wt: &str, file: &str) -> Option<String> {
+    let at = Path::new(wt).join(file);
+    let m = std::fs::symlink_metadata(&at).ok()?;
+    if !m.is_file() || m.len() > MAX_CONFIG_FILE {
+        return None;
+    }
+    std::fs::read(&at)
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+fn listed(wt: &str, first: &[&str], paths: &[String]) -> Res<Vec<String>> {
+    let mut args = first.to_vec();
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    let out = git(wt, &args, FETCH_TIMEOUT)?;
+    let names = out.split('\0').filter(|p| !p.is_empty());
+    Ok(names.map(String::from).collect())
+}
+
+fn tracked(wt: &str, paths: &[String]) -> Res<Vec<(bool, String)>> {
+    let all = listed(wt, &["ls-files", "-s", "-z"], paths)?;
+    let split = all.iter().filter_map(|e| e.split_once('\t'));
+    Ok(split
+        .map(|(meta, p)| (meta.starts_with("120000 "), p.to_string()))
+        .collect())
 }
 
 pub fn agent_config(wt: &str, base: Option<&str>) -> Res<AgentConfig> {
@@ -470,47 +551,54 @@ pub fn agent_config(wt: &str, base: Option<&str>) -> Res<AgentConfig> {
             ]
         })
         .collect();
-    let listed = |first: &[&str], paths: &[String]| {
-        let mut args = first.to_vec();
-        args.push("--");
-        args.extend(paths.iter().map(String::as_str));
-        git(wt, &args, FETCH_TIMEOUT)
-    };
-    let tracked = listed(&["ls-files", "-s", "-z"], &paths)?;
-    let entries: Vec<(&str, &str)> = tracked
-        .split('\0')
-        .filter_map(|e| e.split_once('\t'))
+    let mut loaded = tracked(wt, &paths)?;
+    let targets: Vec<String> = loaded
+        .iter()
+        .filter(|(link, _)| *link)
+        .flat_map(|(_, p)| follow(Path::new(wt), p))
+        .map(|p| format!(":(literal){p}"))
         .collect();
-    paths.extend(
-        entries
-            .iter()
-            .filter(|(meta, _)| meta.starts_with("120000 "))
-            .filter_map(|(_, p)| in_tree(Path::new(wt), Path::new(p)))
-            .map(|p| format!(":(literal){p}")),
-    );
+    if !targets.is_empty() {
+        loaded.extend(tracked(wt, &targets)?);
+        paths.extend(targets);
+    }
     let from = match base {
         Some(b) => format!("refs/remotes/origin/{b}"),
         None => "refs/remotes/origin/HEAD".into(),
     };
     let range = format!("{from}...{head}");
-    let files = match listed(
-        &["diff", "--name-only", "--no-renames", "-z", &range],
-        &paths,
-    ) {
-        Ok(out) => out
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(String::from)
-            .collect(),
-        Err(_) => entries.iter().map(|(_, p)| p.to_string()).collect(),
+    let diff = ["diff", "--name-only", "--no-renames", "-z", &range];
+    let mut files = match (listed(wt, &diff, &paths), listed(wt, &diff, &[])) {
+        (Ok(mut files), Ok(changed)) => {
+            let known = listed(wt, &["ls-files", "-z"], &[])?.into_iter().collect();
+            let mut now: Vec<String> = loaded.into_iter().map(|(_, p)| p).collect();
+            let mut seen: HashSet<String> = now.iter().cloned().collect();
+            for _ in 0..MAX_CONFIG_HOPS {
+                let mut next = vec![];
+                for f in &now {
+                    let text = text_of(wt, f).unwrap_or_default();
+                    let named = named_in(f, &text, &known).into_iter();
+                    next.extend(named.filter(|p| seen.insert(p.clone())));
+                }
+                now = next;
+                files.extend(now.iter().cloned());
+            }
+            let changed: HashSet<String> = changed.into_iter().collect();
+            files.retain(|p| changed.contains(p));
+            files
+        }
+        _ => loaded.into_iter().map(|(_, p)| p).collect(),
     };
+    files.sort();
+    files.dedup();
     Ok(AgentConfig { head, files })
 }
 
 fn unconfirmed(job: &Value, worktree: &str) -> Result<(), (u16, Value)> {
     let base = job["pr"]["baseRefName"].as_str();
     let found = agent_config(worktree, base).map_err(answer)?;
-    if found.files.is_empty() || job["body"]["acceptConfig"] == found.head.as_str() {
+    let accept = format!("{} {}", found.head, base.unwrap_or_default());
+    if found.files.is_empty() || job["body"]["acceptConfig"] == accept.as_str() {
         return Ok(());
     }
     Err((
@@ -522,7 +610,7 @@ fn unconfirmed(job: &Value, worktree: &str) -> Result<(), (u16, Value)> {
             ),
             "code": "agent_config",
             "files": found.files,
-            "head": found.head,
+            "accept": accept,
         }),
     ))
 }
@@ -544,7 +632,7 @@ fn review(
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| bad("number must be a positive integer"))?;
-    let agent = crate::feedback::agent_for(b).map_err(|(c, e)| answer((c, e, "bad")))?;
+    let agent = crate::feedback::runner_for(b).map_err(|(c, e)| answer((c, e, "bad")))?;
     let pr = cached(&repo, number);
     let local = pr
         .as_ref()
@@ -596,7 +684,7 @@ fn failed(job: &Value, why: &Value) {
             "error": e,
             "code": why["code"],
             "files": why["files"],
-            "head": why["head"],
+            "accept": why["accept"],
         }),
     );
 }
@@ -623,6 +711,7 @@ fn run_job(
         None => {
             let probe = crate::procs::System;
             let ctx = Ctx::from_env(&probe);
+            let _g = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
             prepare(
                 &ctx,
                 "gh",
@@ -682,7 +771,7 @@ pub fn resume_pending(state_dir: &Path) {
         let fresh = job["startedAt"]
             .as_i64()
             .is_some_and(|t| now - t <= RESUME_MAX_MS);
-        let agent = crate::feedback::agent_for(&job["body"]).ok();
+        let agent = crate::feedback::runner_for(&job["body"]).ok();
         let (Some(agent), true) = (agent, fresh) else {
             failed(&job, &json!({ "error": LOST }));
             continue;

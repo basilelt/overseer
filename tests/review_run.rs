@@ -83,7 +83,7 @@ fn a_pull_request_that_changes_agent_files_waits_for_a_confirmation() {
         (409, &json!("agent_config"), &json!([".mcp.json"])),
         "{v}"
     );
-    let head = v["head"].as_str().unwrap().to_string();
+    let head = v["accept"].as_str().unwrap().to_string();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(stub(&app), "");
     let terms = app.ok("GET", "/v1/terms", Value::Null);
@@ -93,7 +93,7 @@ fn a_pull_request_that_changes_agent_files_waits_for_a_confirmation() {
     let accept = |h: &str| json!({"agent": "claude", "acceptConfig": h});
     let (code, v) = app.req("POST", &url, accept(&head));
     assert_eq!(code, 409, "{v}");
-    let next = v["head"].as_str().unwrap().to_string();
+    let next = v["accept"].as_str().unwrap().to_string();
     assert_ne!(next, head);
     let v = app.ok("POST", &url, accept(&next));
     assert_eq!(v["branch"], "review/pr-8");
@@ -148,4 +148,164 @@ fn review_and_feedback_agents_ask_unless_the_run_opts_in() {
         assert!(l.contains("--dangerously-skip-permissions"), "{l}");
         assert!(!l.contains("--permission-mode default"), "{l}");
     }
+}
+
+#[cfg(target_os = "linux")]
+fn env_of(run: &str) -> Vec<String> {
+    let pid = run.split(' ').next().unwrap();
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .map(|b| {
+            String::from_utf8_lossy(&b)
+                .split('\0')
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn review(app: &App, n: u32, agent: &str) -> (u16, Value) {
+    app.req(
+        "POST",
+        &format!("{REVIEW}/{n}/review"),
+        json!({ "agent": agent }),
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_asks_still_asks_after_a_restart() {
+    let mut app = App::new("run-again", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    assert_eq!(review(&app, 7, "opencode").0, 201);
+    assert_eq!(review(&app, 9, "codex").0, 201);
+    common::wait(|| runs(&app).len() == 2);
+    let of = |all: &[String], agent: &str| -> String {
+        all.iter()
+            .rfind(|l| l.contains(&format!(" {agent} ")))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let asks = |l: &str| {
+        env_of(l)
+            .iter()
+            .any(|e| e.starts_with("OPENCODE_PERMISSION=") && e.contains(r#""bash":"ask""#))
+    };
+    let first = runs(&app);
+    assert!(asks(&of(&first, "opencode")));
+    assert!(of(&first, "codex").contains("--ask-for-approval untrusted"));
+    std::thread::sleep(Duration::from_secs(4));
+    app.crash_and_restart();
+    common::wait(|| runs(&app).len() >= 4);
+    let again = runs(&app)[2..].to_vec();
+    assert!(asks(&of(&again, "opencode")), "{again:?}");
+    assert!(
+        of(&again, "codex").contains("--ask-for-approval untrusted"),
+        "{again:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_and_variables_that_approve_everything_do_not_reach_a_review() {
+    let app = App::with_env(
+        "run-open",
+        json!({"autoConcurrency": 0}),
+        &[
+            ("COPILOT_ALLOW_ALL", "true"),
+            ("VIBE_BYPASS_TOOL_PERMISSIONS", "true"),
+        ],
+    );
+    pulls(&app);
+    let home = app.fx.base.join("home");
+    write(
+        &home.join(".codex/config.toml"),
+        "approval_policy = \"on-request\"\nsandbox_mode = \"danger-full-access\"\napprovals_reviewer = \"auto_review\"\n",
+    );
+    assert_eq!(review(&app, 7, "codex").0, 201);
+    assert_eq!(review(&app, 9, "copilot").0, 201);
+    push(&app, 10, "d.txt", "x\n");
+    assert_eq!(review(&app, 10, "vibe").0, 201);
+    common::wait(|| runs(&app).len() == 3);
+    for l in runs(&app) {
+        let env = env_of(&l);
+        let has = |e: &str| env.iter().any(|x| x == e);
+        if l.contains(" codex ") {
+            assert!(
+                l.contains("--ask-for-approval untrusted")
+                    && l.contains("-c approvals_reviewer=user"),
+                "{l}"
+            );
+        } else if l.contains(" copilot ") {
+            assert!(has("COPILOT_ALLOW_ALL="), "{env:?}");
+        } else {
+            assert!(
+                has("VIBE_BYPASS_TOOL_PERMISSIONS=false")
+                    && has("VIBE_DEFAULT_APPROVAL_POLICY=ask"),
+                "{env:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_cannot_ask_needs_the_opt_in() {
+    let app = App::new("run-never", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let settings = app
+        .fx
+        .base
+        .join("home/.gemini/antigravity-cli/settings.json");
+    write(&settings, r#"{"toolPermission": "always-proceed"}"#);
+    let (code, v) = review(&app, 7, "agy");
+    assert!(
+        code == 409 && v["error"].as_str().unwrap().contains("does not ask"),
+        "{code} {v}"
+    );
+    let report =
+        json!({"agent": "agy", "cwd": app.fx.wt, "body": "it froze", "prompt": "File @REPORT@"});
+    assert_eq!(app.req("POST", "/v1/feedback/start", report).0, 409);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(runs(&app).is_empty());
+    app.ok(
+        "POST",
+        &format!("{REVIEW}/7/review"),
+        json!({"agent": "agy", "autoApprove": true}),
+    );
+    common::wait(|| runs(&app).len() == 1);
+    write(&settings, r#"{"toolPermission": "request-review"}"#);
+    assert_eq!(review(&app, 9, "agy").0, 201);
+}
+
+#[test]
+fn a_checkout_for_review_runs_no_hook_of_the_clone() {
+    let app = App::new("run-hooks", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let v = app.ok(
+        "POST",
+        &format!("{REVIEW}/7/review"),
+        json!({"agent": "claude"}),
+    );
+    let hooks = Path::new(v["project"].as_str().unwrap()).join(".git/hooks");
+    let proof = app.fx.base.join("proof");
+    let hook = hooks.join("post-checkout");
+    write(
+        &hook,
+        &format!("#!/bin/sh\necho ran > '{}'\n", proof.display()),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(review(&app, 8, "claude").0, 409);
+    assert!(!proof.exists());
+}
+
+#[test]
+fn a_confirmation_counts_for_the_base_it_was_given_for() {
+    let app = App::new("run-base", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let (code, v) = review(&app, 8, "claude");
+    assert_eq!(code, 409, "{v}");
+    let (head, _) = v["accept"].as_str().unwrap().split_once(' ').unwrap();
+    let body = json!({"agent": "claude", "acceptConfig": format!("{head} another-base")});
+    let (code, v) = app.req("POST", &format!("{REVIEW}/8/review"), body);
+    assert_eq!(code, 409, "{v}");
 }

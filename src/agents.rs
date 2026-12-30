@@ -500,6 +500,11 @@ pub const REPO_CONFIG: &[&str] = &[
     ".github/instructions",
     ".github/agents",
     ".github/hooks",
+    ".github/extensions",
+    ".github/skills",
+    ".github/plugin",
+    ".github/prompts",
+    ".github/lsp.json",
     ".github/copilot",
     ".github/mcp.json",
     ".vscode/mcp.json",
@@ -780,7 +785,16 @@ pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-const NEUTRAL_PERMISSION_ENV: &[(&str, &str)] = &[("opencode", "OPENCODE_PERMISSION")];
+const NEUTRAL_PERMISSION_ENV: &[(&str, &str, &str)] = &[
+    (
+        OPENCODE,
+        "OPENCODE_PERMISSION",
+        r#"{"*":"ask","bash":"ask","edit":"ask","task":"ask","webfetch":"ask","websearch":"ask","external_directory":"ask"}"#,
+    ),
+    (COPILOT, "COPILOT_ALLOW_ALL", ""),
+    (VIBE, "VIBE_BYPASS_TOOL_PERMISSIONS", "false"),
+    (VIBE, "VIBE_DEFAULT_APPROVAL_POLICY", "ask"),
+];
 
 pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = env
@@ -794,10 +808,10 @@ pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)>
             Some((k, v))
         })
         .collect();
-    for (agent, key) in NEUTRAL_PERMISSION_ENV {
+    for (agent, key, value) in NEUTRAL_PERMISSION_ENV {
         if *agent == id {
             out.retain(|(k, _)| k != key);
-            out.push(((*key).to_string(), "{\"*\":\"ask\"}".to_string()));
+            out.push(((*key).to_string(), (*value).to_string()));
         }
     }
     out

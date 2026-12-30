@@ -7,6 +7,8 @@ case "$1 $2" in
     ;;
   "repo clone")
     src="${SB_GH_DIR:-/nonexistent}/$(printf '%s' "$3" | tr / _).git"
+    slow="${SB_GH_DIR:-/nonexistent}/slow-clone"
+    [ -f "$slow" ] && sleep "$(cat "$slow")"
     [ -d "$src" ] && exec git clone -q "$src" "$4"
     ;;
   "api graphql")

@@ -1338,7 +1338,7 @@ fn launch(
         flags,
         profile: p.chip.clone(),
         id: reuse.map(|u| u.term_id.clone()),
-        workspace_id: None,
+        ..Default::default()
     })
     .map_err(|e| (409, e))?;
     t.term_id = Some(term.info().id);

@@ -125,13 +125,27 @@ fn start(ctx: &Ctx, b: &Value) -> Res<Value> {
     if prompt.len() > MAX_PROMPT {
         return Err(bad("prompt is too long"));
     }
-    let agent = agent_for(b)?;
+    let agent = runner_for(b)?;
     let cwd = workdir(&ctx.state_dir, text(b, "cwd"))?;
     let files = attachments(b)?;
     let body = body.replace(ATTACHMENTS, &listed(&files, ""));
     let report = write_report(&ctx.state_dir, &body, SystemTime::now())?;
     let term = launch(ctx, agent, b, cwd, fill(prompt, &report), "Feedback")?;
     Ok(json!({ "term": term, "report": report.to_string_lossy() }))
+}
+
+pub fn runner_for(b: &Value) -> Res<&'static crate::agents::Agent> {
+    let agent = agent_for(b)?;
+    if b["autoApprove"] != true && crate::approval_cfg::never_asks(agent.id) {
+        return Err((
+            409,
+            format!(
+                "with its current settings {} does not ask before it runs commands: allow this run to run commands without asking, or choose another agent",
+                agent.name
+            ),
+        ));
+    }
+    Ok(agent)
 }
 
 pub fn agent_for(b: &Value) -> Res<&'static crate::agents::Agent> {
@@ -174,15 +188,14 @@ pub fn launch(
     } else {
         &[]
     };
-    let auto_approve =
-        b["autoApprove"] == true && crate::agents::auto_approve_args(agent.id).is_some();
+    let auto_approve = b["autoApprove"] == true;
     let (mut asked, mut env) = (vec![], vec![]);
     let kept;
     let extra: &[String] = if auto_approve {
         extra
     } else {
         kept = crate::agents::capped_args(agent.id, extra, false);
-        asked = crate::approval_cfg::enforce_ask(agent.id, &kept, Path::new(&cwd));
+        asked = crate::approval_cfg::ask_first(agent.id, &kept, Path::new(&cwd));
         env = crate::agents::capped_env(agent.id, env);
         &[kept, asked.clone()].concat()
     };
@@ -216,6 +229,7 @@ pub fn launch(
         title: Some(title.into()),
         session,
         flags,
+        asks: !auto_approve,
         ..Default::default()
     })
     .map_err(|e| (409, e))?;

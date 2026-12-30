@@ -6,7 +6,7 @@ import type { ConfigAsk } from '../../github/types';
 import { app } from '../../state.svelte';
 import ConfigDialog from './ConfigDialog.svelte';
 
-const ask = { pr: { repo: 'acme/api', number: 88, url: 'https://x/88', baseRefName: 'main' }, files: ['.claude/settings.json', '.mcp.json'], head: 'abc', autoApprove: true } as ConfigAsk;
+const ask = { pr: { repo: 'acme/api', number: 88, url: 'https://x/88', baseRefName: 'main' }, files: ['.claude/settings.json', '.mcp.json'], accept: 'abc', autoApprove: true } as ConfigAsk;
 const client = app.client;
 let made: ReturnType<typeof mount>;
 let request: ReturnType<typeof vi.fn>;

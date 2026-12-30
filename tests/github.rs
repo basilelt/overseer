@@ -394,6 +394,21 @@ fn agent_configuration_changed_by_a_pull_request_is_named() {
     git(&work, &["commit", "-q", "-m", "gone"]);
     assert_eq!(found(Some("main")), [".claude/settings.json"]);
 
+    for p in [
+        ".github/extensions/x/extension.mjs",
+        ".github/skills/x/SKILL.md",
+        ".github/lsp.json",
+        ".claude/skills/x/run.sh",
+        ".mcp.json",
+        "opencode.json",
+        "pkg/AGENTS.md",
+    ] {
+        git(&work, &["reset", "-q", "--hard", &clean]);
+        write(p, "x\n");
+        commit();
+        assert_eq!(found(Some("main")), [p]);
+    }
+
     git(&work, &["reset", "-q", "--hard", &clean]);
     let other = d.join("other");
     git(&d, &["clone", "-q", &s(&bare), &s(&other)]);
@@ -409,6 +424,88 @@ fn agent_configuration_changed_by_a_pull_request_is_named() {
 
     assert_eq!(
         found(Some("no-such-branch")),
-        [".claude/rules.md", ".claude/settings.json", "AGENTS.md"]
+        [
+            ".claude/rules.md",
+            ".claude/settings.json",
+            "AGENTS.md",
+            "docs/rules.md"
+        ]
+    );
+}
+
+#[test]
+fn files_that_agent_configuration_reaches_are_named_too() {
+    let d = setup();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let (bare, work) = (d.join("origin.git"), d.join("work"));
+    git(&d, &["init", "-q", "--bare", "-b", "main", &s(&bare)]);
+    git(&d, &["clone", "-q", &s(&bare), &s(&work)]);
+    git(&work, &["config", "user.email", "t@example.com"]);
+    git(&work, &["config", "user.name", "t"]);
+    let write = |p: &str, text: &str| {
+        std::fs::create_dir_all(work.join(p).parent().unwrap()).unwrap();
+        std::fs::write(work.join(p), text).unwrap();
+    };
+    let commit = || {
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "c"]);
+    };
+    write("real/settings.json", "{}\n");
+    std::fs::create_dir_all(work.join("mid")).unwrap();
+    std::os::unix::fs::symlink("../real", work.join("mid/link")).unwrap();
+    std::os::unix::fs::symlink("mid/link", work.join(".gemini")).unwrap();
+    std::os::unix::fs::symlink("loop-b", work.join(".cursor")).unwrap();
+    std::os::unix::fs::symlink(".cursor", work.join("loop-b")).unwrap();
+    write(
+        ".claude/settings.json",
+        r#"{"hooks": {"Stop": [{"command": "\"$CLAUDE_PROJECT_DIR\"/scripts/check.sh --fast"}]}}"#,
+    );
+    write("scripts/check.sh", ". ./scripts/lib.sh\n");
+    write("scripts/lib.sh", "true\n");
+    write(
+        "CLAUDE.md",
+        "See @docs/rules.md. Plain mention of docs/notes.md\n",
+    );
+    write("sub/AGENTS.md", "@../docs/more.md and @local.md\n");
+    for p in [
+        "docs/rules.md",
+        "docs/notes.md",
+        "docs/more.md",
+        "sub/local.md",
+        "src/a.txt",
+    ] {
+        write(p, "one\n");
+    }
+    commit();
+    git(&work, &["branch", "-M", "main"]);
+    git(&work, &["push", "-q", "-u", "origin", "main"]);
+    git(&work, &["switch", "-q", "-c", "pr"]);
+    let clean = git(&work, &["rev-parse", "HEAD"]);
+    let found = |p: &str| {
+        git(&work, &["reset", "-q", "--hard", &clean]);
+        write(p, "changed\n");
+        commit();
+        github::agent_config(&s(&work), Some("main")).unwrap().files
+    };
+    for p in [
+        "real/settings.json",
+        "scripts/check.sh",
+        "scripts/lib.sh",
+        "docs/rules.md",
+        "docs/more.md",
+        "sub/local.md",
+    ] {
+        assert_eq!(found(p), [p], "{p}");
+    }
+    for p in ["docs/notes.md", "src/a.txt"] {
+        assert!(found(p).is_empty(), "{p}");
+    }
+    git(&work, &["reset", "-q", "--hard", &clean]);
+    git(&work, &["rm", "-q", "scripts/lib.sh"]);
+    git(&work, &["commit", "-q", "-m", "gone"]);
+    let gone = github::agent_config(&s(&work), Some("main")).unwrap();
+    assert!(
+        gone.files.is_empty(),
+        "a removed script adds nothing to run"
     );
 }
