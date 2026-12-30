@@ -96,14 +96,17 @@ export default defineConfig({
     unstubEnvs: true,
     restoreMocks: true,
     setupFiles: ['src/test/pin-locale.ts', 'src/test/pin-platform.ts'],
-    include: ['src/**/*.test.ts'],
+    projects: [
+      { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'], exclude: ['src/**/*.dom.test.ts'] } },
+      { extends: true, resolve: { conditions: ['browser'] }, test: { name: 'dom', environment: 'happy-dom', include: ['src/**/*.dom.test.ts'] } },
+    ],
     css: { include: [/\.css\?raw$/] },
     coverage: {
       provider: 'v8',
       include: ['src/lib/**/*.ts'],
       exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
       reporter: ['text-summary', 'json-summary'],
-      thresholds: { lines: 96.21, functions: 92.31, branches: 91.48, statements: 95.18 },
+      thresholds: { lines: 96.26, functions: 92.35, branches: 91.58, statements: 95.25 },
     },
   },
 });

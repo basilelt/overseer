@@ -20,7 +20,11 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LINE: usize = 1 << 20;
 const QUEUE: usize = 256;
 const MAX_STRIKES: u32 = 3;
-const NOTIFY_PER_MIN: usize = 10;
+const NOTIFY_BURST: f64 = 10.0;
+const NOTIFY_PER_SEC: f64 = 10.0 / 60.0;
+const LINES_BURST: f64 = 5.0;
+const LINES_PER_SEC: f64 = 1.0;
+const IDLE_STRETCH: u32 = 15;
 const MAX_ITEMS: usize = 64;
 const MAX_UI_DEPTH: usize = 12;
 const MAX_UI_NODES: usize = 2000;
@@ -123,7 +127,20 @@ pub fn event_matches(patterns: &[String], kind: &str) -> bool {
     })
 }
 
-fn entry_path(dir: &Path, entry: &str) -> Result<PathBuf, String> {
+pub fn entry_name(dir: &Path, entry: &str, windows: bool) -> String {
+    let p = Path::new(entry);
+    if windows
+        && p.extension().is_none()
+        && !dir.join(p).exists()
+        && dir.join(format!("{entry}.exe")).exists()
+    {
+        return format!("{entry}.exe");
+    }
+    entry.to_string()
+}
+
+fn entry_path(dir: &Path, entry: &str, windows: bool) -> Result<PathBuf, String> {
+    let entry = &entry_name(dir, entry, windows);
     let p = Path::new(entry);
     if entry.is_empty()
         || p.is_absolute()
@@ -173,6 +190,10 @@ fn unique<'a>(ids: impl Iterator<Item = &'a str>, what: &str) -> Result<(), Stri
 
 impl Manifest {
     pub fn validate(&self, dir: &Path) -> Result<(), String> {
+        self.validate_for(dir, cfg!(windows))
+    }
+
+    pub fn validate_for(&self, dir: &Path, windows: bool) -> Result<(), String> {
         if !valid_id(&self.id) {
             return Err("id must be 1-40 chars of a-z, 0-9 and -, starting with a letter".into());
         }
@@ -267,7 +288,7 @@ impl Manifest {
         for i in &self.include {
             entry_inside(dir, i).map_err(|e| format!("include {i}: {e}"))?;
         }
-        entry_path(dir, &self.entry).map(|_| ())
+        entry_path(dir, &self.entry, windows).map(|_| ())
     }
 
     fn can(&self, cap: &str) -> bool {
@@ -298,6 +319,10 @@ pub struct Found {
 }
 
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
+    read_manifest_for(dir, cfg!(windows))
+}
+
+pub fn read_manifest_for(dir: &Path, windows: bool) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
     let meta = std::fs::metadata(&path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
     if !meta.is_file() || meta.len() > 256 * 1024 {
@@ -307,7 +332,7 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         std::fs::read_to_string(&path).map_err(|e| format!("cannot read {MANIFEST}: {e}"))?;
     let m: Manifest =
         serde_json::from_str(&text).map_err(|e| format!("invalid {MANIFEST}: {e}"))?;
-    m.validate(dir)?;
+    m.validate_for(dir, windows)?;
     Ok(m)
 }
 
@@ -444,12 +469,46 @@ struct Proc {
     stdin_open: Arc<AtomicBool>,
     stop: Condvar,
     stop_lock: Mutex<()>,
-    notices: Mutex<Vec<Instant>>,
+    buckets: Mutex<HashMap<&'static str, Bucket>>,
+    cadence: Arc<Mutex<Cadence>>,
+    pidfile: PathBuf,
+}
+
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    gap: Option<Duration>,
+}
+
+impl Cadence {
+    fn note(&mut self, now: Instant) {
+        if let Some(prev) = self.last {
+            let g = now.duration_since(prev);
+            self.gap = Some(match self.gap {
+                Some(old) => (old + g) / 2,
+                None => g,
+            });
+        }
+        self.last = Some(now);
+    }
+
+    fn idle(&self, base: Duration) -> Duration {
+        match self.gap {
+            Some(g) => (g * 2).clamp(base, base * IDLE_STRETCH),
+            None => base,
+        }
+    }
 }
 
 struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
     failures: Mutex<(u32, Option<Instant>)>,
+    cadence: Arc<Mutex<Cadence>>,
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
@@ -463,6 +522,7 @@ fn slot(id: &str) -> Arc<Slot> {
             Arc::new(Slot {
                 proc: Mutex::new(None),
                 failures: Mutex::new((0, None)),
+                cadence: Arc::new(Mutex::new(Cadence::default())),
             })
         })
         .clone()
@@ -504,7 +564,7 @@ pub fn wasi_argv(m: &Manifest, entry: &Path, data: &Path) -> Vec<String> {
 fn command_for(m: &Manifest, dir: &Path, state: &Path) -> Result<Command, String> {
     let data = data_dir(state, &m.id);
     std::fs::create_dir_all(&data).map_err(|e| format!("cannot create the data folder: {e}"))?;
-    let entry = entry_path(dir, &m.entry)?;
+    let entry = entry_path(dir, &m.entry, cfg!(windows))?;
     let mut c = if m.runtime == "wasi" {
         let mut c = Command::new("wasmtime");
         c.args(wasi_argv(m, &entry, &data));
@@ -532,6 +592,110 @@ fn command_for(m: &Manifest, dir: &Path, state: &Path) -> Result<Command, String
     }
     c.current_dir(dir);
     Ok(c)
+}
+
+type Job = (Command, Sender<std::io::Result<Child>>);
+
+static SPAWNER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+
+fn spawn_child(cmd: Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    let mut cmd = cmd;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let parent = unsafe { libc::getpid() };
+            unsafe {
+                cmd.pre_exec(move || {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+                    if libc::getppid() != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+    }
+    let tx = {
+        let mut g = SPAWNER.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            let (tx, rx) = channel::<Job>();
+            std::thread::Builder::new()
+                .name("ovx-spawn".into())
+                .spawn(move || {
+                    while let Ok((mut c, reply)) = rx.recv() {
+                        let _ = reply.send(c.spawn());
+                    }
+                })?;
+            *g = Some(tx);
+        }
+        g.clone()
+            .ok_or_else(|| std::io::Error::other("no spawner"))?
+    };
+    let (rtx, rrx) = channel();
+    tx.send((cmd, rtx))
+        .map_err(|_| std::io::Error::other("spawner stopped"))?;
+    rrx.recv()
+        .map_err(|_| std::io::Error::other("spawner stopped"))?
+}
+
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(child.id() as i32, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn pid_dir(state: &Path) -> PathBuf {
+    state.join("extension-pids")
+}
+
+fn write_pidfile(state: &Path, id: &str, pid: u32, entry: &str) -> PathBuf {
+    let path = pid_dir(state).join(id);
+    let _ = std::fs::create_dir_all(pid_dir(state));
+    let _ = std::fs::write(&path, format!("{pid}\t{entry}"));
+    path
+}
+
+#[cfg(unix)]
+fn command_line(pid: u32) -> String {
+    Command::new("ps")
+        .args(["-o", "args=", "-p", &pid.to_string()])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+pub fn reap_orphans(state: &Path) {
+    let Ok(rd) = std::fs::read_dir(pid_dir(state)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        #[cfg(unix)]
+        if let Some((pid, entry)) = std::fs::read_to_string(e.path()).ok().and_then(|t| {
+            t.split_once('\t')
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        }) {
+            if let Ok(pid) = pid.parse::<u32>() {
+                let name = Path::new(&entry)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if pid > 1 && !name.is_empty() && command_line(pid).contains(&name) {
+                    unsafe {
+                        libc::killpg(pid as i32, libc::SIGKILL);
+                        libc::kill(pid as i32, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(e.path());
+    }
 }
 
 fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
@@ -691,8 +855,28 @@ impl Proc {
                 _ => break,
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_tree(&mut child);
+        let _ = std::fs::remove_file(&self.pidfile);
+    }
+
+    fn take(&self, what: &'static str, burst: f64, per_sec: f64) -> Result<(), (i64, String)> {
+        let mut g = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let b = g.entry(what).or_insert(Bucket {
+            tokens: burst,
+            at: now,
+        });
+        b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * per_sec).min(burst);
+        b.at = now;
+        if b.tokens < 1.0 {
+            let wait = ((1.0 - b.tokens) / per_sec).ceil() as u64;
+            return Err((
+                -32002,
+                format!("rate limit: {what} allows {burst} calls in a burst, then one every {:.0}s; retry in {wait}s", 1.0 / per_sec),
+            ));
+        }
+        b.tokens -= 1.0;
+        Ok(())
     }
 
     fn host_call(&self, method: &str, params: &Value) -> Reply {
@@ -701,15 +885,7 @@ impl Proc {
                 if !self.manifest.can("notify") {
                     return Err((-32001, "capability notify was not granted".into()));
                 }
-                {
-                    let mut n = self.notices.lock().unwrap_or_else(|e| e.into_inner());
-                    let now = Instant::now();
-                    n.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-                    if n.len() >= NOTIFY_PER_MIN {
-                        return Err((-32002, "too many notifications".into()));
-                    }
-                    n.push(now);
-                }
+                self.take("host/notify", NOTIFY_BURST, NOTIFY_PER_SEC)?;
                 let title = params["title"].as_str().unwrap_or("").trim();
                 if title.is_empty() || title.len() > 200 {
                     return Err((-32602, "title must be 1-200 characters".into()));
@@ -728,6 +904,7 @@ impl Proc {
                 if !self.manifest.can("lines.read") {
                     return Err((-32001, "capability lines.read was not granted".into()));
                 }
+                self.take("host/lines", LINES_BURST, LINES_PER_SEC)?;
                 let ctx = Ctx::from_env(&crate::procs::System);
                 crate::current_lines(&ctx)
                     .map(|l| Value::Array(l.iter().map(|l| l.to_json()).collect()))
@@ -795,8 +972,8 @@ fn reader(p: Arc<Proc>, out: impl Read) {
     p.stop.notify_all();
     p.fail_pending("extension stopped");
     let mut c = p.child.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = c.kill();
-    let _ = c.wait();
+    kill_tree(&mut c);
+    let _ = std::fs::remove_file(&p.pidfile);
 }
 
 fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<String>) {
@@ -817,13 +994,21 @@ fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Rec
     }
 }
 
-fn reaper(p: Arc<Proc>, idle: Duration) {
+fn reaper(p: Arc<Proc>, base: Duration) {
     let mut g = p.stop_lock.lock().unwrap_or_else(|e| e.into_inner());
     loop {
         if p.dead.load(Ordering::SeqCst) {
             return;
         }
         let since = p.last.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        let idle = if p.manifest.events.is_empty() {
+            base
+        } else {
+            p.cadence
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .idle(base)
+        };
         let busy = !p
             .pending
             .lock()
@@ -859,12 +1044,17 @@ fn idle_for() -> Duration {
         .unwrap_or(IDLE)
 }
 
-fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, String)> {
+fn start(
+    state: &Path,
+    m: &Manifest,
+    dir: &Path,
+    cadence: Arc<Mutex<Cadence>>,
+) -> Result<Arc<Proc>, (u16, String)> {
     let mut cmd = command_for(m, dir, state).map_err(|e| (500, e))?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = spawn_child(cmd).map_err(|e| {
         let what = if m.runtime == "wasi" {
             "wasmtime (needed for wasi extensions) could not be started"
         } else {
@@ -882,6 +1072,7 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
             return Err((500, "extension pipes are unavailable".into()));
         }
     };
+    let pidfile = write_pidfile(state, &m.id, child.id(), &m.entry);
     let (tx, rx) = sync_channel(QUEUE);
     let p = Arc::new(Proc {
         id: m.id.clone(),
@@ -896,7 +1087,9 @@ fn start(state: &Path, m: &Manifest, dir: &Path) -> Result<Arc<Proc>, (u16, Stri
         stdin_open: Arc::new(AtomicBool::new(true)),
         stop: Condvar::new(),
         stop_lock: Mutex::new(()),
-        notices: Mutex::new(vec![]),
+        buckets: Mutex::new(HashMap::new()),
+        cadence: cadence.clone(),
+        pidfile,
     });
     let (a, open, c) = (p.clone(), p.stdin_open.clone(), p.clone());
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -958,7 +1151,7 @@ fn with_proc(
                         ));
                     }
                 }
-                match start(state, &m, &dir) {
+                match start(state, &m, &dir, s.cadence.clone()) {
                     Ok(p) => {
                         *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = (0, None);
                         *g = Some(p.clone());
@@ -1180,7 +1373,8 @@ pub fn install(state: &Path, src: &Path) -> Result<Value, (u16, String)> {
         .map_err(|e| e.to_string())
         .and_then(|_| {
             std::fs::copy(src.join(MANIFEST), tmp.join(MANIFEST)).map_err(|e| e.to_string())?;
-            for rel in std::iter::once(&m.entry).chain(m.include.iter()) {
+            let entry = entry_name(&src, &m.entry, cfg!(windows));
+            for rel in std::iter::once(&entry).chain(m.include.iter()) {
                 copy_rel(&src, &tmp, rel)?;
             }
             Ok(())
@@ -1324,6 +1518,11 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                 if kind.starts_with("extension") || !event_matches(&patterns, kind) {
                     continue;
                 }
+                slot(&id)
+                    .cadence
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note(Instant::now());
                 let data = frame_data(&frame).unwrap_or(Value::Null);
                 let kind = kind.to_string();
                 let r = with_proc(&state, &id, |p| {
@@ -1343,6 +1542,7 @@ fn ensure_worker(state: &Path, m: &Manifest) {
 }
 
 pub fn on_daemon_start(state: &Path) {
+    reap_orphans(state);
     for (m, _) in enabled_manifests(state) {
         ensure_worker(state, &m);
     }
@@ -1458,6 +1658,95 @@ mod tests {
         std::fs::create_dir_all(d.join("bin")).unwrap();
         std::fs::write(d.join("bin/run"), "x").unwrap();
         d
+    }
+
+    #[test]
+    fn the_idle_time_stretches_to_the_rhythm_of_the_events() {
+        let base = Duration::from_secs(10);
+        let mut c = Cadence::default();
+        assert_eq!(c.idle(base), base);
+        let t = Instant::now();
+        c.note(t);
+        assert_eq!(c.idle(base), base);
+        c.note(t + Duration::from_secs(60));
+        assert_eq!(c.idle(base), Duration::from_secs(120));
+        c.note(t + Duration::from_secs(60 * 60 * 10));
+        assert_eq!(c.idle(base), base * IDLE_STRETCH);
+        let mut quick = Cadence::default();
+        quick.note(t);
+        quick.note(t + Duration::from_secs(1));
+        assert_eq!(quick.idle(base), base);
+    }
+
+    #[test]
+    fn a_token_bucket_allows_a_burst_then_refuses_with_a_retry_time() {
+        let (tx, _rx) = sync_channel(1);
+        let p = Proc {
+            id: "x".into(),
+            manifest: manifest(json!({})),
+            tx,
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            last: Mutex::new(Instant::now()),
+            dead: AtomicBool::new(false),
+            strikes: Mutex::new(0),
+            child: Mutex::new(Command::new("true").spawn().unwrap()),
+            stdin_open: Arc::new(AtomicBool::new(true)),
+            stop: Condvar::new(),
+            stop_lock: Mutex::new(()),
+            buckets: Mutex::new(HashMap::new()),
+            cadence: Arc::new(Mutex::new(Cadence::default())),
+            pidfile: PathBuf::new(),
+        };
+        for _ in 0..3 {
+            p.take("host/lines", 3.0, 0.001).unwrap();
+        }
+        let (code, msg) = p.take("host/lines", 3.0, 0.001).unwrap_err();
+        assert_eq!(code, -32002);
+        assert!(
+            msg.contains("rate limit") && msg.contains("retry in"),
+            "{msg}"
+        );
+        p.take("host/notify", 3.0, 0.001).unwrap();
+    }
+
+    #[test]
+    fn an_entry_without_extension_finds_its_exe_on_windows_only() {
+        let d = dir();
+        std::fs::write(d.join("tool.exe"), "x").unwrap();
+        assert_eq!(entry_name(&d, "tool", true), "tool.exe");
+        assert_eq!(entry_name(&d, "tool", false), "tool");
+        assert_eq!(entry_name(&d, "tool.exe", true), "tool.exe");
+        std::fs::write(d.join("other"), "x").unwrap();
+        assert_eq!(entry_name(&d, "other", true), "other");
+        assert_eq!(entry_name(&d, "missing", true), "missing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_extension_processes_are_killed_at_daemon_start() {
+        let d = dir();
+        let sleeper = d.join("ovx-orphan-sleeper");
+        std::fs::write(&sleeper, "#!/bin/sh\nsleep 300\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = Command::new(&sleeper);
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut child = c.spawn().unwrap();
+        let other = Command::new("sleep").arg("300").spawn().unwrap();
+        write_pidfile(&d, "orphan", child.id(), "ovx-orphan-sleeper");
+        write_pidfile(&d, "reused", other.id(), "ovx-orphan-sleeper");
+        reap_orphans(&d);
+        assert!(child.wait().is_ok_and(|s| !s.success()));
+        assert!(!pid_dir(&d).join("orphan").exists());
+        assert!(!pid_dir(&d).join("reused").exists());
+        let mut other = other;
+        assert!(
+            other.try_wait().unwrap().is_none(),
+            "an unrelated process must survive"
+        );
+        let _ = other.kill();
+        let _ = other.wait();
     }
 
     #[test]

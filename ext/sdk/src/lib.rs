@@ -40,6 +40,9 @@ pub mod ui {
     pub fn input(name: &str, placeholder: &str) -> Ui {
         json!({"type": "input", "name": name, "placeholder": placeholder})
     }
+    pub fn input_action(name: &str, placeholder: &str, action: &str) -> Ui {
+        json!({"type": "input", "name": name, "placeholder": placeholder, "action": action})
+    }
     pub fn progress(value: f64, label: &str) -> Ui {
         json!({"type": "progress", "value": value, "label": label})
     }
@@ -273,6 +276,10 @@ mod tests {
         assert_eq!(
             ui::button("Go", "go"),
             json!({"type":"button","label":"Go","action":"go"})
+        );
+        assert_eq!(
+            ui::input_action("n", "Note", "add"),
+            json!({"type":"input","name":"n","placeholder":"Note","action":"add"})
         );
         assert_eq!(ui::stack(vec![ui::text("a")])["children"][0]["text"], "a");
     }

@@ -29,6 +29,7 @@
     "@tauri-apps/cli": "^2.13.1",
     "@tsconfig/svelte": "^5.0.9",
     "@vitest/coverage-v8": "^5.1.2",
+    "happy-dom": "^21.0.4",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^6.0.3",
