@@ -545,18 +545,31 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
             201,
             crate::task_agents::send_message(ctx, id, body).map(|m| m.to_json()),
         ),
-        ("GET", ["v1", "tasks", id, "proofs"]) => res(
+        ("GET", ["v1", "proofs", "pr-images"]) => res(
             200,
-            crate::proof::list(ctx, id).map(|p| {
-                let markdown = crate::proof::markdown(&p);
-                json!({"proofs": p, "markdown": markdown})
-            }),
+            crate::registry::Registry::open(&ctx.state_dir)
+                .map_err(|e| (500, e))
+                .map(|reg| json!({"value": crate::proof::pr_images(&reg)})),
         ),
+        ("PUT", ["v1", "proofs", "pr-images"]) => res(
+            200,
+            crate::registry::Registry::open(&ctx.state_dir)
+                .map_err(|e| (500, e))
+                .and_then(|reg| crate::proof::set_pr_images(&reg, &body["value"]))
+                .map(|on| json!({"value": on})),
+        ),
+        ("GET", ["v1", "tasks", id, "proofs"]) => {
+            let pr = r.query.iter().any(|(k, v)| k == "pr" && v == "1");
+            res(200, crate::proof::list_for(ctx, id, pr))
+        }
         ("POST", ["v1", "tasks", id, "proofs"]) => {
             res(201, crate::proof::attach(ctx, id, body))
         }
         ("POST", ["v1", "tasks", id, "proofs", "capture"]) => {
             res(201, crate::proof::capture(ctx, id, body))
+        }
+        ("GET", ["v1", "tasks", id, "proofs", pid, "thumb"]) => {
+            res(200, crate::proof::thumb(ctx, id, pid))
         }
         ("GET", ["v1", "tasks", id, "proofs", pid]) => res(200, crate::proof::file(ctx, id, pid)),
         ("DELETE", ["v1", "tasks", id, "proofs", pid]) => {

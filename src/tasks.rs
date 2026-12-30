@@ -940,6 +940,17 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     Ok(t)
 }
 
+pub fn purge_files(ctx: &Ctx, id: &str) {
+    let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
+    crate::proof::purge(ctx, id);
+}
+
+pub fn discard(ctx: &Ctx, reg: &Registry, id: &str) {
+    let _ = reg.conn.execute("DELETE FROM tasks WHERE id = ?1", [id]);
+    purge_files(ctx, id);
+    publish("task.deleted", json!({"id": id}));
+}
+
 pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
     let reg = db(ctx)?;
     let t = get(&reg, id)?;
@@ -959,8 +970,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
         ));
     }
     let dependents = remove(&reg, id)?;
-    let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
-    crate::proof::purge(ctx, id);
+    purge_files(ctx, id);
     publish("task.deleted", json!({"id": id}));
     for d in dependents {
         publish(
