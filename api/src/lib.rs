@@ -28,6 +28,8 @@ pub const RETENTION_MS: i64 = 7 * 86_400_000;
 pub const MAX_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_LINES: i64 = 10_000;
 pub const ACT_FOR_OTHERS: &str = "OVERSEER_API_ACT_FOR_OTHERS";
+const UNDELIVERED: &str = "undelivered";
+const EVICT: i64 = 100;
 const NO_OWNER: &str = "unknown";
 const KINDS: [&str; 3] = ["mac", "vm", "runner"];
 const CONTENT_ARGS: [&str; 2] = ["message", "prompt"];
@@ -310,6 +312,7 @@ impl App {
                 );
             }
         }
+        self.expire(&db, "");
         let _ = db.execute("DELETE FROM events WHERE at_ms < ?1", [now - RETENTION_MS]);
     }
 
@@ -437,7 +440,7 @@ impl App {
         let fix = if known {
             format!("in config.json on {station}, set \"owner\": {by:?} if the station is yours, or add {by:?} to \"trustedRequesters\"")
         } else {
-            format!("ask the api admin to set the owner if the station is yours (PATCH /v1/stations/{station} {{\"owner\": {by:?}}}), or update overseer on {station} and add {by:?} to \"trustedRequesters\" in its config.json")
+            format!("ask the api admin to set the owner if the station is yours (PATCH /v1/stations/{station} {{\"owner\": {by:?}}}) and set \"owner\": {by:?} in its config.json, or update overseer on {station} and add {by:?} to \"trustedRequesters\" there")
         };
         Err(fail(
             StatusCode::FORBIDDEN,
@@ -466,11 +469,32 @@ impl App {
             cmd["completedAt"] = json!(rfc3339(self.now()));
             db.execute(
                 "UPDATE commands SET status = ?2, body = ?3 WHERE id = ?1",
-                params![id, STATUS_FAILED, cmd.to_string()],
+                params![id, UNDELIVERED, cmd.to_string()],
             )?;
             self.emit(db, "command.completed", cmd);
         }
         Ok(())
+    }
+
+    fn expire(&self, db: &Connection, station: &str) {
+        let done = self.abandon(
+            db,
+            "requested_ms < ?1 AND ?2 IN ('', station_id)",
+            &[&(self.now() - OFFLINE_AFTER_MS), &station],
+            "the station did not confirm the command in time",
+        );
+        if let Err(e) = done {
+            eprintln!("overseer-api: cannot expire commands: {e}");
+        }
+    }
+
+    fn is_user(db: &Connection, name: &str) -> bool {
+        db.query_row(
+            "SELECT 1 FROM users WHERE name = ?1 AND revoked_at IS NULL",
+            [name],
+            |_| Ok(()),
+        )
+        .is_ok()
     }
 
     fn upsert_line(
@@ -502,6 +526,13 @@ impl App {
             return Ok(false);
         }
         if old.is_none() {
+            if source.room <= 0 {
+                source.room += db.execute(
+                    "DELETE FROM lines WHERE id IN (SELECT id FROM lines
+                     WHERE station_id = ?1 AND state = 'hung-up' ORDER BY synced_ms, id LIMIT ?2)",
+                    params![station, EVICT],
+                )? as i64;
+            }
             if source.room <= 0 {
                 return Ok(false);
             }
@@ -1076,11 +1107,17 @@ async fn create_line(State(app): State<Arc<App>>, h: HeaderMap, Json(b): Json<Va
         }
     };
     for _ in 0..100 {
-        let status = app.command_status(&key).map(|c| c["status"].clone());
-        match status.as_ref().and_then(Value::as_str) {
+        let cmd = app.command_status(&key).unwrap_or(Value::Null);
+        match cmd["status"].as_str() {
             Some(STATUS_PENDING) => tokio::time::sleep(Duration::from_millis(100)).await,
             Some(STATUS_REFUSED | STATUS_FAILED) => {
-                return Err(fail(StatusCode::CONFLICT, "runner refused the line"))
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    &format!(
+                        "runner refused the line: {}",
+                        cmd["reason"].as_str().unwrap_or("no reason given")
+                    ),
+                ))
             }
             _ => break,
         }

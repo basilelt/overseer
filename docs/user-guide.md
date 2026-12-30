@@ -583,10 +583,11 @@ and in the `command.completed` event.
   your API user is `bob`, set `"owner": "bob"`; otherwise the refusal reads
   `"bob" may not run commands on station vm-1, whose owner is "bob@example.com": in config.json on
   vm-1, set "owner": "bob" if the station is yours, or add "bob" to "trustedRequesters"`.
-- A command is not kept for later. When a station reconnects, commands it did not receive within 45
-  seconds become `failed`, as do those whose requester or station was revoked first. The station
-  itself refuses a command requested more than 5 minutes ago by its own clock, so a machine that
-  sleeps longer does not run it on waking.
+- A command is not kept for later. One that the station does not confirm within 45 seconds becomes
+  `failed`, as does one whose requester or station is revoked first. The station itself refuses a
+  command requested more than 5 minutes ago by its own clock, so a machine that sleeps longer does
+  not run it on waking. A command already on its way when it failed may still run within those
+  5 minutes; the audit then shows what the station reports.
 - `args.dryRun` defaults to `true` for every kind: send `"dryRun": false` to act.
 - `hold`/`close` run every predicate: a failing one gives `refused`, e.g.
   `inputEmpty: input box is not empty`.
@@ -622,7 +623,7 @@ The API creates a provisional line `<stationId>-<ULID>`, relays a `start` comman
 | Answer | Meaning |
 |---|---|
 | 202 + provisional line | delivered to the runner; the outcome comes later in `GET /v1/lines/{id}/commands` or the `command.completed` event |
-| 409 `runner refused the line` | the runner refused or failed within the wait (e.g. no clone) |
+| 409 `runner refused the line: <reason>` | the runner refused or did not confirm (e.g. no clone); a new attempt needs a new `idempotencyKey` |
 | 503 `no runner online` | no connected runner (or the given `stationId` is not connected) |
 | 504 `runner did not accept in time` | retry with the same `idempotencyKey` |
 | 403 `... may not run commands on station ...` | the runner does not list `feedback-hub` in `trustedRequesters` (6.1) |
@@ -743,7 +744,8 @@ an owner its lines are listed under `unknown` and it receives no lines of other 
 started through `POST /v1/lines` keep the owner they were started for.
 Enrolling an active station again is refused (409); enrolling a revoked one issues a new token.
 
-A station may keep 10,000 lines on the API, each up to 16 KiB; more are skipped, and its `sync` says so.
+A station may keep 10,000 lines on the API, each up to 16 KiB. At the limit the oldest `hung-up` lines
+make room; if there are none, new lines are skipped and `sync` says so.
 
 **Upgrading a shared API and its stations** to a version with these checks:
 

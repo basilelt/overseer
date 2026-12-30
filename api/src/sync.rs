@@ -1,5 +1,5 @@
 use crate::util::sha256;
-use crate::{bearer, fail, lock, App, Out, Policy, MAX_LINES, MAX_LINE_BYTES, OFFLINE_AFTER_MS};
+use crate::{bearer, fail, lock, App, Out, Policy, MAX_LINES, MAX_LINE_BYTES, UNDELIVERED};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -69,16 +69,27 @@ async fn session(app: Arc<App>, station: String, hash: String, mut ws: WebSocket
 }
 
 fn owner_notice(db: &Connection, station: &str, hello: &Value) -> Option<String> {
-    let ask = format!(
-        "ask the api admin for PATCH /v1/stations/{station} {{\"owner\": \"<api user name>\"}}"
-    );
+    let ask = |name: &str| {
+        format!("ask the api admin for PATCH /v1/stations/{station} {{\"owner\": {name:?}}}")
+    };
+    let user = "<api user name>";
     match (App::station_owner(db, station), hello["owner"].as_str()) {
-        (None, _) => Some(format!(
-            "station {station} has no owner on this api, so its lines are listed under \"unknown\" and it gets no lines of other stations: {ask}"
+        (None, mine) => Some(format!(
+            "station {station} has no owner on this api, so its lines are listed under \"unknown\" and it gets no lines of other stations: {}",
+            ask(mine.filter(|m| App::is_user(db, m)).unwrap_or(user))
         )),
-        (Some(o), Some(mine)) if o != mine => Some(format!(
-            "the owner of station {station} is {o:?} on this api but {mine:?} here: set \"owner\": {o:?} in config.json, or {ask}"
-        )),
+        (Some(o), Some(mine)) if o != mine => {
+            let fix = if App::is_user(db, &o) {
+                format!("set \"owner\": {o:?} in config.json")
+            } else if App::is_user(db, mine) {
+                ask(mine)
+            } else {
+                format!("set \"owner\": {user:?} in config.json, and {}", ask(user))
+            };
+            Some(format!(
+                "the owner of station {station} is {o:?} on this api but {mine:?} here: {fix}"
+            ))
+        }
         _ => None,
     }
 }
@@ -132,15 +143,7 @@ impl App {
         match v["kind"].as_str() {
             Some(FRAME_HELLO) => {
                 self.set_policy(station, &v);
-                let expired = self.abandon(
-                    db,
-                    "station_id = ?1 AND requested_ms < ?2",
-                    &[&station, &(now - OFFLINE_AFTER_MS)],
-                    "the station did not take the command in time; send it again",
-                );
-                if let Err(e) = expired {
-                    eprintln!("overseer-api: cannot expire commands of {station}: {e}");
-                }
+                self.expire(db, station);
                 let theirs = v["lastAckedSeq"].as_i64().unwrap_or(0);
                 let mut out = vec![ack_noting(
                     last,
@@ -297,10 +300,16 @@ impl App {
         if status != STATUS_DELIVERED && !STATUS_TERMINAL.contains(&status) {
             return;
         }
-        let Ok((owner, body)) = db.query_row(
-            "SELECT station_id, body FROM commands WHERE id = ?1",
+        let Ok((owner, body, stored)) = db.query_row(
+            "SELECT station_id, body, status FROM commands WHERE id = ?1",
             [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
         ) else {
             return;
         };
@@ -311,6 +320,13 @@ impl App {
         let Ok(mut cmd) = serde_json::from_str::<Value>(&body) else {
             return;
         };
+        if stored == UNDELIVERED {
+            if let Some(m) = cmd.as_object_mut() {
+                m.remove("reason");
+                m.remove("completedAt");
+            }
+            cmd["status"] = json!(STATUS_PENDING);
+        }
         let old = cmd["status"].as_str().unwrap_or_default();
         if STATUS_TERMINAL.contains(&old) || old == status {
             return;

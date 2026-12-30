@@ -1197,7 +1197,7 @@ fn oversized_and_surplus_lines_are_skipped_with_a_notice() {
     srv.db()
         .execute(
             "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
-             INSERT INTO lines SELECT 'vm-' || i, 'vm', 'alice', NULL, 'hung-up', '{}', 1 FROM n",
+             INSERT INTO lines SELECT 'vm-' || i, 'vm', 'alice', NULL, 'idle', '{}', 1 FROM n",
             [overseer_api::MAX_LINES],
         )
         .unwrap();
@@ -1215,6 +1215,20 @@ fn oversized_and_surplus_lines_are_skipped_with_a_notice() {
         1
     );
     assert_eq!(other.others()["kind"], "stations");
+
+    srv.db()
+        .execute("UPDATE lines SET state = 'hung-up' WHERE id != 'vm-1'", [])
+        .unwrap();
+    s.send(json!({ "kind": "delta", "seq": 3, "upsert": [line("vm-new", "vm", "alice", "idle", None)] }));
+    assert_eq!(
+        s.recv(),
+        json!({ "kind": "ack", "seq": 3, "resync": false })
+    );
+    assert_eq!(
+        srv.count("SELECT count(*) FROM lines WHERE id IN ('vm-1', 'vm-new')"),
+        2
+    );
+    assert!(srv.count("SELECT count(*) FROM lines") <= overseer_api::MAX_LINES);
 }
 
 #[test]
@@ -1229,7 +1243,7 @@ fn undelivered_commands_end_with_their_requester_their_station_or_time() {
     let status = |id: &str| -> (String, String) {
         srv.db()
             .query_row(
-                "SELECT status, COALESCE(json_extract(body, '$.reason'), '') FROM commands WHERE id = ?1",
+                "SELECT json_extract(body, '$.status'), COALESCE(json_extract(body, '$.reason'), '') FROM commands WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -1266,7 +1280,7 @@ fn undelivered_commands_end_with_their_requester_their_station_or_time() {
     assert_eq!(resent(&mut s), Vec::<String>::new());
     let (st, reason) = status("fresh");
     assert_eq!(st, "failed");
-    assert!(reason.contains("send it again"), "{reason}");
+    assert!(reason.contains("did not confirm"), "{reason}");
 
     assert_eq!(hold(&srv, &alice, "vm-1", "before-revoke").0, 202);
     srv.http("DELETE", "/v1/stations/vm/token", Some(ADMIN), None);
@@ -1278,4 +1292,83 @@ fn undelivered_commands_end_with_their_requester_their_station_or_time() {
     srv.http("DELETE", "/v1/users/alice/token", Some(ADMIN), None);
     alice = srv.user("alice");
     assert_eq!(hold(&srv, &alice, "vm-1", "after").0, 202);
+}
+
+#[test]
+fn a_command_left_pending_by_a_restart_expires_without_a_reconnect() {
+    let srv = Srv::start();
+    srv.enrol("vm", "vm");
+    let cmd = json!({ "id": "c", "lineId": "vm-1", "kind": "hold", "requestedBy": "alice", "status": "pending" });
+    srv.db()
+        .execute(
+            "INSERT INTO commands VALUES ('c', 'vm-1', 'vm', 'pending', ?1, ?2)",
+            (T0, cmd.to_string()),
+        )
+        .unwrap();
+    let u = srv.user("alice");
+    let status =
+        || srv.http("GET", "/v1/lines/vm-1/commands", Some(&u), None).1[0]["status"].clone();
+    srv.app.sweep();
+    assert_eq!(status(), "pending");
+    srv.advance(60_000);
+    srv.app.sweep();
+    assert_eq!(status(), "failed");
+}
+
+#[test]
+fn what_the_station_reports_replaces_an_expiry_or_a_revocation() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let u = srv.user("alice");
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello("vm", 0);
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+    let audit = || {
+        srv.http("GET", "/v1/lines/vm-1/commands", Some(ADMIN), None)
+            .1[0]
+            .clone()
+    };
+    assert_eq!(hold(&srv, &u, "vm-1", "c").0, 202);
+    srv.http("DELETE", "/v1/users/alice/token", Some(ADMIN), None);
+    assert_eq!(audit()["status"], "failed");
+    for status in ["delivered", "succeeded", "refused"] {
+        s.send(json!({ "kind": "command_result", "command": { "id": "c", "status": status } }));
+    }
+    wait_for(|| audit()["status"] == "succeeded");
+    s.others();
+    s.others();
+    let c = audit();
+    assert_eq!(c["status"], "succeeded");
+    assert!(c.get("reason").is_none(), "{c}");
+    assert!(c["completedAt"].is_string());
+}
+
+#[test]
+fn the_owner_notice_names_the_side_that_is_not_an_api_user() {
+    let srv = Srv::start();
+    let t = srv.enrol_for("vm", "vm", "bob@example.com");
+    let notice = |owner: &str| {
+        let mut s = srv.station("vm", &t).unwrap();
+        s.hello_with("vm", json!({ "owner": owner }))["notice"].clone()
+    };
+    assert_eq!(notice("bob@example.com"), Value::Null);
+    let both = notice("bob").as_str().unwrap().to_string();
+    assert!(
+        both.contains("in config.json, and ask the api admin"),
+        "{both}"
+    );
+    srv.user("bob");
+    let n = notice("bob").as_str().unwrap().to_string();
+    assert!(
+        n.contains("PATCH /v1/stations/vm {\"owner\": \"bob\"}") && !n.contains("config.json"),
+        "{n}"
+    );
+    srv.http(
+        "PATCH",
+        "/v1/stations/vm",
+        Some(ADMIN),
+        Some(json!({ "owner": "bob" })),
+    );
+    let n = notice("bob@example.com").as_str().unwrap().to_string();
+    assert!(n.ends_with("set \"owner\": \"bob\" in config.json"), "{n}");
 }

@@ -21,11 +21,13 @@ API user name.
   the API operator's choice, not the station's: the name shows on another developer's Board.
 - **`stations` frame**: only lines of the receiving station's enrolled owner.
 - **Socket**: the station token is checked again when the socket is attached and at each frame.
-- **Undelivered commands** become `failed` when their requester or station is revoked, or when the
-  station reconnects more than 45 s after the request. The station refuses a `requestedAt` more than
-  5 minutes old, which leaves room for clock differences.
-- **Limits**: 16 KiB per line, 10,000 lines per station, 16 MiB per message. Lines past a limit are
-  skipped; the ack carries a `notice` that `sync` prints.
+- **Undelivered commands** become `failed` when their requester or station is revoked, or 45 s after
+  the request (checked at each sweep and when the station connects). If the station did receive the
+  command, its report replaces that status, with a second `command.completed`. The station refuses
+  a `requestedAt` more than 5 minutes old, which leaves room for clock differences.
+- **Limits**: 16 KiB per line, 10,000 lines per station, 16 MiB per message. At the line limit the
+  oldest hung-up lines make room; otherwise lines are skipped and the ack carries a `notice` that
+  `sync` prints.
 - **Plain HTTP** to another machine needs `--insecure` in `enroll` and `login`; saved enrolments
   keep working with a warning.
 
