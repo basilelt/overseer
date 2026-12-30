@@ -533,6 +533,126 @@ describe('VoiceSession', () => {
       expect(r.v.state.kept).toBe(0);
     });
 
+    describe('with two computers', () => {
+      const two = () => {
+        const s = { host: 'a', open: true, target: 'l1', refuse: false };
+        const m = mockIdb();
+        const send = vi.fn(async (_t: string, to: string) => {
+          if (s.refuse || to !== s.target || (to === 'l1' && !s.open)) throw new NoSession('refused');
+          return { lineId: to, cursor: 1 };
+        });
+        const deps = { send, draft: () => false, host: () => s.host, target: () => s.target, takes: (id: string) => id === s.target && (id !== 'l1' || s.open) };
+        const app = () => rig({ ...deps, saved: keptStore(m.idb, m.locks) });
+        const go = (host: string) => Object.assign(s, { host, target: host === 'a' ? 'l1' : 'b1' });
+        const reload = async () => {
+          const saved = keptStore(m.idb, m.locks);
+          const r = rig({ ...deps, saved });
+          r.v.restore(await saved.load());
+          return r;
+        };
+        const retry = async (r: ReturnType<typeof rig>) => {
+          r.v.retry();
+          await quiet();
+          await quiet();
+        };
+        const sent = () => send.mock.calls.map((c) => c[1]);
+        return { s, m, app, go, reload, retry, sent };
+      };
+      const down = () => new SttError('stt-offline', 'down');
+
+      it('knows whose words they are when the user switches in the middle of a long sentence', async () => {
+        const { app, go, retry, sent, s } = two();
+        const r = app();
+        await r.start();
+        r.frames(QUIET, 500);
+        r.frames(SPEECH, SPLIT_FROM_MS - 1000);
+        go('b');
+        r.frames(SPEECH, 1500);
+        r.frames(QUIET, 200);
+        r.frames(SPEECH, 600);
+        r.frames(QUIET, 600);
+        await quiet();
+        await quiet();
+        expect(r.v.state.kept).toBeGreaterThan(0);
+        await retry(r);
+        expect(sent()).not.toContain('b1');
+        expect(r.v.state.error).toBe('other-host');
+        go('a');
+        s.open = true;
+        await retry(r);
+        expect(sent().at(-1)).toBe('l1');
+        expect(r.v.state.kept).toBe(0);
+      });
+
+      it('still knows it after a reload, when the session is closed', async () => {
+        const { app, go, reload, retry, sent, s } = two();
+        const before = app();
+        await before.start();
+        before.sess.finish.mockRejectedValueOnce(down());
+        await before.say();
+        await quiet();
+        const r = await reload();
+        s.open = false;
+        await retry(r);
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'not-sent' });
+        go('b');
+        await retry(r);
+        expect(sent()).not.toContain('b1');
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+      });
+
+      it('still knows it after a reload, when the user switches during the retry', async () => {
+        const { app, go, reload, retry, sent } = two();
+        const before = app();
+        await before.start();
+        before.sess.finish.mockRejectedValueOnce(down());
+        await before.say();
+        await quiet();
+        const r = await reload();
+        r.sess.finish.mockImplementationOnce(async () => (go('b'), 'fix the bug'));
+        await retry(r);
+        await retry(r);
+        expect(sent()).not.toContain('b1');
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+      });
+
+      it('knows it of the other session that Retry was sent to', async () => {
+        const { app, go, retry, sent, s } = two();
+        const r = app();
+        await r.start();
+        s.open = false;
+        await r.say();
+        await quiet();
+        s.target = 'l2';
+        s.refuse = true;
+        await retry(r);
+        expect(sent()).toEqual(['l1', 'l2']);
+        s.refuse = false;
+        go('b');
+        await retry(r);
+        expect(sent()).toEqual(['l1', 'l2']);
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+      });
+
+      it('sends what is for this computer and says that the rest waits for the other', async () => {
+        const { app, go, sent, m } = two();
+        const r = app();
+        await r.start();
+        r.sess.finish.mockRejectedValueOnce(down());
+        await r.say();
+        await quiet();
+        go('b');
+        await r.say();
+        await quiet();
+        expect(sent()).toEqual(['b1']);
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+        r.v.dispatch({ type: 'dismissError' });
+        await quiet();
+        expect(r.v.state.kept).toBe(0);
+        expect(m.data.size).toBe(0);
+      });
+    });
+
     it('sends the words to the session they were for when it can take them again', async () => {
       let there = false;
       const send = vi.fn(async (_t: string, to: string) => {
@@ -944,6 +1064,22 @@ describe('VoiceSession', () => {
     const n = r.states.length;
     r.frames(QUIET, 5000);
     expect(r.states.length).toBe(n);
+  });
+
+  it('remembers the speakers, not the user who cut the reply', async () => {
+    const save = vi.fn();
+    const r = rig({ heardBack: { load: () => ({ silent: true, known: QUIET }), save } });
+    await r.start();
+    await r.say();
+    await settle();
+    await settle();
+    expect(r.v.state.phase).toBe('speaking');
+    r.frames(QUIET, 1000);
+    r.frames(SPEECH, 3000);
+    r.frames(QUIET, 600);
+    await settle();
+    await settle();
+    expect(save).toHaveBeenLastCalledWith({ silent: true, known: QUIET });
   });
 
   it('remembers when voice stops whether the speakers are heard back', async () => {

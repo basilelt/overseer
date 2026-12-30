@@ -164,6 +164,17 @@ export class VoiceSession {
   /** Where each session spoken to runs: the user can look at another computer by the time its words are sent. */
   private hosts = new Map<string, string>();
 
+  /** The session on screen. */
+  private target(): string | null {
+    const to = this.d.target();
+    if (to && this.d.host) this.hosts.set(to, this.d.host());
+    return to;
+  }
+
+  private away({ host }: Job): boolean {
+    return !!host && !!this.d.host && host !== this.d.host();
+  }
+
   /** Saves how the speakers were heard once a reply is over. */
   private listened<T>(f: () => T): T {
     const over = this.vad.guarded;
@@ -247,8 +258,7 @@ export class VoiceSession {
       case 'startCapture': {
         if (!this.early) this.stt = this.d.stt();
         if (!this.stt) return this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
-        if (!f.more) this.to = this.d.target();
-        if (this.to && this.d.host) this.hosts.set(this.to, this.d.host());
+        if (!f.more) this.to = this.target();
         this.sess = this.early ?? this.stt.start();
         this.early = null;
         this.mic?.startCapture(f.more ? 0 : this.back);
@@ -361,7 +371,7 @@ export class VoiceSession {
     this.chain = this.chain.then(async () => {
       try {
         const { text } = await got;
-        if (this.kept.length) await this.deliverKept(false);
+        if (this.kept.length && (await this.deliverKept(false)) === 'other-host') this.dispatch({ type: 'unsent', error: 'other-host' });
         const { text: own, ignored } = EchoGuard.judge(over, text);
         if (own && (heard.after > OPENING_MS || cutsIn(own))) {
           this.vad.wasUser();
@@ -418,7 +428,7 @@ export class VoiceSession {
     this.kept = [];
     const left: Job[] = [];
     for (const job of jobs) {
-      if (job.host && this.d.host && job.host !== this.d.host()) {
+      if (this.away(job)) {
         left.push(job);
         failure = 'other-host';
         continue;
@@ -433,7 +443,12 @@ export class VoiceSession {
       const leave = () => ((done = false), left.push(job));
       try {
         if (this.drops !== drops) continue;
-        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : this.d.target());
+        if (this.away(job)) {
+          leave();
+          failure = 'other-host';
+          continue;
+        }
+        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : this.target());
         if (job.text !== undefined) {
           if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
@@ -467,6 +482,7 @@ export class VoiceSession {
   /** Takes back what was kept before a reload. */
   restore(jobs: Job[]) {
     if (!jobs.length) return;
+    for (const { to, gone, host } of jobs) if (host) this.hosts.set((to ?? gone)!, host);
     this.kept = [...jobs, ...this.kept];
     this.dispatch({ type: 'kept', n: this.kept.length });
     const { sound, gone } = jobs[0];
