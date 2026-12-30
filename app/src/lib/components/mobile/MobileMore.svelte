@@ -15,7 +15,6 @@
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus';
   import Compass from '@lucide/svelte/icons/compass';
   import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
-  import Bot from '@lucide/svelte/icons/bot';
   import Bell from '@lucide/svelte/icons/bell';
   import { center } from '../../notify/notifications.svelte';
   import { tt } from '../../tour/strings';
@@ -47,8 +46,8 @@
     { id: 'ports', icon: Network, label: () => t('ports.title') },
     { id: 'system', icon: Activity, label: () => st('title') },
     { id: 'usage', icon: Gauge, label: () => ust('title') },
-    { id: 'acp-new', icon: Bot, label: () => t('palette.acpNew') },
-    { id: 'acp-open', icon: Bot, label: () => t('palette.acpOpen') },
+    { id: 'acp-new', icon: Compass, label: () => t('palette.acpNew') },
+    { id: 'acp-open', icon: Compass, label: () => t('palette.acpOpen') },
     { id: 'graph', icon: GitBranch, label: () => t('tabs.gitGraph') },
     { id: 'prs', icon: GitPullRequestArrow, label: () => gt('title') },
     { id: 'settings', icon: Settings, label: () => t('title.settings') },
