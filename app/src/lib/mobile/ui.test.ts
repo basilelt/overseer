@@ -26,6 +26,7 @@ function root() {
     el: {
       classList: {
         toggle: (c: string, on: boolean) => (on ? classes.add(c) : classes.delete(c)),
+        add: (c: string) => classes.add(c),
         remove: (c: string) => classes.delete(c),
       },
       style: { setProperty: (k: string, v: string) => props.set(k, v), removeProperty: (k: string) => props.delete(k) },
@@ -146,6 +147,62 @@ describe('mobile layout', () => {
     vi.stubGlobal('navigator', undefined);
     startLayout()();
     expect(ui.layout).toBe('desktop');
+  });
+
+  describe('native safe-area insets', () => {
+    const insets = (v: Record<string, number>) => ({ get: () => JSON.stringify(v) });
+
+    beforeEach(() => {
+      vi.stubGlobal('visualViewport', undefined);
+    });
+
+    it('applies the insets of the Android shell at launch, before any event', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 24, left: 3 }));
+      const stop = startLayout();
+      expect(doc.props.get('--safe-top')).toBe('49px');
+      expect(doc.props.get('--safe-bottom')).toBe('24px');
+      expect(doc.props.get('--safe-left')).toBe('3px');
+      expect(doc.props.get('--safe-right')).toBe('0px');
+      stop();
+    });
+
+    it('marks the page so the wide layout also keeps clear of the system bars', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 24, right: 0, bottom: 60, left: 0 }));
+      const stop = startLayout();
+      expect(doc.classes.has('native-insets')).toBe(true);
+      stop();
+      expect(doc.classes.has('native-insets')).toBe(false);
+    });
+
+    it('follows the shell when the insets change, as in landscape', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 24, left: 0 }));
+      const stop = startLayout();
+      win.fire('overseer:insets', { detail: { top: 24, right: 48, bottom: 0, left: 0 } });
+      expect(doc.props.get('--safe-top')).toBe('24px');
+      expect(doc.props.get('--safe-right')).toBe('48px');
+      stop();
+    });
+
+    it('leaves the CSS env() insets alone without the Android shell', () => {
+      const stop = startLayout();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      stop();
+    });
+
+    it('survives a shell that returns garbage', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => 'nope' });
+      const stop = startLayout();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      stop();
+    });
+
+    it('removes the overrides and the listener on stop', () => {
+      vi.stubGlobal('OverseerInsets', insets({ top: 49, right: 0, bottom: 0, left: 0 }));
+      const stop = startLayout();
+      stop();
+      expect(doc.props.has('--safe-top')).toBe(false);
+      expect(win.handlers.get('overseer:insets')?.size ?? 0).toBe(0);
+    });
   });
 
   describe('on-screen keyboard', () => {

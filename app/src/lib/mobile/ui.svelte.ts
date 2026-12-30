@@ -73,6 +73,29 @@ function trackKeyboard(): () => void {
   };
 }
 
+const SAFE = ['top', 'right', 'bottom', 'left'] as const;
+type Safe = Record<(typeof SAFE)[number], number>;
+
+function trackInsets(): () => void {
+  const root = globalThis.document?.documentElement;
+  const shell = (globalThis as { OverseerInsets?: { get(): string } }).OverseerInsets;
+  if (!root || !shell) return () => {};
+  const apply = (v: Partial<Safe>) => {
+    for (const k of SAFE) root.style.setProperty(`--safe-${k}`, `${Number(v[k]) || 0}px`);
+  };
+  root.classList.add('native-insets');
+  try {
+    apply(JSON.parse(shell.get()));
+  } catch {}
+  const on = (e: Event) => apply((e as CustomEvent<Partial<Safe>>).detail ?? {});
+  addEventListener('overseer:insets', on);
+  return () => {
+    removeEventListener('overseer:insets', on);
+    root.classList.remove('native-insets');
+    for (const k of SAFE) root.style.removeProperty(`--safe-${k}`);
+  };
+}
+
 export function startLayout(mobileOs = false): () => void {
   ui.forcePhone = typeof location !== 'undefined' && phoneParam(location.search);
   ui.mobileOs = mobileOs || mobileUserAgent(userAgent());
@@ -81,10 +104,12 @@ export function startLayout(mobileOs = false): () => void {
   addEventListener('resize', measure);
   const stopResume = onResume(measure);
   const stopKeyboard = trackKeyboard();
+  const stopInsets = trackInsets();
   return () => {
     removeEventListener('resize', measure);
     stopResume();
     stopKeyboard();
+    stopInsets();
   };
 }
 

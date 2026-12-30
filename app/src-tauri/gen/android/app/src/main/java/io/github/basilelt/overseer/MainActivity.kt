@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
@@ -15,6 +16,12 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var night: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
   private var imeOpen = false
+  @Volatile private var safe = "{\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}"
+
+  inner class Insets {
+    @JavascriptInterface
+    fun get(): String = safe
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -31,6 +38,13 @@ class MainActivity : TauriActivity() {
       val open = insets.isVisible(WindowInsetsCompat.Type.ime())
       val bottom = if (open) insets.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
       if (view.paddingBottom != bottom) view.setPadding(0, 0, 0, bottom)
+      val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+      val d = resources.displayMetrics.density
+      val next = "{\"top\":${bars.top / d},\"right\":${bars.right / d},\"bottom\":${if (open) 0f else bars.bottom / d},\"left\":${bars.left / d}}"
+      if (next != safe) {
+        safe = next
+        webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:insets',{detail:$next}))", null)
+      }
       if (open != imeOpen) {
         imeOpen = open
         webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:keyboard',{detail:{open:$open}}))", null)
@@ -41,6 +55,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
+    webView.addJavascriptInterface(Insets(), "OverseerInsets")
     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
       WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, false)
     }

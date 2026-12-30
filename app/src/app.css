@@ -586,6 +586,10 @@ input.switch:disabled {
   -webkit-text-size-adjust: 100%;
 }
 
+:root.native-insets:not(.phone) #app {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
 :root.phone body {
   font-size: var(--fs-xl);
   overscroll-behavior: none;
