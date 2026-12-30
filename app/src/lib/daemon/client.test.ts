@@ -33,6 +33,27 @@ describe('getClient', () => {
     expect((await getClient()).kind).toBe('tauri');
   });
 
+  it('uses the SSH web client in the web build and the mock in a plain browser build', async () => {
+    vi.stubGlobal('window', {});
+    vi.stubEnv('VITE_WEB', '1');
+    const web = await fresh();
+    expect(web.isWebBuild()).toBe(true);
+    expect(web.mockSelected()).toBe(false);
+    vi.stubGlobal('indexedDB', {});
+    expect((await web.getClient()).kind).toBe('web');
+    vi.stubEnv('VITE_WEB', '');
+    const plain = await fresh();
+    expect(plain.mockSelected()).toBe(true);
+    expect((await plain.getClient()).kind).toBe('mock');
+  });
+
+  it('tells web clients apart', async () => {
+    const { isWebClient } = await fresh();
+    expect(isWebClient({ kind: 'web' })).toBe(true);
+    expect(isWebClient({ kind: 'tauri' })).toBe(false);
+    expect(isWebClient(null)).toBe(false);
+  });
+
   it('uses the in-app mock in demo mode, with no rebuild', async () => {
     store.set(DEMO_KEY, '1');
     invoke.mockResolvedValue({ os: 'android', mobile: true });

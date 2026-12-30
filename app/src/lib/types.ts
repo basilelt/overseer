@@ -731,6 +731,7 @@ export interface SavedHost extends Endpoint {
   jump?: Endpoint | null;
   auth: 'key' | 'password';
   rememberPassword: boolean;
+  relay?: string;
 }
 
 export interface KeyInfo {
@@ -893,6 +894,7 @@ export interface ChatPage {
   reset: boolean;
   more: boolean;
   model: string | null;
+  plan?: Todo[] | null;
   entries: ChatEntry[];
 }
 
