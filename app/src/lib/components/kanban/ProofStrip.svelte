@@ -5,6 +5,7 @@
   import X from '@lucide/svelte/icons/x';
   import { onDestroy } from 'svelte';
   import { app } from '../../state.svelte';
+  import { holdPopup } from '../../popup.svelte';
   import { t } from '../../i18n.svelte';
   import { relTime } from '../../kanban/kanban';
   import { dataUrl, seen } from '../../proof/proof';
@@ -95,6 +96,8 @@
     const r = relTime(iso);
     return r.key === 'time.now' ? t(r.key) : t(r.key, { n: r.n });
   }
+
+  $effect(() => (open ? holdPopup() : undefined));
 
   const cur = $derived(open ? files[open.id] : undefined);
 </script>
