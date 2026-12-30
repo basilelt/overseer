@@ -26,25 +26,25 @@ describe('auto concurrency sync', () => {
   it('adopts the daemon value when nothing was set locally', async () => {
     const { pullAutoConcurrency, settings } = await load(null);
     m.autoConcurrencyValue = 5;
-    await pullAutoConcurrency(a);
+    await pullAutoConcurrency(a, () => true);
     expect(settings.autoConcurrency).toBe(5);
     expect(settings.autoConcurrencySynced).toBe(true);
   });
 
   it('pushes a value set before the daemon knew it, once', async () => {
     const { pullAutoConcurrency, settings } = await load({ autoConcurrency: 6 });
-    await pullAutoConcurrency(a);
+    await pullAutoConcurrency(a, () => true);
     expect(m.autoConcurrencyValue).toBe(6);
     expect(settings.autoConcurrencySynced).toBe(true);
     m.autoConcurrencyValue = 3;
-    await pullAutoConcurrency(a);
+    await pullAutoConcurrency(a, () => true);
     expect(settings.autoConcurrency).toBe(3);
   });
 
   it('keeps the local value when the daemon is down', async () => {
     const { pullAutoConcurrency, settings } = await load({ autoConcurrency: 6 });
     vi.spyOn(m, 'request').mockRejectedValue(new Error('daemon down'));
-    await expect(pullAutoConcurrency(a)).rejects.toThrow('daemon down');
+    await expect(pullAutoConcurrency(a, () => true)).rejects.toThrow('daemon down');
     expect(settings.autoConcurrency).toBe(6);
     expect(settings.autoConcurrencySynced).toBeUndefined();
   });

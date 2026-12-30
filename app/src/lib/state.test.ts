@@ -627,7 +627,7 @@ describe('refresh', () => {
     expect(app.selectedKey).toBe(app.groups.find((g) => g.items.length)?.items[0].key);
   });
 
-  it('uploads projects saved by older versions and keeps their colours', async () => {
+  it('uploads projects saved by older versions with their colours, and keeps those that failed for later', async () => {
     settings.extraProjects = [
       { path: '/srv/legacy', name: 'legacy', color: '#ff0000' } as Project,
       { path: '/srv/broken', name: 'broken' } as Project,
@@ -638,7 +638,7 @@ describe('refresh', () => {
       return { path, name: 'legacy' };
     };
     await app.connect(local);
-    await vi.waitFor(() => expect(settings.extraProjects).toEqual([]));
+    await vi.waitFor(() => expect(settings.extraProjects).toEqual([{ path: '/srv/broken', name: 'broken' }]));
     expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }]);
     expect(app.projects.filter((p) => p.path === '/srv/legacy')).toHaveLength(1);
     expect(settings.projectColors['/srv/legacy']).toBe('#ff0000');

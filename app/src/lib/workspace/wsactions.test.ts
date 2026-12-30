@@ -78,6 +78,7 @@ function freshApp() {
     nameDialog: null as any,
     broadcastTarget: null as any,
     api: api(),
+    here: () => () => true,
     open: vi.fn(),
     notify: vi.fn(),
     progress: vi.fn(),

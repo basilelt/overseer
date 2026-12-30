@@ -1,0 +1,65 @@
+// @vitest-environment happy-dom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, expect, it, vi } from 'vitest';
+import { setClient } from '../../daemon/client';
+import { MockDaemon } from '../../daemon/mock';
+import { settings } from '../../settings/settings.svelte';
+import { app } from '../../state.svelte';
+import type { ConnState, HostTarget } from '../../types';
+import SettingsDialog from './SettingsDialog.svelte';
+
+const ROUTES: Record<string, unknown> = {
+  '/v1/tasks/auto-organize': { enabled: true },
+  '/v1/tasks/agent-tasks': { enabled: false },
+  '/v1/proofs/pr-images': { value: true },
+};
+
+class Daemon extends MockDaemon {
+  asked: string[] = [];
+  held: Promise<void> | null = null;
+
+  override async connect(target: HostTarget, onState: (s: ConnState) => void): Promise<void> {
+    onState({ phase: 'connected', target });
+  }
+
+  override async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    if (method !== 'GET' || !(path in ROUTES)) return super.request<T>(method, path, body);
+    this.asked.push(path);
+    if (!this.held) return super.request<T>(method, path, body);
+    await this.held;
+    return ROUTES[path] as T;
+  }
+}
+
+let dialog: object | null = null;
+
+async function open(d: Daemon, target: HostTarget) {
+  setClient(d);
+  app.client = d;
+  await app.connect(target);
+}
+
+afterEach(async () => {
+  if (dialog) await unmount(dialog);
+  dialog = null;
+  await app.disconnect();
+  settings.explicitlyDisconnected = false;
+});
+
+it('keeps the settings of the open host when the previous one answers late', async () => {
+  let answer!: () => void;
+  const a = new Daemon({ live: false, delayMs: 0 });
+  a.held = new Promise((r) => (answer = r));
+  await open(a, { kind: 'local', label: 'Local' });
+  dialog = mount(SettingsDialog, { target: document.body, props: { onclose: () => {} } });
+  flushSync();
+  expect(a.asked).toHaveLength(3);
+  const b = new Daemon({ live: false, delayMs: 0 });
+  await open(b, { kind: 'ssh', host: 'box', label: 'box' });
+  flushSync();
+  const shown = () => ({ organize: settings.autoOrganize, tasks: settings.agentTasks, images: settings.proofImagesInPr });
+  await vi.waitFor(() => expect(b.asked).toHaveLength(3));
+  answer();
+  await new Promise((r) => setTimeout(r));
+  expect(shown()).toEqual({ organize: false, tasks: true, images: false });
+});

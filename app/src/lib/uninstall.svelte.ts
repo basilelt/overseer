@@ -9,6 +9,8 @@ export type UninstallPhase = 'idle' | 'planning' | 'confirm' | 'applying' | 'don
 
 export const uninstall = $state<{ phase: UninstallPhase; report: UninstallReport | null; error: string }>({ phase: 'idle', report: null, error: '' });
 
+let sameHost = () => true;
+
 function fail(e: unknown) {
   uninstall.error = errorText(e) || t('uninstall.failed');
   uninstall.phase = 'error';
@@ -24,6 +26,7 @@ export function resetUninstall() {
 export async function planUninstall() {
   if (uninstall.phase !== 'idle') return;
   uninstall.phase = 'planning';
+  sameHost = app.here();
   try {
     uninstall.report = await app.api.uninstall(true);
     uninstall.phase = 'confirm';
@@ -34,10 +37,15 @@ export async function planUninstall() {
 
 export async function applyUninstall() {
   if (uninstall.phase !== 'confirm') return;
+  if (!sameHost()) {
+    uninstall.phase = 'idle';
+    return planUninstall();
+  }
   uninstall.phase = 'applying';
   try {
     uninstall.report = await app.api.uninstall(false);
     uninstall.phase = 'done';
+    if (!sameHost()) return;
     await app.disconnect();
   } catch (e) {
     fail(e);

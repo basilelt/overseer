@@ -20,9 +20,12 @@ class ReviewCounts {
       if (e.type === 'review.thread' && e.data?.thread?.id) this.put(e.data.thread);
       else if (e.type === 'review.thread_deleted' && e.data?.id) this.drop(e.data.id);
     });
+    const here = app.here();
     reviewApi(app.client)
       .threads()
-      .then((ts) => (this.threads = new Map(ts.map((t) => [t.id, { worktree: t.worktree, status: t.status }]))))
+      .then((ts) => {
+        if (here()) this.threads = new Map(ts.map((t) => [t.id, { worktree: t.worktree, status: t.status }]));
+      })
       .catch(() => {
         if (this.client === app.client) this.client = null;
       });

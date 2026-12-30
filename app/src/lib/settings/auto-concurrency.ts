@@ -3,13 +3,15 @@ import { saveSettings, settings } from './settings.svelte';
 
 type Concurrency = Pick<Api, 'autoConcurrency' | 'setAutoConcurrency'>;
 
-export async function pullAutoConcurrency(api: Concurrency): Promise<void> {
+export async function pullAutoConcurrency(api: Concurrency, here: () => boolean): Promise<void> {
   if (!settings.autoConcurrencySynced && settings.autoConcurrency !== 2) {
     const r = await api.setAutoConcurrency(settings.autoConcurrency);
+    if (!here()) return;
     saveSettings({ autoConcurrency: r.value, autoConcurrencySynced: true });
     return;
   }
   const r = await api.autoConcurrency();
+  if (!here()) return;
   saveSettings({ autoConcurrency: r.value, autoConcurrencySynced: true });
 }
 

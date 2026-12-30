@@ -5,6 +5,7 @@ const fake = vi.hoisted(() => ({
   app: {
     ws: { workspaces: [] as unknown[], folders: [] as unknown[], groups: [] },
     wsPersistent: true,
+    here: () => () => true,
     sidebarMode: 'workspaces',
     workspaceId: 'w1',
     items: [] as unknown[],
