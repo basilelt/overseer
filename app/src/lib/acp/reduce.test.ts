@@ -158,4 +158,21 @@ describe('acp reducer', () => {
     ]);
     expect(v.plan).toEqual([{ content: 'new', status: 'pending' }]);
   });
+
+  it('closes tool calls the agent left open when the turn ends or the session stops', () => {
+    seq = 0;
+    const open = (id: string) => upd({ sessionUpdate: 'tool_call', toolCallId: id, status: 'in_progress' });
+    const user = ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'x' }] });
+    const v = reduce(EMPTY_VIEW, [user, open('a'), upd({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed' }), open('b'), ev({ t: 'turn_end', turn: 1, stopReason: 'cancelled', at: 5 })]);
+    const calls = v.blocks.filter((b) => b.kind === 'tool').map((b) => (b as { call: { status?: string } }).call.status);
+    expect(calls).toEqual(['completed', 'failed']);
+    const s = reduce(EMPTY_VIEW, [user, open('c'), ev({ t: 'state', state: 'stopped' })]);
+    expect((s.blocks[1] as { call: { status?: string } }).call.status).toBe('failed');
+  });
+
+  it('leaves tool calls of earlier turns alone when a later turn ends', () => {
+    seq = 0;
+    const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'prompt', turn: 2, content: [] }), ev({ t: 'turn_end', turn: 2, stopReason: 'end_turn' })]);
+    expect((v.blocks[1] as { call: { status?: string } }).call.status).toBe('in_progress');
+  });
 });

@@ -83,6 +83,20 @@ function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { to
   return out;
 }
 
+function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined) {
+  for (let i = v.blocks.length - 1; i >= 0; i--) {
+    const b = v.blocks[i];
+    if (b.kind === 'user') return;
+    if (b.kind !== 'tool' || closed(b.call)) continue;
+    edit(i, (x) => {
+      const t = x as Extract<Block, { kind: 'tool' }>;
+      t.call = { ...t.call, status: 'failed' };
+      t.endAt = at;
+      return x;
+    });
+  }
+}
+
 export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpView {
   if (!events.length) return prev;
   const v: AcpView = { ...prev, blocks: prev.blocks.slice(), tools: new Map(prev.tools), asks: new Map(prev.asks) };
@@ -124,6 +138,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
       case 'turn_end': {
         v.busy = false;
         v.prompted = false;
+        abandon(v, edit, e.at);
         if (typeof e.turn === 'number') v.turn = e.turn;
         if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: e.stopReason, error: e.error });
         break;
@@ -138,6 +153,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         if (e.state === 'stopped' || e.state === 'failed') {
           v.busy = false;
           v.prompted = false;
+          abandon(v, edit, e.at);
         }
         break;
       case 'permission': {
