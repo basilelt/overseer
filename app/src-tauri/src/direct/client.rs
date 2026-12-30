@@ -294,9 +294,11 @@ where
     })
 }
 
+pub const KEY_REFUSED: &str = "the server did not accept this device's key";
+
 pub fn auth_failed(who: &str) -> String {
     format!(
-        "Permission denied for {who}: the server did not accept this device's key. Add the device key to ~/.ssh/authorized_keys on the server (Settings > Device key), or switch the host to password authentication."
+        "Permission denied for {who}: {KEY_REFUSED}. Add the device key to ~/.ssh/authorized_keys on the server (Settings > Device key), or switch the host to password authentication."
     )
 }
 

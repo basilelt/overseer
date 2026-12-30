@@ -41,8 +41,10 @@ panel, a tool and an event listener is in [`ext/examples/hello`](../ext/examples
 | `events` | event names to receive, exact or with a trailing `*` (`workspace.*`) |
 
 `overseer ext install <folder>` copies the manifest, `entry` and `include` only, so `target/` is
-never copied. Installing again replaces the extension and switches it off until it is enabled
-again.
+never copied. Installing over an id that is already there asks first, then replaces the extension and
+switches it off until it is enabled again. Its data stays when the new version comes from the same
+folder; from another folder the data is deleted unless the user keeps it (`--keep-data`). A script
+passes `--replace`.
 
 ## The protocol
 
@@ -122,7 +124,10 @@ becomes a tool error for the agent.
   and `OVERSEER_EXT_API`; no Overseer or agent secret is passed. `net` is refused for native
   extensions because it would promise a limit that does not exist. Install what you trust.
 - **`wasi`**: build for `wasm32-wasip1` and give the `.wasm` path as `entry`. Overseer runs it with
-  `wasmtime run`: only the data folder is visible (as `/data`), memory is capped at 256 MiB, and
+  `wasmtime run`: only the data folder is visible (as `/data`), each memory is capped at 256 MiB
+  (4 memories at most), the data folder at 1 GiB and 100,000 files (`extensionDataMib` in the daemon's
+  `config.json` changes the size; checked at the start and about every 30 seconds while it runs, and past the limit
+  the extension is stopped with a message), and
   there is no network unless the manifest asks for `net` and the user allows it. `wasmtime` must be
   on the daemon's `PATH` (the hello example is tested under the real `wasmtime` when it is installed); the error says so when it is not. The SDK targets this too (it only uses
   stdin and stdout).

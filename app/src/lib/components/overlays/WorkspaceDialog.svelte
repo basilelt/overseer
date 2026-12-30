@@ -40,7 +40,9 @@
     busy = true;
     error = '';
     try {
+      const here = app.here();
       const w = await app.api.createWorkspace(subject ?? { path: trimmed, name: name.trim() || undefined, folderId: folderId || null, pinned });
+      if (!here()) return onclose();
       app.upsertWorkspace(w);
       app.selectWorkspace(w.id);
       onclose();

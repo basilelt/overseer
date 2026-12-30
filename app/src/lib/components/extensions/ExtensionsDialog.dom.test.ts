@@ -120,6 +120,56 @@ describe('ExtensionsDialog in a DOM', () => {
     await vi.waitFor(() => expect(document.querySelector('li .head')).toBeNull());
   });
 
+  const type = (path: string) => {
+    const input = document.querySelector('.install input') as HTMLInputElement;
+    input.value = path;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+  };
+  const tick = () => document.querySelector<HTMLInputElement>('.replace input[type="checkbox"]');
+  const ask = async (path: string) => {
+    type(path);
+    (document.querySelector('.install button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(button('Replace')?.disabled).toBe(false));
+  };
+  const addNote = async () => {
+    await client.request('POST', '/v1/extensions/hello/enable');
+    await client.request('POST', '/v1/extensions/hello/panels/main/action', { action: 'add', inputs: { note: 'milk' } });
+  };
+
+  it('asks before replacing an extension, and Cancel or another path backs out', async () => {
+    const sent = vi.spyOn(client, 'request');
+    await ask('/a/hello');
+    expect(document.querySelector('.replace')?.textContent).toContain('Replace Hello 0.1.0?');
+    expect(document.querySelector('.replace')?.textContent).toContain('from /a/hello');
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(tick()).toBeNull();
+    button('Cancel')!.click();
+    flushSync();
+    expect(document.querySelector('.replace')).toBeNull();
+    await ask('/a/hello');
+    type('/b/hello');
+    expect(document.querySelector('.replace')).toBeNull();
+    expect(sent.mock.calls.filter(([, , b]) => (b as { replace?: boolean })?.replace)).toEqual([]);
+  });
+
+  it('offers to delete the data, ticked when the extension comes from another folder', async () => {
+    const sent = vi.spyOn(client, 'request');
+    await addNote();
+    await ask('/a/hello');
+    expect(tick()!.checked).toBe(false);
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(app.notify).toHaveBeenCalled());
+    expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, id: 'hello', keepData: true });
+    expect(document.querySelector('.replace')).toBeNull();
+    await vi.waitFor(() => expect(button('Enable')?.disabled).toBe(false));
+    await ask('/b/hello');
+    expect(document.querySelector('.replace')?.textContent).toContain('Installed from: /a/hello');
+    expect(tick()!.checked).toBe(true);
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/b/hello', replace: true, id: 'hello', keepData: false }));
+  });
+
   it('keeps Install disabled until a path is typed and shows the daemon error', async () => {
     const install = document.querySelector('.install button') as HTMLButtonElement;
     expect(install.disabled).toBe(true);
