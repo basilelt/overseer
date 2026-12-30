@@ -532,6 +532,14 @@ pub fn guard(args: &[String]) -> i32 {
     status.code().unwrap_or(1)
 }
 
+fn empty_dir(session_dir: &Path) -> Result<PathBuf, String> {
+    let run = session_dir.join("run");
+    let _ = std::fs::remove_dir_all(&run);
+    let dir = run.join(ulid(now_ms()));
+    crate::mkdir_private(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 fn pids_dir(session_dir: &Path) -> PathBuf {
     session_dir
         .parent()
@@ -1489,9 +1497,13 @@ impl Session {
             )
         })?;
         let path = crate::shellenv::path();
+        let cwd = match launch.source {
+            acp_catalog::Source::Npx => empty_dir(&self.dir)?,
+            _ => self.cwd.clone(),
+        };
         let mut c = Command::new(&launch.program);
         c.args(&launch.args)
-            .current_dir(&self.cwd)
+            .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1510,7 +1522,7 @@ impl Session {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or(&launch.program),
-            &self.cwd,
+            &[&self.cwd, &cwd],
         );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;

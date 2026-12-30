@@ -2612,7 +2612,10 @@ chat tab.
 - **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
   is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
   agents first, then those that can run through `npx` or `uvx`, then the others with their install
-  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  command. An agent started through `npx` is the exact version this release of Overseer names, and
+  `npx` runs in an empty private directory under the state directory, so the project's npm settings
+  and packages are not used; the session itself works in the folder you picked. To run another
+  version, install it yourself: an installed agent is used first. Pick the folder (it defaults to the selected session's folder or the current workspace)
   and an optional first message.
 - **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
   (click the bin twice).
