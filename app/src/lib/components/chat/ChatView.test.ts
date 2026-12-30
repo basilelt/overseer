@@ -3,6 +3,8 @@ import { render } from 'svelte/server';
 import type { Component } from 'svelte';
 import type { LocalLine } from '../../types';
 import { app } from '../../state.svelte';
+import { declOf } from '../../../test/css';
+import chatSrc from './ChatView.svelte?raw';
 
 let ChatView: Component<{ item: never; phone: boolean }>;
 const initial = app.data;
@@ -33,5 +35,14 @@ describe('ChatView while a resumed agent starts', () => {
     const h = rendered({ heldReason: 'lost' });
     expect(h).toContain('Closed');
     expect(h).not.toContain('answer it in the terminal');
+  });
+});
+
+describe('CSS guard: phone chat above the keyboard in a short landscape viewport', () => {
+  const SHORT = '@media (max-height: 500px) and (min-width: 560px)';
+
+  it('hides the status header and the run progress strip so the composer stays on screen', () => {
+    expect(declOf(chatSrc, ':global(:root.kb) .phone .head', 'display', SHORT)).toBe('none');
+    expect(declOf(chatSrc, ':global(:root.kb) .phone :global(.run)', 'display', SHORT)).toBe('none');
   });
 });
