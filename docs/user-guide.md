@@ -2393,7 +2393,8 @@ choice is remembered per tab. Other agents always show the terminal.
   (900 ms by default, adjustable), what you said is sent to the session like a typed message
   (queued when the agent is busy), and when the agent finishes, a short summary of its last
   message is read aloud; code, tables and links stay on screen and are only mentioned. Start
-  talking while it speaks to interrupt it. Mute (pill or palette) closes the microphone at once
+  talking while it speaks to interrupt it; the reply playing through your speakers does not count
+  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once
   and drops what it was hearing. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
@@ -2401,7 +2402,8 @@ choice is remembered per tab. Other agents always show the terminal.
   transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
   endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
   server. With speakers, echo cancellation keeps the assistant from hearing itself; headphones
-  are the most reliable. The first start asks the system for the microphone.
+  are the most reliable. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
   `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback.
