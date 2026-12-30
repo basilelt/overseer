@@ -113,7 +113,6 @@ const BY_CODE: Record<string, ConnectHint> = {
   hostKeyChanged: 'hostKeyChanged',
   relayUnreachable: 'unreachable',
   timeout: 'unreachable',
-  notReachable: 'unreachable',
 };
 
 export function connectHint(error: string | undefined, code?: string): ConnectHint {

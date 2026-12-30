@@ -61,7 +61,6 @@ export const PROBE_MS = 5_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
 
-
 class Fatal extends Error {}
 
 interface Link {

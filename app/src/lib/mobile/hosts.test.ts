@@ -69,7 +69,6 @@ describe('connect hints', () => {
     ['hostKeyChanged', 'hostKeyChanged'],
     ['relayUnreachable', 'unreachable'],
     ['timeout', 'unreachable'],
-    ['notReachable', 'unreachable'],
   ])('maps the stable code %s without reading the English text', (code, hint) => {
     expect(connectHint('texte quelconque', code)).toBe(hint);
     expect(connectHint(undefined, code)).toBe(hint);

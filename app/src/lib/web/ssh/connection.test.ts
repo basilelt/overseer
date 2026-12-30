@@ -51,7 +51,7 @@ describe('Connection exec', () => {
     const p = c.session.exec('slow');
     const closed = new Promise<string | undefined>((r) => (c.session.onClose = r));
     c.server.dropConnection('relay closed');
-    await expect(p.catch((e: Error) => e)).resolves.toBeDefined();
+    await expect(p).rejects.toMatchObject({ code: 'closed', message: 'relay closed' });
     expect(await closed).toBe('relay closed');
   });
 
@@ -98,7 +98,10 @@ describe('Connection server-initiated traffic', () => {
     ])
       await c.server.sendPacket(p);
     const ch = await c.session.exec('still works');
-    expect(ch).toBeDefined();
+    const got: number[] = [];
+    ch.onData = (d) => got.push(...d);
+    await ch.write(Uint8Array.of(9));
+    await vi.waitFor(() => expect(got).toEqual([9]));
   });
 
   it('answers unknown messages with UNIMPLEMENTED', async () => {

@@ -79,7 +79,9 @@ describe('connect', () => {
     await r.connect();
     await r.d.disconnect();
     const d = new WebDaemon({ ...r.deps, ssh: fakeSsh({ handler: base, hostKey: { ...FAKE_HOST_KEY, fingerprint: 'SHA256:other' } }) });
-    await expect(d.connect(T, () => {})).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+    const seen: ConnState[] = [];
+    await expect(d.connect(T, (s) => seen.push(s))).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+    expect(seen.at(-1)).toMatchObject({ phase: 'error', errorCode: 'hostKeyChanged' });
   });
 
   it('forgets a host key so the next connection asks again', async () => {

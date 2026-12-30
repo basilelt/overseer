@@ -77,6 +77,17 @@ describe('Transport handshake', () => {
     expect(t.isClosed).toBe(true);
   });
 
+  it('disconnects with the host-key reason code when the verifier reports a changed key', async () => {
+    const changed = Object.assign(new Error('changed'), { code: 'hostKeyChanged' });
+    const { server, t } = await rig(async () => {
+      throw changed;
+    });
+    const ready = t.start();
+    server.start();
+    await expect(ready).rejects.toBe(changed);
+    await vi.waitFor(() => expect(server.clientDisconnected).toBe('changed'));
+  });
+
   it('does not ask the verifier when the signature does not verify', async () => {
     const real = await makeHostKey('ed25519');
     const other = await makeHostKey('ed25519');
@@ -190,10 +201,8 @@ describe('Transport after the handshake', () => {
     t.close();
     t.close();
     t.disconnect(2, 'again');
-    await settle();
-    await settle();
-    expect(reasons).toEqual(['closed']);
-    expect(server.clientDisconnected).toBe('disconnected by user');
+    await vi.waitFor(() => expect(reasons).toEqual(['closed']));
+    await vi.waitFor(() => expect(server.clientDisconnected).toBe('disconnected by user'));
   });
 
   it('fails a pending next() when the connection drops', async () => {
