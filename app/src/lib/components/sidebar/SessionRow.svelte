@@ -78,12 +78,12 @@
   .note {
     position: absolute;
     top: 50%;
-    right: 20px;
+    right: 18px;
     transform: translateY(-50%);
     display: inline-grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);

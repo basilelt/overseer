@@ -50,7 +50,7 @@ describe('CSS guard: workspace drawer touch targets on a phone', () => {
 
   it('grows the note hit area on touch desktop layouts without growing the glyph', () => {
     expect(declOf(sessionRow, '.note::after', 'inset', '@media (hover: none)')).toBe('-10px');
-    expect(declOf(sessionRow, '.note', 'width')).toBe('20px');
+    expect(declOf(sessionRow, '.note', 'width')).toBe('24px');
   });
 
   it('gives the expand chevron and the start button a thumb-sized width', () => {
