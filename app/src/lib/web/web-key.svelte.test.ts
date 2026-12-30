@@ -56,9 +56,9 @@ describe('WebKeyModel', () => {
   it('imports a key, then clears the box and closes the form', async () => {
     const { model, client } = rig();
     model.importing = true;
-    model.pem = '-----BEGIN OPENSSH PRIVATE KEY-----';
+    model.pem = 'pasted key text';
     await model.doImport();
-    expect(client.importDeviceKey).toHaveBeenCalledWith('-----BEGIN OPENSSH PRIVATE KEY-----');
+    expect(client.importDeviceKey).toHaveBeenCalledWith('pasted key text');
     expect(model.key?.fingerprint).toBe('SHA256:imported');
     expect(model.pem).toBe('');
     expect(model.importing).toBe(false);
