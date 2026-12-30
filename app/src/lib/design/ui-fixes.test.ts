@@ -120,10 +120,18 @@ describe('phone header title', () => {
 });
 
 describe('keep-running banner', () => {
-  it('fits two lines of message and 36px buttons on a phone', () => {
+  it('fits two lines of message and compact buttons on a phone', () => {
     expect(declOf(banner, '.msg.wrap', 'line-clamp')).toBe('2');
-    expect(px(declOf(banner, ':global(:root.phone) .btn', 'min-height'))).toBe(36);
-    expect(px(declOf(banner, ':global(:root.phone) .banner', 'padding'))).toBe(4);
+    expect(px(declOf(banner, ':global(:root.phone) .btn', 'min-height'))).toBe(28);
+    expect(px(declOf(banner, ':global(:root.phone) .banner', 'padding'))).toBe(8);
+  });
+
+  it('gives each phone banner button a 44px hit area with a vertical tap box', () => {
+    const visual = px(declOf(banner, ':global(:root.phone) .btn', 'min-height'));
+    const inset = (declOf(banner, ':global(:root.phone) .btn::after', 'inset') ?? '').split(' ');
+    expect(visual + 2 + 2 * (-px(inset[0]) - 1)).toBeGreaterThanOrEqual(44);
+    expect(inset[1]).toBe('0');
+    expect(declOf(banner, ':global(:root.phone) .btn', 'position')).toBe('relative');
   });
 
   it('still says what it offers and for which host', () => {
