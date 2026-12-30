@@ -4,7 +4,8 @@ const UNSEEN =
 const code = (c: string) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`;
 
 const JOINER = /[\u200c\u200d]/;
-const VARIANT = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]$/u;
+// Not a range: V8 14.6 (Chrome 146) never matches an astral range before `$`.
+const VARIANT = /\p{Variation_Selector}$/u;
 const JOINS = /[\u0620-\u0dff]/;
 
 /** Joiners, variants and vowel separators are part of emoji and of some scripts: only where neither expects them are they out of place. */
