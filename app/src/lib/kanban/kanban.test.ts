@@ -145,6 +145,7 @@ describe('merged and closed are both done', () => {
     expect(cardStatus(waiting, new Set(), ids)).toEqual({ kind: 'blocked', waiting: [dep.number], cancelled: [dep.number] });
     expect(startable([dep, waiting])).toEqual([]);
     dep.status = 'merged';
+    dep.error = undefined;
     expect(blockers(waiting, byId([dep, waiting]))).toEqual([]);
   });
 

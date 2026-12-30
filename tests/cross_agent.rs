@@ -137,8 +137,11 @@ fn a_delegated_task_starts_on_its_agent_and_can_be_messaged_and_cancelled() {
     assert_eq!(started["agent"], "claude");
     let line = started["lineId"].as_str().unwrap().to_string();
     let path = format!("/v1/lines/{line}/agent-message");
-    let (code, v) = app.req("POST", &path, json!({"from": id(&root), "body": "status?"}));
-    assert_eq!((code, v["delivered"].clone()), (200, json!(true)), "{v}");
+    let v = wait_for(|| {
+        let (code, v) = app.req("POST", &path, json!({"from": id(&root), "body": "status?"}));
+        (code == 200).then_some(v)
+    });
+    assert_eq!(v["delivered"], true, "{v}");
     let (code, _) = app.req("POST", &path, json!({"body": "x"}));
     assert_eq!(code, 400);
     let (code, _) = app.req("POST", &path, json!({"from": id(&root), "body": " "}));
@@ -424,6 +427,27 @@ fn cancelling_a_task_keeps_its_dependents_blocked() {
     );
     app.ok("PATCH", &format!("/v1/tasks/{b}"), json!({"dependsOn": []}));
     wait_for(|| (task(&app, &b)["status"] == "in_progress").then_some(()));
+}
+
+#[test]
+fn moving_a_cancelled_task_to_another_column_clears_the_cancelled_mark() {
+    let app = App::new("xa-reopen", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let a = id(&child(&app, &wt, &root, "a", "gemini").1);
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{a}/cancel"),
+        json!({"from": root}),
+    );
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{a}"),
+        json!({"status": "merged"}),
+    );
+    let t = task(&app, &a);
+    assert_eq!(t["status"], "merged");
+    assert!(t["error"].is_null(), "{t}");
 }
 
 #[test]

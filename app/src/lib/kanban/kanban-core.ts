@@ -20,15 +20,8 @@ export function sortColumn(tasks: Task[]): Task[] {
 
 export const byId = (tasks: Task[]): Map<string, Task> => new Map(tasks.map((t) => [t.id, t]));
 
-export function blockers(task: Task, tasks: Map<string, Task>): Task[] {
-  if (!task.dependsOn?.length) return [];
-  const out: Task[] = [];
-  for (const id of task.dependsOn) {
-    const d = tasks.get(id);
-    if (d && (!isDone(d.status) || (d.status === 'completed' && d.error === 'cancelled'))) out.push(d);
-  }
-  return out;
-}
+export const blockers = (task: Task, tasks: Map<string, Task>): Task[] =>
+  (task.dependsOn ?? []).map((id) => tasks.get(id)).filter((d): d is Task => !!d && (!isDone(d.status) || d.error === 'cancelled'));
 
 export function startable(tasks: Task[]): Task[] {
   const ids = byId(tasks);

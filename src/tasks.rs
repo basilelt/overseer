@@ -897,6 +897,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                         }
                     }
                 }
+                if t.cancelled() && next != status::COMPLETED {
+                    t.error = None;
+                }
                 t.status = next.into();
             }
             "agent" => {
