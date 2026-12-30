@@ -32,6 +32,22 @@ describe('deriveProgress', () => {
     expect(deriveProgress([])).toEqual(NO_PROGRESS);
   });
 
+  it('keeps the plan the daemon sends when its entry is outside the loaded window', () => {
+    const plan = [{ text: 'a', state: 'completed' as const }, { text: 'b', state: 'in_progress' as const }];
+    const p = deriveProgress([tool('x')], plan);
+    expect(p.steps.map((s) => s.text)).toEqual(['a', 'b']);
+    expect(p.current).toBe(1);
+  });
+
+  it('prefers the daemon plan over a plan entry, it is the latest one', () => {
+    const p = deriveProgress([todos('pending')], [{ text: 'new', state: 'pending' }, { text: 'new2', state: 'pending' }]);
+    expect(p.steps.map((s) => s.text)).toEqual(['new', 'new2']);
+  });
+
+  it('falls back to the plan entries when the daemon sends none', () => {
+    expect(deriveProgress([todos('pending')], null).steps).toHaveLength(1);
+  });
+
   it('takes the latest plan and counts done and current steps', () => {
     const p = deriveProgress([todos('pending'), todos('completed', 'completed', 'in_progress', 'pending')]);
     expect(p.steps).toHaveLength(4);
@@ -81,6 +97,7 @@ describe('visible', () => {
     expect(visible(deriveProgress([todos('completed', 'pending')]), false)).toBe(false);
     expect(visible(deriveProgress([todos('completed', 'completed')]), true)).toBe(false);
     expect(visible(NO_PROGRESS, true)).toBe(false);
+    expect(visible(deriveProgress([agentEntry()]), false, false)).toBe(false);
   });
 });
 

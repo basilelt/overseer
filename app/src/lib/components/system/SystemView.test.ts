@@ -73,6 +73,23 @@ describe('system view metrics', () => {
     expect(h).toMatch(/AMD Radeon 780M 1\.0 GB \/ 4\.0 GB/);
   });
 
+  it('labels a sleeping gpu as asleep instead of reading it', async () => {
+    const h = await rendered({ mutate: (s) => (s.gpus = [{ id: 'g', vendor: 'nvidia', name: 'GTX 1050 Ti', util: 0, vramUsed: null, vramTotal: null, asleep: true }]) });
+    expect(h).toContain('GTX 1050 Ti · asleep');
+    expect(h).not.toMatch(/<span>VRAM<\/span><span class="val/);
+  });
+
+  it('marks only the sleeping gpu of several as asleep', async () => {
+    const h = await rendered({
+      mutate: (s) => (s.gpus = [
+        { id: 'a', vendor: 'amd', name: 'Radeon', util: 5, vramUsed: 1024 ** 3, vramTotal: 2 * 1024 ** 3 },
+        { id: 'b', vendor: 'nvidia', name: 'GTX', util: 0, vramUsed: null, vramTotal: null, asleep: true },
+      ]),
+    });
+    expect(h).toContain('GTX 0% · asleep');
+    expect(h).not.toContain('Radeon 5% · asleep');
+  });
+
   it('shows no gpu or vram card for a gpu whose readings are all null', async () => {
     const h = await rendered({ mutate: (s) => (s.gpus = [{ id: 'g', vendor: 'intel', name: 'Intel Arc', util: null, vramUsed: null, vramTotal: null }]) });
     expect(h).not.toContain('Intel Arc');

@@ -12,6 +12,19 @@ describe('chat store', () => {
     expect(s).toMatchObject({ cursor: 2, more: true, model: 'opus', loaded: true });
   });
 
+  it('keeps the plan across updates and earlier pages, and replaces it when sent', () => {
+    const plan = [{ text: 'a', state: 'pending' as const }];
+    let s = applyTail(EMPTY_CHAT, page([e('a', 5)], { plan }));
+    expect(s.plan).toEqual(plan);
+    s = applyUpdate(s, page([e('b', 6)]));
+    expect(s.plan).toEqual(plan);
+    s = applyEarlier(s, page([e('z', 1)]));
+    expect(s.plan).toEqual(plan);
+    s = applyUpdate(s, page([e('c', 7)], { plan: [{ text: 'n', state: 'completed' }] }));
+    expect(s.plan?.[0].text).toBe('n');
+    expect(applyTail(s, page([e('d', 8)])).plan).toBeNull();
+  });
+
   it('upserts changed entries by id and appends new ones in seq order', () => {
     let s = applyTail(EMPTY_CHAT, page([e('a', 1), e('t', 2, 2, 'running')]));
     s = applyUpdate(s, page([e('t', 2, 5, 'done'), e('c', 3, 4)]));

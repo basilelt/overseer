@@ -172,7 +172,6 @@ export const dict: Partial<Dict> = {
   'chat.state.done': 'Terminé',
   'chat.state.failed': 'Échec',
   'chat.state.stopped': 'Arrêté',
-  'chat.agents': 'Agents',
   'chat.agent.tokens': '{n} jetons',
   'chat.agent.tools': '{n} outils',
   'chat.agent.background': 'Arrière-plan',

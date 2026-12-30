@@ -83,7 +83,10 @@ fn system_reports_gpu_shape_and_history_fields() {
     let gpus = cur["gpus"].as_array().expect("gpus is always an array");
     for g in gpus {
         assert!(g["id"].is_string() && g["name"].is_string());
-        assert!(["nvidia", "amd", "intel", "apple"].contains(&g["vendor"].as_str().unwrap()));
+        assert!(g["asleep"].is_boolean());
+        assert!(
+            ["nvidia", "amd", "intel", "apple", "unknown"].contains(&g["vendor"].as_str().unwrap())
+        );
         assert!(g["util"].is_null() || g["util"].as_f64().unwrap() <= 100.0);
         if let (Some(u), Some(t)) = (g["vramUsed"].as_u64(), g["vramTotal"].as_u64()) {
             assert!(u <= t, "{g}");
