@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import Modal from '../ui/Modal.svelte';
   import { t, type Key } from '../../i18n.svelte';
   import { isMac } from '../../platform';

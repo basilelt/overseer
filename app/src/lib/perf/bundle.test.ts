@@ -63,11 +63,26 @@ describe('production bundle budget', () => {
     expect([...startup].map((f) => byFile.get(f)!.name).filter((n) => LAZY_ONLY.includes(n))).toEqual([]);
     const startupIds = [...startup].flatMap((f) => byFile.get(f)!.moduleIds);
     const allIds = all.flatMap((c) => c.moduleIds);
-    for (const lazyModule of [/\/i18n\/(?!en\.ts)[^/]+\.ts$/, /\/i18n\/parts\/(tour|settings|ext)(\.use)?\.ts$/, /\/lib\/feedback\/feedback\.ts$/, /\/review\/threads\.ts$/, /\/tour\/steps\.ts$/]) {
+    for (const lazyModule of [/\/i18n\/(?!en\.ts)[^/]+\.ts$/, /\/i18n\/parts\/(tour|settings|ext|review|mobile|dialogs)(\.use)?\.ts$/, /\/feedback\/strings\.ts$/, /\/lib\/feedback\/feedback\.ts$/, /\/review\/threads\.ts$/, /\/tour\/steps\.ts$/]) {
       expect(allIds.some((m) => lazyModule.test(m)), `${lazyModule} matches a module of the build`).toBe(true);
       expect(startupIds.filter((m) => lazyModule.test(m))).toEqual([]);
     }
     expect(all.filter((c) => !startup.has(c.fileName)).some((c) => c.moduleIds.some((m) => m.endsWith('/i18n/fr.ts')))).toBe(true);
+  });
+
+  it('ships each lazy dictionary with the views that read it, without a second round trip', { timeout: 120_000 }, async () => {
+    const all = await chunks();
+    const byFile = new Map(all.map((c) => [c.fileName, c]));
+    const statics = (c: Rolldown.OutputChunk, seen = new Set<string>()): string[] => {
+      if (seen.has(c.fileName)) return [];
+      seen.add(c.fileName);
+      return [...c.moduleIds, ...c.imports.flatMap((f) => statics(byFile.get(f)!, seen))];
+    };
+    for (const [view, part] of [['ReviewView', 'review'], ['MobileShell', 'mobile'], ['SettingsDialog', 'dialogs'], ['ConnBanner', 'dialogs']]) {
+      const chunk = all.find((c) => c.name === view);
+      expect(chunk, view).toBeDefined();
+      expect(statics(chunk!).some((m) => m.endsWith(`/i18n/parts/${part}.ts`)), `${view} loads ${part}`).toBe(true);
+    }
   });
 });
 

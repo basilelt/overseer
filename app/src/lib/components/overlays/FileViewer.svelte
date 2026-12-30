@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import Modal from '../ui/Modal.svelte';
   import Markdown from '../chat/Markdown.svelte';
   import { app, type FileArg } from '../../state.svelte';

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import LogOut from '@lucide/svelte/icons/log-out';
   import { exitDemo, isDemo } from '../../daemon/demo';
   import { t } from '../../i18n.svelte';

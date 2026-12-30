@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import { untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import PanelRight from '@lucide/svelte/icons/panel-right';

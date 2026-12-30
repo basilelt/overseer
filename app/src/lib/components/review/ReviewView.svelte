@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
+  import '../../i18n/parts/review.use';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import FolderX from '@lucide/svelte/icons/folder-x';
   import Lock from '@lucide/svelte/icons/lock';

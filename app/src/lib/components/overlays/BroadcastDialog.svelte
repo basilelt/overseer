@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import { onMount } from 'svelte';
   import Modal from '../ui/Modal.svelte';
   import AgentIcon from '../sidebar/AgentIcon.svelte';

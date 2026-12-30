@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import FolderGit from '@lucide/svelte/icons/folder-git-2';
   import { t } from '../../i18n.svelte';
   import { parseReviewKey } from '../../review/keys';
