@@ -1,3 +1,4 @@
+import '../i18n/parts/review.use';
 import type { ReviewApi } from './api';
 import type { MapFile, MapLink, MapRegion, ReviewMap, ReviewTarget } from './types';
 import { readItem, writeItem, KEY_REVIEW_VIEW } from '../storage';

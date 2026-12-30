@@ -1,3 +1,4 @@
+import '../i18n/parts/review.use';
 import { t, type Key } from '../i18n.svelte';
 
 type Strip<T> = T extends `git.${infer K}` ? K : never;

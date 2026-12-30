@@ -7,6 +7,8 @@
 </script>
 
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/mobile.use';
   import QuorumChips from './QuorumChips.svelte';
   import GitBranch from '@lucide/svelte/icons/git-branch';
   import FolderGit from '@lucide/svelte/icons/folder-git';

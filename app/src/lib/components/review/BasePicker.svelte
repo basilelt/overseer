@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import { holdPopup } from '../../popup.svelte';
   import { dismiss } from '../../dismiss';
   import Check from '@lucide/svelte/icons/check';

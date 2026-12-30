@@ -18,7 +18,7 @@
   import Bell from '@lucide/svelte/icons/bell';
   import { center } from '../../notify/notifications.svelte';
   import { tt } from '../../tour/strings';
-  import { ft } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import Clapperboard from '@lucide/svelte/icons/clapperboard';
   import { rt } from '../../record/record.svelte';
   import Gauge from '@lucide/svelte/icons/gauge';
@@ -64,6 +64,7 @@
 </script>
 
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   const conn = $derived(app.conn);
   const phase = $derived(connLabel(conn));
   const hostDot = $derived(hostChipDot(conn.phase));

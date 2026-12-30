@@ -7,5 +7,8 @@ import { localnetEn } from './parts/localnet.ts';
 import { proofEn } from './parts/proof.ts';
 import { websshEn } from './parts/webssh.ts';
 import { delegationEn } from './parts/delegation.ts';
+import { reviewEn } from './parts/review.ts';
+import { mobileEn } from './parts/mobile.ts';
+import { dialogsEn } from './parts/dialogs.ts';
 
-export const en = { ...core, ...settingsEn, ...tourEn, ...extEn, ...websshEn, ...localnetEn, ...delegationEn, ...proofEn, ...acpEn };
+export const en = { ...core, ...settingsEn, ...tourEn, ...extEn, ...websshEn, ...localnetEn, ...delegationEn, ...reviewEn, ...mobileEn, ...dialogsEn, ...proofEn, ...acpEn };
