@@ -155,6 +155,26 @@ describe('the reply heard back through the microphone', () => {
     for (const after of [100, 300]) expect(hear(reply, heard, { at, after }).text).toBe(heard);
   });
 
+  it.each([
+    ['The server stopped because the disk is full.', 'the server stop'],
+    ['I skipped the slow tests on this branch.', 'I skip the slow'],
+    ['The page waits for the daemon to answer.', 'the page wait for'],
+    ['Now the build is green on every platform.', 'No, the build is'],
+    ['I know the cause of the crash.', 'I no the cause'],
+    ['I do not see the error any more.', "I don't see the error"],
+    ['La page attend la réponse du serveur.', 'la page attends la'],
+  ])('does not take the misheard start of %j for a refusal: %j', (reply, heard) => {
+    expect(hear(reply, heard, { at: 300, after: 60 }).ignored).toBe(heard);
+  });
+
+  it.each([
+    ['only the login module', 1600],
+    ['before the release', 1600],
+    ['merge the branch', 6000],
+  ])('sends a short answer made of words the reply is not at: %j', (said, at) => {
+    expect(hear(MERGE, said, { at, after: 300 }).text).toBe(said);
+  });
+
   it('does not send the last words that ring on when the reply ends', () => {
     expect(hear(PR, 'soon as they finish.', { ended: true, after: 100 })).toEqual({ text: '', ignored: 'soon as they finish.' });
   });

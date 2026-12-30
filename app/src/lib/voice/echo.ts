@@ -125,14 +125,14 @@ export class EchoGuard {
     if (h.from >= this.until) return h.after <= BRIEF_MS && !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
     const elapsed = (h.from - this.from) / 1000;
     const early = elapsed * 1000 < ONSET_MS;
-    if (REFUSAL.some((w) => keys.includes(w) && !reply.includes(w))) return false;
+    const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
+    if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => soundsAs(w, r)))) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
-    if (keys.length > 2 && !this.spoken.includes('?') && followed(keys.slice(-3), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
+    if (keys.length > 4 && !this.spoken.includes('?') && followed(keys.slice(-3), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
-    const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     const echoed = keys.filter((k) => near([k], around));
     // An answer to a question may be a word of it: only a scrap without one is its echo.
     if (this.spoken.includes('?') && echoed.some((k) => !FUNCTION.has(k))) return false;
@@ -145,6 +145,9 @@ export class EchoGuard {
     return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
 }
+
+/** Whether a cut or misheard `r` can come out as `w`, as "stopped" does as "stop". */
+const soundsAs = (w: string, r: string) => r.startsWith(w) || (r.length > 3 && w.startsWith(r)) || (w === 'no' && r === 'know') || (w === 'dont' && r === 'not');
 
 const followed = (keys: string[], reply: string[]) => reply.some((_, i) => keys.every((k, j) => i + j < reply.length && close(k, reply[i + j])));
 
