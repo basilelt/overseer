@@ -846,6 +846,7 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let mut t = get(&reg, id)?;
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let was = t.status.clone();
+    let mut _spawn = None;
     for (k, v) in obj {
         let s = || {
             v.as_str()
@@ -889,14 +890,11 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                     && t.status != status::AUTO
                     && t.origin.as_deref() == Some("agent")
                 {
-                    let _spawn = crate::delegation::spawn_lock();
-                    let p = t
-                        .parent_id
-                        .as_deref()
-                        .and_then(|p| get(&reg, p).ok())
-                        .ok_or_else(|| bad("the task that delegated this one no longer exists"))?;
-                    if p.quorum.is_none() {
-                        crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
+                    _spawn = Some(crate::delegation::spawn_lock());
+                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
+                        if p.quorum.is_none() {
+                            crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
+                        }
                     }
                 }
                 t.status = next.into();
@@ -1125,7 +1123,7 @@ pub(crate) fn start_with_args(
     here: bool,
     extra: &[String],
 ) -> Res<Task> {
-    launch(ctx, id, size, here, extra, None)
+    launch(ctx, id, size, here, extra, None, false)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1146,7 +1144,7 @@ pub fn restart_unstarted(ctx: &Ctx, u: &Unstarted) -> Res<Task> {
         ));
     }
     let here = t.worktree_path.as_deref() == Some(t.project.as_str());
-    launch(ctx, &u.task_id, Some(u.size), here, &[], Some(u))
+    launch(ctx, &u.task_id, Some(u.size), here, &[], Some(u), false)
 }
 
 fn launch(
@@ -1156,10 +1154,14 @@ fn launch(
     here: bool,
     extra: &[String],
     reuse: Option<&Unstarted>,
+    queued: bool,
 ) -> Res<Task> {
     let _g = start_lock();
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if queued && t.status != status::AUTO {
+        return Err((409, format!("task #{} is no longer queued", t.number)));
+    }
     if t.from_session() {
         return Err((
             409,
@@ -1569,7 +1571,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         else {
             return;
         };
-        if let Err((_, e)) = start(ctx, &next.id, None) {
+        if let Err((_, e)) = launch(ctx, &next.id, None, false, &[], None, true) {
             let _g = start_lock();
             let Ok(mut n) = get(&reg, &next.id) else {
                 return;

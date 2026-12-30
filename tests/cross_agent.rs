@@ -625,3 +625,51 @@ fn a_session_of_another_project_cannot_be_messaged() {
         "{v}"
     );
 }
+
+#[test]
+fn a_cancelled_task_is_not_started_by_the_queue() {
+    let app = App::new("xa-race", json!({"autoConcurrency": 4}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    for i in 0..12u64 {
+        let a = id(&child(&app, &wt, &root, &format!("a{i}"), "codex").1);
+        let c = id(&child(&app, &wt, &root, &format!("c{i}"), "codex").1);
+        std::thread::sleep(std::time::Duration::from_millis(i * 15));
+        app.ok(
+            "POST",
+            &format!("/v1/tasks/{c}/cancel"),
+            json!({"from": root}),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let s = task(&app, &c);
+        assert_eq!(
+            (s["status"].clone(), s["error"].clone()),
+            (json!("completed"), json!("cancelled")),
+            "iteration {i}: {s}"
+        );
+        app.ok(
+            "POST",
+            &format!("/v1/tasks/{a}/cancel"),
+            json!({"from": root}),
+        );
+    }
+}
+
+#[test]
+fn a_task_an_agent_filed_can_still_be_queued_after_its_parent_is_deleted() {
+    let app = App::new("xa-gone", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = id(&app.ok("POST", "/v1/tasks", json!({"title": "root", "project": wt})));
+    let filed = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "bug", "project": wt, "parentId": root, "origin": "agent"}),
+    ));
+    app.ok("DELETE", &format!("/v1/tasks/{root}"), Value::Null);
+    let (code, v) = app.req(
+        "PATCH",
+        &format!("/v1/tasks/{filed}"),
+        json!({"status": "auto"}),
+    );
+    assert_eq!(code, 200, "{v}");
+}
