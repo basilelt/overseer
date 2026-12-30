@@ -1038,7 +1038,8 @@ fn running(tag: &str) -> usize {
 fn holds(mut f: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(30);
     let mut steady = 0;
-    while steady < 20 && Instant::now() < end {
+    while steady < 20 {
+        assert!(Instant::now() < end, "the expected state never settled");
         steady = if f() { steady + 1 } else { 0 };
         std::thread::sleep(Duration::from_millis(50));
     }
