@@ -166,13 +166,18 @@ const POINTER = 'it this that them ca cela'.split(' ');
 
 const first = (w: string) => w.replace(/^wr/, 'r')[0];
 
-/** Whether an answer or an order ("merge it") follows words of the reply. Any other new word may be the reply misheard. */
+const MAX_ANSWER_WORDS = 40;
+
+/** Whether an answer or an order ("merge it") comes right after words of the reply. Any other new word may be the reply misheard. */
 function answers(keys: string[], reply: string[]): boolean {
+  if (keys.length > MAX_ANSWER_WORDS) return false;
   let best = 0;
   let found = false;
   for (let i = 0; i < reply.length; i++) {
     let at = i;
     let hits = 0;
+    let solid = false;
+    let after = false;
     let own = false;
     for (let n = 0; n < keys.length; n++) {
       const k = keys[n];
@@ -181,9 +186,15 @@ function answers(keys: string[], reply: string[]): boolean {
       if (j >= 0) {
         at += j + 1;
         hits++;
-      } else if (!hits) continue;
-      else if (INTERJECTION.has(k)) own ||= !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0]));
+        // "Yes", "okay" and small words are heard in anything.
+        solid ||= !INTERJECTION.has(k) && !FUNCTION.has(k);
+        after = true;
+        continue;
+      }
+      if (!solid) continue;
+      if (INTERJECTION.has(k)) own ||= after && k !== keys[n - 1] && !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0]));
       else if (n === keys.length - 2 && COMMAND.has(k) && POINTER.includes(keys[n + 1]) && !reply.slice(at, at + 6).includes(keys[n + 1])) own = true;
+      after = false;
     }
     if (hits > best || (hits === best && !own)) found = own;
     best = Math.max(best, hits);
