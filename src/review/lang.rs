@@ -412,53 +412,84 @@ pub fn indent_matters(path: &str) -> bool {
         )
 }
 
+pub fn item(lang: Lang, line: &str) -> Option<String> {
+    lang.def(line)
+        .filter(|(kind, _)| matches!(*kind, "fn" | "type" | "class"))
+        .map(|(_, name)| name)
+}
+
 pub fn declares(lang: Lang, line: &str, name: &str) -> bool {
-    if lang.def(line).is_some_and(|(_, n)| n == name) {
+    if item(lang, line).is_some_and(|n| n == name) {
         return true;
     }
-    let mut from = 0;
-    while let Some(at) = line[from..].find(name) {
-        let (start, end) = (from + at, from + at + name.len());
-        from = end;
-        if line[..start].ends_with(is_ident) || line[end..].starts_with(is_ident) {
-            continue;
-        }
-        let before = line[..start].trim_end();
-        let word = before.rsplit(|c| !is_ident(c)).next().unwrap_or("");
-        if matches!(
-            word,
-            "let"
-                | "const"
-                | "var"
-                | "mut"
-                | "static"
-                | "final"
-                | "fn"
-                | "func"
-                | "function"
-                | "def"
-                | "class"
-                | "struct"
-                | "enum"
-                | "union"
-                | "trait"
-                | "type"
-                | "interface"
-        ) {
-            return true;
-        }
-        let after = line[end..].trim_start();
-        if before.is_empty()
-            && match lang {
-                Lang::Go => after.starts_with(":="),
-                Lang::Python => after.starts_with('=') && !after.starts_with("=="),
-                _ => false,
-            }
-        {
-            return true;
-        }
+    let mut t = line.trim_start();
+    while let Some(rest) = ["pub", "export", "async", "declare", "late"]
+        .iter()
+        .find_map(|m| word(t, m))
+    {
+        t = rest;
     }
-    false
+    let keyword = ["let", "const", "var", "val", "final", "static"]
+        .iter()
+        .find_map(|k| word(t, k));
+    if let Some(rest) = keyword {
+        let rest = word(rest, "mut").unwrap_or(rest);
+        return ident(rest).is_some_and(|n| n == name);
+    }
+    let Some(after) = t.strip_prefix(name).map(str::trim_start) else {
+        return false;
+    };
+    match lang {
+        Lang::Go => after.starts_with(":="),
+        Lang::Python => after.starts_with('=') && !after.starts_with("=="),
+        _ => false,
+    }
+}
+
+fn word<'a>(t: &'a str, w: &str) -> Option<&'a str> {
+    t.strip_prefix(w)
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+}
+
+pub fn directive(line: &str) -> bool {
+    let t = line.trim_start();
+    let body = t.trim_start_matches(|c: char| "/*#!<-".contains(c) || c.is_whitespace());
+    t.starts_with("#!")
+        || [
+            "+build",
+            "@jsx",
+            "@ts-",
+            "@vite",
+            "-*-",
+            "biome-",
+            "c8 ",
+            "cgo ",
+            "coding",
+            "cython:",
+            "deno-",
+            "eslint",
+            "export ",
+            "fmt:",
+            "go:",
+            "isort:",
+            "istanbul",
+            "mypy:",
+            "nolint",
+            "noqa",
+            "pragma",
+            "prettier-",
+            "pylint",
+            "pyright:",
+            "reference ",
+            "ruff:",
+            "svelte-ignore",
+            "type:",
+            "v8 ",
+            "webpack",
+        ]
+        .iter()
+        .any(|p| body.starts_with(p))
 }
 
 pub fn generated(path: &str, head: &[&str]) -> bool {

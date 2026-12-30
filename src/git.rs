@@ -73,20 +73,24 @@ pub fn gh_env(cmd: &mut Command) -> &mut Command {
         .env("NO_COLOR", "1")
 }
 
-const OWN_SETTINGS: [&str; 6] = [
+const OWN_SETTINGS: [&str; 10] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
     "log.showSignature=false",
     "-c",
+    "diff.suppressBlankEmpty=false",
+    "-c",
     "safe.bareRepository=explicit",
+    "-c",
+    "core.hooksPath=/dev/null",
 ];
 
 pub fn own_settings(args: &[&str]) -> &'static [&'static str] {
     if limit_for(args) == TIMEOUT {
         &OWN_SETTINGS
     } else {
-        &OWN_SETTINGS[..4]
+        &OWN_SETTINGS[..6]
     }
 }
 

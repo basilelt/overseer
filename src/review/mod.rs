@@ -603,10 +603,22 @@ fn common_of(root: &str) -> Option<std::path::PathBuf> {
     (gd == common || gd.parent() == Some(&common.join("worktrees"))).then_some(common)
 }
 
+fn containing_worktree(root: &str) -> Option<String> {
+    let above = Path::new(root)
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(".git").exists())?
+        .to_string_lossy()
+        .into_owned();
+    let path = Path::new(root).strip_prefix(&above).ok()?.to_str()?;
+    crate::submodules::registered(&above, path)?;
+    Some(above)
+}
+
 fn registered(ctx: &Ctx, wt: &str, mut roots: Vec<String>) -> Vec<String> {
     let own = common_of(wt);
     let mut known: Option<Vec<std::path::PathBuf>> = None;
-    roots.retain(|r| {
+    let mut accepted = |r: &str| {
         let Some(common) = common_of(r) else {
             return false;
         };
@@ -620,6 +632,11 @@ fn registered(ctx: &Ctx, wt: &str, mut roots: Vec<String>) -> Vec<String> {
                         .collect()
                 })
                 .contains(&common)
+    };
+    roots.retain(|r| {
+        std::iter::successors(Some(r.clone()), |r| containing_worktree(r))
+            .take(8)
+            .any(|r| accepted(&r))
     });
     roots
 }
@@ -1622,6 +1639,13 @@ mod tests {
         assert_eq!(
             line_links(&ctx, &lines[0], &s(&main)),
             [s(&side), s(&nested), s(&other)]
+        );
+
+        run(&side, &["submodule", "add", "-q", &s(&lib), "vendor/lib"]);
+        let sub = side.join("vendor/lib");
+        assert_eq!(
+            registered(&ctx, &s(&main), vec![s(&sub), s(&lib)]),
+            [s(&sub)]
         );
         std::fs::remove_dir_all(d).unwrap();
     }

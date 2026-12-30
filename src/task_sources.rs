@@ -261,13 +261,20 @@ pub fn parse_jira(out: &str, source: &str) -> Vec<Value> {
 }
 
 fn fetch(s: &Source) -> Res<Vec<Value>> {
+    let host = s
+        .target
+        .strip_prefix("https://")
+        .and_then(|t| Some(t.split('/').next()?.to_ascii_lowercase()));
+    if let Some(h) = host.as_deref().filter(|h| !GLAB.knows(h)) {
+        return Err((
+            424,
+            format!("glab is not logged in to {h}: run glab auth login --hostname {h}"),
+        ));
+    }
     let run = |bin: &str, args: &[&str]| {
         crate::github::run_with(bin, None, args, TIMEOUT, |c| match bin {
-            "gh" => GH.limit_tokens(c, "github.com"),
-            "glab" => {
-                let host = s.target.strip_prefix("https://").map(|t| t.split('/'));
-                GLAB.limit_tokens(c, host.and_then(|mut h| h.next()).unwrap_or("gitlab.com"));
-            }
+            "gh" => GH.limit_tokens(c, &GH.home()),
+            "glab" => GLAB.limit_tokens(c, host.as_deref().unwrap_or(&GLAB.home())),
             _ => {}
         })
         .map_err(|(c, e, _)| (c, e))

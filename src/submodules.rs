@@ -117,6 +117,11 @@ pub fn checkout(wt: &str, path: &str) -> Option<String> {
     (gd.join("HEAD").exists() && common.join("objects").is_dir()).then_some(dir)
 }
 
+pub fn registered(wt: &str, path: &str) -> Option<String> {
+    let known = declared(wt).gitlinks.iter().any(|p| p == path);
+    known.then(|| checkout(wt, path)).flatten()
+}
+
 pub fn list(wt: &str) -> Vec<(String, String)> {
     declared(wt)
         .gitlinks

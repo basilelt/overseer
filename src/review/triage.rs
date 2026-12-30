@@ -167,7 +167,10 @@ fn indent(s: &str) -> &str {
     &s[..s.len() - s.trim_start().len()]
 }
 
-fn same_code(a: &str, b: &str, strict: bool) -> bool {
+fn same_code(lg: Lang, a: &str, b: &str, strict: bool) -> bool {
+    if lg == Lang::Other {
+        return a == b || (!strict && a.trim_start() == b.trim_start());
+    }
     (!strict || indent(a) == indent(b)) && squeeze(a) == squeeze(b)
 }
 
@@ -178,17 +181,50 @@ fn rewrapped(old: &[&str], new: &[&str]) -> bool {
         matches!(word, "return" | "break" | "continue" | "throw" | "yield")
             || ["//", "#", "--", "++"].iter().any(|m| t.contains(m))
     };
-    !old.iter().chain(new).any(bound) && squeeze(&old.join("\n")) == squeeze(&new.join("\n"))
+    let open = |ls: &[&str]| {
+        ls.windows(2).any(|w| {
+            !w[0]
+                .trim_end()
+                .ends_with(|c| "([{,;=+-*/&|?:<>.!%".contains(c))
+                && !w[1].trim_start().starts_with(|c| ")]}.,?:;&|=".contains(c))
+        })
+    };
+    !old.iter().chain(new).any(bound)
+        && !open(old)
+        && !open(new)
+        && squeeze(&old.join("\n")) == squeeze(&new.join("\n"))
 }
 
-fn comments(lg: Lang, h: &Hunk) -> Vec<bool> {
-    let mut out: Vec<bool> = h.lines.iter().map(|l| lg.is_comment(&l.text)).collect();
+fn spans_lines(h: &Hunk) -> bool {
+    h.lines.iter().any(|l| {
+        let t = l.text.replace("\\\"", "").replace("\\`", "");
+        t.contains("\"\"\"")
+            || t.contains("'''")
+            || t.matches('`').count() % 2 == 1
+            || t.matches('"').count() % 2 == 1
+    })
+}
+
+fn comments(lg: Lang, h: &Hunk, literal: bool) -> Vec<bool> {
+    let mut out: Vec<bool> = h
+        .lines
+        .iter()
+        .map(|l| {
+            lg.is_comment(&l.text)
+                && !(literal && l.text.trim_start().starts_with(['#', '/']))
+                && !lang::directive(&l.text)
+        })
+        .collect();
     for skip in ["del", "add"] {
-        let mut open = h.lines.first().is_some_and(|l| {
-            l.kind == "ctx"
-                && lg.in_block(&l.text)
-                && !l.text.trim_end().ends_with(['{', ';', ',', ')'])
-        });
+        let mut open = h
+            .lines
+            .iter()
+            .filter(|l| l.kind != skip)
+            .find(|l| !lg.in_block(&l.text) || l.text.contains("*/"))
+            .is_some_and(|l| {
+                let t = l.text.trim_start();
+                t.starts_with("*/") || (lg.in_block(t) && t.contains("*/"))
+            });
         for (i, l) in h.lines.iter().enumerate().filter(|(_, l)| l.kind != skip) {
             let t = l.text.trim_start();
             if t.starts_with("/*") {
@@ -232,7 +268,8 @@ fn local(f: &File) -> Local {
     for h in &f.hunks {
         let mut ls: Vec<L> = Vec::with_capacity(h.lines.len());
         let mut prev_ctx = true;
-        let comment = comments(lg, h);
+        let literal = spans_lines(h);
+        let comment = comments(lg, h, literal);
         for (l, comment) in h.lines.iter().zip(comment) {
             let change = l.kind != "ctx";
             if change && prev_ctx {
@@ -257,7 +294,7 @@ fn local(f: &File) -> Local {
                 block,
                 norm: n,
                 alnum,
-                early: (change && n == 0).then_some("format"),
+                early: (change && n == 0 && !literal).then_some("format"),
                 late,
                 sig: late == "logic" && lg.def(&l.text).is_some(),
                 pair: None,
@@ -300,7 +337,11 @@ fn local(f: &File) -> Local {
             let texts = |v: &[usize]| -> Vec<&str> {
                 v.iter().map(|&k| h.lines[k].text.as_str()).collect()
             };
+            if literal {
+                continue;
+            }
             if !strict
+                && lg != Lang::Other
                 && !dels.is_empty()
                 && !adds.is_empty()
                 && rewrapped(&texts(&dels), &texts(&adds))
@@ -313,7 +354,7 @@ fn local(f: &File) -> Local {
             if dels.len() == adds.len() {
                 for (&d, &a) in dels.iter().zip(&adds) {
                     let (old, new) = (&h.lines[d].text, &h.lines[a].text);
-                    if ls[d].norm == ls[a].norm && same_code(old, new, strict) {
+                    if ls[d].norm == ls[a].norm && same_code(lg, old, new, strict) {
                         ls[d].early.get_or_insert("format");
                         ls[a].early.get_or_insert("format");
                     } else if let Some(p) = renamed_ident(old, new) {
@@ -395,6 +436,14 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         .iter()
         .map(|f| lang::indent_matters(&f.path))
         .collect();
+    let langs: Vec<Lang> = files.iter().map(|f| lang::of(&f.path)).collect();
+    let whole = |fi: usize, hi: usize, start: usize, last: usize| {
+        files[fi].hunks[hi].lines[start..=last]
+            .iter()
+            .map(|l| l.text.trim_start())
+            .find(|t| !t.is_empty() && !t.starts_with(['#', '@']) && !langs[fi].is_comment(t))
+            .is_none_or(|t| langs[fi].def(t).is_some_and(|(kind, _)| kind != "const"))
+    };
     let neutral = |l: &L| l.norm == 0 || l.alnum == 0;
     let mut seen: [HashMap<u64, Vec<(Loc, usize)>>; 2] = Default::default();
     for (fi, f) in ls.iter().enumerate().filter(|(_, f)| !f.generated) {
@@ -421,13 +470,13 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                     .iter()
                     .find(|&&(loc, b)| {
                         (loc.0, b) != (fi, l.block)
-                            && same_code(text(loc), text((fi, hi, li)), strict[fi])
+                            && same_code(langs[fi], text(loc), text((fi, hi, li)), strict[fi])
                     })
                     .map(|&(loc, _)| loc)
             };
             let mut close = |run: &mut Option<(usize, usize, usize, usize, Loc)>, upto: usize| {
                 if let Some((start, mut last, lines, alnum, loc)) = run.take() {
-                    if lines >= 3 || alnum >= 20 {
+                    if (lines >= 3 || alnum >= 20) && (loc.0 != fi || whole(fi, hi, start, last)) {
                         while last + 1 < upto && neutral(&h[last + 1]) {
                             last += 1;
                         }
@@ -475,16 +524,18 @@ pub fn analyze(files: &[File]) -> Triage {
     let ls = locals(files);
     let moved = moves(files, &ls);
     let mut pairs: HashMap<&(String, String), Vec<(usize, usize)>> = HashMap::new();
-    let mut declared: HashSet<&(String, String)> = HashSet::new();
+    let mut declared: HashSet<(Option<usize>, &(String, String))> = HashSet::new();
     for (fi, f) in ls.iter().enumerate() {
         for (hi, h) in f.hunks.iter().enumerate() {
             for (li, l) in h.iter().enumerate() {
                 let Some(p) = l.pair.as_ref() else { continue };
                 let name = if l.add { &p.1 } else { &p.0 };
                 let text = &files[fi].hunks[hi].lines[li].text;
-                if !declared.contains(&**p) && lang::declares(lang::of(&files[fi].path), text, name)
-                {
-                    declared.insert(p);
+                let lg = lang::of(&files[fi].path);
+                if lang::item(lg, text).is_some_and(|n| n == *name) {
+                    declared.insert((None, p));
+                } else if lang::declares(lg, text, name) {
+                    declared.insert((Some(fi), p));
                 }
                 let v = pairs.entry(p).or_default();
                 if !v.contains(&(fi, hi)) {
@@ -493,6 +544,31 @@ pub fn analyze(files: &[File]) -> Triage {
             }
         }
     }
+    let left: Vec<[HashSet<&str>; 2]> = files
+        .iter()
+        .zip(&ls)
+        .map(|(f, l)| {
+            let mut sides: [HashSet<&str>; 2] = Default::default();
+            if l.hunks.iter().flatten().all(|x| x.pair.is_none()) {
+                return sides;
+            }
+            for line in f.hunks.iter().flat_map(|h| &h.lines) {
+                if line.kind != "add" {
+                    sides[0].extend(tokens(&line.text));
+                }
+                if line.kind != "del" {
+                    sides[1].extend(tokens(&line.text));
+                }
+            }
+            sides
+        })
+        .collect();
+    let renamed = |fi: usize, p: &(String, String)| {
+        (declared.contains(&(None, p)) || declared.contains(&(Some(fi), p)))
+            && pairs[p].len() >= 2
+            && !left[fi][0].contains(p.1.as_str())
+            && !left[fi][1].contains(p.0.as_str())
+    };
     let mut t = Triage::default();
     let mut raw = vec![];
     for (fi, (f, l)) in files.iter().zip(&ls).enumerate() {
@@ -520,11 +596,7 @@ pub fn analyze(files: &[File]) -> Triage {
                     "move"
                 } else if let Some(k) = x.early {
                     k
-                } else if x
-                    .pair
-                    .as_ref()
-                    .is_some_and(|p| declared.contains(&**p) && pairs[&**p].len() >= 2)
-                {
+                } else if x.pair.as_ref().is_some_and(|p| renamed(fi, p)) {
                     "ident"
                 } else {
                     x.late
@@ -808,6 +880,50 @@ mod tests {
             let got = kind_of(path, &format!("@@ -1,2 +1,2 @@\n{body}"));
             assert_eq!(got, ["format", "format"], "{path}: {body}");
         }
+    }
+
+    #[test]
+    fn changes_that_only_look_mechanical_are_logic() {
+        for (path, body) in [
+            ("a.sh", "-rm -rf a/b\n+rm -rf a /b\n"),
+            ("a.conf", "-allow = a b\n+allow = ab\n"),
+            ("a.go", "-x := a\n-y()\n+x := a y()\n"),
+            ("a.go", "+//go:build linux\n"),
+            ("a.ts", "+// @ts-ignore\n"),
+            ("a.py", " x = \"\"\"\n+# not a comment\n \"\"\"\n"),
+            ("a.ts", " const s = `\n-  a\n+    a\n `;\n"),
+            ("a.ts", " a\n * b\n+* c()\n"),
+        ] {
+            let got = kind_of(path, &format!("@@ -1,3 +1,3 @@\n{body}"));
+            assert!(got.iter().all(|k| *k == "logic"), "{path}: {body} {got:?}");
+        }
+        let order = "@@ -1,4 +1,4 @@\n-  if (!allowed(user, project)) return;\n   run();\n+  if (!allowed(user, project)) return;\n";
+        assert!(!kind_of("a.ts", order).contains(&"move"));
+    }
+
+    #[test]
+    fn a_replaced_name_is_a_rename_only_where_it_is_declared() {
+        let swap = |path: &str, decl: &str| {
+            let new = decl.replace("strict", "loose");
+            file(path, &format!("@@ -1,2 +1,2 @@\n-{decl}\n+{new}\n z\n@@ -9,1 +9,1 @@\n-check(strict)\n+check(loose)\n"))
+        };
+        for decl in [
+            "run(&mut strict);",
+            "let p = x as *const strict;",
+            "log(\"let strict\");",
+            "for const strict in y {",
+        ] {
+            let t = analyze(&[swap("a.rs", decl)]);
+            assert_eq!(t.by_kind.get("ident"), None, "{decl}");
+        }
+        let t = analyze(&[
+            swap("a.rs", "let strict = 1;"),
+            file("b.rs", "@@ -1,1 +1,1 @@\n-check(strict)\n+check(loose)\n"),
+        ]);
+        assert_eq!(kinds(&t, 0)[1], [("ident", 0, 2)]);
+        assert_eq!(kinds(&t, 1), [vec![("logic", 0, 2)]]);
+        let kept = file("c.rs", "@@ -1,3 +1,3 @@\n-let strict = 1;\n+let loose = 1;\n let old = strict;\n@@ -9,1 +9,1 @@\n-check(strict)\n+check(loose)\n");
+        assert_eq!(analyze(&[kept]).by_kind.get("ident"), None);
     }
 
     #[test]

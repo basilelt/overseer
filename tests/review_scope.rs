@@ -83,6 +83,26 @@ fn a_file_monitor_set_in_a_repository_is_not_started_by_the_views() {
     let fx = Fx::new("scope-mon", 0);
     write(&fx.wt, "a.txt", "one\ntwo\n");
     let mark = monitored(&fx.wt, &fx.base, "monitor");
+    let ran = fx.base.join("hook.ran");
+    let hooks =
+        PathBuf::from(git(&fx.wt, &["rev-parse", "--absolute-git-dir"]).trim()).join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    script(
+        &hooks.join("post-index-change"),
+        &format!("echo ran >> '{}'", ran.display()),
+    );
+    let touched = fx.wt.join("same.txt");
+    write(&fx.wt, "same.txt", "same\n");
+    git(&fx.wt, &["add", "same.txt"]);
+    git(&fx.wt, &["commit", "-q", "-m", "same"]);
+    let _ = std::fs::remove_file(&ran);
+    let _ = std::fs::remove_file(&mark);
+    let touch = || {
+        let f = std::fs::File::options().write(true).open(&touched).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+    };
+    touch();
     let _d = fx.daemon(false);
     let (code, v) = get(&fx, "/v1/review", &fx.wt);
     assert_eq!((code, paths(&v)), (200, vec!["a.txt"]), "{v}");
@@ -96,6 +116,7 @@ fn a_file_monitor_set_in_a_repository_is_not_started_by_the_views() {
         assert_eq!(code, 200, "{p}: {v}");
     }
     assert!(!mark.exists());
+    assert!(!ran.exists());
 }
 
 #[test]
@@ -137,10 +158,7 @@ fn only_checked_out_submodules_are_opened() {
     let (code, v) = get(&fx, "/v1/review", &fx.wt);
     assert_eq!(code, 200, "{v}");
     let files = paths(&v);
-    assert!(
-        files.contains(&"vendor/lib") && files.contains(&"vendor/link"),
-        "{files:?}"
-    );
+    assert!(files.contains(&"vendor/link"), "{files:?}");
     assert!(
         !files.iter().any(|f| f.starts_with("vendor/link/")),
         "{files:?}"
@@ -383,4 +401,11 @@ fn a_gitlab_source_needs_a_known_host() {
     );
     assert_eq!(sources("git@gitlab.other.example:g/w.git"), json!([]));
     assert_eq!(sources("git@gitlab.com:g/w.git")[0]["target"], "g/w");
+    let body =
+        json!({"project": fx.wt, "kind": "gitlab", "target": "https://gitlab.other.example/g/w"});
+    let (code, b) = fx.req("POST", "/v1/projects/sources", &body.to_string());
+    assert_eq!(code, 201, "{b}");
+    let q = enc_uri_component(&fx.wt.to_string_lossy());
+    let (_, b) = fx.req("GET", &format!("/v1/projects/items?project={q}"), "");
+    assert!(b.contains("not logged in to gitlab.other.example"), "{b}");
 }

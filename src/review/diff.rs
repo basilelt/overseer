@@ -736,7 +736,7 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
 }
 
 fn expand(wt: &str, sub: &str, from: &str, to: Option<&str>) -> (Vec<File>, Option<String>) {
-    let Some(dir) = crate::submodules::checkout(wt, sub) else {
+    let Some(dir) = crate::submodules::registered(wt, sub) else {
         return (vec![], None);
     };
     if git_out(&dir, &["rev-parse", "--show-prefix"]).map_or(true, |p| !p.trim().is_empty()) {
@@ -916,7 +916,7 @@ pub fn lines_at(wt: &str, rev: &str, path: &str) -> Option<Vec<String>> {
             .strip_prefix("160000 commit ")
             .and_then(|t| t.split('\t').next())
         {
-            return lines_at(&crate::submodules::checkout(wt, sub)?, sha, rest);
+            return lines_at(&crate::submodules::registered(wt, sub)?, sha, rest);
         }
     }
     None

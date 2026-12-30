@@ -85,6 +85,15 @@ describe('suggestions', () => {
     expect(insertSuggestion('', ['x'])).toBe('```suggestion\nx\n```');
   });
 
+  it('keeps the code fences inside a suggestion', () => {
+    const lines = ['```js', 'x', '```'];
+    const body = insertSuggestion('Use js', lines);
+    expect(body).toBe('Use js\n\n````suggestion\n```js\nx\n```\n````');
+    expect(suggestionsOf(body)).toEqual([lines]);
+    expect(suggestionsOf('```md\n```suggestion\n```\n```suggestion\nx\n```')).toEqual([['x']]);
+    expect(suggestionsOf('  ```suggestion\nx\n```')).toEqual([]);
+  });
+
   it('previews and applies a suggestion in place of the commented lines', () => {
     expect(previewSuggestion(['a', 'b', 'c'], ['a', 'B', 'c'])).toEqual([
       { kind: 'ctx', text: 'a' },

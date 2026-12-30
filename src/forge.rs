@@ -7,6 +7,7 @@ pub struct Cli {
     config: fn() -> Vec<PathBuf>,
     under: Option<&'static str>,
     tokens: &'static [&'static str],
+    token_is_default: bool,
     foreign: &'static [&'static str],
 }
 
@@ -18,6 +19,7 @@ pub const GH: Cli = Cli {
     config: || files("GH_CONFIG_DIR", &["gh", "GitHub CLI"], "hosts.yml"),
     under: None,
     tokens: &["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
+    token_is_default: false,
     foreign: GITLAB_TOKENS,
 };
 
@@ -27,6 +29,7 @@ pub const GLAB: Cli = Cli {
     config: || files("GLAB_CONFIG_DIR", &["glab-cli"], "config.yml"),
     under: Some("hosts"),
     tokens: GITLAB_TOKENS,
+    token_is_default: true,
     foreign: &[
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -106,11 +109,19 @@ impl Cli {
                 .any(|y| hosts(&y, self.under).iter().any(|h| h == host))
     }
 
+    pub fn home(&self) -> String {
+        self.named().unwrap_or_else(|| self.default.into())
+    }
+
     pub fn limit_tokens(&self, cmd: &mut Command, host: &str) {
         for k in self.foreign {
             cmd.env_remove(k);
         }
-        if self.named().is_some_and(|n| n != host) {
+        let own = match self.named() {
+            Some(n) => n == host,
+            None => !self.token_is_default || host == self.default,
+        };
+        if !own {
             for k in self.tokens {
                 cmd.env_remove(k);
             }
@@ -146,5 +157,14 @@ mod tests {
         GH.limit_tokens(&mut c, "github.com");
         let gone = |k: &str| c.get_envs().any(|(n, v)| n == k && v.is_none());
         assert!(gone("GITLAB_TOKEN") && !gone("GH_TOKEN"));
+
+        let kept = |host: &str| {
+            let mut c = Command::new("glab");
+            GLAB.limit_tokens(&mut c, host);
+            let gone = c.get_envs().any(|(n, _)| n == "GITLAB_TOKEN");
+            !gone
+        };
+        assert!(kept(&GLAB.home()));
+        assert!(!kept("code.acme.example"));
     }
 }

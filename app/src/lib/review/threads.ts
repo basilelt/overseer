@@ -78,7 +78,7 @@ export function countByFile(threads: Thread[]): Record<string, number> {
   return out;
 }
 
-const FENCE = /^```([\w-]*)\s*$/;
+const FENCE = /^(`{3,})([\w-]*)\s*$/;
 
 export type Inline = { code: boolean; text: string };
 export type Block = { type: 'p'; inlines: Inline[] } | { type: 'code'; lang: string; text: string } | { type: 'suggestion'; lines: string[] };
@@ -113,10 +113,11 @@ export function parseBody(body: string): Block[] {
     flush();
     const inner: string[] = [];
     let j = i + 1;
-    while (j < lines.length && !/^```\s*$/.test(lines[j])) inner.push(lines[j++]);
+    const end = new RegExp(`^\`{${m[1].length},}\\s*$`);
+    while (j < lines.length && !end.test(lines[j])) inner.push(lines[j++]);
     i = j;
-    if (m[1] === 'suggestion') blocks.push({ type: 'suggestion', lines: inner });
-    else blocks.push({ type: 'code', lang: m[1], text: inner.join('\n') });
+    if (m[2] === 'suggestion') blocks.push({ type: 'suggestion', lines: inner });
+    else blocks.push({ type: 'code', lang: m[2], text: inner.join('\n') });
   }
   flush();
   return blocks;
@@ -127,7 +128,9 @@ export function suggestionsOf(body: string): string[][] {
 }
 
 export function suggestionBlock(lines: string[]): string {
-  return `\`\`\`suggestion\n${lines.join('\n')}\n\`\`\``;
+  const longest = Math.max(2, ...lines.map((l) => l.match(/^`+/)?.[0].length ?? 0));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}suggestion\n${lines.join('\n')}\n${fence}`;
 }
 
 export function insertSuggestion(body: string, lines: string[]): string {

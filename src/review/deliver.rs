@@ -22,17 +22,42 @@ pub fn split_suggestion(body: &str) -> (String, Option<Vec<String>>) {
     (text, sugg.pop())
 }
 
+fn fence(l: &str) -> Option<(usize, &str)> {
+    let rest = l.trim_end().trim_start_matches('`');
+    let ticks = l.trim_end().len() - rest.len();
+    let word = rest
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    (ticks >= 3 && word).then_some((ticks, rest))
+}
+
 pub fn suggestions(body: &str) -> (String, Vec<Vec<String>>) {
     let mut text = vec![];
     let mut sugg: Vec<Vec<String>> = vec![];
     let mut cur: Option<Vec<String>> = None;
+    let mut open = 0;
     for l in body.lines() {
-        match &mut cur {
-            None if l.trim_start().starts_with("```suggestion") => cur = Some(vec![]),
-            None => text.push(l),
-            Some(_) if l.trim_start().starts_with("```") => sugg.extend(cur.take()),
-            Some(c) => c.push(l.to_string()),
+        let mark = fence(l);
+        if open > 0 {
+            let end = mark.is_some_and(|(n, lang)| n >= open && lang.is_empty());
+            match &mut cur {
+                Some(_) if end => sugg.extend(cur.take()),
+                Some(c) => c.push(l.to_string()),
+                None => text.push(l),
+            }
+            if end {
+                open = 0;
+            }
+            continue;
         }
+        if let Some((n, lang)) = mark {
+            open = n;
+            if lang == "suggestion" {
+                cur = Some(vec![]);
+                continue;
+            }
+        }
+        text.push(l);
     }
     sugg.extend(cur);
     (text.join("\n").trim().to_string(), sugg)
@@ -235,5 +260,13 @@ mod tests {
         let (_, s) = split_suggestion("```suggestion\n```");
         assert_eq!(s.unwrap(), Vec::<String>::new());
         assert!(split_suggestion("plain").1.is_none());
+        for (body, want) in [
+            ("````suggestion\n```js\nx\n```\n````\nb", "```js\nx\n```"),
+            ("```suggestion\n  ```\n```", "  ```"),
+            ("```md\n```suggestion\n```\n```suggestion\nx\n```", "x"),
+        ] {
+            assert_eq!(split_suggestion(body).1.unwrap().join("\n"), want, "{body}");
+        }
+        assert!(split_suggestion("  ```suggestion\nx\n```").1.is_none());
     }
 }
