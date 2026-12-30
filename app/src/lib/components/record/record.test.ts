@@ -1,5 +1,19 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Recording } from '../../record/record';
+
+beforeAll(async () => {
+  await Promise.all([
+    import('svelte/server'),
+    import('./Replay.svelte'),
+    import('./RecordPill.svelte'),
+    import('./RecordSetup.svelte'),
+    import('../../record/record.svelte'),
+    import('../../feedback/feedback.svelte'),
+    import('../overlays/CommandPalette.svelte'),
+    import('../overlays/FeedbackSheet.svelte'),
+    import('../mobile/MobileMore.svelte'),
+  ]);
+}, 120_000);
 
 function clean(html: string): string {
   for (let prev = ''; prev !== html; ) {

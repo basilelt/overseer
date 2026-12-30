@@ -51,8 +51,6 @@ export function api(c: DaemonClient) {
     sendTaskMessage: (id: string, body: string) => c.request<TaskMessage>('POST', `/v1/tasks/${enc(id)}/messages`, { body }),
     autoOrganize: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/auto-organize'),
     setAutoOrganize: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/auto-organize', { enabled }),
-    agentMessaging: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/agent-messaging'),
-    setAgentMessaging: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/agent-messaging', { enabled }),
     agentTasks: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/agent-tasks'),
     setAgentTasks: (enabled: boolean) => c.request<{ enabled: boolean }>('PUT', '/v1/tasks/agent-tasks', { enabled }),
     autoConcurrency: () => c.request<{ value: number }>('GET', '/v1/tasks/auto-concurrency'),

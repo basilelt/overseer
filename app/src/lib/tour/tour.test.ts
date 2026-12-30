@@ -94,7 +94,7 @@ describe('tour store', () => {
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'systemGpu', 'extensions', 'kittyGraphics', 'voice']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'crossAgent', 'runProgress', 'systemGpu', 'extensions', 'kittyGraphics', 'voice']);
     ui.layout = layout;
   });
 
@@ -103,7 +103,7 @@ describe('tour store', () => {
     STEPS.splice(0, STEPS.length, ...saved.filter((s) => s.id !== 'extensions' && s.id !== 'kittyGraphics'));
     try {
       saveSettings({ tourSeen: '0.39' });
-      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'palette', 'settings'].includes(n));
+      await tour.start('whatsNew', (n) => !['run-progress', 'view', 'system-metrics', 'chips', 'delegations', 'panel', 'palette', 'settings'].includes(n));
       expect(tour.phase).toBeNull();
       expect(settings.tourSeen).toBe(TOUR_VERSION);
     } finally {

@@ -137,6 +137,18 @@ describe('merged and closed are both done', () => {
     for (const s of ['pending', 'auto', 'in_progress', 'in_testing'] as const) expect(isDone(s)).toBe(false);
   });
 
+  it('keeps a dependent blocked, and says why, when its dependency was cancelled', () => {
+    const dep = task({ id: 'dep', status: 'completed', error: 'cancelled' });
+    const waiting = task({ id: 'w', status: 'auto', dependsOn: ['dep'] });
+    const ids = byId([dep, waiting]);
+    expect(blockers(waiting, ids).map((t) => t.id)).toEqual(['dep']);
+    expect(cardStatus(waiting, new Set(), ids)).toEqual({ kind: 'blocked', waiting: [dep.number], cancelled: [dep.number] });
+    expect(startable([dep, waiting])).toEqual([]);
+    dep.status = 'merged';
+    dep.error = undefined;
+    expect(blockers(waiting, byId([dep, waiting]))).toEqual([]);
+  });
+
   it('no longer blocks a dependent once its dependency is merged', () => {
     const dep = task({ id: 'dep', status: 'merged' });
     const open = task({ id: 'open', status: 'in_testing' });

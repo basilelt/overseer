@@ -214,9 +214,11 @@ review work as in the apps; port forwarding does not. Details and the threat mod
   Caveman (terse replies) or Ponytail (simplest code that works) for Claude Code, Codex, Gemini CLI,
   opencode, Copilot CLI, Cursor Agent, Amp, Antigravity or Mistral Vibe, from Settings → Agents or the command
   palette. The install runs in a terminal you can watch.
-- **Agents stay in their project**: task agents message each other only within the same
-  project, so they coordinate on shared files without spending tokens on unrelated repositories.
-  Settings → Defaults → Agents message each other turns their messages off entirely.
+- **Agents call other agents**: any agent can hand work to an agent of another CLI or provider (Claude
+  Code to Codex, Gemini to Claude, and so on), wait for its result, cancel it, or message another
+  running session of its project, with no setting to change first. The side panel lists what a
+  session delegated, who runs it and what it cost. Delegation is limited in depth and fan-out, and
+  stays inside the project.
 - **Side tasks or autonomous agents**: when an agent finds a bug outside its task while working,
   merging or reviewing, it can file it as a new task on the board or fix it itself. Settings →
   Defaults → Agents file what they find as tasks picks which.
