@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::install::{Platform, SERVER_VERSION};
 use crate::release_http::{
-    asset_url, client, get, hex, network, signed, sums_first_match, ApkError, GITHUB, RELEASE_KEY,
-    SUMS, SUMS_SIG,
+    asset_url, client, get, hex, network, signed_sums, sums_first_match, ApkError, GITHUB,
+    RELEASE_KEY, SUMS,
 };
 use crate::ssh::{Fetch, FetchFuture};
 
@@ -55,14 +55,6 @@ async fn from_github(version: &str, platform: Platform) -> Result<Vec<u8>, ApkEr
     from_base(GITHUB, RELEASE_KEY, version, platform).await
 }
 
-fn unsigned(version: &str) -> ApkError {
-    ApkError::Failed {
-        message: format!(
-            "the {SUMS} of release v{version} has no valid signature ({SUMS_SIG}), so the server was not installed"
-        ),
-    }
-}
-
 async fn from_base(
     base: &str,
     key: &str,
@@ -71,20 +63,8 @@ async fn from_base(
 ) -> Result<Vec<u8>, ApkError> {
     let client = client()?;
     let name = asset_name(version, platform);
-    let (sums_url, bin_url) = server_urls(base, version, platform);
-    let text = get(&client, &sums_url)
-        .await?
-        .text()
-        .await
-        .map_err(network)?;
-    let signature = match get(&client, &asset_url(base, version, SUMS_SIG)).await {
-        Ok(res) => res.text().await.map_err(network)?,
-        Err(ApkError::Failed { .. }) => return Err(unsigned(version)),
-        Err(e) => return Err(e),
-    };
-    if !signed(key, text.as_bytes(), &signature) {
-        return Err(unsigned(version));
-    }
+    let (_, bin_url) = server_urls(base, version, platform);
+    let text = signed_sums(&client, base, key, version).await?;
     let want = sums_first_match(&text, &name).ok_or_else(|| ApkError::Failed {
         message: format!("release v{version} has no {name} line in {SUMS}"),
     })?;
@@ -135,7 +115,10 @@ pub fn source(cache: PathBuf) -> Arc<Fetch> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_http::testhttp::{TEST_KEY, TEST_SUMS, TEST_SUMS_SIG};
+    use crate::release_http::{
+        testhttp::{TEST_KEY, TEST_SUMS, TEST_SUMS_SIG},
+        unsigned,
+    };
 
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sb-fetch-{name}-{}", std::process::id()));
