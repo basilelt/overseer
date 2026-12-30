@@ -7,6 +7,7 @@ export type MicFailure = 'mic-denied' | 'mic-unavailable' | 'mic-blocked';
 
 export const RESUME_MS = 2000;
 export const LAST_WORDS_MS = 300;
+export const STOP_MS = 2000;
 
 export class MicError extends Error {
   constructor(
@@ -88,12 +89,14 @@ export const openMic: MicOpener = async (h) => {
   const rate = ctx.sampleRate;
   let chunks: Float32Array[] = [];
   const settles: ((u: Utterance) => void)[] = [];
+  let missed = 0;
   let closed = false;
   node.port.onmessage = (ev: MessageEvent<{ rms?: number[]; pcm?: Float32Array; done?: boolean }>) => {
     const d = ev.data;
     if (d.rms && !closed) h.onFrames(d.rms);
     if (d.pcm?.length) chunks.push(d.pcm);
-    if (d.done) {
+    if (d.done && missed) missed--;
+    else if (d.done) {
       const pcm = concat(chunks);
       chunks = [];
       settles.shift()?.({ pcm, rate });
@@ -121,7 +124,18 @@ export const openMic: MicOpener = async (h) => {
     },
     stopCapture() {
       return new Promise<Utterance>((resolve) => {
-        settles.push(resolve);
+        const id = setTimeout(() => {
+          settles.splice(settles.indexOf(settle), 1);
+          missed++;
+          const pcm = concat(chunks);
+          chunks = [];
+          resolve({ pcm, rate });
+        }, STOP_MS);
+        const settle = (u: Utterance) => {
+          clearTimeout(id);
+          resolve(u);
+        };
+        settles.push(settle);
         node.port.postMessage('stop');
       });
     },

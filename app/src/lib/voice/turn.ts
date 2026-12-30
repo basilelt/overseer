@@ -39,7 +39,7 @@ export type TurnEvent =
   | ({ type: 'transcript'; draft?: boolean } & Said)
   | ({ type: 'ignored' } & Said)
   | { type: 'sendIgnored' }
-  | ({ type: 'recovered'; draft?: boolean } & Said)
+  | ({ type: 'recovered'; draft?: boolean; send?: boolean } & Said)
   | { type: 'retry' }
   | { type: 'unsent'; error: Unsent }
   | { type: 'sttFailed'; error: SttFailure | Unsent }
@@ -85,7 +85,7 @@ const stay = (state: TurnState): Step => ({ state, effects: [] });
 function rest(s: TurnState, effects: Effect[] = []): Step {
   if (s.phase === 'off') return s.pending || !s.carry ? { state: s, effects } : { state: { ...s, carry: null }, effects: [...effects, { kind: 'draft', ...s.carry }] };
   if (s.phase === 'hearing') return { state: s, effects };
-  if (s.pending > 0) return { state: { ...s, phase: 'transcribing' }, effects };
+  if (s.pending > 0) return { state: s.phase === 'speaking' ? s : { ...s, phase: 'transcribing' }, effects };
   if (s.carry) {
     effects.push({ kind: 'send', ...s.carry });
     s = { ...s, carry: null, awaiting: s.awaiting + 1 };
@@ -189,6 +189,7 @@ export function step(s: TurnState, e: TurnEvent): Step {
       return rest(next);
     }
     case 'recovered':
+      if (e.send && s.phase === 'off' && e.text.trim()) return { state: s, effects: [{ kind: 'send', text: e.text.trim(), to: e.to }] };
       return said({ ...s, pending: s.pending + 1 }, e);
     case 'retry':
       return s.kept ? stay({ ...s, error: null, pending: s.pending + 1, phase: s.phase === 'listening' || s.phase === 'waiting' ? 'transcribing' : s.phase }) : stay(s);

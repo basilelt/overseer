@@ -119,7 +119,7 @@ describe('Vad', () => {
     v.setStrict(true);
     feed(v, 0.06, 1000);
     v.setStrict(false);
-    expect(feed(v, 0.06, 900)).toEqual([]);
+    expect(feed(v, 0.06, 500)).toEqual([]);
   });
 
   it('hears a clearly louder user inside the tail', () => {
@@ -242,5 +242,48 @@ describe('Vad', () => {
     expect(v.noiseFloor).toBeCloseTo(0.05, 2);
     expect(feed(v, 0.05, 20_000)).toEqual([]);
     expect(feed(v, 0.3, 200)).toContain('start');
+  });
+
+  describe('once a first reply was heard', () => {
+    const after = (echo: number) => {
+      const v = new Vad();
+      feed(v, 0.003, 500);
+      v.setStrict(true);
+      feed(v, echo, 5000);
+      v.setStrict(false);
+      feed(v, 0.003, 3000);
+      v.setStrict(true);
+      return v;
+    };
+
+    it.each([0, 300, 1000])('hears a user in headphones who starts %d ms into the reply', (ms) => {
+      const v = after(0.003);
+      feed(v, 0.003, ms);
+      expect(feed(v, 0.1, 400)).toEqual(['start']);
+    });
+
+    it('hears a short answer right after the reply', () => {
+      const v = after(0.003);
+      feed(v, 0.003, 3000);
+      v.setStrict(false);
+      feed(v, 0.003, 100);
+      expect(feed(v, 0.1, 260)).toContain('start');
+    });
+
+    it('still does not take the reply from the speakers for the user, from its first moment', () => {
+      const v = after(0.06);
+      expect(feed(v, 0.06, 6000)).toEqual([]);
+      expect(feed(v, 0.2, 400)).toEqual(['start']);
+    });
+
+    it('does not take the voice that cut a reply for the level of its echo', () => {
+      const v = after(0.02);
+      feed(v, 0.02, 3000);
+      expect(feed(v, 0.2, 1000)).toEqual(['start']);
+      v.setStrict(false);
+      feed(v, 0.003, 3000);
+      v.setStrict(true);
+      expect(feed(v, 0.1, 400)).toEqual(['start']);
+    });
   });
 });

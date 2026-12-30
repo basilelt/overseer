@@ -100,7 +100,7 @@ class Voice {
     speaker: pickSpeaker(),
     stt: () => pickStt({ mode: isWebBuild() ? 'browser' : (settings.voiceStt ?? 'auto'), url: isWebBuild() ? '' : (settings.voiceSttUrl ?? ''), key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
     target: () => port.selectedLine(),
-    send: (text, to) => sendTo(port, text, to),
+    send: (text, to, signal) => sendTo(port, text, to, signal),
     reply: (ticket, signal, more) => awaitReply(port, ticket, signal, more),
     draft: (text, to, tell) => {
       const line = app.data.lines.find((l) => l.line.id === to)?.line;

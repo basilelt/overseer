@@ -4,8 +4,9 @@ export const LOW_FRAMES = 100;
 export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 2.5;
+export const KNOWN_JUMP = 1.5;
 export const ECHO_ONSET = 75;
-export const ECHO_TAIL = 50;
+export const ECHO_TAIL = 30;
 
 export interface VadOptions {
   minRms: number;
@@ -50,6 +51,10 @@ export class Vad {
   private age = 0;
   private pre = false;
   private tail = 0;
+  /** The loudest the last reply was heard back, once one was played to its end. */
+  private known: number | null = null;
+  private peak = 0;
+  private recent: number[] = [];
   private smooth = 0;
   private low = Infinity;
   private lowBefore = Infinity;
@@ -96,6 +101,8 @@ export class Vad {
   private enter() {
     this.strict = true;
     this.echo = 0;
+    this.peak = 0;
+    this.recent = [];
     this.base = this.floor;
     this.lagged = [];
     this.age = 0;
@@ -105,6 +112,7 @@ export class Vad {
 
   private leave() {
     this.tail = 0;
+    if (this.strict && this.age >= ECHO_GRACE) this.known = Math.max(this.peak, ...this.recent);
     this.strict = false;
     this.echo = 0;
     this.base = this.floor;
@@ -166,26 +174,31 @@ export class Vad {
       this.echo *= this.o.echoDecay;
     } else if (this.strict && !this.on) {
       this.lagged.push(rms);
+      this.recent.push(rms);
+      if (this.recent.length > ECHO_LAG + this.o.strictFrames) this.peak = Math.max(this.peak, this.recent.shift()!);
       this.age++;
       this.echo *= this.o.echoDecay;
       if (this.lagged.length > ECHO_LAG) {
         const v = this.lagged.shift()!;
-        if ((this.echo < this.base * this.o.onRatio && this.age < ECHO_ONSET) || v <= this.echo * ECHO_JUMP) this.echo = Math.max(this.echo, v);
+        const learn = this.known === null ? (this.echo < this.base * this.o.onRatio && this.age < ECHO_ONSET) || v <= this.echo * ECHO_JUMP : v <= Math.max(this.known, this.base) * KNOWN_JUMP;
+        if (learn) this.echo = Math.max(this.echo, v);
       }
-      if (this.age < ECHO_GRACE) return null;
+      if (this.known === null && this.age < ECHO_GRACE) return null;
     }
-    const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, this.echo * this.o.echoRatio);
+    const echo = this.strict ? Math.max(this.echo, this.known ?? 0) : 0;
+    const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, echo * this.o.echoRatio);
     const lo = Math.max(this.o.minRms * 0.6, this.floor * this.o.offRatio);
     if (!this.on) {
       if (this.warm < WARM_FRAMES) {
         this.floor = this.warm++ ? this.floor + (rms - this.floor) * 0.3 : rms;
         return null;
       }
-      if (rms < hi && !(tailing && this.tail > 0)) this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
+      if (rms < hi && !(tailing && this.tail > 0) && (!this.strict || rms < this.floor)) this.floor += (rms - this.floor) * (rms < this.floor ? 0.2 : 0.01);
       if (rms >= hi) {
         this.run++;
-        if (this.run >= (this.strict ? this.o.strictFrames : this.o.startFrames)) {
+        if (this.run >= (this.strict && !tailing ? this.o.strictFrames : this.o.startFrames)) {
           this.on = true;
+          this.recent = [];
           this.run = 0;
           this.pre = false;
           this.quiet = 0;

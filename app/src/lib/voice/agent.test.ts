@@ -30,8 +30,8 @@ function port(over: Partial<AgentPort> = {}) {
 describe('sendTo', () => {
   it('sends to an idle session and returns the chat cursor before the message', async () => {
     const p = port();
-    expect(await sendTo(p, ' fix it ', 'l1')).toEqual({ lineId: 'l1', cursor: 5, text: 'fix it', queued: false });
-    expect(p.sent[0]).toMatchObject({ text: 'fix it', lineIds: ['l1'], onlyIdle: true, queue: false });
+    expect(await sendTo(p, ' fix it ', 'l1')).toEqual({ lineId: 'l1', cursor: 5, last: 0, text: 'fix it', queued: false });
+    expect(p.sent[0]).toMatchObject({ text: 'fix it', lineIds: ['l1'], onlyIdle: true, queue: true });
   });
 
   it('queues the message behind a busy agent', async () => {
@@ -42,7 +42,7 @@ describe('sendTo', () => {
 
   it('sends even when the session has no transcript yet', async () => {
     const p = port({ chat: vi.fn().mockRejectedValue(Object.assign(new Error('no transcript'), { status: 409 })) });
-    expect(await sendTo(p, 'hi', 'l1')).toEqual({ lineId: 'l1', cursor: 0, text: 'hi', queued: false });
+    expect(await sendTo(p, 'hi', 'l1')).toEqual({ lineId: 'l1', cursor: 0, last: 0, text: 'hi', queued: false });
     expect(p.sent).toHaveLength(1);
   });
 
@@ -50,6 +50,17 @@ describe('sendTo', () => {
     const p = port({ selectedLine: () => 'other' });
     await sendTo(p, 'x', 'l1');
     expect(p.sent[0].lineIds).toEqual(['l1']);
+  });
+
+  it('does not send any more once it was given up', async () => {
+    const ctl = new AbortController();
+    let answer!: (p: ChatPage) => void;
+    const p = port({ chat: vi.fn(() => new Promise<ChatPage>((res) => (answer = res))) });
+    const sent = sendTo(p, 'x', 'l1', ctl.signal);
+    ctl.abort();
+    answer(page(5));
+    await expect(sent).rejects.toThrow();
+    expect(p.sent).toHaveLength(0);
   });
 
   it('fails when the session is gone', async () => {
@@ -123,6 +134,48 @@ describe('awaitReply', () => {
     p.fire();
     await vi.advanceTimersByTimeAsync(2000);
     expect((await r)?.text).toBe('new');
+  });
+
+  describe('when the transcript was reloaded meanwhile', () => {
+    const at = (seq: number, kind: ChatEntry['kind'], text: string): ChatEntry => ({ ...entry(seq, kind, text), at: new Date(seq * 1000).toISOString() });
+    const all = [at(1, 'user', 'continue'), at(2, 'assistant', 'old'), at(3, 'user', 'continue'), at(4, 'assistant', 'step'), ...Array.from({ length: 6 }, (_, i) => at(5 + i, 'tool', '')), at(11, 'assistant', 'done')];
+    const served = (list: ChatEntry[]) =>
+      vi.fn(async (_id: string, q: { before?: number }) => {
+        const upTo = q.before === undefined ? list : list.filter((e) => e.seq < q.before!);
+        return { ...page(11, upTo.slice(-3)), reset: q.before === undefined, more: upTo.length > 3 };
+      });
+    const wait = async (list: ChatEntry[], t: object) => {
+      const chat = served(list);
+      const ctl = new AbortController();
+      const r = awaitReply(port({ chat }), { lineId: 'l1', cursor: 5, ...t }, ctl.signal);
+      await vi.advanceTimersByTimeAsync(3000);
+      ctl.abort();
+      return { reply: (await r)?.text, calls: chat.mock.calls.length };
+    };
+
+    it('goes back page by page to the message and reads its reply', async () => {
+      expect(await wait(all, { text: 'continue', last: 2000, queued: true })).toEqual({ reply: 'done', calls: 4 });
+      expect(await wait(all, { text: 'continue' })).toMatchObject({ reply: 'done' });
+    });
+
+    it('reads the last reply when the message is no longer found', async () => {
+      expect((await wait(all.filter((e) => e.kind !== 'user'), { text: 'continue' })).reply).toBe('done');
+    });
+
+    it('does not take an older message with the same words for the one still in the queue', async () => {
+      expect((await wait(all.slice(0, 2), { text: 'continue', last: 2000, queued: true })).reply).toBeUndefined();
+    });
+  });
+
+  it('does not take a longer message typed by hand for a short one in the queue', async () => {
+    const all = [entry(6, 'user', 'do you know why?'), entry(7, 'assistant', 'hand')];
+    const p = port({ chat: vi.fn(async () => page(all.length + 5, all)) });
+    const r = awaitReply(p, { lineId: 'l1', cursor: 5, text: 'no', queued: true }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(2000);
+    all.push(entry(8, 'user', 'no'), entry(9, 'assistant', 'mine'));
+    p.fire();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await r)?.text).toBe('mine');
   });
 
   it('is not starved by a steady stream of activity', async () => {

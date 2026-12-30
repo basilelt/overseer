@@ -6,7 +6,7 @@ export interface AgentPort {
   selectedLine(): string | null;
   state(lineId: string): { busy: boolean; needsInput: boolean } | null;
   broadcast(req: BroadcastRequest): Promise<BroadcastResponse>;
-  chat(lineId: string, q: { after?: number; limit?: number }): Promise<ChatPage>;
+  chat(lineId: string, q: { after?: number; before?: number; limit?: number }): Promise<ChatPage>;
   onActivity(fn: () => void): () => void;
 }
 
@@ -17,22 +17,27 @@ export const REPLY_MAX_MS = 6 * 60 * 60_000;
 export const NO_TRANSCRIPT_MS = 30_000;
 export const RETRY_MS = 5000;
 export const MAX_RETRIES = 6;
+export const MAX_PAGES = 20;
 
-export async function sendTo(port: AgentPort, text: string, lineId: string): Promise<Ticket> {
+const time = (e: ChatEntry | undefined) => (e?.at && Date.parse(e.at)) || 0;
+
+export async function sendTo(port: AgentPort, text: string, lineId: string, signal?: AbortSignal): Promise<Ticket> {
   const st = port.state(lineId);
   if (!st) throw new NoSession('session is gone');
-  const cursor = await port.chat(lineId, { limit: 1 }).then(
-    (p) => p.cursor,
+  const { cursor, last } = await port.chat(lineId, { limit: 1 }).then(
+    (p) => ({ cursor: p.cursor, last: time(p.entries.at(-1)) }),
     (e) => {
-      if (noTranscript(e)) return 0;
+      if (noTranscript(e)) return { cursor: 0, last: 0 };
       throw e;
     },
   );
-  const req = sendRequest(text, lineId, st.busy ? 'queue' : 'idle');
+  // The session may have started to work since the app last heard of it: always let it queue.
+  const req = sendRequest(text, lineId, 'queue');
   if (!req) throw new Error('nothing to send');
+  signal?.throwIfAborted();
   const out = sendResult((await port.broadcast(req)).results);
   if (out.kind === 'busy' || out.kind === 'failed') throw new Error(out.reason);
-  return { lineId, cursor, text: req.text, queued: st.busy || out.kind === 'queued' };
+  return { lineId, cursor, last, text: req.text, queued: st.busy || out.kind === 'queued' };
 }
 
 interface Turn {
@@ -42,30 +47,35 @@ interface Turn {
 
 const plain = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
 
+const HEAD = 30;
+
 /** Messages of a session that an answer is already awaited for: the same words can be sent twice. */
 const claims = new Map<string, { waiting: number; taken: Map<symbol, string> }>();
 
-/** The entry of this message, that no other message being waited for has taken. */
-function find(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): number {
+/** The entry of this message, that no other message being waited for has taken; the last such one with `latest`. */
+function find(entries: ChatEntry[], t: Ticket, latest: boolean, me: symbol): number {
   const text = plain(t.text);
   if (!text) return -1;
   const claimed = claims.get(t.lineId)!.taken;
   const taken = new Set([...claimed].filter(([who]) => who !== me).map(([, id]) => id));
   const pick = (is: (said: string) => boolean) => {
     const hits = entries.map((e) => e.kind === 'user' && !taken.has(e.id) && is(plain(e.text)));
-    return whole ? hits.lastIndexOf(true) : hits.indexOf(true);
+    return latest ? hits.lastIndexOf(true) : hits.indexOf(true);
   };
   const exact = pick((said) => said === text);
-  const at = exact >= 0 ? exact : pick((said) => said.includes(text.slice(0, 30)));
+  // The transcript shortens a long message or wraps it; the start of a short one can be in any other.
+  const at = exact >= 0 || text.length < HEAD ? exact : pick((said) => said.includes(text.slice(0, HEAD)));
   if (at >= 0) claimed.set(me, entries[at].id);
   return at;
 }
 
 /** The last thing the agent said to this message, and whether another message followed it. */
 function turnOf(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): Turn | null {
-  const named = find(entries, t, whole, me);
-  if (t.text && named < 0 && (t.queued || whole)) return null;
-  const mine = named >= 0 ? named : entries.findIndex((e) => e.kind === 'user');
+  const latest = whole && !t.last;
+  const named = find(entries, t, latest, me);
+  if (t.text && named < 0 && t.queued) return null;
+  const users = entries.map((e) => e.kind === 'user');
+  const mine = named >= 0 ? named : latest ? users.lastIndexOf(true) : users.indexOf(true);
   const next = entries.findIndex((e, i) => i > mine && mine >= 0 && e.kind === 'user');
   const list = entries.slice(mine + 1, next < 0 ? undefined : next);
   const last = list.filter((e) => e.kind === 'assistant' && e.text?.trim()).pop();
@@ -117,6 +127,16 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
         }
         cursor = page.reset ? page.cursor : Math.max(cursor, page.cursor);
         for (const e of page.entries) seen.set(e.id, e);
+        if (page.reset) {
+          let older = page;
+          for (let i = 0; i < MAX_PAGES && older.more && older.entries.length && !over; i++) {
+            const first = older.entries[0];
+            if (t.last ? time(first) <= t.last : older.entries.some((e) => e.kind === 'user' && plain(e.text) === plain(t.text))) break;
+            older = await port.chat(t.lineId, { before: first.seq });
+            for (const e of older.entries) seen.set(e.id, e);
+          }
+          for (const e of [...seen.values()]) if (t.last && e.at && time(e) <= t.last) seen.delete(e.id);
+        }
       } catch (e) {
         if (!noTranscript(e)) return fails < MAX_RETRIES ? bump(RETRY_MS * 2 ** fails++) : undefined;
         if (worked || Date.now() - since >= NO_TRANSCRIPT_MS) return finish(null);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { LAST_WORDS_MS, MicError, micFailure, openMic, RESUME_MS } from './mic';
+import { LAST_WORDS_MS, STOP_MS, MicError, micFailure, openMic, RESUME_MS } from './mic';
 
 const handlers = { onFrames: vi.fn(), onLost: vi.fn() };
 
@@ -103,6 +103,26 @@ describe('openMic', () => {
     const done = mic.stopCapture();
     port.onmessage?.({ data: { pcm: new Float32Array([1]), done: true } });
     expect((await done).rate).toBe(48000);
+  });
+
+  it('gives what it has when the audio thread does not answer, and goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { port } = device({});
+      const mic = await openMic(handlers);
+      mic.startCapture();
+      port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
+      const first = mic.stopCapture();
+      await vi.advanceTimersByTimeAsync(STOP_MS);
+      expect((await first).pcm).toEqual(new Float32Array([1]));
+      port.onmessage?.({ data: { done: true } });
+      mic.startCapture();
+      const second = mic.stopCapture();
+      port.onmessage?.({ data: { pcm: new Float32Array([2]), done: true } });
+      expect((await second).pcm).toEqual(new Float32Array([2]));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps both halves apart when a new capture starts before the last one is delivered', async () => {

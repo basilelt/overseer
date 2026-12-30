@@ -10,6 +10,8 @@ import { FRAME_MS, Vad } from './vad';
 export interface Ticket {
   lineId: string;
   cursor: number;
+  /** When the last entry before the message was written, on the clock of the transcript. */
+  last?: number;
   text?: string;
   queued?: boolean;
 }
@@ -43,7 +45,7 @@ export interface VoiceDeps {
   speaker: Speaker;
   stt: () => Stt | null;
   target: () => string | null;
-  send: (text: string, to: string) => Promise<Ticket>;
+  send: (text: string, to: string, signal: AbortSignal) => Promise<Ticket>;
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
@@ -102,7 +104,8 @@ export class VoiceSession {
   private split = 0;
   private heardAt = 0;
   private chain: Promise<void> = Promise.resolve();
-  private outbox: Promise<unknown> = Promise.resolve();
+  private outbox = new Map<string, Promise<unknown>>();
+  private turn = 0;
   private kept: Job[] = [];
   private drops = 0;
   private told = new Map<string, string>();
@@ -151,6 +154,7 @@ export class VoiceSession {
       else if (ev === 'start') {
         this.frames = 0;
         this.split = 0;
+        this.turn++;
         this.heardAt = this.now() - this.vad.startMs;
         this.dispatch({ type: 'speechStart' });
       } else if (ev === 'end') this.dispatch({ type: 'speechEnd' });
@@ -306,6 +310,7 @@ export class VoiceSession {
     if (!sess || !mic || !stt) return this.dispatch({ type: 'noSpeech' });
     const heard = { from: this.heardAt, after: Math.max(0, this.frames * FRAME_MS - this.vad.gapMs) };
     const split = this.split > 0;
+    const { turn } = this;
     const got = mic.stopCapture().then(async (sound) => {
       const ms = (sound.pcm.length / sound.rate) * 1000;
       if (ms < MIN_UTTERANCE_MS) {
@@ -320,7 +325,7 @@ export class VoiceSession {
         const { text } = await got;
         if (this.kept.length) await this.deliverKept(false);
         const { text: own, ignored } = this.echo.judge(text, heard);
-        const noise = split && silly(text) && this.state.phase === 'hearing';
+        const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
         if (noise) this.dispatch({ type: 'speechEnd' });
@@ -349,7 +354,8 @@ export class VoiceSession {
       this.keep({ to, sound, draft });
       return this.dispatch({ type: 'sttFailed', error: code });
     }
-    if (partial) this.draft(partial, to, false);
+    const drafted = !partial || this.draft(partial, to, false);
+    if (!drafted) return this.dispatch({ type: 'noSpeech' });
     this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? code : partial ? 'stt-partial' : 'stt-lost' });
   }
 
@@ -375,17 +381,17 @@ export class VoiceSession {
         const to = job.to ?? this.d.target();
         if (job.text !== undefined) {
           if (!to) (left.push(job), (failure = 'no-session'));
-          else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked });
+          else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked, send: asked });
           continue;
         }
         const stt = this.d.stt();
         if (stt?.kind !== 'endpoint') {
           left.push(job);
-          failure = 'stt-unsupported';
+          failure = 'stt-offline';
           continue;
         }
         const text = await this.transcribe(stt.start(), job.sound!);
-        if (this.drops === drops) this.dispatch({ type: 'recovered', text, to, draft: job.draft });
+        if (this.drops === drops) this.dispatch({ type: 'recovered', text, to, draft: job.draft, send: asked && !job.draft });
       } catch (e) {
         left.push(job);
         failure = (e as Lost).code ?? 'stt-offline';
@@ -414,17 +420,18 @@ export class VoiceSession {
     }
   }
 
-  private draft(text: string, to: string | null, tell: boolean) {
-    if (to && this.put(text, to, tell)) return;
+  private draft(text: string, to: string | null, tell: boolean): boolean {
+    if (to && this.put(text, to, tell)) return true;
     this.keep({ to: null, text, draft: true, gone: !!to });
     this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
+    return false;
   }
 
   private async send(text: string, to: string | null) {
     const ctl = new AbortController();
     this.waits.add(ctl);
     const ticket = await this.post(text, to);
-    if (ticket && !ctl.signal.aborted) {
+    if (ticket && !ctl.signal.aborted && this.state.phase !== 'off') {
       const reply = await this.d.reply(ticket, ctl.signal, (r) => this.read(ctl, to, r, true)).catch(() => null);
       this.read(ctl, to, reply, false);
     }
@@ -436,12 +443,15 @@ export class VoiceSession {
     try {
       if (!to) throw new NoSession('no session selected');
       const post = async () => {
-        const ticket = await timeout<Ticket | null>(this.d.send(text, to), SEND_TIMEOUT_MS, null);
-        if (!ticket) throw new Unsure('the session did not answer');
-        return ticket;
+        const late = new AbortController();
+        const ticket = await timeout<Ticket | null>(this.d.send(text, to, late.signal), SEND_TIMEOUT_MS, null);
+        if (ticket) return ticket;
+        late.abort();
+        throw new Unsure('the session did not answer');
       };
-      const sent = this.outbox.then(post, post);
-      this.outbox = sent;
+      const before = this.outbox.get(to) ?? Promise.resolve();
+      const sent = before.then(post, post);
+      this.outbox.set(to, sent);
       return await sent;
     } catch (e) {
       const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
