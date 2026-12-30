@@ -249,11 +249,15 @@ impl Backend for Gated {
             Some(b) => b.read(),
             None => Reading::default(),
         };
-        if inner.gpus.len() == self.open_set.len() {
-            for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
-                g.id = format!("nvidia{i}");
-                self.names[i] = Some(g.name.clone());
-            }
+        if self.inner.is_some() && inner.gpus.len() != self.open_set.len() {
+            self.inner = None;
+            self.open_set.clear();
+            self.wait = RETRY_TICKS;
+            inner = Reading::default();
+        }
+        for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
+            g.id = format!("nvidia{i}");
+            self.names[i] = Some(g.name.clone());
         }
         let mut gpus = vec![];
         let mut live = inner.gpus.into_iter();
@@ -1352,6 +1356,25 @@ mod tests {
         assert_eq!(shut.load(SeqCst), 1);
         assert!(!g.read().gpus[0].asleep);
         assert_eq!(opened.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_backend_missing_a_card_is_closed_and_retried_instead_of_misattributed() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let r = tmp("gate6");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let b = pci(&r, "0000:02:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let (mut g, opened, shut) = tracked_gate(vec![a, b]);
+        g.open = {
+            let mut real = std::mem::replace(&mut g.open, Box::new(|_| None));
+            Box::new(move |bus: &[String]| real(&bus[..1]))
+        };
+        assert!(g.read().gpus.is_empty());
+        assert_eq!(shut.load(SeqCst), 1);
+        for _ in 0..3 {
+            g.read();
+        }
+        assert_eq!(opened.lock().unwrap().len(), 1);
     }
 
     #[test]
