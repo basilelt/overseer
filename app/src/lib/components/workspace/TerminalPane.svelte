@@ -130,7 +130,7 @@
   }
 
   function cellSize() {
-    const m = term?.renderer?.metrics;
+    const m = (term?.renderer as { metrics?: { width: number; height: number } } | undefined)?.metrics;
     return m && m.width > 0 && m.height > 0 ? { width: Math.round(m.width), height: Math.round(m.height) } : undefined;
   }
 
