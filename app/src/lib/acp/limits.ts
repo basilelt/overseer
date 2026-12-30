@@ -12,13 +12,24 @@ export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 
 
 export const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 
+const MAX_STR = 20_000;
+
+function trim(v: unknown, depth: number): unknown {
+  if (typeof v === 'string') return clip(v, MAX_STR);
+  if (v === null || typeof v !== 'object') return v;
+  if (depth > 4) return undefined;
+  if (Array.isArray(v)) return v.slice(0, 200).map((x) => trim(x, depth + 1));
+  const out: Record<string, unknown> = {};
+  let n = 0;
+  for (const k of Object.keys(v)) {
+    if (k === '__proto__') continue;
+    out[clip(k, 100)] = trim((v as Record<string, unknown>)[k], depth + 1);
+    if (++n >= 100) break;
+  }
+  return out;
+}
+
 export function capPayload(v: unknown): unknown {
   if (typeof v === 'string') return clip(v, MAX_PAYLOAD);
-  if (v === null || typeof v !== 'object') return v;
-  try {
-    const s = JSON.stringify(v);
-    return s !== undefined && s.length > MAX_PAYLOAD ? clip(s, MAX_PAYLOAD) : v;
-  } catch {
-    return '[unserializable]';
-  }
+  return trim(v, 0);
 }

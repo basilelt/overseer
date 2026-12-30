@@ -77,14 +77,24 @@ function todosPlan(todos: unknown[]): AcpPlanEntry[] {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? clip(v, MAX_TEXT) : undefined);
 
+const PART_TEXT = 20_000;
+const CALL_BUDGET = 200_000;
+
 function cleanContent(v: unknown): AcpToolCall['content'] {
   if (!Array.isArray(v)) return undefined;
   const out: unknown[] = [];
+  let budget = CALL_BUDGET;
+  const str = (x: unknown): string | undefined => {
+    if (typeof x !== 'string') return undefined;
+    const t = clip(x, Math.min(PART_TEXT, Math.max(budget, 0)));
+    budget -= t.length;
+    return t;
+  };
   for (const p of v) {
     if (!isObj(p)) continue;
-    if (p.type === 'diff') out.push({ type: 'diff', path: str(p.path) ?? '', oldText: str(p.oldText) ?? null, newText: str(p.newText) ?? '' });
-    else if (p.type === 'content' && isObj(p.content)) out.push({ type: 'content', content: { type: str(p.content.type) ?? '', text: str(p.content.text) } });
-    else if (p.type === 'terminal') out.push({ type: 'terminal', terminalId: str(p.terminalId) ?? '' });
+    if (p.type === 'diff') out.push({ type: 'diff', path: clip(typeof p.path === 'string' ? p.path : '', 4000), oldText: str(p.oldText) ?? null, newText: str(p.newText) ?? '' });
+    else if (p.type === 'content' && isObj(p.content)) out.push({ type: 'content', content: { type: clip(typeof p.content.type === 'string' ? p.content.type : '', 40), text: str(p.content.text) } });
+    else if (p.type === 'terminal') out.push({ type: 'terminal', terminalId: clip(typeof p.terminalId === 'string' ? p.terminalId : '', 200) });
     if (out.length >= MAX_PARTS) break;
   }
   return out as AcpToolCall['content'];
@@ -116,8 +126,25 @@ function mergeCall(base: AcpToolCall | undefined, u: Record<string, unknown> & {
   return out;
 }
 
+function optionsOf(v: unknown): PermissionOption[] {
+  if (!Array.isArray(v)) return [];
+  const seen = new Set<string>();
+  const out: PermissionOption[] = [];
+  for (const o of v) {
+    if (!isObj(o) || typeof o.optionId !== 'string' || seen.has(o.optionId)) continue;
+    seen.add(o.optionId);
+    out.push({ optionId: clip(o.optionId, 200), name: clip(typeof o.name === 'string' ? o.name : o.optionId, 200), kind: clip(typeof o.kind === 'string' ? o.kind : 'allow_once', 40) });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 function compact(v: AcpView) {
-  const drop = v.blocks.length - KEEP_BLOCKS;
+  let drop = v.blocks.length - KEEP_BLOCKS;
+  for (const i of v.asks.values()) {
+    const b = v.blocks[i];
+    if (b?.kind === 'permission' && !b.outcome && i < drop) drop = i;
+  }
   v.blocks.splice(0, drop);
   for (const m of [v.tools, v.asks])
     for (const [k, i] of m) {
@@ -197,7 +224,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         v.prompted = false;
         abandon(v, edit, e.at, e.stopReason === 'end_turn' && !e.error ? 'completed' : 'failed');
         if (typeof e.turn === 'number') v.turn = e.turn;
-        if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: e.stopReason, error: e.error });
+        if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: clip(String(e.stopReason), 100), error: typeof e.error === 'string' ? clip(e.error, 2000) : undefined });
         break;
       }
       case 'notice':
@@ -216,11 +243,19 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
           v.busy = false;
           v.prompted = false;
           abandon(v, edit, e.at);
+          for (const i of v.asks.values()) {
+            const b = v.blocks[i];
+            if (b?.kind === 'permission' && !b.outcome)
+              edit(i, (x) => {
+                (x as Extract<Block, { kind: 'permission' }>).outcome = { outcome: 'cancelled' };
+                return x;
+              });
+          }
         }
         break;
       case 'permission': {
         if (typeof e.reqId !== 'string' || !e.reqId) break;
-        push({ id: `perm-${e.reqId}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: isObj(e.toolCall) ? e.toolCall : undefined, options: Array.isArray(e.options) ? e.options.filter((o) => isObj(o) && typeof o.optionId === 'string') : [] });
+        push({ id: `perm-${e.reqId}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: isObj(e.toolCall) ? e.toolCall : undefined, options: optionsOf(e.options) });
         v.asks.set(e.reqId, v.blocks.length - 1);
         break;
       }
@@ -282,7 +317,7 @@ function applyUpdate(
     case 'tool_call':
     case 'tool_call_update': {
       const id = u.toolCallId;
-      if (typeof id !== 'string' || !id) return;
+      if (typeof id !== 'string' || !id || id.length > 200) return;
       const todos = (u.rawInput as { todos?: unknown } | null | undefined)?.todos;
       const known = v.tools.get(id);
       const prior = known === undefined ? undefined : v.blocks[known];
@@ -307,10 +342,10 @@ function applyUpdate(
       v.plan = Array.isArray(u.entries) ? todosPlan(u.entries) : [];
       return;
     case 'current_mode_update':
-      if (typeof u.currentModeId === 'string') v.mode = u.currentModeId;
+      if (typeof u.currentModeId === 'string') v.mode = clip(u.currentModeId, 200);
       return;
     case 'available_commands_update':
-      v.commands = Array.isArray(u.availableCommands) ? (u.availableCommands.filter((c) => isObj(c) && typeof c.name === 'string').slice(0, 500) as AcpCommand[]) : null;
+      v.commands = Array.isArray(u.availableCommands) ? (u.availableCommands.filter((c) => isObj(c) && typeof c.name === 'string').slice(0, 500).map((c) => ({ name: clip(c.name as string, 200), description: typeof c.description === 'string' ? clip(c.description, 500) : undefined })) as AcpCommand[]) : null;
       return;
     case 'session_info_update':
       if (typeof u.title === 'string') v.title = clip(u.title, 500);

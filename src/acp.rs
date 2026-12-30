@@ -1738,10 +1738,10 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     let mut m = lock(sessions());
     let fresh = !m.contains_key(id);
     let s = m.entry(id.to_string()).or_insert(s).clone();
-    drop(m);
     if fresh && !ended_cleanly(&s) {
         s.emit(json!({"t": "state", "state": "stopped"}));
     }
+    drop(m);
     Ok(s)
 }
 

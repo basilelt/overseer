@@ -114,3 +114,28 @@ describe('ACP parsers on malformed agent data', () => {
     expect(v.cursor).toBe(2);
   });
 });
+
+describe('ACP hardening found in review', () => {
+  const perm = (extra: object = {}) => ({ seq: 2, t: 'permission', reqId: 'p1', options: [{ optionId: 'a' }, { optionId: 'a', name: 'dup' }], ...extra }) as AcpEvent;
+  it('fills in option fields and drops duplicate option ids', () => {
+    const v = reduce(EMPTY_VIEW, [perm()]);
+    const b = v.blocks[0] as { options: { kind: string; name: string }[] };
+    expect(b.options).toHaveLength(1);
+    expect(typeof b.options[0].kind).toBe('string');
+  });
+  it('closes pending asks when the session stops', () => {
+    const v = reduce(EMPTY_VIEW, [{ seq: 1, t: 'prompt', content: [] } as AcpEvent, perm(), { seq: 3, t: 'state', state: 'stopped' } as AcpEvent]);
+    expect(v.asks.size).toBe(1);
+    expect((v.blocks[1] as { outcome?: unknown }).outcome).toEqual({ outcome: 'cancelled' });
+  });
+  it('keeps the delegate and the command when the input is huge', () => {
+    const v = reduce(EMPTY_VIEW, [{ seq: 1, t: 'prompt', content: [] } as AcpEvent, { seq: 2, t: 'update', update: { sessionUpdate: 'tool_call', toolCallId: 'a', rawInput: { subagent_type: 'x', prompt: 'p'.repeat(300_000) } } } as AcpEvent]);
+    expect(acpProgress(v).agents).toHaveLength(1);
+  });
+  it('keeps unanswered asks through compaction', () => {
+    const evs: AcpEvent[] = [perm({ seq: 1 })];
+    for (let i = 0; i < 4100; i++) evs.push({ seq: i + 2, t: 'update', update: { sessionUpdate: 'tool_call', toolCallId: `c${i}`, status: 'completed' } } as AcpEvent);
+    const v = reduce(EMPTY_VIEW, evs);
+    expect([...v.asks.keys()]).toEqual(['p1']);
+  });
+});
