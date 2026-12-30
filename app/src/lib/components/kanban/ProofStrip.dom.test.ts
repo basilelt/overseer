@@ -4,8 +4,9 @@ import ProofStrip from './ProofStrip.svelte';
 
 const request = vi.fn();
 const notify = vi.fn();
+const listeners = new Set<(a: unknown, b: unknown, e: unknown) => void>();
 
-vi.mock('../../state.svelte', () => ({ app: { requireClient: () => ({ request }), onChange: () => () => {}, notify: (...a: unknown[]) => notify(...a) } }));
+vi.mock('../../state.svelte', () => ({ app: { requireClient: () => ({ request }), onChange: (f: never) => (listeners.add(f), () => listeners.delete(f)), notify: (...a: unknown[]) => notify(...a) } }));
 
 const proof = { id: 'p1', name: 'login.png', kind: 'image', createdAt: 1700000000000 };
 let proofs = [proof];
@@ -80,5 +81,21 @@ describe('ProofStrip delete', () => {
     deleteBtn()!.click();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('boom', 'error'));
     expect(q('.light')).not.toBeNull();
+  });
+});
+
+describe('ProofStrip loading', () => {
+  it('keeps an image that was loading while the task was updated', async () => {
+    let release = (_: unknown) => {};
+    request.mockImplementation((_: string, path: string) =>
+      path.endsWith('/proofs') ? Promise.resolve({ proofs, markdown: '' }) : path.endsWith('/thumb') ? Promise.resolve({ none: true }) : new Promise((r) => (release = r)),
+    );
+    await openProof();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('GET', '/v1/tasks/t1/proofs/p1'));
+    const lists = () => request.mock.calls.filter((c) => c[1].endsWith('/proofs')).length;
+    for (const f of listeners) f(null, null, { type: 'task.updated', data: { task: { id: 't1' } } });
+    await vi.waitFor(() => expect(lists()).toBe(2));
+    release({ id: 'p1', mime: 'image/png', kind: 'image', data: 'AAAA' });
+    await vi.waitFor(() => expect(q('.light img')).not.toBeNull());
   });
 });

@@ -1875,7 +1875,9 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
-A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it. A card that may sleep but is awake and unused is read once every 30 s
+instead of every 2 s, so watching it does not keep it awake; its last figures stay on screen in between. A driver
+that stops answering leaves the GPU figures out and never delays the rest.
 
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
@@ -1883,7 +1885,7 @@ is detected). The choice is remembered.
 
 It costs nothing when nobody looks: the daemon samples only while a client is watching (the
 panel polls every 2 s, the chip alone every 15 s, each poll keeps the sampler alive 5 s, so about 6 s of sampling
-per 15 s while the window is focused), and the
+per 15 s while the window is focused), the GPU is left alone while **GPU** and **VRAM** are both unticked, and the
 app stops polling when its window is hidden or not focused. Measured on Linux with ~80 processes,
 the sampler thread used 0.14 s of CPU per minute of sampling (0.2 % of one core, debug build).
 macOS reports no per-core CPU and no disk I/O; Windows daemons report nothing yet. The history
@@ -1891,6 +1893,7 @@ only covers the time something was watching.
 
 ```
 curl --unix-socket "$S" http://unix/v1/system | jq '.current | {cpu, mem}'
+curl --unix-socket "$S" 'http://unix/v1/system?gpu=0'
 curl -N --unix-socket "$S" http://unix/v1/system/stream
 ```
 
@@ -2385,7 +2388,12 @@ you open it. Proof is deleted with its task however the task goes, and proof of 
 longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
 still exists is never swept). Errors tell the agent what to do: no browser found,
 nothing listening on that port (start the dev server first), the page did not finish loading, the
-file is too big.
+file is too big, or the browser cannot start its sandbox (a daemon run as root or in some containers):
+run the daemon as a normal user, or point `OVERSEER_PROOF_BROWSER` at a script that starts the
+browser with `--no-sandbox`.
+
+A browser installed as a snap (Ubuntu's Chromium) can only read and write its own folder, so its
+captures are made in `~/snap/<name>/common/` and moved to the state directory at once.
 
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`

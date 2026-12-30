@@ -3647,8 +3647,9 @@ mod tests {
         assert_eq!(v["models"]["currentModelId"], "m");
         assert_eq!(v["commands"][0]["name"], "x");
         assert_eq!(v["configOptions"][0]["id"], "c");
-        let row = list(&state);
-        assert_eq!(row[0]["state"], "failed");
+        let rows = list(&state);
+        let row = rows.as_array().unwrap().iter().find(|r| r["id"] == "01RT");
+        assert_eq!(row.unwrap()["state"], "failed");
         let _ = remove(&state, "01RT");
     }
 
