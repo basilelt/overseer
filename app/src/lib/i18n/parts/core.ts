@@ -1,4 +1,5 @@
 export const core = {
+  'app.passwordNotSaved': 'The keystore of this phone refused to save the password. You are connected, but it will be asked again after the app restarts.',
   'app.name': 'Overseer',
   'common.cancel': 'Cancel',
   'common.close': 'Close',

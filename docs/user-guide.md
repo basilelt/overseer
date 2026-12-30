@@ -1113,6 +1113,10 @@ server. A server that is not paired yet shows an error asking you to connect to 
 When every server is done, tap **Forget old key on this phone** twice; the second tap names the
 servers still not done. Only one set of previous keys is kept: generating again replaces it.
 
+When the phone cannot read its key, the screen says why and offers **Retry**. The app never replaces
+the key by itself: **Create a new key**, tapped twice, does, and servers that only know the
+unreadable key must then accept the new one.
+
 ### 14.0a Demo mode
 
 **Try the demo** lets you use the whole app without a server, for example to look around before
@@ -1650,6 +1654,10 @@ request, the event stream, every terminal and every forwarded port over that one
   Docker, Ollama…) get another local number, shown in the Ports panel, so a program here never
   reaches the host's service by accident; forward them by hand to keep the number. Up to 64 ports
   are forwarded automatically. Stopping a forward closes the connections open through it.
+- **Saved passwords and keys on the phone** live in the phone's keystore. When it refuses to keep a
+  password, the app says so and asks again after a restart. A saved password is erased when you
+  delete its host, change its address or jump host, or untick the box, unless another saved host
+  uses the same login.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.
@@ -2731,7 +2739,9 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
 
 - The private key is a non-extractable WebCrypto key in this browser's IndexedDB: script on the
   page can ask it to sign while the page is open, but cannot export it. Clearing site data removes it.
-- Host keys are pinned per `host:port` (trust on first use); a changed key stops the connection.
+- Host keys are pinned per relay and `host:port` (trust on first use); a changed key stops the
+  connection. After you change a server's relay, the key you already trust for that address is
+  accepted without asking; another key shows a warning naming the earlier relay and its key.
 - The relay is not trusted: it holds no key, password or token, and cannot read or change the
   session. Its allowlist and origin checks only keep it from being used as an open proxy.
 - GitHub Pages serves every project of the account from one origin, so browser storage is shared with other pages under `basilelt.github.io`: do not host untrusted pages there. The meta CSP cannot forbid framing (`frame-ancestors`); the host key prompt and other screens could be framed by another site.

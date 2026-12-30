@@ -154,6 +154,16 @@ describe('projectName', () => {
 });
 
 describe('connecting', () => {
+  it('says once that the phone could not keep the password', async () => {
+    await app.connect(local);
+    const connected = (passwordNotSaved: boolean) => m.onState!({ phase: 'connected', target: local, passwordNotSaved });
+    connected(true);
+    expect(app.toast?.text).toBe(t('app.passwordNotSaved'));
+    app.toast = null;
+    connected(true);
+    expect(app.toast).toBeNull();
+  });
+
   it('ignores the late answer of an attempt that a newer one or a disconnect replaced', async () => {
     const pending: { state: (s: ConnState) => void; fail: (e: Error) => void }[] = [];
     m.connectWith = (_, state) => new Promise((_ok, reject) => pending.push({ state, fail: reject }));

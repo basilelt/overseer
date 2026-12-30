@@ -240,7 +240,7 @@ class AppState {
     this.localNet = null;
     this.conn = { phase: 'connecting', target };
     if (target.kind === 'ssh') await this.askLocalNetwork(target.host);
-    if (attempt !== this.attempt) return;
+    if (this.client !== c || attempt !== this.attempt) return;
     try {
       const onState = (st: ConnState) => {
         const l = this.linkOf?.get(c);
@@ -280,6 +280,7 @@ class AppState {
     const resumed = this.conn.phase === 'reconnecting' && s.phase === 'connected';
     this.conn = s;
     if (s.phase === 'connected' && s.agentForward === false) this.noteAgentForward(s.target);
+    if (s.passwordNotSaved && !prev.passwordNotSaved) this.notify(t('app.passwordNotSaved'), 'error');
     if (s.phase === 'connected' && this.attachOnReady) {
       this.attachOnReady = false;
       void hostOps().then((m) => m.attach(this));

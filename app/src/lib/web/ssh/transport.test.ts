@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SshError } from './errors';
 import { MSG } from './kex';
 import { MockServer, makeHostKey } from './mock-server';
-import { CLIENT_ID, Transport } from './transport';
+import { CLIENT_ID, MAX_EARLY_BYTES, Transport } from './transport';
 import type { HostKeyInfo, RawTransport } from './types';
 import { Writer, utf8 } from './wire';
 
@@ -32,6 +32,18 @@ async function rig(verify: (i: HostKeyInfo) => Promise<boolean> = async () => tr
 }
 
 describe('Transport handshake', () => {
+  it('drops a server that keeps sending while the host key is on screen', async () => {
+    const asked = vi.fn(() => new Promise<boolean>(() => {}));
+    const { server, t } = await rig(asked);
+    const ready = t.start();
+    server.start();
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    const chunk = new Uint8Array(64 * 1024);
+    for (let i = 0; i * chunk.length <= MAX_EARLY_BYTES; i++) server.client.onData?.(chunk);
+    await expect(ready).rejects.toThrow('too much data before the key exchange ended');
+    expect(t.isClosed).toBe(true);
+  });
+
   it('sends its identification first and exposes the server one and the session id', async () => {
     const { server, t } = await rig();
     const ready = t.start();
