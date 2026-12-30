@@ -136,6 +136,24 @@ describe('proof writes of the mock daemon', () => {
     expect((m.proofs.get(task.id) ?? []).length).toBe(20);
   });
 
+  it('flags a private repository once images are opted in and leaves them out of the pull request', async () => {
+    const { m, base } = setup();
+    m.proofRepoPrivate = true;
+    expect(await m.request<Record<string, unknown>>('GET', base)).not.toHaveProperty('privateRepo');
+    await m.request('PUT', '/v1/proofs/pr-images', { value: true });
+    const plain = await m.request<Record<string, unknown>>('GET', base);
+    expect(plain.privateRepo).toBe(true);
+    const pr = await m.request<{ markdown: string; imageError: string; privateRepo: boolean; proofs: Proof[] }>('GET', `${base}?pr=1`);
+    expect(pr.privateRepo).toBe(true);
+    expect(pr.imageError).toContain('private');
+    expect(pr.markdown).not.toContain('![');
+    expect(pr.proofs.every((p) => !p.rawUrl)).toBe(true);
+    m.proofRepoPrivate = false;
+    const open = await m.request<{ markdown: string; proofs: Proof[] }>('GET', `${base}?pr=1`);
+    expect(open.markdown).toContain('![');
+    expect(open).not.toHaveProperty('privateRepo');
+  });
+
   it('serves a thumbnail and keeps the setting off until asked', async () => {
     const { m, base } = setup();
     const [first] = (await m.request<{ proofs: Proof[] }>('GET', base)).proofs;

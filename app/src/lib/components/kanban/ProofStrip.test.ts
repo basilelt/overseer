@@ -23,6 +23,13 @@ describe('ProofStrip', () => {
     expect(declOf(source, '.veil', 'position')).toBe('fixed');
   });
 
+  it('warns once, in the attention colour, when a private repository would hide the images', () => {
+    expect(source).toContain("got.privateRepo === true");
+    expect(source).toMatch(/\{#if privateRepo\}\s*<p class="warn" role="status">/);
+    expect(source).toContain("t('proofs.privateRepo')");
+    expect(declOf(source, '.warn', 'color')).toBe('var(--attention-ink)');
+  });
+
   it('closes the full size on Escape before the dialog under it can', () => {
     expect(source).toContain('onkeydowncapture={onKey}');
     expect(source).toMatch(/e\.stopPropagation\(\);\s*e\.preventDefault\(\);\s*open = null/);

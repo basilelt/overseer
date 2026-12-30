@@ -21,6 +21,7 @@
 
   let proofs = $state<Proof[]>([]);
   let markdown = $state('');
+  let privateRepo = $state(false);
   let thumbs = $state<Record<string, ProofFile | 'failed' | 'none'>>({});
   let files = $state<Record<string, ProofFile | 'failed' | 'none'>>({});
   let open = $state<Proof | null>(null);
@@ -32,10 +33,11 @@
   async function load() {
     const mine = ++epoch;
     try {
-      const got = await call<{ proofs: Proof[]; markdown: string }>('GET', base(taskId));
+      const got = await call<{ proofs: Proof[]; markdown: string; privateRepo?: boolean }>('GET', base(taskId));
       if (mine !== epoch) return;
       proofs = got.proofs;
       markdown = got.markdown;
+      privateRepo = got.privateRepo === true;
       if (open && !got.proofs.some((p) => p.id === open?.id)) open = null;
     } catch (e) {
       if (mine === epoch && (e as { status?: number })?.status !== 404) app.notify(errText(e), 'error');
@@ -124,6 +126,9 @@
       <h4>{t('proofs.title')} · {proofs.length}</h4>
       <button class="btn ghost small" onclick={copy}><Copy size={12} />{t('proofs.copy')}</button>
     </div>
+    {#if privateRepo}
+      <p class="warn" role="status"><TriangleAlert size={12} />{t('proofs.privateRepo')}</p>
+    {/if}
     <div class="row">
       {#each proofs as p (p.id)}
         {@const f = thumbs[p.id]}
@@ -193,6 +198,14 @@
     font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
+  }
+  .warn {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0 0 6px;
+    font-size: var(--fs-sm);
+    color: var(--attention-ink);
   }
   .small {
     height: 24px;

@@ -849,6 +849,7 @@ export class MockDaemon implements DaemonClient {
   messages: TaskMessage[];
   proofs = new Map<string, { meta: Proof; data: string }[]>();
   proofImagesInPr = false;
+  proofRepoPrivate = false;
   proofSeq = 0;
   proofFiles: Record<string, number> = { '/tmp/e2e/run.png': 48_000, '/tmp/e2e/clip.webm': 3_000_000, '/tmp/e2e/empty.png': 0, '/tmp/e2e/huge.png': 9_000_000 };
   proofListening = ['localhost:5173', 'localhost:3000', '127.0.0.1:5173'];
@@ -1982,14 +1983,21 @@ export class MockDaemon implements DaemonClient {
     if (!proof || (method === 'POST' && proof === 'capture')) {
       if (method === 'POST') return this.addProof(task, all, proof === 'capture', body);
       if (method !== 'GET') throw new DaemonError(404, 'not found');
-      const on = qs.get('pr') === '1' && this.proofImagesInPr;
+      const hasImages = all.some((p) => p.meta.kind === 'image');
+      const priv = this.proofImagesInPr && this.proofRepoPrivate && hasImages;
+      const on = qs.get('pr') === '1' && this.proofImagesInPr && !priv;
       const proofs = all.map((p) => {
         const meta = structuredClone(p.meta);
         if (on && meta.kind === 'image') meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
         return meta;
       });
       const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}${p.rawUrl ? `\n\n  ![${p.name}](${p.rawUrl})` : ''}`);
-      return { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
+      const out: Record<string, unknown> = { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
+      if (priv) {
+        out.privateRepo = true;
+        if (qs.get('pr') === '1') out.imageError = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+      }
+      return out;
     }
     if (!/^[A-Za-z0-9-]{1,40}$/.test(proof)) throw new DaemonError(404, 'no such proof');
     const hit = all.find((p) => p.meta.id === proof);
