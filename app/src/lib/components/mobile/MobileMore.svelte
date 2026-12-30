@@ -38,6 +38,8 @@
   import { apk, at, pillLabel } from '../../mobile/apk-update.svelte';
   import { armedConfirm } from '../../armed-confirm.svelte';
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
+  import Mic from '@lucide/svelte/icons/mic';
+  import { vstate } from '../../voice/voice-state.svelte';
 
   registerMore();
 
@@ -54,6 +56,7 @@
     { id: 'feedback', icon: MessageSquarePlus, label: () => ft('title') },
     { id: 'record', icon: Clapperboard, label: () => rt('palette') },
     { id: 'organize', icon: WandSparkles, label: () => t('org.title') },
+    { id: 'voice', icon: Mic, label: () => t(vstate.phase === 'off' ? 'settings.voice.palette' : 'settings.voice.paletteStop') },
     { id: 'tour', icon: Compass, label: () => tt('again') },
   ];
 </script>
