@@ -1885,7 +1885,7 @@ is detected). The choice is remembered.
 
 It costs nothing when nobody looks: the daemon samples only while a client is watching (the
 panel polls every 2 s, the chip alone every 15 s, each poll keeps the sampler alive 5 s, so about 6 s of sampling
-per 15 s while the window is focused), the GPU is left alone while **GPU** and **VRAM** are both unticked, and the
+per 15 s while the window is focused), the chip leaves the GPU alone while **GPU** and **VRAM** are both unticked (the System view still reads it while open, to list them), and the
 app stops polling when its window is hidden or not focused. Measured on Linux with ~80 processes,
 the sampler thread used 0.14 s of CPU per minute of sampling (0.2 % of one core, debug build).
 macOS reports no per-core CPU and no disk I/O; Windows daemons report nothing yet. The history

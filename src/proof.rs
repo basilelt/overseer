@@ -283,6 +283,7 @@ fn no_session_bus(cmd: &mut Command) {
 fn browser_failure(stderr: &str) -> String {
     if stderr.contains("without --no-sandbox is not supported")
         || stderr.contains("No usable sandbox")
+        || stderr.contains("SUID sandbox helper binary was found, but is not configured")
     {
         return "the browser refuses to start because it can't use its sandbox here (usual as root or in a container): run the daemon as a normal user, or set OVERSEER_PROOF_BROWSER to a script that starts the browser with --no-sandbox".into();
     }

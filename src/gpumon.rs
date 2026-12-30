@@ -266,6 +266,7 @@ pub struct Gated {
     wait: u32,
     names: Vec<Option<String>>,
     rests: Rests,
+    procs: Vec<GpuProc>,
 }
 
 impl Gated {
@@ -280,6 +281,7 @@ impl Gated {
             open_set: vec![],
             wait: 0,
             names,
+            procs: vec![],
         }
     }
 
@@ -364,10 +366,15 @@ impl Backend for Gated {
             }
         }
         gpus.extend(live);
-        Reading {
-            gpus,
-            procs: inner.procs,
+        let mut procs = inner.procs;
+        if resting.is_empty() {
+            self.procs = procs.clone();
+        } else {
+            let kept = |p: &&GpuProc| !procs.iter().any(|q| q.pid == p.pid);
+            let kept: Vec<GpuProc> = self.procs.iter().filter(kept).cloned().collect();
+            procs.extend(kept);
         }
+        Reading { gpus, procs }
     }
 
     fn release(&mut self) {
@@ -1506,12 +1513,15 @@ mod tests {
         let (mut g, opened, shut2) = tracked_gate(vec![a.clone()]);
         g.open = idle_open(std::mem::replace(&mut g.open, Box::new(|_| None)));
         for _ in 0..5 {
-            let x = g.read().gpus.remove(0);
+            let mut r = g.read();
+            let x = r.gpus.remove(0);
             assert_eq!((x.util, x.asleep, x.vram_used), (Some(0.0), false, Some(1)));
+            assert_eq!(r.procs, [GpuProc { pid: 9, vram: 1 }]);
         }
         assert_eq!((opened.lock().unwrap().len(), shut2.load(SeqCst)), (1, 1));
         fs::write(a.join("power/runtime_status"), "suspended\n").unwrap();
-        assert!(g.read().gpus[0].asleep);
+        let r = g.read();
+        assert!(r.gpus[0].asleep && r.procs.is_empty());
         fs::write(a.join("power/runtime_status"), "active\n").unwrap();
         g.rests.every = Duration::ZERO;
         g.read();
@@ -1524,6 +1534,7 @@ mod tests {
         fn read(&mut self) -> Reading {
             let mut r = self.0.read();
             r.gpus.iter_mut().for_each(|g| g.util = Some(0.0));
+            r.procs = vec![GpuProc { pid: 9, vram: 1 }];
             r
         }
     }

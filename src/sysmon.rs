@@ -8,12 +8,13 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const EVERY_MS: u64 = 2000;
 pub const WINDOW: usize = 300;
 const LEASE_MS: i64 = 5_000;
 const LINGER: Duration = Duration::from_secs(20);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const GPU_WAIT: Duration = Duration::from_secs(1);
 pub const FS_EVERY_MS: i64 = 30_000;
 const TOP: usize = 10;
@@ -35,6 +36,15 @@ pub struct Point {
 }
 
 impl Point {
+    fn without_gpu(self) -> Point {
+        Point {
+            gpu: None,
+            vram_used: 0,
+            vram_total: 0,
+            ..self
+        }
+    }
+
     fn to_json(self) -> Value {
         json!({"t": self.t, "cpu": self.cpu.map(r1), "memUsed": self.mem_used, "memTotal": self.mem_total,
                "swapUsed": self.swap_used, "rx": self.rx.round(), "tx": self.tx.round(),
@@ -59,6 +69,7 @@ struct State {
     ring: VecDeque<Point>,
     current: Option<Arc<Value>>,
     current_t: i64,
+    current_gpu: bool,
     seq: u64,
 }
 
@@ -141,7 +152,9 @@ impl Hub {
         let first = st
             .current
             .as_ref()
-            .filter(|_| now_ms() - st.current_t < 2 * self.every.as_millis() as i64)
+            .filter(|_| {
+                st.current_gpu && now_ms() - st.current_t < 2 * self.every.as_millis() as i64
+            })
             .map(|v| frame(st.seq, v));
         self.wake(&mut st);
         (rx, first)
@@ -164,8 +177,9 @@ impl Hub {
         }
         loop {
             let now = now_ms();
+            let with_gpu = gpu();
             let out = if primed {
-                catch_unwind(AssertUnwindSafe(|| src.sample(now, gpu()))).ok()
+                catch_unwind(AssertUnwindSafe(|| src.sample(now, with_gpu))).ok()
             } else {
                 None
             };
@@ -185,6 +199,7 @@ impl Hub {
             st.subs.retain(|s| s.send(f.clone()).is_ok());
             st.current = Some(full);
             st.current_t = now;
+            st.current_gpu = with_gpu;
             self.ready.notify_all();
             let idle = |st: &mut State| !Self::wanted(st, now_ms());
             if idle(&mut st) {
@@ -198,8 +213,16 @@ impl Hub {
                 }
                 continue;
             }
-            drop(st);
-            std::thread::sleep(self.every);
+            // Somebody who shows the GPU does not wait out the pause after a sample taken without it.
+            let paused = Instant::now();
+            drop(
+                self.asked
+                    .wait_timeout_while(st, self.every, |st| {
+                        with_gpu || (st.subs.is_empty() && now_ms() >= st.gpu_until)
+                    })
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            std::thread::sleep(self.prime.saturating_sub(paused.elapsed()));
         }
     }
 
@@ -209,19 +232,27 @@ impl Hub {
         let st = self.lock();
         let (st, _) = self
             .ready
-            .wait_timeout_while(st, wait, |s| s.running && now_ms() - s.current_t >= fresh)
+            .wait_timeout_while(st, wait, |s| {
+                s.running && (now_ms() - s.current_t >= fresh || gpu && !s.current_gpu)
+            })
             .unwrap_or_else(|e| e.into_inner());
         let history: Vec<Value> = st
             .ring
             .iter()
             .filter(|p| since.is_none_or(|s| p.t > s))
-            .map(|p| p.to_json())
+            .map(|p| if gpu { *p } else { p.without_gpu() })
+            .map(Point::to_json)
             .collect();
+        let mut current = st.current.as_deref().cloned().unwrap_or(Value::Null);
+        if !gpu && current.is_object() {
+            current["gpus"] = json!([]);
+            current["top"]["gpu"] = json!([]);
+        }
         json!({
             "intervalMs": self.every.as_millis() as u64,
             "windowMs": self.every.as_millis() as u64 * WINDOW as u64,
             "running": st.running,
-            "current": st.current.as_deref().cloned().unwrap_or(Value::Null),
+            "current": current,
             "history": history,
         })
     }
@@ -234,10 +265,30 @@ fn frame(seq: u64, data: &Value) -> Arc<String> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn gpu_reading(wanted: bool) -> gpumon::Reading {
+    static USED: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+    if unused(&mut used, wanted, Instant::now()) {
+        gpumon::Reader::shared().release();
+    }
+    drop(used);
     if !wanted {
         return gpumon::Reading::default();
     }
     gpumon::Reader::shared().read(GPU_WAIT)
+}
+
+/// True once when nobody wanted the GPU for `LINGER`: an open driver can keep the card from sleeping.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn unused(used: &mut Option<Instant>, wanted: bool, now: Instant) -> bool {
+    if wanted {
+        *used = Some(now);
+        return false;
+    }
+    let over = used.is_some_and(|t| now.duration_since(t) >= LINGER);
+    if over {
+        *used = None;
+    }
+    over
 }
 
 fn hub() -> &'static Arc<Hub> {
@@ -1735,6 +1786,37 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         hub.snapshot(None, true, Duration::from_secs(2));
         assert!(until(|| inits.load(Ordering::SeqCst) == 1));
         assert!(until(|| !hub.running()));
+    }
+
+    #[test]
+    fn a_client_that_hides_the_gpu_does_not_hide_it_from_another_one() {
+        let (hub, n) = gpu_hub(60_000, 60_000);
+        let gpus = |gpu| {
+            let v = hub.snapshot(None, gpu, Duration::from_secs(2));
+            let last = v["history"].as_array().unwrap().last().unwrap().clone();
+            let shown = v["current"]["gpus"].as_array().unwrap().len();
+            let procs = v["current"]["top"]["gpu"].as_array().unwrap().len();
+            (shown, procs, last["gpu"].is_null(), last["vramUsed"] == 0)
+        };
+        assert_eq!(gpus(false), (0, 0, true, true));
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        assert_eq!(gpus(true), (1, 1, false, false));
+        assert_eq!(gpus(false), (0, 0, true, true));
+        assert_eq!(gpus(true), (1, 1, false, false));
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_unused_gpu_is_let_go_once_after_a_while() {
+        let t = Instant::now();
+        let mut used = None;
+        assert!(!unused(&mut used, false, t));
+        assert!(!unused(&mut used, true, t));
+        assert!(!unused(&mut used, false, t + LINGER / 2));
+        assert!(!unused(&mut used, true, t + LINGER / 2));
+        assert!(!unused(&mut used, false, t + LINGER));
+        assert!(unused(&mut used, false, t + LINGER * 2));
+        assert!(!unused(&mut used, false, t + LINGER * 3));
     }
 
     #[test]

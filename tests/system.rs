@@ -115,9 +115,9 @@ fn a_client_that_shows_no_gpu_gets_none_and_the_next_one_does() {
             .as_array()
             .is_some_and(|g| !g.is_empty());
     if has_gpu {
-        common::wait(|| {
-            let v = app.ok("GET", "/v1/system", serde_json::Value::Null);
-            !v["current"]["gpus"].as_array().unwrap().is_empty()
-        });
+        let v = app.ok("GET", "/v1/system", serde_json::Value::Null);
+        assert!(!v["current"]["gpus"].as_array().unwrap().is_empty());
+        let v = app.ok("GET", "/v1/system?gpu=0", serde_json::Value::Null);
+        assert_eq!(v["current"]["gpus"], json!([]));
     }
 }
