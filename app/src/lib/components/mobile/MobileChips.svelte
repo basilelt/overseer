@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import PanelRight from '@lucide/svelte/icons/panel-right';
   import Globe from '@lucide/svelte/icons/globe';
@@ -51,15 +52,36 @@
     app.openMenu(e, label(tab), items);
   }
 
-  $effect(() => {
-    const key = app.selectedKey;
+  let more = $state({ start: false, end: false });
+
+  function measure() {
+    if (!strip) return;
+    const start = strip.scrollLeft > 1;
+    const end = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+    if (start !== more.start || end !== more.end) more = { start, end };
+  }
+
+  function reveal(key: string | null) {
     if (!strip || !key) return;
     strip.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    measure();
+  }
+
+  $effect(() => {
+    const key = app.selectedKey;
+    untrack(() => reveal(key));
+  });
+
+  $effect(() => {
+    void tabs.length;
+    untrack(measure);
   });
 </script>
 
+<svelte:window onresize={() => reveal(app.selectedKey)} />
+
 <div class="chips" data-tour="tabs">
-  <div class="strip" role="tablist" aria-label={t('mobile.shell.tabs')} bind:this={strip}>
+  <div class="strip" class:more-start={more.start} class:more-end={more.end} role="tablist" aria-label={t('mobile.shell.tabs')} bind:this={strip} onscroll={measure}>
     {#each tabs as tab (tab.key)}
       <button role="tab" class="chip" class:on={tab.key === app.selectedKey} aria-selected={tab.key === app.selectedKey} data-key={tab.key} use:longPress={(e) => chipMenu(e, tab)} onclick={() => selectTabKey(tab.key)}>
         {#if tab.item}
@@ -106,6 +128,20 @@
     overflow-x: auto;
     scrollbar-width: none;
     scroll-snap-type: x proximity;
+    scroll-padding-inline: 16px;
+    padding-inline-end: 4px;
+  }
+  .strip.more-end {
+    -webkit-mask-image: linear-gradient(to right, var(--black) calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, var(--black) calc(100% - 28px), transparent);
+  }
+  .strip.more-start {
+    -webkit-mask-image: linear-gradient(to right, transparent, var(--black) 28px);
+    mask-image: linear-gradient(to right, transparent, var(--black) 28px);
+  }
+  .strip.more-start.more-end {
+    -webkit-mask-image: linear-gradient(to right, transparent, var(--black) 28px, var(--black) calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, transparent, var(--black) 28px, var(--black) calc(100% - 28px), transparent);
   }
   .strip::-webkit-scrollbar {
     display: none;
@@ -115,7 +151,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 220px;
+    max-width: min(220px, calc(100% - 56px));
     min-height: 36px;
     padding: 0 12px;
     border: 1px solid var(--border);

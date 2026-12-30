@@ -50,7 +50,7 @@
   }
   .split {
     margin: 0 0 4px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
   .switch {
@@ -59,6 +59,6 @@
   }
   .small {
     margin: 4px 0 0;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
 </style>

@@ -258,8 +258,8 @@
   .x {
     display: grid;
     place-items: center;
-    width: 18px;
-    height: 18px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
@@ -305,6 +305,7 @@
   form input {
     flex: 1;
     min-width: 0;
+    min-height: 24px;
     border: 0;
     padding: 0;
     background: transparent;

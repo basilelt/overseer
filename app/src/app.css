@@ -349,13 +349,13 @@ input.switch {
   position: relative;
   flex-shrink: 0;
   box-sizing: border-box;
-  width: 34px;
-  height: 20px;
+  width: 40px;
+  height: 24px;
   min-height: 0;
   margin: 0;
   padding: 0;
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--surface-2);
   cursor: pointer;
   transition:
@@ -368,8 +368,8 @@ input.switch::after {
   position: absolute;
   top: 50%;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--text-3);
   transform: translateY(-50%);
@@ -390,7 +390,7 @@ input.switch:checked {
 
 input.switch:checked::after {
   background: var(--accent-fg);
-  transform: translate(14px, -50%);
+  transform: translate(16px, -50%);
 }
 
 input.switch:indeterminate {
@@ -399,7 +399,7 @@ input.switch:indeterminate {
 
 input.switch:indeterminate::after {
   background: var(--accent);
-  transform: translate(7px, -50%);
+  transform: translate(8px, -50%);
 }
 
 input.switch:disabled {

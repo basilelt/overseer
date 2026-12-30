@@ -241,8 +241,11 @@
     font-weight: 600;
     font-size: var(--fs-xl);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
   }
   .subtitle {
     font-size: var(--fs-sm);
@@ -284,7 +287,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 40%;
+    max-width: 34%;
     min-height: 36px;
     padding: 0 10px;
     border: 1px solid var(--border);
