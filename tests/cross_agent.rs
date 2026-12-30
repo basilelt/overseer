@@ -680,19 +680,11 @@ fn a_session_of_another_project_cannot_be_messaged() {
         let (code, _) = app.req("GET", &format!("/v1/lines/{line}/activity"), Value::Null);
         (code == 200).then_some(())
     });
-    let (code, v) = wait_for(|| {
-        let (code, v) = app.req(
-            "POST",
-            &format!("/v1/lines/{line}/agent-message"),
-            json!({"from": id(&root), "body": "hi"}),
-        );
-        (code != 409
-            || !v["error"]
-                .as_str()
-                .unwrap_or("")
-                .contains("not a coding agent"))
-        .then_some((code, v))
-    });
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/lines/{line}/agent-message"),
+        json!({"from": id(&root), "body": "hi"}),
+    );
     assert_eq!(code, 403, "{v}");
     assert!(
         v["error"].as_str().unwrap().contains("another project"),
