@@ -91,6 +91,14 @@ pub fn publish(kind: &str, data: Value) {
     }
 }
 
+pub fn subscribers() -> usize {
+    BUS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or(0, |b| b.subs.len())
+}
+
+/// The apps connected to the event stream, without the daemon's own subscribers.
 pub fn clients() -> usize {
     CLIENTS.load(Ordering::SeqCst)
 }
