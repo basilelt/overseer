@@ -40,13 +40,7 @@ pub const STATIONS_DIR: &str = "stations";
 pub const TMP_DIR: &str = "tmp";
 pub const STATE_UPLOADS_DIR: &str = "uploads";
 
-pub const MIGRATED_STATE_FILES: [&str; 5] = [
-    PROFILES_FILE,
-    BOARD_FILE,
-    USER_FILE,
-    SYNC_FILE,
-    PROJECTS_FILE,
-];
+pub const MIGRATED_STATE_FILES: [&str; 4] = [PROFILES_FILE, USER_FILE, SYNC_FILE, PROJECTS_FILE];
 
 pub fn overseer_home() -> PathBuf {
     crate::home().join(OVERSEER_HOME)
@@ -117,13 +111,7 @@ mod tests {
         assert_eq!(MIGRATED_HOME_DIRS, ["u", "tasks", "reviews"]);
         assert_eq!(
             MIGRATED_STATE_FILES,
-            [
-                "profiles.json",
-                "board.json",
-                "user.json",
-                "sync.json",
-                "projects.json"
-            ]
+            ["profiles.json", "user.json", "sync.json", "projects.json"]
         );
     }
 }

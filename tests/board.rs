@@ -460,3 +460,43 @@ fn http_refuses_non_loopback() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("loopback"));
     let _ = std::fs::remove_file(&fx.sock);
 }
+
+#[test]
+fn a_daemon_start_closes_the_state_dir_and_logs_the_board_without_its_token() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new("private-start", 0);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&fx.state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = fx.base.join("raw.log");
+    let mut c = Command::new("/bin/sh");
+    fx.env(&mut c);
+    c.args([
+        "-c",
+        "umask 022; exec \"$0\" daemon --interval 1 --http 127.0.0.1:0",
+        common::bin(),
+    ]);
+    let _d = common::Reap::spawn(c.stderr(std::fs::File::create(&log).unwrap()));
+    wait(|| {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("board on http://127.0.0.1:")
+    });
+    assert_eq!(mode(&fx.state), 0o700);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(!text.contains("token="), "{text}");
+    assert!(text.contains("`overseer board`"), "{text}");
+    let board = String::from_utf8(fx.sb(&["board"]).stdout).unwrap();
+    assert!(board.contains("/board?token="), "{board}");
+
+    wait(|| UnixStream::connect(&fx.sock).is_ok());
+    let made = fx.wt.join("made-by-a-shell");
+    let (code, t) = fx.req(
+        "POST",
+        "/v1/terms",
+        &json!({"cwd": fx.wt, "cmd": ["/bin/sh", "-c", "touch made-by-a-shell; sleep 5"], "cols": 80, "rows": 24})
+            .to_string(),
+    );
+    assert_eq!(code, 201, "{t}");
+    wait(|| made.exists());
+    assert_eq!(mode(&made), 0o644);
+}

@@ -170,16 +170,22 @@ All four set `OVERSEER_STATE_DIR` to `~/.local/state/overseer`. The systemd file
 `systemd --user` units:
 
 ```
-mkdir -p ~/.config/systemd/user ~/.local/state/overseer
+mkdir -p ~/.config/systemd/user
+mkdir -p -m 700 ~/.local/state/overseer
 cp deploy/systemd/overseer-*.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now overseer-daemon.service overseer-sync.service
 ```
 
+The daemon closes its state dir to other users each time it starts, whichever service file started
+it (not when `OVERSEER_STATE_DIR` names your home folder, one above it or a
+sticky folder such as `/tmp`). The files set no `umask`, since agents and shells started by the daemon would inherit it.
+
 On macOS, replace every `USERNAME` in the plists (and adjust the `PATH` they set, Homebrew first),
 then:
 
 ```
+mkdir -p -m 700 ~/.local/state/overseer
 cp deploy/launchd/io.github.basilelt.overseer.*.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.basilelt.overseer.daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.basilelt.overseer.sync.plist
@@ -526,6 +532,9 @@ See 3.4 and 3.5.
 overseer daemon --http 127.0.0.1:0     # port 0: any free port, new at each start; loopback only
 overseer board                         # prints the Board URL (with its token)
 ```
+
+The daemon's log and the journal name the address only; the link that opens comes from
+`overseer board`.
 
 The daemon serves the Board at `GET /board` on its socket and, with `--http`, on a loopback port.
 A new token is generated at each start; open the URL printed by `overseer board` (also in
@@ -1343,7 +1352,8 @@ files…**. Gemini CLI definitions come from `~/.gemini/agents` and `<project>/.
 Antigravity definitions come from `~/.gemini/config/agents` and `<project>/.agents/agents`;
 Claude uses `~/.claude/agents` and `<project>/.claude/agents`. Project files take precedence over
 user files. Overseer previews the frontmatter lines it would change, and writes only the files
-you tick, keeping a `.bak-<stamp>` copy of each in `<state>/backups/`. Gemini CLI does not expose a native launch
+you tick, keeping a `.bak-<stamp>` copy of each in `<state>/backups/`. A project definition that is a
+link to a file outside the project is reported and left as it is; change that file directly. Gemini CLI does not expose a native launch
 effort flag, so profiles cannot set Gemini effort.
 
 Profiles live in the daemon's state dir (`profiles.json`), so the desktop and phone apps share

@@ -4,6 +4,7 @@ use common::{bin, wait, Fx, Reap};
 use overseer::registry::Registry;
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -83,6 +84,15 @@ fn import_brings_everything_over_and_marks_it_done() {
     let fx = Fx::new("import-full", 0);
     let old = old_state(&fx);
     localstorage(&fx);
+    std::fs::write(
+        old.join("board.json"),
+        r#"{"url":"http://127.0.0.1:1/old"}"#,
+    )
+    .unwrap();
+    let notes = old.join("feedback/notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::set_permissions(&notes, PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(notes.join("a.json"), "{}").unwrap();
     let claude = fx.base.join("home/.claude/settings.json");
     std::fs::write(
         &claude,
@@ -148,6 +158,13 @@ fn import_brings_everything_over_and_marks_it_done() {
     assert_eq!(cfg["idleAfterSeconds"], 9);
     assert!(cfg.get("remoteCommand").is_none());
     assert!(fx.state.join("profiles.json").exists());
+    assert!(!fx.state.join("board.json").exists());
+    let copied = fx.state.join("feedback/notes");
+    assert!(copied.join("a.json").exists());
+    assert_eq!(
+        std::fs::metadata(&copied).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
 
     let text = std::fs::read_to_string(&claude).unwrap();
     assert!(
