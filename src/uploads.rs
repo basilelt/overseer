@@ -1,3 +1,4 @@
+use crate::http::Res;
 use crate::sys::OpenOptionsExt;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -7,8 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAX: u64 = 50 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 const NAME_MAX: usize = 80;
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub fn admit(len: Option<u64>, chunked: bool) -> Res<u64> {
     match len {

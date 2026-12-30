@@ -9,7 +9,7 @@ pub mod triage;
 pub mod watch;
 
 use crate::board::publish;
-use crate::http::{err, q, Request};
+use crate::http::{bad, q, res, Request, Res};
 use crate::registry::{col_at, columns, insert_row, sql, Registry};
 use crate::util::percent_decode;
 use crate::util::{format_rfc3339, ulid};
@@ -20,8 +20,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::sync::Mutex;
-
-type Res<T> = Result<T, (u16, String)>;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS review_threads (
@@ -168,10 +166,6 @@ fn trow(r: &Row) -> rusqlite::Result<Thread> {
         created_ms: r.get(col_at!(TCOLUMNS, "created_ms"))?,
         updated_ms: r.get(col_at!(TCOLUMNS, "updated_ms"))?,
     })
-}
-
-fn bad(m: impl Into<String>) -> (u16, String) {
-    (400, m.into())
 }
 
 pub fn open(ctx: &Ctx) -> Res<Registry> {
@@ -390,7 +384,7 @@ pub fn resolve(
             })
         }
         (None, None, Some(id)) => {
-            let reg = Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+            let reg = crate::registry::db(ctx)?;
             let t = crate::tasks::get(&reg, id)?;
             let wt = t
                 .worktree_path
@@ -429,14 +423,13 @@ fn local_branch(wt: &str, b: &str) -> Res<String> {
 }
 
 fn target_q(ctx: &Ctx, r: &Request) -> Res<Target> {
-    let d = |k| q(r, k).map(percent_decode);
     let mut t = resolve(
         ctx,
-        d("worktree").as_deref(),
-        d("line").as_deref(),
-        d("task").as_deref(),
+        r.param("worktree").as_deref(),
+        r.param("line").as_deref(),
+        r.param("task").as_deref(),
     )?;
-    if let Some(b) = d("branch").filter(|b| !b.is_empty()) {
+    if let Some(b) = r.param("branch").filter(|b| !b.is_empty()) {
         t.branch = Some(local_branch(&t.worktree, &b)?);
     }
     Ok(t)
@@ -463,8 +456,7 @@ fn task_of(ctx: &Ctx, wt: &str) -> Option<crate::tasks::Task> {
 
 fn base_hint(ctx: &Ctx, wt: &str) -> Option<String> {
     let t = task_of(ctx, wt)?;
-    crate::git::git(&t.project, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .filter(|b| !b.is_empty())
+    crate::git::current_branch(&t.project)
 }
 
 fn rel(path: &str) -> Res<&str> {
@@ -512,9 +504,7 @@ fn viewed(reg: &Registry, wt: &str) -> Res<BTreeMap<String, String>> {
 }
 
 fn hint_of(ctx: &Ctx, wt: &str) -> (Option<String>, &'static str) {
-    match crate::git::git(wt, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .and_then(|b| diff::created_from(wt, &b))
-    {
+    match crate::git::current_branch(wt).and_then(|b| diff::created_from(wt, &b)) {
         Some(c) => (Some(c), "created"),
         None => (base_hint(ctx, wt), "task"),
     }
@@ -552,7 +542,7 @@ pub fn review(ctx: &Ctx, t: &Target, base: Option<&str>) -> Res<Value> {
     v["linked"] = links(ctx, t)
         .into_iter()
         .map(|w| {
-            let branch = crate::git::git(&w, &["symbolic-ref", "--short", "-q", "HEAD"]);
+            let branch = crate::git::current_branch(&w);
             json!({"worktree": w, "branch": branch})
         })
         .collect();
@@ -666,7 +656,7 @@ fn review_json(
 
 pub fn bases(t: &Target) -> Res<Value> {
     let wt = &t.worktree;
-    let branch = crate::git::git(wt, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    let branch = crate::git::current_branch(wt);
     let (base, source) = diff::base_ref(wt, branch.as_deref(), None, diff::Infer::Full);
     let out = crate::git::git(
         wt,
@@ -728,8 +718,7 @@ pub fn summary(path: &str, defaults: &diff::Defaults) -> Summary {
     .unwrap_or_default();
     let entries: Vec<&str> = status.split('\0').filter(|e| e.len() > 3).collect();
     let untracked = entries.iter().filter(|e| e.starts_with("??")).count();
-    let branch =
-        crate::git::git(path, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
+    let branch = crate::git::current_branch(path);
     let base = diff::base_with(path, branch.as_deref(), defaults);
     let mb = base
         .as_deref()
@@ -1172,7 +1161,10 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let ids: Vec<String> = items.iter().map(|(t, _)| t.id.clone()).collect();
     let task = task_of(ctx, &tg.worktree);
     if kind == "request_changes" {
-        if let Some(t) = task.as_ref().filter(|t| t.status == "in_testing") {
+        if let Some(t) = task
+            .as_ref()
+            .filter(|t| t.status == crate::status::IN_TESTING)
+        {
             let _ = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
         }
     }
@@ -1378,16 +1370,12 @@ fn set_viewed(ctx: &Ctx, b: &Value) -> Res<Value> {
 }
 
 pub fn routes(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Value)> {
-    let out = |code: u16, v: Res<Value>| match v {
-        Ok(v) => (code, v),
-        Err((c, e)) => err(c, e),
-    };
     Some(match (r.method.as_str(), segs) {
-        ("GET", ["v1", "review"]) => out(
+        ("GET", ["v1", "review"]) => res(
             200,
             target_q(ctx, r).and_then(|t| review(ctx, &t, r.param("base").as_deref())),
         ),
-        ("GET", ["v1", "review", "file"]) => out(
+        ("GET", ["v1", "review", "file"]) => res(
             200,
             target_q(ctx, r).and_then(|t| {
                 let p = r.param("path").ok_or_else(|| bad("path required"))?;
@@ -1402,11 +1390,11 @@ pub fn routes(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u1
                 Ok(json!({"path": p, "lines": lines}))
             }),
         ),
-        ("GET", ["v1", "review", "graph"]) => out(
+        ("GET", ["v1", "review", "graph"]) => res(
             200,
             target_q(ctx, r).and_then(|t| graph::route(ctx, &t, r.param("base").as_deref())),
         ),
-        ("GET", ["v1", "review", "map"]) => out(
+        ("GET", ["v1", "review", "map"]) => res(
             200,
             target_q(ctx, r).and_then(|t| {
                 let with: Vec<String> = r
@@ -1418,21 +1406,21 @@ pub fn routes(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u1
                 map::route(ctx, &t, &with)
             }),
         ),
-        ("GET", ["v1", "review", "worktrees"]) => out(
+        ("GET", ["v1", "review", "worktrees"]) => res(
             200,
             target_q(ctx, r).map(|t| related(&t.worktree, &cached_lines(ctx))),
         ),
         ("GET", ["v1", "review", "branches"]) => {
-            out(200, target_q(ctx, r).and_then(|t| branches(&t)))
+            res(200, target_q(ctx, r).and_then(|t| branches(&t)))
         }
-        ("GET", ["v1", "review", "bases"]) => out(200, target_q(ctx, r).and_then(|t| bases(&t))),
-        ("PUT", ["v1", "review", "viewed"]) => out(200, set_viewed(ctx, body)),
-        ("GET", ["v1", "review", "comments"]) => out(200, list(ctx, r)),
-        ("POST", ["v1", "review", "comments"]) => out(201, create(ctx, body)),
-        ("PATCH", ["v1", "review", "comments", id]) => out(200, patch(ctx, id, body)),
-        ("DELETE", ["v1", "review", "comments", id]) => out(200, delete(ctx, id)),
-        ("POST", ["v1", "review", "comments", id, "apply"]) => out(200, apply(ctx, id)),
-        ("POST", ["v1", "review", "submit"]) => out(200, submit(ctx, body)),
+        ("GET", ["v1", "review", "bases"]) => res(200, target_q(ctx, r).and_then(|t| bases(&t))),
+        ("PUT", ["v1", "review", "viewed"]) => res(200, set_viewed(ctx, body)),
+        ("GET", ["v1", "review", "comments"]) => res(200, list(ctx, r)),
+        ("POST", ["v1", "review", "comments"]) => res(201, create(ctx, body)),
+        ("PATCH", ["v1", "review", "comments", id]) => res(200, patch(ctx, id, body)),
+        ("DELETE", ["v1", "review", "comments", id]) => res(200, delete(ctx, id)),
+        ("POST", ["v1", "review", "comments", id, "apply"]) => res(200, apply(ctx, id)),
+        ("POST", ["v1", "review", "submit"]) => res(200, submit(ctx, body)),
         _ => return None,
     })
 }

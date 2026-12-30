@@ -351,7 +351,7 @@ pub fn new_task(l: &Line, project: String, a: Option<&Value>) -> Task {
         title_source: Some(tasks::TITLE_AUTO.into()),
         description: text(a, "goal").unwrap_or_default().to_string(),
         project,
-        status: "pending".into(),
+        status: status::PENDING.into(),
         agent: l.agent.into(),
         model: model_for(l, a).unwrap_or_default(),
         effort: "high".into(),

@@ -1,7 +1,7 @@
 use crate::deliver::{self as shared, Channel, NotIdle, Rules};
 use crate::term::{self, Term};
+use crate::util::same_dir;
 use crate::Line;
-use std::path::Path;
 use std::sync::Arc;
 
 const QUOTE_LINES: usize = 8;
@@ -120,15 +120,6 @@ pub fn format(kind: &str, items: &[Item], body: Option<&str>) -> String {
         out.push_str(&format!("\n\nOverall: {b}"));
     }
     out
-}
-
-fn same_dir(a: &str, b: &str) -> bool {
-    a == b
-        || Path::new(a)
-            .canonicalize()
-            .ok()
-            .zip(Path::new(b).canonicalize().ok())
-            .is_some_and(|(x, y)| x == y)
 }
 
 pub fn target<'a>(

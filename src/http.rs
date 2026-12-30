@@ -53,6 +53,22 @@ pub(crate) fn res(code: u16, r: Result<Value, (u16, String)>) -> (u16, Value) {
     r.map(|v| (code, v)).unwrap_or_else(|(c, e)| err(c, e))
 }
 
+pub type Res<T> = Result<T, (u16, String)>;
+
+pub(crate) fn bad(m: impl Into<String>) -> (u16, String) {
+    (400, m.into())
+}
+
+pub(crate) fn conflict(m: impl Into<String>) -> (u16, String) {
+    (409, m.into())
+}
+
+pub(crate) const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n";
+
+pub(crate) fn switching_protocols(accept: &str) -> String {
+    format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")
+}
+
 fn reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
@@ -114,6 +130,16 @@ pub(crate) fn respond(s: &mut (impl Write + ?Sized), code: u16, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_shortcuts_and_stream_heads_keep_their_bytes() {
+        assert_eq!(bad("x"), (400, "x".to_string()));
+        assert_eq!(conflict("y"), (409, "y".to_string()));
+        assert_eq!(res(201, Ok(json!(1))), (201, json!(1)));
+        assert_eq!(res(201, Err(bad("x"))), (400, json!({"error": "x"})));
+        assert_eq!(SSE_HEAD, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n");
+        assert_eq!(switching_protocols("k="), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: k=\r\n\r\n");
+    }
 
     #[test]
     fn query_helpers_keep_one_convention_each() {

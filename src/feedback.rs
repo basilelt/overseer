@@ -1,12 +1,10 @@
-use crate::http::err;
+use crate::http::{bad, err, Res};
 use crate::sys::OpenOptionsExt;
 use crate::Ctx;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub const REPORT: &str = "@REPORT@";
 const MAX_BODY: usize = 60_000;
@@ -26,10 +24,6 @@ pub fn routes(ctx: &Ctx, method: &str, segs: &[&str], body: &Value) -> Option<(u
         _ => return None,
     };
     Some(r.unwrap_or_else(|(c, e)| err(c, e)))
-}
-
-fn bad(m: impl Into<String>) -> (u16, String) {
-    (400, m.into())
 }
 
 fn text<'a>(b: &'a Value, k: &str) -> &'a str {
@@ -172,7 +166,7 @@ pub fn launch(
 ) -> Res<Value> {
     let (model, effort) = (text(b, "model"), text(b, "effort"));
     let (cols, rows) = crate::term::size(b).map_err(bad)?.unwrap_or((120, 32));
-    let session = agent.session.and_then(|_| crate::runner::uuid().ok());
+    let session = agent.session.and_then(|_| crate::sys::uuid().ok());
     let by_flag = agent.prompt.is_some();
     let by_arg = !by_flag && agent.positional_prompt;
     let extra: &[String] = if agent.start_args {
@@ -180,7 +174,7 @@ pub fn launch(
     } else {
         &[]
     };
-    let reg = crate::registry::Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    let reg = crate::registry::db(ctx)?;
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
     let mut cmd = agent.launch(&crate::agents::Launch {
         model,

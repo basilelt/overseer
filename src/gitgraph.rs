@@ -1,9 +1,9 @@
 use crate::board::publish;
 use crate::git::{git, git_out};
-use crate::http::{q, res, Request};
+use crate::http::{q, res, Request, Res};
 use crate::util::percent_decode;
 use crate::util::{format_rfc3339, ticket};
-use crate::worktrees::{self, valid_sha, Res};
+use crate::worktrees::{self, valid_sha};
 use crate::Ctx;
 use serde_json::{json, Map, Value};
 use std::collections::hash_map::DefaultHasher;
@@ -303,9 +303,8 @@ pub fn graph(ctx: &Ctx, path: &str, r: &Request) -> Res<Value> {
             v
         })
         .collect();
-    let head = git(&root, &["rev-parse", "-q", "--verify", "HEAD"]).map(
-        |sha| json!({"sha": sha, "branch": git(&root, &["symbolic-ref", "-q", "--short", "HEAD"])}),
-    );
+    let head = git(&root, &["rev-parse", "-q", "--verify", "HEAD"])
+        .map(|sha| json!({"sha": sha, "branch": crate::git::current_branch(&root)}));
     let mut v = json!({
         "project": root, "repo": repo, "base": base, "head": head, "refs": refs, "overlays": ov,
         "commits": commits.iter().map(Commit::to_json).collect::<Vec<_>>(),
