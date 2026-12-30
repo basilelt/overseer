@@ -95,14 +95,14 @@ describe('reviewApi requests', () => {
     api.setStatus('t/1', 'resolved');
     api.editComment('c 2', 'new');
     api.remove('c#3');
-    api.apply('t/1');
+    api.apply('t/1', 'c1', ['x']);
     api.viewed('/w', 'a.ts', 'h', true);
     expect(request.mock.calls).toEqual([
       ['POST', '/v1/review/comments', { threadId: 't/1', body: 'ok' }],
       ['PATCH', '/v1/review/comments/t%2F1', { status: 'resolved' }],
       ['PATCH', '/v1/review/comments/c%202', { body: 'new' }],
       ['DELETE', '/v1/review/comments/c%233'],
-      ['POST', '/v1/review/comments/t%2F1/apply'],
+      ['POST', '/v1/review/comments/t%2F1/apply', { commentId: 'c1', lines: ['x'] }],
       ['PUT', '/v1/review/viewed', { worktree: '/w', path: 'a.ts', hash: 'h', viewed: true }],
     ]);
   });

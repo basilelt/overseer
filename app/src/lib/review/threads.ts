@@ -122,19 +122,8 @@ export function parseBody(body: string): Block[] {
   return blocks;
 }
 
-export function suggestionOf(body: string): string[] | null {
-  const s = parseBody(body).filter((b) => b.type === 'suggestion');
-  const last = s.at(-1);
-  return last && last.type === 'suggestion' ? last.lines : null;
-}
-
-export function threadSuggestion(t: Thread): string[] | null {
-  for (let i = t.comments.length - 1; i >= 0; i--) {
-    if (t.comments[i].author !== 'user') continue;
-    const s = suggestionOf(t.comments[i].body);
-    if (s) return s;
-  }
-  return null;
+export function suggestionsOf(body: string): string[][] {
+  return parseBody(body).flatMap((b) => (b.type === 'suggestion' ? [b.lines] : []));
 }
 
 export function suggestionBlock(lines: string[]): string {

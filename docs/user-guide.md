@@ -534,7 +534,8 @@ A new token is generated at each start; open the URL printed by `overseer board`
 
 - Lines are grouped by ticket, then "No ticket", with state, flags (needs input, pinned, orphan,
   duplicate, missing worktree), agent, station, repo, branch, worktree, last activity, PR + CI
-  (read with `gh pr list`, cached 60 s; nothing shown if `gh` is missing or not logged in) and the
+  (read with `gh pr list`, cached 60 s; nothing shown if `gh` is missing or not logged in to the
+  remote's host: run `gh auth login --hostname <host>` for GitHub Enterprise) and the
   env link (`envRef` to `<yardUrl>/envs/<envRef>`).
 - Live: the page listens to `GET /v1/events` (SSE) and refreshes on each change; the daemon sees
   changes at each scan (`--interval`).
@@ -2214,7 +2215,9 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   collapsed entry (`old → new` commits) with **Review this submodule**, which opens its own
   review from the old commit. When the submodule is on a branch the agent created, its changed
   files are listed under that entry too; a submodule left on a detached commit or the default
-  branch only shows the entry, and one with only uncommitted changes is skipped. File tree, unified or split diff, syntax highlighting, unchanged lines folded
+  branch only shows the entry, and one with only uncommitted changes is skipped. A folder counts
+  as a submodule when `.gitmodules` names it, git tracks it as one and it is checked out there.
+  File tree, unified or split diff, syntax highlighting, unchanged lines folded
   (click to expand), a Viewed box per file (unticked again when the file changes). J and K walk
   the files after a click anywhere in the review pane, its toolbar included, except on a text field. The view
   follows the agent's edits live: the daemon watches the worktree (file system events, polling as a fallback) and sends
@@ -2225,10 +2228,13 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   the gutter, and hunks with nothing but low-risk changes fold into one row ("Moved from
   src/x.rs", "Formatting only"): click Show to read them. Folding is separate from Viewed. The
   file tree shows a risk score per file (what is left to read, weighted up for changed
-  signatures and down for tests) and can sort by it. Copied files show as `C` when the repository
+  signatures and down for tests) and can sort by it. A line of code next to a comment counts as
+  logic, a file counts as generated when the marker was already in the base version, and an
+  indentation change counts as logic in Python, YAML and other languages where it matters. Copied files show as `C` when the repository
   sets `git config diff.renames copies`.
 - **Map**: List | Map in the header (the choice is remembered) draws every worktree of the review
-  on one map: the review's worktree, the worktrees the session's agent also edited, and their
+  on one map: the review's worktree, the worktrees the session's agent also edited (of the same
+  repository or of a project Overseer knows), and their
   checked-out submodules, each a region, files sized by bytes, unchanged folders folded into
   grey blocks. Changed files take the colour of the indicator picked above the map: **Real
   logic** (changed lines that are not moves, formatting, renames, imports or generated code),
@@ -2256,8 +2262,8 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   plus `with=` for each extra worktree the review already shows.
 - **Comment**: click a line number (shift-click or drag for a range), write, Add review comment
   (Ctrl/Cmd+Enter). Suggest inserts a ```` ```suggestion ```` block prefilled with the lines; the
-  thread then offers Apply suggestion, which writes it into the worktree if the lines did not
-  change since. Comments stay pending (drafts) until you submit.
+  thread then offers Apply suggestion on each block, which writes that block into the worktree if
+  the lines did not change since. Comments stay pending (drafts) until you submit.
 - **Submit**: Comment, Request changes or Approve sends every pending comment as **one**
   instruction to the agent of that worktree: file and line range, the quoted code, your comment,
   suggestions as a unified diff, the thread ids, then your overall comment. It is typed into the

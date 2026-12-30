@@ -158,16 +158,26 @@ pub fn parse_header(h: &str) -> Option<(u32, u32, u32, u32)> {
     Some((os, ol, ns, nl))
 }
 
-pub fn parse_patch(patch: &str) -> Vec<(bool, Vec<Hunk>)> {
-    let mut out: Vec<(bool, Vec<Hunk>)> = vec![];
+#[derive(Debug, Default)]
+pub struct Section<'a> {
+    pub names: &'a str,
+    pub binary: bool,
+    pub hunks: Vec<Hunk>,
+}
+
+pub fn parse_patch(patch: &str) -> Vec<Section<'_>> {
+    let mut out: Vec<Section> = vec![];
     let (mut old, mut new) = (0u32, 0u32);
     let (mut used_old, mut used_new) = (0u32, 0u32);
     for raw in patch.split('\n') {
-        if raw.starts_with("diff --git ") {
-            out.push((false, vec![]));
+        if let Some(names) = raw.strip_prefix("diff --git ") {
+            out.push(Section {
+                names,
+                ..Default::default()
+            });
             continue;
         }
-        let Some((binary, hunks)) = out.last_mut() else {
+        let Some(Section { binary, hunks, .. }) = out.last_mut() else {
             continue;
         };
         if hunks.is_empty() && raw.starts_with("Binary files ") {
@@ -221,12 +231,12 @@ pub fn parse_patch(patch: &str) -> Vec<(bool, Vec<Hunk>)> {
     out
 }
 
-fn status_of(code: &str) -> &'static str {
-    match code.as_bytes().first() {
-        Some(b'A') => "added",
-        Some(b'D') => "deleted",
-        Some(b'R') => "renamed",
-        Some(b'C') => "copied",
+fn status_of(code: u8) -> &'static str {
+    match code {
+        b'A' => "added",
+        b'D' => "deleted",
+        b'R' => "renamed",
+        b'C' => "copied",
         _ => "modified",
     }
 }
@@ -237,24 +247,111 @@ fn sha(s: &str) -> Option<String> {
     Some(s.to_string()).filter(|s| !s.is_empty() && s.bytes().any(|b| b != b'0'))
 }
 
-fn raw_status(z: &str) -> Vec<(&'static str, String, String, Sub)> {
-    let mut it = z.split('\0').filter(|s| !s.is_empty());
+struct Change {
+    status: &'static str,
+    code: u8,
+    old: String,
+    new: String,
+    checked_out: bool,
+    sub: Sub,
+}
+
+fn raw_changes(z: &str) -> (Vec<Change>, &str) {
     let mut out = vec![];
-    while let Some(meta) = it.next() {
-        let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-        let code = f.get(4).copied().unwrap_or("M");
-        let st = status_of(code);
-        let Some(a) = it.next() else { break };
-        let b = if code.starts_with('R') || code.starts_with('C') {
-            it.next().unwrap_or(a)
-        } else {
-            a
+    let mut rest = z;
+    while rest.starts_with(':') {
+        let mut next = || {
+            let (field, after) = rest.split_once('\0')?;
+            rest = after;
+            Some(field)
         };
-        let sub = (f.first() == Some(&"160000") || f.get(1) == Some(&"160000"))
-            .then(|| (f.get(2).and_then(|s| sha(s)), f.get(3).and_then(|s| sha(s))));
-        out.push((st, a.to_string(), b.to_string(), sub));
+        let (Some(meta), Some(a)) = (next(), next()) else {
+            break;
+        };
+        let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let code = f.get(4).and_then(|c| c.bytes().next()).unwrap_or(b'M');
+        let b = match code {
+            b'R' | b'C' => next().unwrap_or(a),
+            _ => a,
+        };
+        let modes = [f.first(), f.get(1)].map(|m| m.copied().unwrap_or_default());
+        let gitlink = modes.contains(&"160000")
+            && modes
+                .iter()
+                .all(|m| *m == "160000" || m.bytes().all(|b| b == b'0'));
+        out.push(Change {
+            status: status_of(code),
+            code,
+            old: a.to_string(),
+            new: b.to_string(),
+            checked_out: modes[1] == "160000",
+            sub: gitlink.then(|| (f.get(2).and_then(|s| sha(s)), f.get(3).and_then(|s| sha(s)))),
+        });
     }
+    (out, rest.trim_start_matches('\0'))
+}
+
+fn quoted(name: &str) -> String {
+    if !name
+        .bytes()
+        .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | 0x7f))
+    {
+        return name.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in name.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x07' => out.push_str("\\a"),
+            '\x08' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\x0b' => out.push_str("\\v"),
+            '\x0c' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                out.push_str(&format!("\\{:03o}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
     out
+}
+
+fn paired(z: &str) -> Result<Vec<(Change, bool, Vec<Hunk>)>, String> {
+    let (changes, patch) = raw_changes(z);
+    let mut sections = parse_patch(patch).into_iter().peekable();
+    let mut out: Vec<(Change, bool, Vec<Hunk>)> = Vec::with_capacity(changes.len());
+    let mut it = changes.into_iter().peekable();
+    while let Some(c) = it.next() {
+        if c.code == b'U' && it.peek().is_some_and(|n| n.new == c.new) {
+            continue;
+        }
+        let names = format!(
+            "{} {}",
+            quoted(&format!("a/{}", c.old)),
+            quoted(&format!("b/{}", c.new))
+        );
+        let (mut binary, mut hunks) = (false, vec![]);
+        for _ in 0..match c.code {
+            b'U' => 0,
+            b'T' => 2,
+            _ => 1,
+        } {
+            let Some(s) = sections.next_if(|s| s.names == names) else {
+                break;
+            };
+            binary |= s.binary;
+            hunks.extend(s.hunks);
+        }
+        out.push((c, binary, hunks));
+    }
+    match sections.next() {
+        Some(s) => Err(format!("git diff: unexpected patch for {}", s.names)),
+        None => Ok(out),
+    }
 }
 
 fn sub_head(hunks: &[Hunk]) -> Option<String> {
@@ -560,37 +657,38 @@ fn renames(wt: &str) -> &'static str {
 
 fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
     let detect = renames(wt);
-    let mut ns_args = vec![
+    let mut args = vec![
         "diff",
         "--no-ext-diff",
-        detect,
-        "--raw",
-        "--no-abbrev",
-        "-z",
-        "--ignore-submodules=none",
-    ];
-    ns_args.extend_from_slice(range);
-    ns_args.push("--");
-    let ns = git_out(wt, &ns_args)?;
-    let mut p_args = vec![
-        "diff",
-        "--no-ext-diff",
+        "--no-textconv",
         "--no-color",
         detect,
+        "--raw",
+        "-p",
+        "--no-abbrev",
+        "-z",
         "--ignore-submodules=none",
         "--submodule=short",
         "--src-prefix=a/",
         "--dst-prefix=b/",
     ];
-    p_args.extend_from_slice(range);
-    p_args.push("--");
-    let patch = git_out(wt, &p_args)?;
-    let parsed = parse_patch(&patch);
+    args.extend_from_slice(range);
+    args.push("--");
+    let out = git_out(wt, &args)?;
     let mut files = vec![];
-    for ((status, old, new, sub), (binary, hunks)) in raw_status(&ns).into_iter().zip(parsed) {
+    for (change, binary, hunks) in paired(&out)? {
+        let Change {
+            status,
+            old,
+            new,
+            checked_out,
+            sub,
+            ..
+        } = change;
         if let Some((from, to)) = sub {
             let to = to.or_else(|| (status != "deleted").then(|| sub_head(&hunks)).flatten());
-            let (inner, base) = match (&from, range.len() > 1, &to) {
+            let (inner, base) = match (from.as_ref().filter(|_| checked_out), range.len() > 1, &to)
+            {
                 (Some(f), false, _) => expand(wt, &new, f, None),
                 (Some(f), true, Some(t)) => expand(wt, &new, f, Some(t)),
                 _ => (vec![], None),
@@ -638,8 +736,9 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
 }
 
 fn expand(wt: &str, sub: &str, from: &str, to: Option<&str>) -> (Vec<File>, Option<String>) {
-    let dir = Path::new(wt).join(sub);
-    let dir = dir.to_string_lossy();
+    let Some(dir) = crate::submodules::checkout(wt, sub) else {
+        return (vec![], None);
+    };
     if git_out(&dir, &["rev-parse", "--show-prefix"]).map_or(true, |p| !p.trim().is_empty()) {
         return (vec![], None);
     }
@@ -817,8 +916,7 @@ pub fn lines_at(wt: &str, rev: &str, path: &str) -> Option<Vec<String>> {
             .strip_prefix("160000 commit ")
             .and_then(|t| t.split('\t').next())
         {
-            let dir = Path::new(wt).join(sub);
-            return lines_at(&dir.to_string_lossy(), sha, rest);
+            return lines_at(&crate::submodules::checkout(wt, sub)?, sha, rest);
         }
     }
     None
@@ -839,7 +937,7 @@ mod tests {
         let p = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,3 +1,4 @@ fn\n a\n-b\n+B\n+C\n c\ndiff --git a/y b/y\nBinary files a/y and b/y differ\n";
         let v = parse_patch(p);
         assert_eq!(v.len(), 2);
-        let h = &v[0].1[0];
+        let h = &v[0].hunks[0];
         assert_eq!(
             (h.old_start, h.old_lines, h.new_start, h.new_lines),
             (1, 3, 1, 4)
@@ -855,7 +953,7 @@ mod tests {
                 ("ctx", Some(3), Some(4))
             ]
         );
-        assert!(v[1].0 && v[1].1.is_empty());
+        assert!(v[1].binary && v[1].hunks.is_empty());
         assert_eq!(parse_header("@@ -0,0 +1 @@"), Some((0, 0, 1, 1)));
     }
 
@@ -1127,11 +1225,72 @@ mod tests {
     #[test]
     fn raw_status_handles_renames_and_submodules() {
         let z = ":100644 100644 aa bb M\0a.rs\0:100644 100644 aa aa R087\0old.rs\0new.rs\0:100644 000000 aa 0000 D\0gone.rs\0:160000 160000 c1 0000000 M\0vendor/lib\0";
-        let v = raw_status(z);
-        assert_eq!(v[1].0, "renamed");
-        assert_eq!((v[1].1.as_str(), v[1].2.as_str()), ("old.rs", "new.rs"));
-        assert_eq!(v[2].0, "deleted");
-        assert_eq!(v[0].3, None);
-        assert_eq!(v[3].3, Some((Some("c1".into()), None)));
+        let (v, rest) = raw_changes(z);
+        assert_eq!(v[1].status, "renamed");
+        assert_eq!((v[1].old.as_str(), v[1].new.as_str()), ("old.rs", "new.rs"));
+        assert_eq!(v[2].status, "deleted");
+        assert_eq!(v[0].sub, None);
+        assert_eq!(v[3].sub, Some((Some("c1".into()), None)));
+        assert_eq!((v.len(), rest), (4, ""));
+    }
+
+    #[test]
+    fn a_patch_that_does_not_match_the_changes_is_refused() {
+        let raw = ":100644 100644 aa bb M\0a.rs\0";
+        let patch = |f: &str| {
+            format!("{raw}\0diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-a\n+b\n")
+        };
+        assert_eq!(paired(&patch("a.rs")).unwrap()[0].2.len(), 1);
+        assert!(paired(&patch("b.rs")).is_err());
+        assert_eq!(quoted("a/e f\u{e9}"), "a/e f\u{e9}");
+        assert_eq!(quoted("a/t\tq\"\u{1}"), "\"a/t\\tq\\\"\\001\"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hunks_stay_with_their_file_during_a_conflict() {
+        let d = std::env::temp_dir().join(format!("sb-pairs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(d.join(f), t).unwrap();
+        run(&d, &["init", "-q", "-b", "main"]);
+        for f in ["a", "clash", "link", "z\té"] {
+            write(f, "one\n");
+        }
+        run(&d, &["add", "-A"]);
+        run(&d, &["commit", "-q", "-m", "base"]);
+        run(&d, &["checkout", "-q", "-b", "side"]);
+        write("clash", "side\n");
+        run(&d, &["commit", "-q", "-am", "side"]);
+        run(&d, &["checkout", "-q", "main"]);
+        write("clash", "main\n");
+        run(&d, &["commit", "-q", "-am", "main"]);
+        let merged = crate::git::fixture::cmd(&d)
+            .args(["merge", "-q", "side"])
+            .output()
+            .unwrap();
+        assert!(!merged.status.success());
+        write("a", "new a\n");
+        write("z\té", "new z\n");
+        std::fs::remove_file(d.join("link")).unwrap();
+        std::os::unix::fs::symlink("a", d.join("link")).unwrap();
+        let files = tracked(&d.to_string_lossy(), &["HEAD"]).unwrap();
+        let added = |p: &str| -> Vec<&str> {
+            files
+                .iter()
+                .filter(|f| f.path == p)
+                .flat_map(|f| &f.hunks)
+                .flat_map(|h| &h.lines)
+                .filter(|l| l.kind == "add")
+                .map(|l| l.text.as_str())
+                .collect()
+        };
+        let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["a", "clash", "link", "z\té"]);
+        assert_eq!(added("a"), ["new a"]);
+        assert_eq!(added("link"), ["a"]);
+        assert_eq!(added("z\té"), ["new z"]);
+        assert!(added("clash").contains(&"side"));
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

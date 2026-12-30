@@ -73,11 +73,52 @@ pub fn gh_env(cmd: &mut Command) -> &mut Command {
         .env("NO_COLOR", "1")
 }
 
+const OWN_SETTINGS: [&str; 6] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "safe.bareRepository=explicit",
+];
+
+pub fn own_settings(args: &[&str]) -> &'static [&'static str] {
+    if limit_for(args) == TIMEOUT {
+        &OWN_SETTINGS
+    } else {
+        &OWN_SETTINGS[..4]
+    }
+}
+
+pub fn command(program: &str, dir: &str, args: &[&str]) -> Command {
+    #[cfg(test)]
+    counting::started(dir);
+    let mut c = Command::new(program);
+    c.arg("-C").arg(dir).args(own_settings(args));
+    c
+}
+
+#[cfg(test)]
+pub mod counting {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static DIRS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    }
+
+    pub fn started(dir: &str) {
+        DIRS.with(|d| d.borrow_mut().push(dir.to_string()));
+    }
+
+    pub fn dirs<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let before = DIRS.with(|d| d.borrow().len());
+        let out = f();
+        (out, DIRS.with(|d| d.borrow_mut().split_off(before)))
+    }
+}
+
 pub fn run_in(program: &str, dir: &str, args: &[&str], limit: Duration) -> Result<Output, String> {
-    output_within(
-        git_read_env(Command::new(program).arg("-C").arg(dir).args(args)),
-        limit,
-    )
+    output_within(git_read_env(command(program, dir, args).args(args)), limit)
 }
 
 pub fn run_gh<I, S>(args: I, limit: Duration) -> Result<Output, RunError>
@@ -91,9 +132,7 @@ where
 pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
     let out = output_within(
         git_env(
-            Command::new("git")
-                .arg("-C")
-                .arg(dir)
+            command("git", dir, args)
                 .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
                 .args(args),
         ),
@@ -581,7 +620,9 @@ mod tests {
         });
         assert!(gone, "sleep {child} outlived the timeout");
         let fast = run_in("/bin/echo", "x", &["ok"], Duration::from_secs(5)).unwrap();
-        assert_eq!(String::from_utf8_lossy(&fast.stdout).trim(), "-C x ok");
+        let said = String::from_utf8_lossy(&fast.stdout).trim().to_string();
+        assert!(said.starts_with("-C x -c core.fsmonitor=false "), "{said}");
+        assert!(said.ends_with(" ok"), "{said}");
         let _ = std::fs::remove_dir_all(d);
     }
 

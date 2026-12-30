@@ -17,7 +17,7 @@ pub struct Spec {
     pub defs: &'static [(&'static str, &'static str)],
 }
 
-const C_LIKE: &[&str] = &["//", "/*", "*/", "* "];
+const C_LIKE: &[&str] = &["//", "/*", "*/"];
 
 const RUST: Spec = Spec {
     comments: C_LIKE,
@@ -76,7 +76,7 @@ const TS: Spec = Spec {
 };
 
 const SVELTE: Spec = Spec {
-    comments: &["//", "/*", "*/", "* ", "<!--", "-->"],
+    comments: &["//", "/*", "*/", "<!--", "-->"],
     ..TS
 };
 
@@ -160,11 +160,34 @@ impl Lang {
     }
 
     pub fn is_comment(self, line: &str) -> bool {
-        let t = line.trim_start();
-        let spec = self.spec();
-        !t.is_empty()
-            && (spec.comments.iter().any(|p| t.starts_with(p))
-                || (t.trim_end() == "*" && spec.comments.contains(&"* ")))
+        let t = line.trim();
+        let Some(open) = self.spec().comments.iter().find(|p| t.starts_with(**p)) else {
+            return false;
+        };
+        let rest = &t[open.len()..];
+        let alone = |close: &str| match rest.split_once(close) {
+            Some((_, after)) => after.trim().is_empty(),
+            None => true,
+        };
+        match *open {
+            "/*" => alone("*/"),
+            "<!--" => alone("-->"),
+            "\"\"\"" | "'''" => match rest.split_once(open) {
+                Some((_, after)) => after.trim().is_empty(),
+                None => !rest.contains(['(', ')', '[', ']', '{', '}', '=', ';', '%', '+']),
+            },
+            "*/" | "-->" => rest.trim().is_empty(),
+            "//" if self == Lang::Svelte => !rest.contains(['<', '{']),
+            _ => true,
+        }
+    }
+
+    pub fn in_block(self, line: &str) -> bool {
+        let t = line.trim();
+        self.spec().comments.contains(&"/*")
+            && (t == "*" || t.starts_with("* "))
+            && t.split_once("*/")
+                .is_none_or(|(_, after)| after.trim().is_empty())
     }
 
     pub fn is_import(self, line: &str) -> bool {
@@ -361,6 +384,81 @@ fn impl_name(rest: &str) -> Option<String> {
     let base = target.split('<').next().unwrap_or(target);
     let last = base.rsplit("::").next().unwrap_or(base);
     ident(last)
+}
+
+pub fn indent_matters(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    name.eq_ignore_ascii_case("makefile")
+        || matches!(
+            ext,
+            "py" | "pyi"
+                | "pyx"
+                | "bzl"
+                | "star"
+                | "yaml"
+                | "yml"
+                | "mk"
+                | "sass"
+                | "pug"
+                | "haml"
+                | "slim"
+                | "coffee"
+                | "nim"
+                | "hs"
+                | "fs"
+                | "fsx"
+                | "gd"
+        )
+}
+
+pub fn declares(lang: Lang, line: &str, name: &str) -> bool {
+    if lang.def(line).is_some_and(|(_, n)| n == name) {
+        return true;
+    }
+    let mut from = 0;
+    while let Some(at) = line[from..].find(name) {
+        let (start, end) = (from + at, from + at + name.len());
+        from = end;
+        if line[..start].ends_with(is_ident) || line[end..].starts_with(is_ident) {
+            continue;
+        }
+        let before = line[..start].trim_end();
+        let word = before.rsplit(|c| !is_ident(c)).next().unwrap_or("");
+        if matches!(
+            word,
+            "let"
+                | "const"
+                | "var"
+                | "mut"
+                | "static"
+                | "final"
+                | "fn"
+                | "func"
+                | "function"
+                | "def"
+                | "class"
+                | "struct"
+                | "enum"
+                | "union"
+                | "trait"
+                | "type"
+                | "interface"
+        ) {
+            return true;
+        }
+        let after = line[end..].trim_start();
+        if before.is_empty()
+            && match lang {
+                Lang::Go => after.starts_with(":="),
+                Lang::Python => after.starts_with('=') && !after.starts_with("=="),
+                _ => false,
+            }
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn generated(path: &str, head: &[&str]) -> bool {

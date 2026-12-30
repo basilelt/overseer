@@ -263,30 +263,10 @@ fn resolves(wt: &str, rev: &str) -> Option<String> {
 }
 
 fn submodules(wt: &str) -> Vec<Value> {
-    git(
-        wt,
-        &[
-            "config",
-            "--file",
-            ".gitmodules",
-            "--get-regexp",
-            r"^submodule\..*\.path$",
-        ],
-    )
-    .map(|s| {
-        s.lines()
-            .filter_map(|l| l.split_once(' ').map(|(_, p)| p.to_string()))
-            .filter_map(|p| {
-                let dir = Path::new(wt).join(&p);
-                if !dir.join(".git").exists() {
-                    return None;
-                }
-                let top = git(dir.to_str()?, &["rev-parse", "--show-toplevel"])?;
-                Some(json!({"path": p, "worktree": top}))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::submodules::list(wt)
+        .into_iter()
+        .map(|(path, dir)| json!({"path": path, "worktree": dir}))
+        .collect()
 }
 
 pub fn status(wt: &str) -> Res<Value> {

@@ -18,20 +18,23 @@ pub struct Item {
 }
 
 pub fn split_suggestion(body: &str) -> (String, Option<Vec<String>>) {
+    let (text, mut sugg) = suggestions(body);
+    (text, sugg.pop())
+}
+
+pub fn suggestions(body: &str) -> (String, Vec<Vec<String>>) {
     let mut text = vec![];
-    let mut sugg: Option<Vec<String>> = None;
+    let mut sugg: Vec<Vec<String>> = vec![];
     let mut cur: Option<Vec<String>> = None;
     for l in body.lines() {
         match &mut cur {
             None if l.trim_start().starts_with("```suggestion") => cur = Some(vec![]),
             None => text.push(l),
-            Some(_) if l.trim_start().starts_with("```") => sugg = cur.take(),
+            Some(_) if l.trim_start().starts_with("```") => sugg.extend(cur.take()),
             Some(c) => c.push(l.to_string()),
         }
     }
-    if cur.is_some() {
-        sugg = cur;
-    }
+    sugg.extend(cur);
     (text.join("\n").trim().to_string(), sugg)
 }
 

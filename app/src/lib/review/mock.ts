@@ -3,7 +3,7 @@ import type { EventType, LocalLine, Task } from '../types';
 import { lineDiff } from './linediff';
 import { annotate, mockGraph } from './mocktriage';
 import { mockMap } from './mockmap';
-import { threadSuggestion } from './threads';
+import { suggestionsOf } from './threads';
 import type { Bases, Branches, Delivery, Related, ReviewCommit, ReviewComment, ReviewDiff, ReviewFile, Side, SubmitKind, Thread } from './types';
 
 export const MOCK_WORKTREE = '/home/alice/worktrees/overseer/feat-term-resize';
@@ -714,7 +714,7 @@ export class MockReview {
     }
     if (method === 'POST' && path === '/v1/review/comments') return this.create(body);
     if (method === 'POST' && path === '/v1/review/submit') return this.submit(body);
-    if ((m = path.match(/^\/v1\/review\/comments\/([^/]+)\/apply$/)) && method === 'POST') return this.apply(decodeURIComponent(m[1]));
+    if ((m = path.match(/^\/v1\/review\/comments\/([^/]+)\/apply$/)) && method === 'POST') return this.apply(decodeURIComponent(m[1]), body);
     if ((m = path.match(/^\/v1\/review\/comments\/([^/]+)$/))) {
       const id = decodeURIComponent(m[1]);
       if (method === 'PATCH') return this.patch(id, body);
@@ -774,11 +774,29 @@ export class MockReview {
     return { deleted: id };
   }
 
-  private apply(id: string): Thread {
+  private suggestion(t: Thread, b: any): string[] {
+    let from = t.comments.filter((c) => c.author === 'user');
+    if (typeof b?.commentId === 'string') {
+      const c = t.comments.find((x) => x.id === b.commentId);
+      if (!c) throw new DaemonError(404, `no comment ${b.commentId} in this thread`);
+      if (c.author !== 'user') throw new DaemonError(409, 'only your own suggestions can be applied');
+      from = [c];
+    }
+    let found = from.flatMap((c) => suggestionsOf(c.body));
+    if (!found.length) throw new DaemonError(409, 'the thread has no suggestion');
+    if (Array.isArray(b?.lines)) {
+      found = found.filter((s) => s.length === b.lines.length && s.every((l, i) => l === b.lines[i])).slice(0, 1);
+      if (!found.length) throw new DaemonError(409, 'the suggestion changed; reload the review');
+    }
+    if (found.length > 1) throw new DaemonError(409, 'the thread has several suggestions');
+    return found[0];
+  }
+
+  private apply(id: string, b: any): Thread {
     const { t } = this.find(id);
-    const s = threadSuggestion(t);
     const f = this.files.find((x) => x.path === t.path);
-    if (!s || !f || f.now === null || t.outdated) throw new DaemonError(409, 'no suggestion to apply');
+    if (!f || f.now === null || t.outdated || t.side !== 'new') throw new DaemonError(409, 'the commented lines are outdated');
+    const s = this.suggestion(t, b);
     const cur = lines(f.now);
     if (cur.slice(t.line - 1, t.endLine).join('\n') !== t.code) throw new DaemonError(409, 'the lines changed since the comment');
     f.now = [...cur.slice(0, t.line - 1), ...s, ...cur.slice(t.endLine)].join('\n') + '\n';

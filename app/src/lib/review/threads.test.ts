@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as D from './draft';
-import { applySuggestion, batch, canSubmit, chips, countByFile, insertSuggestion, parseBody, previewSuggestion, reopenStatus, threadSuggestion, withStatus } from './threads';
+import { applySuggestion, batch, canSubmit, chips, countByFile, insertSuggestion, parseBody, previewSuggestion, reopenStatus, suggestionsOf, withStatus } from './threads';
 import { unresolvedByWorktree } from './unresolved';
 import type { Delivery, ReviewComment, Thread } from './types';
 
@@ -79,10 +79,9 @@ describe('suggestions', () => {
     ]);
   });
 
-  it('takes the last user suggestion of a thread', () => {
-    const t = thread({ comments: [c('```suggestion\none\n```'), c('```suggestion\ntwo\n```', false, 'agent'), c('no code')] });
-    expect(threadSuggestion(t)).toEqual(['one']);
-    expect(threadSuggestion(thread())).toBeNull();
+  it('lists every suggestion of a comment in order', () => {
+    expect(suggestionsOf('```suggestion\none\n```\nor\n```suggestion\ntwo\n2\n```')).toEqual([['one'], ['two', '2']]);
+    expect(suggestionsOf('no code')).toEqual([]);
     expect(insertSuggestion('', ['x'])).toBe('```suggestion\nx\n```');
   });
 

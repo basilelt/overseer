@@ -91,9 +91,23 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
 }
 
 pub fn run(bin: &str, dir: Option<&Path>, args: &[&str], timeout: Duration) -> Res<String> {
+    run_with(bin, dir, args, timeout, |_| ())
+}
+
+pub fn run_with(
+    bin: &str,
+    dir: Option<&Path>,
+    args: &[&str],
+    timeout: Duration,
+    setup: impl FnOnce(&mut Command),
+) -> Res<String> {
     let mut cmd = Command::new(bin);
+    setup(&mut cmd);
     if let Some(d) = dir {
         cmd.current_dir(d);
+    }
+    if bin == "git" {
+        cmd.args(crate::git::own_settings(args));
     }
     crate::git::gh_env(crate::git::git_env(cmd.args(args)));
     let out = crate::exec::run_tracked(&mut cmd, timeout, Child::track).map_err(|e| match e {

@@ -411,9 +411,9 @@ export class ReviewStore {
     }
   }
 
-  async apply(t: Thread) {
+  async apply(t: Thread, commentId: string, lines: string[]) {
     if (inFlight(`apply:${t.id}`)) return;
-    const next = await this.run(single(`apply:${t.id}`, () => this.api.apply(t.id)));
+    const next = await this.run(single(`apply:${t.id}`, () => this.api.apply(t.id, commentId, lines)));
     if (next) {
       this.put(next);
       this.reloadDiff([t.path]);
