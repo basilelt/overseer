@@ -607,6 +607,14 @@ describe('itemMenu', () => {
     expect(app.select).toHaveBeenCalledWith('line:a');
   });
 
+  it('selects nothing when another host was opened before the answer', async () => {
+    app.items = [{ key: 'line:a', lineId: 'a' }];
+    app.data.lines = [liveLine('a')];
+    app.openTerm.mockResolvedValueOnce(null);
+    await pick(itemMenu('line:a'), t('line.attach')).run!();
+    expect(app.select).not.toHaveBeenCalled();
+  });
+
   it('reports a failed line action without selecting', async () => {
     app.items = [{ key: 'line:a', lineId: 'a' }];
     app.data.lines = [liveLine('a')];
