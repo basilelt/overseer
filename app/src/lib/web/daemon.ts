@@ -21,14 +21,15 @@ import { errorText } from '../error-text';
 
 export interface WebDeps {
   kv: KV;
-  relay: (url: string) => Promise<RawTransport>;
+  relay: (url: string, signal?: AbortSignal) => Promise<RawTransport>;
   ssh: typeof realSshConnect;
   sleep: (ms: number, wake: Promise<void>) => Promise<void>;
   visible: () => boolean;
+  online: () => boolean;
   phone: () => boolean;
 }
 
-const wakeable = (ms: number, wake: Promise<void>) =>
+export const wakeable = (ms: number, wake: Promise<void>) =>
   new Promise<void>((resolve) => {
     const t = setTimeout(resolve, ms);
     void wake.then(() => {
@@ -40,10 +41,11 @@ const wakeable = (ms: number, wake: Promise<void>) =>
 export function defaultDeps(): WebDeps {
   return {
     kv: idbKV(),
-    relay: connectRelay,
+    relay: (url, signal) => connectRelay(url, signal),
     ssh: realSshConnect,
     sleep: wakeable,
     visible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+    online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
     phone: () => typeof matchMedia !== 'undefined' && matchMedia('(max-width: 700px)').matches,
   };
 }
@@ -59,14 +61,21 @@ export function pinId(h: Pick<SavedHost, 'host' | 'port' | 'relay'>): string {
   return `${via}${h.host}:${h.port}`;
 }
 export const PROBE_MS = 5_000;
+export const STEADY_MS = 10_000;
+export const STREAM_MS = 1_000;
 export const BACKGROUND_DELAY_MS = 200;
 export const BATCH_MAX = 64 * 1024;
-
-class Fatal extends Error {}
 
 interface Link {
   mux: Mux;
   session: SshSession;
+}
+
+interface Dial {
+  interactive: boolean;
+  over: boolean;
+  opened: (() => void)[];
+  say: (s: ConnState) => void;
 }
 
 const SSH_CODES: Record<Exclude<SshError['code'], 'auth'>, WebErrorCode> = {
@@ -84,7 +93,7 @@ export function describeSshError(host: SavedHost, e: unknown): { message: string
     return { message, fatal: FATAL_CODES.includes(code), code };
   }
   const code = errorCode(e);
-  return { message: errorText(e), fatal: e instanceof Fatal || (code !== undefined && FATAL_CODES.includes(code)), code };
+  return { message: errorText(e), fatal: code !== undefined && FATAL_CODES.includes(code), code };
 }
 
 export class WebDaemon implements DaemonClient {
@@ -99,8 +108,16 @@ export class WebDaemon implements DaemonClient {
   private waiters: ((l: Link | null) => void)[] = [];
   private prompts = new Map<number, (a: string | null) => void>();
   private promptId = 0;
-  private wakeNow: (() => void) | null = null;
-  private retrying = false;
+  private nudges = new Set<() => void>();
+  private woken = false;
+  private probe: { link: Link; done: Promise<void> } | null = null;
+  private abortDial: (() => void) | null = null;
+  private hurryDial: (() => void) | null = null;
+  private hurried = false;
+  private flaps = 0;
+  private subs = 0;
+  private live = false;
+  private answeredAt = -Infinity;
   private stash = new Map<string, { name: string; bytes: Uint8Array }>();
   private stashId = 0;
   private downs = new Set<() => void>();
@@ -115,19 +132,42 @@ export class WebDaemon implements DaemonClient {
     this.onState?.(s);
   }
 
+  private resumed(): void {
+    if (this.live || !this.target) return;
+    this.live = true;
+    this.emit({ phase: 'connected', target: this.target });
+  }
+
+  private async pause(ms: number | null): Promise<void> {
+    let nudge!: () => void;
+    const wake = new Promise<void>((r) => (nudge = r));
+    this.nudges.add(nudge);
+    await (ms === null ? wake : this.d.sleep(ms, wake));
+    this.nudges.delete(nudge);
+  }
+
+  private nudge(): void {
+    for (const f of [...this.nudges]) f();
+  }
+
   async connect(target: HostTarget, onState: (s: ConnState) => void, _opts: ConnectOptions = {}): Promise<void> {
-    await this.teardown();
+    this.teardown();
     const gen = ++this.gen;
     this.failed = false;
+    this.flaps = 0;
     this.target = target;
     this.onState = onState;
     const host = (await this.savedHosts()).find((h) => h.id === target.host);
+    if (gen !== this.gen) throw new DaemonError(0, new WebError('cancelled').message);
     if (!host) throw new DaemonError(404, new WebError('unknownServer').message);
     try {
       const link = await this.establish(host, target, gen, true);
-      if (gen !== this.gen) return link.mux.close();
       this.adopt(link, host, target, gen);
-      this.emit({ phase: 'connected', target, version: await this.version().catch(() => undefined) });
+      const version = await this.version().catch(() => undefined);
+      if (gen !== this.gen) throw new WebError('cancelled');
+      if (this.link !== link) return;
+      this.live = true;
+      this.emit({ phase: 'connected', target, version });
     } catch (e) {
       const { message, code } = describeSshError(host, e);
       if (gen === this.gen) this.emit({ phase: 'error', target, error: message, errorCode: code });
@@ -141,10 +181,18 @@ export class WebDaemon implements DaemonClient {
   }
 
   private adopt(link: Link, host: SavedHost, target: HostTarget, gen: number): void {
+    if (gen !== this.gen) {
+      link.mux.close();
+      link.session.close();
+      throw new WebError('cancelled');
+    }
+    const since = Date.now();
     this.link = link;
     const dead = () => {
       if (this.link !== link) return;
       this.link = null;
+      this.live = false;
+      this.flaps = Date.now() - since < STEADY_MS ? this.flaps + 1 : 0;
       link.mux.close();
       link.session.close();
       for (const f of [...this.downs]) f();
@@ -156,85 +204,123 @@ export class WebDaemon implements DaemonClient {
     const ws = this.waiters;
     this.waiters = [];
     for (const w of ws) w(link);
+    this.nudge();
+    if (link.mux.closed) dead();
   }
 
   private async establish(host: SavedHost, target: HostTarget, gen: number, interactive: boolean): Promise<Link> {
-    const cleanup: (() => void)[] = [];
+    const dial: Dial = { interactive, over: false, opened: [], say: (s) => dial.over || this.emit(s) };
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stalled = new Promise<never>((_, reject) => {
-      const arm = () => {
+    let abort!: () => void;
+    const stopped = new Promise<never>((_, reject) => {
+      const stop = (e: Error) => {
+        dial.over = true;
+        for (const f of dial.opened) f();
+        reject(e);
+      };
+      const arm = (ms = SETUP_MS) => {
         timer = setTimeout(() => {
           if (this.prompts.size) return arm();
-          for (const f of cleanup) f();
-          reject(new WebError('timeout', { host: host.host }));
-        }, SETUP_MS);
+          const left = this.answeredAt + SETUP_MS - performance.now();
+          if (left > 0) return arm(left);
+          stop(new WebError('timeout', { host: host.host }));
+        }, ms);
       };
       arm();
+      abort = () => stop(new WebError('cancelled'));
     });
+    this.abortDial = abort;
+    this.hurryDial = interactive
+      ? null
+      : () => {
+          this.hurryDial = null;
+          clearTimeout(timer);
+          timer = setTimeout(abort, PROBE_MS);
+        };
+    if (this.hurried) this.hurryDial?.();
+    this.hurried = false;
     try {
-      return await Promise.race([this.dial(host, target, gen, interactive, cleanup), stalled]);
+      const link = await Promise.race([this.dial(host, target, dial), stopped]);
+      if (gen !== this.gen) abort();
+      return dial.over ? await stopped : link;
     } finally {
       clearTimeout(timer);
+      if (this.abortDial === abort) this.abortDial = this.hurryDial = null;
     }
   }
 
-  private async dial(host: SavedHost, target: HostTarget, gen: number, interactive: boolean, cleanup: (() => void)[]): Promise<Link> {
-    if (!this.retrying) this.emit({ phase: 'connecting', target });
+  private keep(dial: Dial, close: () => void): void {
+    if (dial.over) {
+      close();
+      throw new WebError('cancelled');
+    }
+    dial.opened.push(close);
+  }
+
+  private async dial(host: SavedHost, target: HostTarget, dial: Dial): Promise<Link> {
+    if (dial.interactive) dial.say({ phase: 'connecting', target });
     const key = await this.keys.ensure();
     const base = host.relay?.trim();
     if (!base) throw new WebError('noRelay');
-    const transport = await this.d.relay(relayUrl(base, host.host, host.port));
-    cleanup.push(() => transport.close());
-    if (gen !== this.gen) {
-      transport.close();
-      throw new WebError('cancelled');
-    }
+    const url = relayUrl(base, host.host, host.port);
+    const ctl = new AbortController();
+    this.keep(dial, () => ctl.abort());
+    const transport = await this.d.relay(url, ctl.signal);
+    this.keep(dial, () => transport.close());
     let session: SshSession;
     try {
       session = await this.d.ssh(transport, {
         user: host.user,
         key: this.keys.signing(key),
-        verifyHostKey: (info) => this.verify(host, target, info, interactive),
+        verifyHostKey: (info) => this.verify(host, target, info, dial),
       });
-      cleanup.push(() => session.close());
     } catch (e) {
       transport.close();
       throw e;
     }
+    this.keep(dial, () => session.close());
     try {
-      return await this.start(host, target, session);
+      return await this.start(host, target, session, dial);
     } catch (e) {
       session.close();
       throw e;
     }
   }
 
-  private async verify(host: SavedHost, target: HostTarget, info: { algorithm: string; fingerprint: string }, interactive: boolean): Promise<boolean> {
+  private async verify(host: SavedHost, target: HostTarget, info: { algorithm: string; fingerprint: string }, dial: Dial): Promise<boolean> {
     const id = pinId(host);
     const seen = await this.known.get(id);
     if (seen?.fingerprint === info.fingerprint) return true;
     if (seen) throw new WebError('hostKeyChanged', { host: `${host.host}:${host.port}`, now: info.fingerprint, was: seen.fingerprint });
-    if (!interactive) return false;
+    const others = await this.known.elsewhere(id);
+    const other = others.find((o) => o.fingerprint !== info.fingerprint);
+    if (others.length && !other) {
+      await this.known.put(id, { algorithm: info.algorithm, fingerprint: info.fingerprint });
+      return true;
+    }
+    if (!dial.interactive) return false;
     const answer = await this.ask({
       kind: 'hostkey',
+      warning: other && t('webssh.host.otherRelay', { host: `${host.host}:${host.port}`, relay: other.relay || t('webssh.host.earlierRelay'), was: other.fingerprint }),
       text: t('webssh.host.prompt', { host: `${host.host}:${host.port}`, fingerprint: info.fingerprint }),
       fingerprint: info.fingerprint,
       host: `${host.host}:${host.port}`,
-    }, target);
+    }, target, dial);
     if (!answer || !/^y/i.test(answer)) return false;
     await this.known.put(id, { algorithm: info.algorithm, fingerprint: info.fingerprint });
     return true;
   }
 
-  private ask(p: { kind: 'hostkey'; text: string; fingerprint: string; host: string }, target: HostTarget): Promise<string | null> {
+  private ask(p: { kind: 'hostkey'; warning?: string; text: string; fingerprint: string; host: string }, target: HostTarget, dial: Dial): Promise<string | null> {
     const id = ++this.promptId;
     return new Promise((resolve) => {
       this.prompts.set(id, (a) => {
         this.prompts.delete(id);
-        this.emit({ phase: 'connecting', target });
+        this.answeredAt = performance.now();
+        dial.say({ phase: 'connecting', target });
         resolve(a);
       });
-      this.emit({ phase: 'connecting', target, prompt: { id, ...p } });
+      dial.say({ phase: 'connecting', target, prompt: { id, ...p } });
     });
   }
 
@@ -242,30 +328,35 @@ export class WebDaemon implements DaemonClient {
     this.prompts.get(id)?.(answer);
   }
 
-  private async start(host: SavedHost, target: HostTarget, session: SshSession): Promise<Link> {
-    this.emit({ phase: 'checking', target });
+  private async start(host: SavedHost, target: HostTarget, session: SshSession, dial: Dial): Promise<Link> {
+    if (dial.interactive) dial.say({ phase: 'checking', target });
+    let gone = false;
+    const lost = () => (gone = true);
+    session.onClose = lost;
     const ch = await session.exec(COMMAND);
     ch.onStderr = () => {};
-    const hello = await this.waitFor(ch, isHello, new WebError('noAnswer'));
+    const hello = await this.waitFor(ch, isHello, new WebError('noAnswer'), lost);
     const h = parseHello(hello.line);
-    if (!h || h.kind === 'error') throw h?.kind === 'error' ? new Fatal(h.message) : new WebError('badAnswer', { host: host.host, line: hello.line.slice(0, 120) });
+    if (!h || h.kind === 'error') throw h?.kind === 'error' ? new Error(h.message) : new WebError('badAnswer', { host: host.host, line: hello.line.slice(0, 120) });
     if (!h.version) throw new WebError('notInstalled', { platform: h.platform });
-    this.emit({ phase: 'starting', target, detail: h.platform });
+    if (dial.interactive) dial.say({ phase: 'starting', target, detail: h.platform });
     await ch.write(utf8('RUN\n'));
-    const banner = await this.waitFor(ch, isBanner, new WebError('noDaemon'), hello.rest);
-    if (banner.line.startsWith('SB:ERROR ')) throw new Fatal(banner.line.slice(9));
+    if (gone) throw new WebError('noDaemon');
+    const banner = await this.waitFor(ch, isBanner, new WebError('noDaemon'), lost, hello.rest);
+    if (banner.line.startsWith('SB:ERROR ')) throw new Error(banner.line.slice(9));
     const mux = new Mux(ch as unknown as ByteChannel, banner.rest, this.d.visible);
+    if (gone) mux.close();
     return { mux, session };
   }
 
-  private waitFor(ch: SshChannel, done: (l: string) => boolean, onClose: Error, first?: Uint8Array): Promise<{ line: string; rest: Uint8Array }> {
+  private waitFor(ch: SshChannel, done: (l: string) => boolean, onClose: Error, lost: () => void, first?: Uint8Array): Promise<{ line: string; rest: Uint8Array }> {
     return new Promise((resolve, reject) => {
       const lines = new LineWaiter(done);
       const check = (d: Uint8Array) => {
         const r = lines.push(d);
         if (!r) return;
         ch.onData = null;
-        ch.onClose = null;
+        ch.onClose = lost;
         resolve(r);
       };
       ch.onData = check;
@@ -275,22 +366,21 @@ export class WebDaemon implements DaemonClient {
   }
 
   private async reconnect(host: SavedHost, target: HostTarget, gen: number): Promise<void> {
-    for (let attempt = 0; gen === this.gen; attempt++) {
-      this.emit({ phase: 'reconnecting', target, attempt: attempt + 1 });
-      const wake = new Promise<void>((r) => (this.wakeNow = r));
-      await this.d.sleep(attempt ? backoffMs(attempt) : 0, wake);
-      this.wakeNow = null;
+    this.woken = false;
+    for (let attempt = Math.max(1, this.flaps), wait = attempt - 1; gen === this.gen; attempt++, wait++) {
+      this.emit({ phase: 'reconnecting', target, attempt });
+      if (wait && !this.woken) await this.pause(backoffMs(wait));
+      while (gen === this.gen && (!this.d.visible() || (wait && !this.woken && !this.d.online()))) await this.pause(null);
       if (gen !== this.gen) return;
-      this.retrying = true;
+      if (this.woken) wait = 0;
+      this.woken = false;
       try {
         const link = await this.establish(host, target, gen, false);
-        this.retrying = false;
-        if (gen !== this.gen) return link.mux.close();
         this.adopt(link, host, target, gen);
-        this.emit({ phase: 'connected', target });
+        if (!this.subs && this.link === link) this.resumed();
         return;
       } catch (e) {
-        this.retrying = false;
+        if (gen !== this.gen) return;
         const { message, fatal, code } = describeSshError(host, e);
         if (fatal) {
           this.failed = true;
@@ -321,15 +411,17 @@ export class WebDaemon implements DaemonClient {
     });
   }
 
-  private async teardown(): Promise<void> {
+  private teardown(): void {
     this.gen++;
     const l = this.link;
     this.link = null;
+    this.live = false;
+    this.abortDial?.();
     for (const [id, p] of this.prompts) {
       this.prompts.delete(id);
       p(null);
     }
-    this.wakeNow?.();
+    this.nudge();
     const ws = this.waiters;
     this.waiters = [];
     for (const w of ws) w(null);
@@ -343,20 +435,36 @@ export class WebDaemon implements DaemonClient {
   }
 
   async disconnect(): Promise<void> {
-    await this.teardown();
+    this.teardown();
     this.target = null;
   }
 
   async wake(): Promise<void> {
     if (!this.target) return;
-    if (!this.link) return this.wakeNow?.();
-    const l = this.link;
-    const pong = new Promise<boolean>((resolve) => {
-      l.mux.onPong = () => resolve(true);
-      setTimeout(() => resolve(false), PROBE_MS);
+    this.woken = true;
+    this.nudge();
+    this.hurried = !this.abortDial;
+    this.hurryDial?.();
+    const link = this.link;
+    if (!link) return;
+    if (this.probe?.link !== link) this.probe = { link, done: this.check(link) };
+    const probe = this.probe;
+    await probe.done;
+    if (this.probe === probe) this.probe = null;
+  }
+
+  private async check(l: Link): Promise<void> {
+    const pong = await new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), PROBE_MS);
+      l.mux.onPong = () => {
+        clearTimeout(t);
+        resolve(true);
+      };
+      l.mux.ping();
     });
-    l.mux.ping();
-    if (!(await pong) && this.link === l) l.mux.close();
+    l.mux.onPong = null;
+    if (pong) this.hurried = false;
+    if (!pong && this.link === l) l.mux.close();
   }
 
   async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
@@ -409,15 +517,15 @@ export class WebDaemon implements DaemonClient {
     let stopped = false;
     let sse: Sse | null = null;
     let lastId: string | undefined;
+    this.subs++;
     const run = async () => {
       for (let fails = 0; !stopped; ) {
-        let l: Link;
-        try {
-          l = await this.up();
-        } catch {
-          await this.d.sleep(backoffMs(fails++), new Promise(() => {}));
+        const l = this.link;
+        if (!l) {
+          await this.pause(null);
           continue;
         }
+        let since = Infinity;
         const ended = new Promise<boolean>((resolve) => {
           const drop = () => resolve(false);
           this.downs.add(drop);
@@ -431,6 +539,10 @@ export class WebDaemon implements DaemonClient {
             (ok) => {
               this.downs.delete(drop);
               resolve(ok);
+            },
+            () => {
+              since = Date.now();
+              if (!stopped && this.link === l) this.resumed();
             },
           ).then(
             (s) => {
@@ -446,15 +558,22 @@ export class WebDaemon implements DaemonClient {
         });
         const ok = await ended;
         sse = null;
-        fails = ok ? 0 : fails + 1;
-        if (!stopped) await this.d.sleep(ok ? 0 : backoffMs(fails), new Promise(() => {}));
+        fails = ok && Date.now() - since >= STREAM_MS ? 0 : fails + 1;
+        if (stopped || this.link !== l) continue;
+        this.live = false;
+        this.emit({ phase: 'reconnecting', target: this.target!, attempt: fails || 1 });
+        if (fails) await this.pause(backoffMs(fails));
+        while (!stopped && this.link === l && !(this.d.visible() && this.d.online())) await this.pause(null);
       }
     };
     void run();
     return () => {
+      if (stopped) return;
       stopped = true;
+      this.subs--;
       batcher.stop();
       (sse as Sse | null)?.close();
+      this.nudge();
     };
   }
 
@@ -479,6 +598,8 @@ export class WebDaemon implements DaemonClient {
       onData(all);
     };
     let closed = false;
+    let ended = false;
+    let dropped: (() => void) | undefined;
     const ws = await openWs(mux, `/v1/terms/${encodeURIComponent(termId)}/io`, {
       onMessage: (b) => {
         if (!background) return onData(b);
@@ -489,13 +610,15 @@ export class WebDaemon implements DaemonClient {
       },
       onClose: () => {
         flush();
+        ended = true;
+        if (dropped) this.downs.delete(dropped);
         if (!closed) onClose?.();
       },
     }).catch((e: unknown) => {
       throw new DaemonError(/\b404\b|not found/i.test(String((e as Error)?.message)) ? 404 : 0, errorText(e));
     });
-    const dropped = () => ws.close();
-    this.downs.add(dropped);
+    dropped = () => ws.close();
+    if (!ended) this.downs.add(dropped);
     return {
       write: (data) => ws.send(utf8(data)),
       resize: (cols, rows, cell) => ws.send(JSON.stringify({ resize: { cols, rows, cellWidth: cell?.width, cellHeight: cell?.height }, client: this.d.phone() ? 'phone' : 'desktop' })),
@@ -505,7 +628,7 @@ export class WebDaemon implements DaemonClient {
       },
       close: () => {
         closed = true;
-        this.downs.delete(dropped);
+        if (dropped) this.downs.delete(dropped);
         flush();
         ws.close();
       },
@@ -584,6 +707,7 @@ export class WebDaemon implements DaemonClient {
   }
 
   async deleteHost(id: string): Promise<SavedHost[]> {
+    if (this.target?.host === id) await this.disconnect();
     const all = (await this.savedHosts()).filter((h) => h.id !== id);
     await this.d.kv.put('meta', 'hosts', all);
     return all;

@@ -654,7 +654,6 @@ dependencies = [
 name = "overseer"
 version = "0.40.5"
 dependencies = [
- "axum",
  "hmac",
  "libc",
  "notify",
@@ -676,6 +675,8 @@ dependencies = [
  "axum",
  "futures-util",
  "hmac",
+ "hyper",
+ "hyper-util",
  "rusqlite",
  "serde_json",
  "sha2",

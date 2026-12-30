@@ -97,24 +97,10 @@ fn tree(wt: &str) -> Tree {
 }
 
 fn submodules(wt: &str) -> Vec<String> {
-    crate::git::git(
-        wt,
-        &[
-            "config",
-            "--file",
-            ".gitmodules",
-            "--get-regexp",
-            r"^submodule\..*\.path$",
-        ],
-    )
-    .map(|s| {
-        s.lines()
-            .filter_map(|l| l.split_once(' ').map(|(_, p)| Path::new(wt).join(p)))
-            .filter(|d| d.join(".git").exists())
-            .filter_map(|d| crate::git::git(d.to_str()?, &["rev-parse", "--show-toplevel"]))
-            .collect()
-    })
-    .unwrap_or_default()
+    crate::submodules::list(wt)
+        .into_iter()
+        .map(|(_, dir)| dir)
+        .collect()
 }
 
 fn name_of(wt: &str) -> String {

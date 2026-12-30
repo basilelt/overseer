@@ -17,6 +17,7 @@ export interface TermIO {
 
 export interface ConnectOptions {
   serverBinDir?: string;
+  forwardAgent?: boolean;
 }
 
 export interface DaemonClient {
@@ -42,7 +43,7 @@ export interface DaemonClient {
   wake(): Promise<void>;
   restartServer(): Promise<void>;
   deviceKey(): Promise<DeviceKey>;
-  newDeviceKey(kind: string): Promise<DeviceKey>;
+  newDeviceKey(kind: string, replace?: boolean): Promise<DeviceKey>;
   forgetPreviousDeviceKey(): Promise<DeviceKey>;
   sendDeviceKey(id: string): Promise<DeviceKey>;
   removeOldDeviceKey(id: string): Promise<DeviceKey>;

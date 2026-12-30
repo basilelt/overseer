@@ -4232,6 +4232,33 @@ fn direct_feedback_attaches_files_with_gh() {
 }
 
 #[test]
+fn feedback_masks_credentials_left_in_the_report() {
+    let fx = Fx::new("feedback-mask", 0);
+    let _d = fx.daemon(false);
+    let report = "It broke\n\n```text\nAuthorization: Basic dXNlcjpwYXNz\ncloned https://s3cr3tA@example.com/a.git\n```\n\n_Sent from Overseer._";
+    let check = |sent: &str| {
+        assert!(
+            !sent.contains("dXNlcjpwYXNz") && !sent.contains("s3cr3tA"),
+            "{sent}"
+        );
+        assert!(
+            sent.contains("@example.com/a.git\n```\n\n_Sent from Overseer._"),
+            "{sent}"
+        );
+    };
+    let body = json!({"repo": "o/r", "title": "Bug: x", "labels": [], "body": report});
+    let (code, out) = fx.req("POST", "/v1/feedback/direct", &body.to_string());
+    assert_eq!(code, 201, "{out}");
+    check(&std::fs::read_to_string(fx.base.join("gh.log.body")).unwrap());
+
+    let body = json!({"agent": "claude", "cwd": "", "body": report, "prompt": "File @REPORT@"});
+    let (code, out) = fx.req("POST", "/v1/feedback/start", &body.to_string());
+    assert_eq!(code, 201, "{out}");
+    let out: Value = serde_json::from_str(&out).unwrap();
+    check(&std::fs::read_to_string(out["report"].as_str().unwrap()).unwrap());
+}
+
+#[test]
 fn direct_feedback_attaches_a_screen_recording_and_keeps_its_action_log() {
     let fx = Fx::new("feedback-recording", 0);
     let _d = fx.daemon(false);

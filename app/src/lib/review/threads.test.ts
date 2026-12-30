@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as D from './draft';
-import { applySuggestion, batch, canSubmit, chips, countByFile, insertSuggestion, parseBody, previewSuggestion, reopenStatus, threadSuggestion, withStatus } from './threads';
+import { applySuggestion, batch, canSubmit, chips, countByFile, insertSuggestion, parseBody, previewSuggestion, reopenStatus, suggestionsOf, withStatus } from './threads';
 import { unresolvedByWorktree } from './unresolved';
 import type { Delivery, ReviewComment, Thread } from './types';
 
@@ -65,7 +65,7 @@ describe('thread states', () => {
   it('counts unresolved threads per worktree and per file', () => {
     const ts = [thread(), thread({ id: 't2', status: 'resolved' }), thread({ id: 't3', status: 'addressed', worktree: '/v', path: 'b.rs' })];
     expect(unresolvedByWorktree(ts)).toEqual({ '/w': 1, '/v': 1 });
-    expect(countByFile(ts)).toEqual({ 'a.rs': 1, 'b.rs': 1 });
+    expect([...countByFile(ts)]).toEqual([['a.rs', 1], ['b.rs', 1]]);
   });
 });
 
@@ -79,11 +79,26 @@ describe('suggestions', () => {
     ]);
   });
 
-  it('takes the last user suggestion of a thread', () => {
-    const t = thread({ comments: [c('```suggestion\none\n```'), c('```suggestion\ntwo\n```', false, 'agent'), c('no code')] });
-    expect(threadSuggestion(t)).toEqual(['one']);
-    expect(threadSuggestion(thread())).toBeNull();
+  it('lists every suggestion of a comment in order', () => {
+    expect(suggestionsOf('```suggestion\none\n```\nor\n```suggestion\ntwo\n2\n```')).toEqual([['one'], ['two', '2']]);
+    expect(suggestionsOf('no code')).toEqual([]);
     expect(insertSuggestion('', ['x'])).toBe('```suggestion\nx\n```');
+  });
+
+  it('reads line ends and fences the way the daemon does', () => {
+    expect(suggestionsOf('```suggestion\nx\r')).toEqual([['x']]);
+    for (const odd of ['\u{feff}', '\u{85}']) expect(suggestionsOf('```suggestion' + odd + '\nx\n```')).toEqual([]);
+    expect(suggestionsOf('```suggestion \t\nx\n``` ')).toEqual([['x']]);
+  });
+
+  it('keeps the code fences inside a suggestion', () => {
+    const lines = ['```js', 'x', '```'];
+    const body = insertSuggestion('Use js', lines);
+    expect(body).toBe('Use js\n\n````suggestion\n```js\nx\n```\n````');
+    expect(suggestionsOf(body)).toEqual([lines]);
+    expect(suggestionsOf('```md\n```suggestion\n```\n```suggestion\nx\n```')).toEqual([['x']]);
+    expect(suggestionsOf('```suggestion\r\nx\r\n')).toEqual([['x', '']]);
+    expect(suggestionsOf('  ```suggestion\nx\n```')).toEqual([]);
   });
 
   it('previews and applies a suggestion in place of the commented lines', () => {

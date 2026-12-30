@@ -59,9 +59,31 @@ pub fn parse_url(input: &str) -> Result<Url, String> {
     };
     let url = Url::parse(&with_scheme).map_err(|e| format!("invalid URL {s:?}: {e}"))?;
     match url.scheme() {
+        "http" | "https" | "about" if own_origin(&url) => {
+            Err(format!("{s:?} is an address of the app itself"))
+        }
         "http" | "https" | "about" => Ok(url),
         other => Err(format!("unsupported URL scheme {other:?}")),
     }
+}
+
+/// Windows and Android serve the app and its IPC under these names.
+fn own_origin(url: &Url) -> bool {
+    url.host_str().is_some_and(|h| {
+        matches!(
+            h.trim_end_matches('.'),
+            "tauri.localhost" | "ipc.localhost" | "asset.localhost"
+        )
+    })
+}
+
+fn may_visit(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "about") && !own_origin(url)
+}
+
+/// Commands are for the page of a window, not for a page shown in its browser pane.
+pub fn is_app_page(webview: &str, window: &str) -> bool {
+    webview == window
 }
 
 #[cfg(target_os = "linux")]
@@ -227,7 +249,7 @@ pub async fn browser_open(
     let (load, title) = (state.nav.clone(), state.nav.clone());
     let (load_owner, title_owner) = (owner.clone(), owner.clone());
     let builder = WebviewBuilder::new(owner.clone(), WebviewUrl::External(url))
-        .on_navigation(|u| matches!(u.scheme(), "http" | "https" | "about"))
+        .on_navigation(may_visit)
         .on_page_load(move |_, p| {
             let loading = matches!(p.event(), tauri::webview::PageLoadEvent::Started);
             send(
@@ -370,13 +392,42 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{label, page_label, parse_url, px};
+    use super::{is_app_page, label, may_visit, page_label, parse_url, px, Url};
 
     #[test]
     fn each_window_has_its_own_browser_webview() {
         assert_eq!(label("main"), "browser");
         assert_eq!(label("w-2"), "browser-w-2");
         assert_ne!(label("w-2"), label("w-3"));
+    }
+
+    #[test]
+    fn the_pane_never_opens_the_addresses_of_the_app() {
+        for url in [
+            "http://tauri.localhost/",
+            "https://TAURI.localhost/index.html",
+            "http://tauri.localhost./",
+            "ipc.localhost/conn_connect",
+            "http://asset.localhost:80/x",
+        ] {
+            assert!(parse_url(url).is_err(), "{url}");
+        }
+        assert!(!may_visit(&Url::parse("http://ipc.localhost/x").unwrap()));
+        assert!(!may_visit(&Url::parse("file:///etc/hosts").unwrap()));
+        for url in [
+            "http://localhost:5173/",
+            "http://shop.localhost/",
+            "https://tauri.app/",
+        ] {
+            assert!(may_visit(&parse_url(url).unwrap()), "{url}");
+        }
+    }
+
+    #[test]
+    fn commands_are_for_the_page_of_the_window() {
+        assert!(is_app_page("main", "main") && is_app_page("w-2", "w-2"));
+        assert!(!is_app_page(&label("main"), "main"));
+        assert!(!is_app_page(&page_label("w-2", Some("p1")).unwrap(), "w-2"));
     }
 
     #[test]

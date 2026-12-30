@@ -258,7 +258,7 @@ export interface Sse {
   close(): void;
 }
 
-export async function openSse(mux: Mux, lastId: string | undefined, onEvent: (e: Record<string, unknown>) => void, onEnd: (ok: boolean) => void, parser = new SseParser()): Promise<Sse> {
+export async function openSse(mux: Mux, lastId: string | undefined, onEvent: (e: Record<string, unknown>) => void, onEnd: (ok: boolean) => void, onOpen: () => void = () => {}, parser = new SseParser()): Promise<Sse> {
   const s = await mux.open('daemon');
   let got = false;
   let ended = false;
@@ -272,7 +272,8 @@ export async function openSse(mux: Mux, lastId: string | undefined, onEvent: (e:
   if (lastId) headers.push(['Last-Event-ID', lastId]);
   const r = new HttpReader(
     (h) => {
-      if (h.status !== 200) end(false);
+      if (h.status === 200) onOpen();
+      else end(false);
     },
     (b) => {
       got = true;

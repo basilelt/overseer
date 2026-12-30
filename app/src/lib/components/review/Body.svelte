@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { visible } from '../../chat/visible';
   import '../../i18n/parts/review.use';
   import { t } from '../../i18n.svelte';
   import { parseBody, previewSuggestion } from '../../review/threads';
 
-  let { body, code, onapply, applying = false }: { body: string; code?: string; onapply?: () => void; applying?: boolean } = $props();
+  let { body, code, onapply, applying = false }: { body: string; code?: string; onapply?: (lines: string[]) => void; applying?: boolean } = $props();
 
   const blocks = $derived(parseBody(body));
   const codeLines = $derived(code === undefined ? [] : code.split('\n'));
@@ -19,11 +20,11 @@
       <div class="sugg">
         <div class="shead">
           <span>{t('review.suggestion')}</span>
-          {#if onapply}<button class="btn small" disabled={applying} onclick={onapply}>{t('review.apply')}</button>{/if}
+          {#if onapply}<button class="btn small" disabled={applying} onclick={() => onapply(b.lines)}>{t('review.apply')}</button>{/if}
         </div>
         <div class="mono lines">
           {#each previewSuggestion(codeLines, b.lines) as l, j (j)}
-            <div class="sl {l.kind}"><span class="sign">{l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}</span>{l.text}</div>
+            <div class="sl {l.kind}"><span class="sign">{l.kind === 'add' ? '+' : l.kind === 'del' ? '-' : ' '}</span>{visible(l.text)}</div>
           {/each}
         </div>
       </div>

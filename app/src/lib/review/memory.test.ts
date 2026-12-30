@@ -10,7 +10,7 @@ const memo = (over: Partial<ReviewMemory> = {}): ReviewMemory => ({
   sortRisk: true,
   scrollTop: 420,
   folded: { '/w/api': true },
-  collapsed: { 'src/b.ts': true },
+  collapsed: [['src/b.ts', true]],
   ...over,
 });
 

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 pub const NODES_CAP: usize = 400;
@@ -111,9 +111,7 @@ fn blobs(wt: &str, specs: &[String]) -> Vec<Option<String>> {
         return vec![];
     }
     let Ok(mut child) = crate::exec::Watchdog::guard(
-        Command::new("git")
-            .arg("-C")
-            .arg(wt)
+        crate::git::command("git", wt, &["cat-file"])
             .args(["cat-file", "--batch"])
             .env("GIT_TERMINAL_PROMPT", "0"),
     )
@@ -807,7 +805,7 @@ mod tests {
 
     fn file(path: &str, status: &'static str, body: &str) -> File {
         let p = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{body}");
-        let (_, hunks) = parse_patch(&p).remove(0);
+        let hunks = parse_patch(&p).remove(0).hunks;
         File {
             path: path.into(),
             old_path: path.into(),

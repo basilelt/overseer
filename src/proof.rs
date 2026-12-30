@@ -857,9 +857,19 @@ pub fn raw_base(remote: &str) -> Option<String> {
         .then(|| format!("https://raw.githubusercontent.com/{owner}/{repo}/{PROOF_BRANCH}"))
 }
 
-fn git_in(dir: &Path, args: &[&str], until: Instant) -> Result<String, String> {
+fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
-    crate::git::git_env(c.arg("-C").arg(dir).args(args));
+    c.arg("-C")
+        .arg(dir)
+        .args(crate::git::own_settings(args))
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args);
+    c
+}
+
+fn git_in(dir: &Path, args: &[&str], until: Instant) -> Result<String, String> {
+    let mut c = git_command(dir, args);
+    crate::git::git_env(&mut c);
     let out = crate::exec::output_within(&mut c, left(until).ok_or("no time left")?)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1039,8 +1049,8 @@ fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
 }
 
 fn git_env_in(repo: &Path, index: &Path, args: &[&str], until: Instant) -> Result<String, String> {
-    let mut c = Command::new("git");
-    crate::git::git_env(c.arg("-C").arg(repo).args(args))
+    let mut c = git_command(repo, args);
+    crate::git::git_env(&mut c)
         .env("GIT_INDEX_FILE", index)
         .env("GIT_AUTHOR_NAME", "Overseer")
         .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
@@ -1086,7 +1096,13 @@ fn push_images(
             git(&["read-tree", p])?;
         }
         for f in &files {
-            let sha = git(&["hash-object", "-w", "--", &dir.join(f).to_string_lossy()])?;
+            let sha = git(&[
+                "hash-object",
+                "-w",
+                "--no-filters",
+                "--",
+                &dir.join(f).to_string_lossy(),
+            ])?;
             let entry = format!("100644,{sha},{task}/{f}");
             git(&["update-index", "--add", "--cacheinfo", &entry])?;
         }
@@ -1103,7 +1119,7 @@ fn push_images(
         }
         let commit = git(&args)?;
         let to = format!("{commit}:refs/heads/{PROOF_BRANCH}");
-        git(&["push", "-q", "origin", &to]).map(|_| ())
+        git(&["push", "-q", "--no-verify", "origin", &to]).map(|_| ())
     };
     let pushed = push().or_else(|_| push());
     let _ = git_env_in(

@@ -117,7 +117,7 @@ pub fn fill(prompt: &str, report: &Path) -> String {
 }
 
 fn start(ctx: &Ctx, b: &Value) -> Res<Value> {
-    let body = checked_body(b)?;
+    let body = crate::dlog::redact(checked_body(b)?);
     let prompt = text(b, "prompt");
     if !prompt.contains(REPORT) {
         return Err(bad(format!("prompt must reference {REPORT}")));
@@ -360,7 +360,7 @@ fn direct(ctx: &Ctx, b: &Value) -> Res<Value> {
     }
     let title = checked_title(b)?;
     let title = title.as_str();
-    let body = checked_body(b)?;
+    let body = crate::dlog::redact(checked_body(b)?);
     let labels = labels(b);
     let files = attachments(b)?;
     let can_attach = !files.is_empty() && gh_can_attach();

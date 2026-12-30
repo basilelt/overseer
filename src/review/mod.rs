@@ -594,7 +594,51 @@ fn line_links(ctx: &Ctx, l: &Line, wt: &str) -> Vec<String> {
         }
     }
     out.retain(|r| Path::new(r).is_dir());
-    out
+    registered(ctx, wt, out)
+}
+
+fn common_of(root: &str) -> Option<std::path::PathBuf> {
+    let (gd, common) = crate::git::git_dirs(root)?;
+    let (gd, common) = (gd.canonicalize().ok()?, common.canonicalize().ok()?);
+    (gd == common || gd.parent() == Some(&common.join("worktrees"))).then_some(common)
+}
+
+fn containing_worktree(root: &str) -> Option<String> {
+    let above = Path::new(root)
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join(".git").exists())?
+        .to_string_lossy()
+        .into_owned();
+    let path = Path::new(root).strip_prefix(&above).ok()?.to_str()?;
+    crate::submodules::registered(&above, path)?;
+    Some(above)
+}
+
+fn registered(ctx: &Ctx, wt: &str, mut roots: Vec<String>) -> Vec<String> {
+    let own = common_of(wt);
+    let mut known: Option<Vec<std::path::PathBuf>> = None;
+    let mut accepted = |r: &str| {
+        let Some(common) = common_of(r) else {
+            return false;
+        };
+        own.as_ref() == Some(&common)
+            || known
+                .get_or_insert_with(|| {
+                    crate::tasks::projects(ctx, &cached_lines(ctx))
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|p| common_of(p["path"].as_str()?))
+                        .collect()
+                })
+                .contains(&common)
+    };
+    roots.retain(|r| {
+        std::iter::successors(Some(r.clone()), |r| containing_worktree(r))
+            .take(8)
+            .any(|r| accepted(&r))
+    });
+    roots
 }
 
 fn agents_at<'a>(ctx: &Ctx, wt: &str, lines: &'a [Line]) -> Vec<&'a Line> {
@@ -1076,17 +1120,52 @@ fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
     Ok(json!({"deleted": id}))
 }
 
-fn apply(ctx: &Ctx, id: &str) -> Res<Value> {
+fn chosen(cs: &[Comment], b: &Value) -> Res<Vec<String>> {
+    let mut found: Vec<Vec<String>> = match b["commentId"].as_str() {
+        Some(id) => {
+            let c = cs
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| (404, format!("no comment {id} in this thread")))?;
+            if c.author != "user" {
+                return Err((409, "only your own suggestions can be applied".into()));
+            }
+            deliver::suggestions(&c.body).1
+        }
+        None => cs
+            .iter()
+            .filter(|c| c.author == "user")
+            .flat_map(|c| deliver::suggestions(&c.body).1)
+            .collect(),
+    };
+    if found.is_empty() {
+        return Err((409, "the thread has no suggestion".into()));
+    }
+    if let Some(lines) = b["lines"].as_array() {
+        found.retain(|s| {
+            lines
+                .iter()
+                .map(Value::as_str)
+                .eq(s.iter().map(|l| Some(l.as_str())))
+        });
+        found.truncate(1);
+        if found.is_empty() {
+            return Err((409, "the suggestion changed; reload the review".into()));
+        }
+    }
+    if found.len() > 1 {
+        return Err((409, "the thread has several suggestions".into()));
+    }
+    Ok(found.remove(0))
+}
+
+fn apply(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let reg = open(ctx)?;
     let mut t = thread(&reg, id)?;
     if t.side != "new" || t.outdated {
         return Err((409, "the commented lines are outdated".into()));
     }
-    let sugg = comments(&reg, id)?
-        .iter()
-        .rev()
-        .find_map(|c| deliver::split_suggestion(&c.body).1)
-        .ok_or_else(|| (409, "the thread has no suggestion".to_string()))?;
+    let sugg = chosen(&comments(&reg, id)?, b)?;
     let full = Path::new(&t.worktree).join(rel(&t.path)?);
     let raw = std::fs::read_to_string(&full).map_err(|e| (409, e.to_string()))?;
     let mut lines = read_lines(&t.worktree, &t.path)?;
@@ -1429,7 +1508,7 @@ pub fn routes(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u1
         ("POST", ["v1", "review", "comments"]) => res(201, create(ctx, body)),
         ("PATCH", ["v1", "review", "comments", id]) => res(200, patch(ctx, id, body)),
         ("DELETE", ["v1", "review", "comments", id]) => res(200, delete(ctx, id)),
-        ("POST", ["v1", "review", "comments", id, "apply"]) => res(200, apply(ctx, id)),
+        ("POST", ["v1", "review", "comments", id, "apply"]) => res(200, apply(ctx, id, body)),
         ("POST", ["v1", "review", "submit"]) => res(200, submit(ctx, body)),
         _ => return None,
     })
@@ -1537,6 +1616,98 @@ mod tests {
         );
         assert!(linker(&ctx, &s(&main), &lines).is_none());
         assert!(linker(&ctx, &s(&lib), &lines).is_none());
+
+        let nested = main.join("tools/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        run(&nested, &["init", "-q", "-b", "main"]);
+        std::fs::write(
+            proj.join("s1.jsonl"),
+            format!(
+                "{}\n{}\n",
+                edit,
+                edit.to_string()
+                    .replace(&s(&side.join("a.txt")), &s(&nested.join("n.txt")))
+                    .replace("\"t1\"", "\"t9\"")
+                    .replace("\"m1\"", "\"m9\"")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            edited_roots(&s(&main), &[s(&nested.join("n.txt"))]),
+            [s(&nested)]
+        );
+        let (found, dirs) = crate::git::counting::dirs(|| line_links(&ctx, &lines[0], &s(&main)));
+        assert_eq!(found, [s(&side), s(&other)]);
+        assert!(!dirs.iter().any(|d| d.contains("nested")), "{dirs:?}");
+        let reg = crate::registry::db(&ctx).unwrap();
+        reg.conn
+            .execute(
+                "INSERT INTO projects (path, added_ms) VALUES (?1, 1)",
+                [s(&nested)],
+            )
+            .unwrap();
+        assert_eq!(
+            line_links(&ctx, &lines[0], &s(&main)),
+            [s(&side), s(&nested), s(&other)]
+        );
+
+        run(&side, &["submodule", "add", "-q", &s(&lib), "vendor/lib"]);
+        let sub = side.join("vendor/lib");
+        assert_eq!(
+            registered(&ctx, &s(&main), vec![s(&sub), s(&lib)]),
+            [s(&sub)]
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_review_starts_the_same_git_processes_whatever_the_size_of_the_change() {
+        let d = tmp("procs");
+        let init = |name: &str| {
+            let p = d.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            run(&p, &["init", "-q", "-b", "main"]);
+            std::fs::write(p.join("a.txt"), "1\n").unwrap();
+            run(&p, &["add", "-A"]);
+            run(&p, &["commit", "-q", "-m", "init"]);
+            p
+        };
+        let lib = init("lib");
+        let sup = init("sup");
+        for at in ["vendor/a", "vendor/b"] {
+            run(&sup, &["submodule", "add", "-q", lib.to_str().unwrap(), at]);
+        }
+        run(&sup, &["commit", "-q", "-m", "subs"]);
+        let wt = sup.to_string_lossy().into_owned();
+        let count = |f: &dyn Fn()| crate::git::counting::dirs(f).1.len();
+        let diff = || {
+            count(&|| {
+                diff::assemble(&wt, None).unwrap();
+            })
+        };
+        std::fs::write(sup.join("a.txt"), "2\n").unwrap();
+        diff();
+        let small = diff();
+        for i in 0..40 {
+            std::fs::write(sup.join(format!("n{i}.txt")), "n\n").unwrap();
+        }
+        run(&sup, &["add", "-A"]);
+        assert_eq!(diff(), small);
+        assert!(small <= 8, "{small}");
+
+        assert_eq!(count(&|| drop(crate::submodules::list(&wt))), 2);
+        assert_eq!(count(&|| drop(crate::submodules::list(&wt))), 0);
+        assert_eq!(crate::submodules::list(&wt).len(), 2);
+        let touched = |n: usize| {
+            ["vendor/a", "vendor/b"][..n]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        };
+        for (n, runs) in [(0, 2), (1, 4), (2, 6)] {
+            let t = touched(n);
+            assert_eq!(count(&|| drop(watch::refresh(&wt, None, &t))), runs);
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -305,6 +305,7 @@ fn squashed(root: &str, base: &str, tip: &str) -> bool {
         &[
             "log",
             "-p",
+            "--no-textconv",
             "--no-merges",
             "--no-color",
             "--format=commit %H",

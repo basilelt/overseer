@@ -24,11 +24,23 @@ describe('TauriDaemon device key', () => {
     await d.removeOldDeviceKey('h1');
     expect(invoke.mock.calls).toEqual([
       ['direct_device_key'],
-      ['direct_device_key_new', { kind: 'ecdsa-p384' }],
+      ['direct_device_key_new', { kind: 'ecdsa-p384', replace: false }],
       ['direct_device_key_forget_previous'],
       ['direct_device_key_send', { id: 'h1' }],
       ['direct_device_key_remove_old', { id: 'h1' }],
     ]);
+  });
+});
+
+describe('TauriDaemon connection', () => {
+  it('asks for agent forwarding only when told to', async () => {
+    invoke.mockResolvedValue(undefined);
+    const d = new TauriDaemon();
+    const target = { kind: 'ssh' as const, host: 'prod', label: 'prod' };
+    await d.connect(target, () => {});
+    expect(invoke).toHaveBeenLastCalledWith('conn_connect', expect.objectContaining({ target, forwardAgent: false }));
+    await d.connect(target, () => {}, { forwardAgent: true });
+    expect(invoke).toHaveBeenLastCalledWith('conn_connect', expect.objectContaining({ forwardAgent: true }));
   });
 });
 

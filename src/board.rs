@@ -453,7 +453,7 @@ fn diff(ctx: &Ctx, id: &str) -> Result<Value, (u16, String)> {
                 vec![]
             };
             let with = |a: &[&'static str]| [a, base.as_slice()].concat();
-            let mut d = g(&with(&["diff", "--no-ext-diff"]))?;
+            let mut d = g(&with(&["diff", "--no-ext-diff", "--no-textconv"]))?;
             let truncated = d.len() > DIFF_CAP;
             if truncated {
                 let mut cut = DIFF_CAP;
@@ -670,12 +670,13 @@ fn open_http(sa: SocketAddr, state_dir: &Path) -> Result<(TcpListener, String), 
 }
 
 fn accept_http(l: &TcpListener, tok: &str) {
+    let gate = crate::daemon::gate();
     for st in l.incoming() {
         match st {
             Ok(st) => {
                 let _ = st.set_read_timeout(Some(crate::daemon::HEAD_TIMEOUT));
                 let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
-                crate::daemon::accept(st, Some(tok.to_string()));
+                crate::daemon::accept(st, Some(tok.to_string()), &gate);
             }
             Err(e) => crate::daemon::accept_failed(&e),
         }

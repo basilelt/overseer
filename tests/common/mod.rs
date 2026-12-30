@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use overseer::sync::{Transport, Ws};
 use overseer::util::format_rfc3339;
-use overseer_api::{router, App as ApiApp};
+use overseer_api::App as ApiApp;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
@@ -454,6 +454,13 @@ pub fn die_with_parent(c: &mut Command) {
     let _ = c;
 }
 
+#[cfg(target_os = "linux")]
+pub fn threads(pid: u32) -> usize {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .count()
+}
+
 pub const RUN_LIMIT: Duration = Duration::from_secs(60);
 
 pub fn output(c: &mut Command, input: Option<&str>) -> Output {
@@ -568,7 +575,7 @@ impl Api {
         let a = app.clone();
         rt.spawn(async move {
             a.start(None);
-            axum::serve(listener, router(a)).await.unwrap();
+            overseer_api::serve::serve(listener, a, Default::default()).await;
         });
         Api {
             app,

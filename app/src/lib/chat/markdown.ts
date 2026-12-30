@@ -203,10 +203,15 @@ export function parseMarkdown(src: string): Block[] {
   return blocks;
 }
 
-const parsed = new Lru<string, Block[]>(400);
+export const PARSED_CHARS = 4_000_000;
+export const parsed = new Lru<string, { blocks: Block[]; chars: number }>(400, PARSED_CHARS, (v) => v.chars);
 
-export function parseMarkdownCached(src: string): Block[] {
-  let b = parsed.get(src);
-  if (!b) parsed.set(src, (b = parseMarkdown(src)));
-  return b;
+/** `before` is what the caller showed last: a message that is still being written keeps only its newest text. */
+export function parseMarkdownCached(src: string, before = ''): Block[] {
+  const hit = parsed.get(src);
+  if (hit) return hit.blocks;
+  if (before && src.startsWith(before)) parsed.delete(before);
+  const blocks = parseMarkdown(src);
+  parsed.set(src, { blocks, chars: src.length });
+  return blocks;
 }

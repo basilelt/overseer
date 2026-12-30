@@ -124,7 +124,7 @@ export class TauriDaemon implements DaemonClient {
   async connect(target: HostTarget, onState: (s: ConnState) => void, opts: ConnectOptions = {}): Promise<void> {
     const channel = new Channel<ConnState>();
     channel.onmessage = onState;
-    await invoke(CMD.connConnect, this.s({ target, onState: channel, serverBinDir: opts.serverBinDir ?? null }));
+    await invoke(CMD.connConnect, this.s({ target, onState: channel, serverBinDir: opts.serverBinDir ?? null, forwardAgent: opts.forwardAgent ?? false }));
   }
 
   async dropSlots(): Promise<void> {
@@ -188,8 +188,8 @@ export class TauriDaemon implements DaemonClient {
     return invoke<DeviceKey>(CMD.directDeviceKey);
   }
 
-  newDeviceKey(kind: string): Promise<DeviceKey> {
-    return invoke<DeviceKey>(CMD.directDeviceKeyNew, { kind });
+  newDeviceKey(kind: string, replace = false): Promise<DeviceKey> {
+    return invoke<DeviceKey>(CMD.directDeviceKeyNew, { kind, replace });
   }
 
   forgetPreviousDeviceKey(): Promise<DeviceKey> {

@@ -41,6 +41,8 @@ impl Link for ProcessLink {
 pub struct Tunnel {
     pub mux: Arc<Mux>,
     pub installed: Option<String>,
+    /// Set when the host's ssh config forwards the agent: whether this connection does.
+    pub agent_forward: Option<bool>,
     link: Box<dyn Link>,
     _askpass: Option<Registration>,
     _relay: Option<Relay>,
@@ -51,6 +53,7 @@ impl Tunnel {
         Self {
             mux,
             installed: None,
+            agent_forward: None,
             link,
             _askpass: None,
             _relay: None,
@@ -82,6 +85,7 @@ pub struct Options {
     pub askpass_program: Option<PathBuf>,
     pub binaries: Box<dyn Fn(Platform) -> Vec<PathBuf> + Send + Sync>,
     pub replace: bool,
+    pub forward_agent: bool,
 }
 
 #[cfg(desktop)]
@@ -168,7 +172,7 @@ pub fn installed_command(version: &str, replace: bool) -> String {
     format!("exec sh -c '{}'", installed_script(version, replace))
 }
 
-pub fn ssh_args(r: &Resolved, dest_args: &[String]) -> Vec<String> {
+pub fn ssh_args(r: &Resolved, dest_args: &[String], forward_agent: bool) -> Vec<String> {
     let mut a: Vec<String> = [
         "-T",
         "-o",
@@ -185,6 +189,9 @@ pub fn ssh_args(r: &Resolved, dest_args: &[String]) -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if !forward_agent {
+        a.extend(["-o", "ForwardAgent=no"].map(String::from));
+    }
     if r.server_alive_interval == 0 {
         a.extend(
             [
@@ -345,7 +352,7 @@ pub async fn connect(
             .args(["-o", "ProxyUseFdpass=no"])
             .env(relay::ENV_TOKEN, &r.token);
     }
-    cmd.args(ssh_args(&resolved, &dargs))
+    cmd.args(ssh_args(&resolved, &dargs, opts.forward_agent))
         .arg(remote_command(SERVER_VERSION, opts.replace))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -415,6 +422,7 @@ pub async fn connect(
     Ok(Tunnel {
         mux,
         installed,
+        agent_forward: resolved.forward_agent.then_some(opts.forward_agent),
         link: Box::new(link),
         _askpass: registration,
         _relay: relay,
@@ -977,16 +985,32 @@ mod tests {
     #[test]
     fn args_honor_the_users_keepalive() {
         let base = sshg::parse("h", "hostname h\nport 22\nserveraliveinterval 0\n");
-        let a = ssh_args(&base, &["h".into()]);
+        let a = ssh_args(&base, &["h".into()], false);
         assert!(a.windows(2).any(|w| w == ["-o", "ServerAliveInterval=15"]));
         assert!(a.windows(2).any(|w| w == ["-o", "ControlMaster=no"]));
         assert!(!a.iter().any(|x| x.contains("StrictHostKeyChecking")));
         assert_eq!(a.last().unwrap(), "h");
         let mine = sshg::parse("h", "serveraliveinterval 60\nconnecttimeout 5\n");
-        let a = ssh_args(&mine, &["h".into()]);
+        let a = ssh_args(&mine, &["h".into()], false);
         assert!(!a
             .iter()
             .any(|x| x.starts_with("ServerAlive") || x.starts_with("ConnectTimeout")));
+    }
+
+    #[test]
+    fn args_forward_the_agent_only_when_asked() {
+        let off = ["-o".to_string(), "ForwardAgent=no".into()];
+        for config in ["yes", "no", "/run/user/1000/agent.sock"] {
+            let r = sshg::parse("h", &format!("forwardagent {config}\n"));
+            assert_eq!(r.forward_agent, config != "no");
+            assert!(ssh_args(&r, &["h".into()], false)
+                .windows(2)
+                .any(|w| w == off));
+            assert!(!ssh_args(&r, &["h".into()], true)
+                .iter()
+                .any(|a| a.contains("ForwardAgent")));
+        }
+        assert!(!sshg::parse("h", "").forward_agent);
     }
 
     #[test]

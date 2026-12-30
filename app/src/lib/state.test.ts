@@ -153,6 +153,55 @@ describe('projectName', () => {
 });
 
 describe('connecting', () => {
+  it('says once that the phone could not keep the password', async () => {
+    await app.connect(local);
+    const connected = (passwordNotSaved: boolean) => m.onState!({ phase: 'connected', target: local, passwordNotSaved });
+    connected(true);
+    expect(app.toast?.text).toBe(t('app.passwordNotSaved'));
+    app.toast = null;
+    connected(true);
+    expect(app.toast).toBeNull();
+  });
+
+  it('ignores the late answer of an attempt that a newer one or a disconnect replaced', async () => {
+    const pending: { state: (s: ConnState) => void; fail: (e: Error) => void }[] = [];
+    m.connectWith = (_, state) => new Promise((_ok, reject) => pending.push({ state, fail: reject }));
+    const old = app.connect(ssh);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    m.connectWith = null;
+    await app.connect(local);
+    pending[0].state({ phase: 'error', target: ssh, error: 'late' });
+    pending[0].fail(new Error('this connection was closed or replaced'));
+    await old;
+    expect(app.conn).toMatchObject({ phase: 'connected', target: local });
+    expect(app.connected).toBe(true);
+
+    m.connectWith = (_, state) => new Promise((_ok, reject) => pending.push({ state, fail: reject }));
+    const closed = app.connect(ssh);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await app.disconnect();
+    pending[1].fail(new Error('this connection was closed or replaced'));
+    await closed;
+    expect(app.conn.phase).toBe('idle');
+  });
+
+  it('starts nothing for an attempt that was replaced or cancelled before it reached the host', async () => {
+    let answer!: () => void;
+    const ask = vi.spyOn(m, 'localNetworkStatus').mockImplementation(() => new Promise((ok) => (answer = () => ok({ status: 'notApplicable' } as never))));
+    const connect = vi.spyOn(m, 'connect');
+    for (const next of [() => app.connect(local), () => app.disconnect()]) {
+      connect.mockClear();
+      const old = app.connect(ssh);
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+      await next();
+      answer();
+      await old;
+      expect(connect.mock.calls.filter(([t]) => t.kind === 'ssh')).toEqual([]);
+      ask.mockClear();
+    }
+    expect(app.conn.phase).toBe('idle');
+  });
+
   it('opens the connect dialog on a phone with no saved host', async () => {
     m.platformInfo = { os: 'android', mobile: true };
     await app.init();
@@ -244,6 +293,49 @@ describe('connecting', () => {
     m.onState!({ phase: 'connected', target: local });
     await flush();
     expect(m.hits(/GET \/v1\/lines$/)).toHaveLength(1);
+  });
+
+  it('ignores how an earlier connection ended once another server was chosen, or none', async () => {
+    const box: HostTarget = { kind: 'direct', host: 'a', label: 'a' };
+    let fail!: (e: Error) => void;
+    m.connectWith = (target, onState) => {
+      onState({ phase: 'connecting', target });
+      return new Promise((_, reject) => (fail = reject));
+    };
+    const first = app.connect(box);
+    await flush();
+    m.connectWith = null;
+    await app.connect(local);
+    fail(new Error('Cancelled'));
+    await first;
+    expect(app.conn).toMatchObject({ phase: 'connected', target: local });
+    expect(app.connected).toBe(true);
+
+    m.connectWith = (target, onState) => {
+      onState({ phase: 'connecting', target });
+      return new Promise((_, reject) => (fail = reject));
+    };
+    const third = app.connect(box);
+    await flush();
+    await app.disconnect();
+    fail(new Error('Cancelled'));
+    await third;
+    expect(app.conn.phase).toBe('idle');
+  });
+
+  it('subscribes once when two connections are asked for one after the other', async () => {
+    const box: HostTarget = { kind: 'direct', host: 'a', label: 'a' };
+    const subscribe = vi.spyOn(m, 'subscribe');
+    let win!: () => void;
+    m.connectWith = () => new Promise((resolve) => (win = resolve));
+    const first = app.connect(box);
+    await flush();
+    m.connectWith = null;
+    await app.connect(local);
+    win();
+    await first;
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(app.conn.target).toEqual(local);
   });
 
   it('selects nothing from another workspace when a dropped connection comes back on an empty workspace', async () => {

@@ -7,7 +7,7 @@ import type { Snapshot } from '../reduce';
 import { hostName } from './hosts';
 import { t } from '../i18n.svelte';
 import { portSettings } from '../ports/ports';
-import { rememberHost, saveSettings, settings } from '../settings/settings.svelte';
+import { connectOptions, rememberHost, saveSettings, settings } from '../settings/settings.svelte';
 import type { app as AppState } from '../state.svelte';
 import type { DaemonEvent, HostTarget, LocalLine } from '../types';
 import { hostKey, isMainWindow, openWindow } from '../window';
@@ -46,7 +46,7 @@ export async function addHost(app: App, target: HostTarget, activate: boolean): 
   if (!activate) {
     app.others = [...app.others, link];
     follow(app, link);
-    link.connect({ serverBinDir: settings.serverBinDir || undefined }).then(
+    link.connect(connectOptions(target)).then(
       () => {
         if (link !== app.link && app.others.includes(link)) watch(link);
       },
@@ -142,6 +142,7 @@ function adopt(app: App, link: HostLink) {
   link.unwatch();
   link.onChange = null;
   link.onPrompt = null;
+  link.onAgentOff = null;
   app.others = app.others.filter((l) => l !== link);
   app.link = link;
   app.client = link.client;
@@ -161,6 +162,7 @@ function follow(app: App, link: HostLink) {
   link.onChange = (l, prev, next, e) => {
     app.onOther?.(l, prev, next, e);
   };
+  link.onAgentOff = () => app.noteAgentForward(link.target);
   link.onPrompt = () => app.notify(t('hosts.needsAnswer', { host: hostName(link.target) }), 'info', { label: t('hosts.answer'), run: () => void app.switchHost(link.key) });
 }
 

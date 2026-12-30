@@ -17,6 +17,7 @@ export class HostLink {
   listener: ((s: ConnState, prev: ConnState) => void) | null = null;
   onChange: LinkChange | null = null;
   onPrompt: (() => void) | null = null;
+  onAgentOff: (() => void) | null = null;
   off: (() => void) | null = null;
   reload: (() => void) | null = null;
 
@@ -37,6 +38,7 @@ export class HostLink {
     if (s.phase === 'connected') this.ready = true;
     this.listener?.(s, prev);
     if (s.prompt && s.prompt.id !== prev.prompt?.id && !this.listener) this.onPrompt?.();
+    if (s.phase === 'connected' && s.agentForward === false) this.onAgentOff?.();
     if (this.watching && prev.phase === 'reconnecting' && s.phase === 'connected') this.reload?.();
   };
 
@@ -57,6 +59,7 @@ export class HostLink {
     this.listener = null;
     this.onChange = null;
     this.onPrompt = null;
+    this.onAgentOff = null;
     this.ready = false;
     this.conn = { phase: 'idle', target: this.target };
     await this.client.disconnect().catch(() => {});

@@ -106,6 +106,25 @@ paths:
                   name: { type: string }
                   token: { type: string, description: Shown once. }
         "409": { description: User already exists }
+    get:
+      summary: List users (admin)
+      operationId: listUsers
+      responses:
+        "200":
+          description: Users without their tokens
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [name, createdAt, revoked]
+                  properties:
+                    name: { type: string }
+                    createdAt: { type: string, format: date-time, description: When the current token was issued. }
+                    revoked: { type: boolean }
+                    revokedAt: { type: string, format: date-time }
+        "403": { description: Admin token required }
   /users/{name}/token:
     delete:
       summary: Revoke a user token (admin)
@@ -264,6 +283,25 @@ paths:
       responses:
         "201": { description: Created; signing secret returned once }
         "400": { description: Only http:// URLs and known event types (ADR 0009) }
+    get:
+      summary: List webhooks (admin)
+      operationId: listWebhooks
+      responses:
+        "200":
+          description: Webhooks without their signing secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, url, types, createdAt]
+                  properties:
+                    id: { type: string }
+                    url: { type: string, format: uri }
+                    types: { type: array, items: { type: string } }
+                    createdAt: { type: string, format: date-time }
+        "403": { description: Admin token required }
   /webhooks/{webhookId}:
     delete:
       summary: Remove a webhook (admin)
