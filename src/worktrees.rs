@@ -1,6 +1,6 @@
 use crate::board::publish;
-use crate::git::git_out;
 pub use crate::git::Entry;
+use crate::git::{all_or_nothing, git_out};
 use crate::git::{git, parse_worktrees, Git};
 use crate::http::{bad, conflict, res, Res};
 use crate::util::percent_decode;
@@ -36,10 +36,8 @@ fn is_ancestor(dir: &str, a: &str, b: &str) -> bool {
     git(dir, &["merge-base", "--is-ancestor", a, b]).is_some()
 }
 
-fn count(dir: &str, args: &[&str]) -> u64 {
-    git(dir, args)
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+fn count(dir: &str, args: &[&str]) -> Option<u64> {
+    git(dir, args)?.trim().parse().ok()
 }
 
 pub fn run_timeout(dir: &str, args: &[&str], limit: Duration) -> bool {
@@ -514,7 +512,7 @@ pub(crate) fn admin_dir(path: &str) -> Option<PathBuf> {
     if dotgit.is_dir() {
         return Some(dotgit);
     }
-    let s = std::fs::read_to_string(&dotgit).ok()?;
+    let s = crate::util::read_small(&dotgit, 64 << 10).ok()?;
     let g = s.trim().strip_prefix("gitdir:")?.trim();
     let p = Path::new(g);
     Some(if p.is_absolute() {
@@ -610,35 +608,32 @@ fn owner<'a>(paths: &'a [String], p: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+#[derive(Default)]
 struct Facts {
-    dirty: u64,
-    ahead: u64,
-    behind: u64,
-    unpushed: u64,
+    dirty: Option<u64>,
+    ahead: Option<u64>,
+    behind: Option<u64>,
+    unpushed: Option<u64>,
     pushed: bool,
     merged_git: bool,
 }
 
 fn facts(root: &str, e: &Entry, base: &str, main: bool) -> Facts {
-    let mut f = Facts {
-        dirty: 0,
-        ahead: 0,
-        behind: 0,
-        unpushed: 0,
-        pushed: false,
-        merged_git: false,
-    };
+    let mut f = Facts::default();
     if Path::new(&e.path).is_dir() {
         f.dirty = git(
             &e.path,
             &["status", "--porcelain", "--untracked-files=normal"],
         )
-        .map(|s| s.lines().filter(|l| !l.is_empty()).count() as u64)
-        .unwrap_or(0);
+        .map(|s| s.lines().filter(|l| !l.is_empty()).count() as u64);
     }
     let Some(tip) = e.head.as_deref() else {
         return f;
     };
+    if tip.bytes().all(|b| b == b'0') {
+        f.unpushed = Some(0);
+        return f;
+    }
     if let Some(lr) = git(
         root,
         &[
@@ -648,9 +643,9 @@ fn facts(root: &str, e: &Entry, base: &str, main: bool) -> Facts {
             &format!("{base}...{tip}"),
         ],
     ) {
-        let mut it = lr.split_whitespace().map(|x| x.parse().unwrap_or(0));
-        f.behind = it.next().unwrap_or(0);
-        f.ahead = it.next().unwrap_or(0);
+        let mut it = lr.split_whitespace().map(|x| x.parse().ok());
+        f.behind = it.next().flatten();
+        f.ahead = it.next().flatten();
     }
     f.unpushed = count(
         root,
@@ -742,13 +737,26 @@ fn json_of(s: &Shared, e: &Entry) -> Value {
         });
     let missing = e.prunable || !Path::new(&e.path).is_dir();
     let f = if missing {
+        let loose = e.head.as_deref().filter(|_| e.branch.is_none());
         Facts {
-            dirty: 0,
-            ahead: 0,
-            behind: 0,
-            unpushed: 0,
-            pushed: false,
-            merged_git: false,
+            dirty: Some(0),
+            ahead: Some(0),
+            behind: Some(0),
+            unpushed: match loose {
+                Some(tip) => count(
+                    s.root,
+                    &[
+                        "rev-list",
+                        "--count",
+                        tip,
+                        "--not",
+                        "--branches",
+                        "--remotes",
+                    ],
+                ),
+                None => Some(0),
+            },
+            ..Default::default()
         }
     } else {
         facts(s.root, e, s.base, main)
@@ -784,7 +792,8 @@ fn json_of(s: &Shared, e: &Entry) -> Value {
         "missing"
     } else if in_use {
         "in_use"
-    } else if !main && f.dirty == 0 && (merged || (last > 0 && s.now_ms - last > s.stale_ms)) {
+    } else if !main && f.dirty == Some(0) && (merged || (last > 0 && s.now_ms - last > s.stale_ms))
+    {
         "stale"
     } else {
         "idle"
@@ -795,7 +804,7 @@ fn json_of(s: &Shared, e: &Entry) -> Value {
         .or_else(|| e.branch.as_deref().and_then(ticket));
     let mut v = json!({
         "id": e.path, "path": e.path, "project": s.root, "branch": e.branch, "kind": kind,
-        "base": s.base_name, "state": state, "dirty": f.dirty > 0, "changes": f.dirty,
+        "base": s.base_name, "state": state, "dirty": f.dirty.map(|n| n > 0), "changes": f.dirty,
         "ahead": f.ahead, "behind": f.behind, "merged": merged, "pushed": f.pushed,
         "unpushed": f.unpushed, "locked": e.locked,
         "lines": lines.iter().map(|l| json!({
@@ -933,7 +942,6 @@ pub fn refusal(w: &Value) -> Option<String> {
             "created outside Overseer: it is listed, never touched".into()
         }
         _ if w["locked"] == true => "the worktree is locked (git worktree unlock)".into(),
-        _ if w["state"] == "missing" => return None,
         _ if w["state"] == "in_use" => {
             let what = if w["lines"].as_array().is_some_and(|a| !a.is_empty()) {
                 "an agent session"
@@ -944,7 +952,13 @@ pub fn refusal(w: &Value) -> Option<String> {
             };
             format!("in use by {what}")
         }
+        _ if w["changes"].is_null() => {
+            "could not check for uncommitted changes: git gave no answer".into()
+        }
         _ if n("changes") > 0 => format!("{} uncommitted change(s)", n("changes")),
+        _ if w["unpushed"].is_null() => {
+            "could not check for unpushed commits: git gave no answer".into()
+        }
         _ if n("unpushed") > 0 => format!(
             "{} commit(s) neither pushed nor merged into {base}",
             n("unpushed")
@@ -1008,6 +1022,11 @@ pub fn cleanup_where(
 ) -> Res<Value> {
     let (root, w) = locate(ctx, id, hint)?;
     let mut p = plan(&w);
+    if p["refused"].is_null() && w["state"] != "missing" {
+        if let Err(e) = crate::git::no_operation(w["path"].as_str().unwrap_or(id)) {
+            p = json!({"id": p["id"], "refused": e, "remove": [], "keep": []});
+        }
+    }
     let mut keep: Vec<Value> = p["keep"].as_array().cloned().unwrap_or_default();
     let mut remove = vec![];
     for item in p["remove"].as_array().cloned().unwrap_or_default() {
@@ -1041,6 +1060,14 @@ pub fn cleanup_where(
             continue;
         }
         let b = item["name"].as_str().unwrap_or_default();
+        let tip = format!("refs/heads/{b}");
+        let moved =
+            git(&root, &["rev-parse", "-q", "--verify", &tip]).as_deref() != w["head"].as_str();
+        if moved {
+            let why = "the branch moved in the meantime";
+            keep.push(json!({"kind": "branch", "name": b, "reason": why}));
+            continue;
+        }
         match git_out(&root, &["branch", "-D", b]) {
             Ok(_) => remove.push(item),
             Err(e) => keep.push(json!({"kind": "branch", "name": b, "reason": e})),
@@ -1057,6 +1084,12 @@ fn usable(ctx: &Ctx, id: &str) -> Res<(String, Value)> {
     if w["state"] == "missing" {
         return Err(conflict("the worktree directory is missing"));
     }
+    crate::git::no_operation(w["path"].as_str().unwrap_or(id)).map_err(conflict)?;
+    if w["changes"].is_null() {
+        return Err(conflict(
+            "could not check for uncommitted changes: git gave no answer",
+        ));
+    }
     if w["changes"].as_u64().unwrap_or(0) > 0 {
         return Err(conflict(format!(
             "{} uncommitted change(s): commit or stash them first",
@@ -1066,25 +1099,11 @@ fn usable(ctx: &Ctx, id: &str) -> Res<(String, Value)> {
     Ok((root, w))
 }
 
-fn conflicts(dir: &str) -> String {
-    git(dir, &["diff", "--name-only", "--diff-filter=U"])
-        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
-        .unwrap_or_default()
-}
-
 pub fn merge_base(ctx: &Ctx, id: &str) -> Res<Value> {
     let (root, w) = usable(ctx, id)?;
     let path = w["path"].as_str().unwrap_or(id).to_string();
     let base = start_point(&root, &default_branch(&root));
-    if let Err(e) = git_out(&path, &["merge", "--no-edit", &base]) {
-        let files = conflicts(&path);
-        let _ = git_out(&path, &["merge", "--abort"]);
-        return Err(conflict(if files.is_empty() {
-            e
-        } else {
-            format!("merge conflicts in {files}; the merge was aborted")
-        }));
-    }
+    all_or_nothing(&path, &["merge", "--no-edit", &base], "merge").map_err(conflict)?;
     publish("worktree.updated", json!({"project": root}));
     describe(ctx, &root, &path)
 }
@@ -1112,15 +1131,7 @@ pub fn cherry_pick(ctx: &Ctx, id: &str, sha: &str) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    if let Err(e) = git_out(&path, &args) {
-        let files = conflicts(&path);
-        let _ = git_out(&path, &["cherry-pick", "--abort"]);
-        return Err(conflict(if files.is_empty() {
-            e
-        } else {
-            format!("conflicts in {files}; the cherry-pick was aborted")
-        }));
-    }
+    all_or_nothing(&path, &args, "cherry-pick").map_err(conflict)?;
     let commit = git(&path, &["rev-parse", "HEAD"]).unwrap_or_default();
     publish("worktree.updated", json!({"project": root}));
     Ok(json!({"commit": commit, "worktree": describe(ctx, &root, &path)?}))

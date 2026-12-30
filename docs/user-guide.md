@@ -369,6 +369,9 @@ Station counters as one text line. `--json` prints the full status object (`stat
 
 Prints the Board URL (with its token) of the running daemon; see section 5.
 
+Names and folders that contain control characters are shown with `�` in their place in the text
+output; `--json` keeps them as they are.
+
 ### `resume`
 
 Relaunches a line that is not running, in its cwd, with its original flags:
@@ -378,7 +381,10 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
 
-`--print` only prints the command. A running line is refused (attach to its pane instead).
+`--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
+shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
+character in it (a line break, for example) is refused, as no quoting carries it safely everywhere.
+A running line is refused (attach to its pane instead).
 
 `--attach` (what a remote resume runs on the far side): resume in the held pane or a new detached
 session `sb-...`, then `tmux attach` to it; a line already running in a pane is attached to.
@@ -1758,7 +1764,8 @@ request, the event stream, every terminal and every forwarded port over that one
 Static Linux binaries: `make dist` (`dist/overseer-<version>-x86_64-unknown-linux-musl`, and
 `aarch64-…` when `aarch64-linux-musl-gcc` is installed or on an arm64 runner); macOS binaries are
 built on the macOS CI runner. On Windows the daemon listens on loopback TCP with a token in
-`<state>\daemon.json` instead of a socket (ADR 0023).
+`<state>\daemon.json` instead of a socket (ADR 0023). A state folder outside your Windows profile
+(`OVERSEER_STATE_DIR`) is opened to you, SYSTEM and administrators only.
 
 ### 14.4a Ports
 
@@ -2464,7 +2471,8 @@ repositories:
   uncommitted changes (untracked files included; ignored build output does not count) and one
   whose branch has commits that are neither pushed nor in the base. The branch is deleted only
   when every commit of it is in the base (or its PR is merged and the tip pushed); otherwise it
-  is kept. Nothing is ever forced.
+  is kept. A worktree with an unfinished merge, rebase, cherry-pick or revert is refused too, and so is
+  one git gives no answer about. Nothing is ever forced.
 - **Clean up merged (n)** in the Worktrees toolbar picks the worktrees nobody needs any more: merged
   into the base (or missing on disk), with no agent session, no terminal and no uncommitted change.
   The dialog lists each one with a checkbox, all ticked; untick the ones to keep, then confirm.
@@ -2538,7 +2546,9 @@ becomes **Push n**, **Publish branch** or **Pull n**, whichever is next. The ⋯
 pull, push, commit and push, amend, stage all, unstage all, **Discard all changes…** (confirmed),
 **Merge <base> into it**, **Merge…**, stash and pop, and **Open the Git graph**. Comments and **Send to
 agent** stay at the bottom of the review, for the whole session. A pull or merge that conflicts is
-aborted and names the files; a merge started elsewhere shows as in progress; a push is refused while
+aborted and names the files; a merge started elsewhere shows as in progress, and until you finish or
+abort it yourself, pull, merge, revert, stash and **Discard all changes…** answer that it is in progress
+and leave it as it is; a push is refused while
 a submodule has commits that are not pushed. While the agent is running, the bar warns that files can
 still change. Everything refreshes on file and ref changes, never by polling.
 
@@ -2723,6 +2733,7 @@ overseer relay --listen 127.0.0.1:8022
 - `--max-conns N` (default 16) connections to a target at once; more get a 503. When clients reach the
   relay directly, one address (one /64 for IPv6) gets at most three quarters of them; behind a proxy on
   the same machine, as below, all clients share them. A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+  A client that sends nothing for 60 s is asked for a sign of life, and one that does not answer within another 60 s loses its slot.
 
 Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
 TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
@@ -2744,7 +2755,11 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
    shows the browser's public key and a command to append it to `~/.ssh/authorized_keys`. An existing
    unencrypted OpenSSH ed25519 key can be imported instead (it is imported without the ability to
    read it back).
-4. After that, reloads, sleep and network changes reconnect on their own.
+4. After that, reloads, sleep, network changes and daemon restarts reconnect on their own, and the
+   board is read again each time. While the server cannot be reached the app shows "Reconnecting" and
+   waits longer between tries, up to 30 s. It does not try while the page is in the background or the
+   device is offline, and starts again at once when you come back. Only a changed host key, a refused
+   device key or a server without `overseer` stops it and asks you to act.
 
 ### Security model
 
@@ -2776,7 +2791,8 @@ Removing it takes one step, in two equivalent forms:
 - In the app: **Settings, Connection, Remove Overseer from this computer**. For a remote server
   the row reads **Remove Overseer from {host}** and acts on that server. The app first runs a dry
   run and lists what will be removed and what is kept with the reason (a worktree with uncommitted
-  changes is always kept). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
+  changes is always kept, and `reviews/` stays when a clone in it holds edits, a stash or commits
+  that are on no remote). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
   the app says you can delete it, and on the desktop offers **Quit Overseer**.
 - On the command line: `overseer uninstall` prints the same list (a dry run), `overseer uninstall
   --apply` does it. It works with the daemon stopped; when a daemon is running it asks the daemon

@@ -87,6 +87,8 @@ pub mod uploads;
 pub mod usage;
 pub mod util;
 pub mod vibe;
+#[cfg(any(windows, test))]
+mod winacl;
 pub mod workspaces;
 pub mod worktrees;
 
@@ -244,6 +246,8 @@ pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
         }
     }
+    #[cfg(windows)]
+    winacl::only_owner(p, true);
     Ok(())
 }
 

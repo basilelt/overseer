@@ -105,7 +105,7 @@ impl Gate {
                     f();
                 }
                 self.notice.say(&format!(
-                    "{} connections have not sent a request, closing the oldest",
+                    "{} connections wait without an accepted request, closing the oldest",
                     self.max
                 ));
             } else {

@@ -316,6 +316,10 @@ async fn read_loop<R: AsyncRead + Unpin>(mux: Arc<Mux>, mut r: R) {
     }
 }
 
+fn silent_ms(now: u64, heard: u64) -> u64 {
+    now.saturating_sub(heard)
+}
+
 async fn ping_loop(mux: std::sync::Weak<Mux>, every: Duration) {
     let mut n: u64 = 0;
     loop {
@@ -324,7 +328,8 @@ async fn ping_loop(mux: std::sync::Weak<Mux>, every: Duration) {
         if m.is_dead() {
             return;
         }
-        let silent = m.born.elapsed().as_millis() as u64 - m.heard_ms.load(Ordering::Relaxed);
+        let now = m.born.elapsed().as_millis() as u64;
+        let silent = silent_ms(now, m.heard_ms.load(Ordering::Relaxed));
         if n >= 2 && silent > 2 * every.as_millis() as u64 + every.as_millis() as u64 / 2 {
             m.kill("no keepalive answer from the remote host");
             return;
@@ -487,6 +492,12 @@ mod tests {
     use super::*;
 
     const LONG: Duration = Duration::from_secs(3600);
+
+    #[test]
+    fn a_frame_heard_after_the_clock_was_read_is_not_a_silence() {
+        assert_eq!(silent_ms(1000, 400), 600);
+        assert_eq!(silent_ms(1000, 1001), 0);
+    }
 
     #[tokio::test]
     async fn frames_roundtrip() {

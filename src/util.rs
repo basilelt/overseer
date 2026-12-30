@@ -28,6 +28,63 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
+/// Text for a terminal: lines and tabs stay, other control characters are shown as \u{fffd}.
+pub fn printable_text(s: &str) -> String {
+    clean_text(s, false)
+}
+
+pub fn coloured_text(s: &str) -> String {
+    clean_text(s, true)
+}
+
+#[macro_export]
+macro_rules! say {
+    ($($a:tt)*) => { println!("{}", $crate::util::printable_text(&format!($($a)*))) };
+}
+
+#[macro_export]
+macro_rules! complain {
+    ($($a:tt)*) => { eprintln!("{}", $crate::util::printable_text(&format!($($a)*))) };
+}
+
+fn clean_text(s: &str, colours: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut coloured = false;
+    let mut rest = s;
+    while let Some(i) = rest.find(|c: char| c == '\r' || (c.is_control() && !"\n\t".contains(c))) {
+        out.push_str(&printable_part(&rest[..i]));
+        rest = &rest[i..];
+        if let Some(n) = colour_len(rest).filter(|_| colours) {
+            out.push_str(&rest[..n]);
+            coloured = true;
+            rest = &rest[n..];
+            continue;
+        }
+        let mut c = rest.chars();
+        if c.next() != Some('\r') {
+            out.push(char::REPLACEMENT_CHARACTER);
+        } else if !c.as_str().starts_with('\n') {
+            out.push('\n');
+        }
+        rest = c.as_str();
+    }
+    out.push_str(&printable_part(rest));
+    if coloured {
+        out.push_str("\x1b[0m");
+    }
+    out
+}
+
+fn printable_part(s: &str) -> String {
+    s.replace(TEXT_OVERRIDES, "")
+}
+
+fn colour_len(s: &str) -> Option<usize> {
+    let body = s.strip_prefix("\x1b[")?;
+    let end = body.find(|c: char| !(c.is_ascii_digit() || c == ';' || c == ':'))?;
+    body[end..].starts_with('m').then_some(end + 3)
+}
+
 const TEXT_OVERRIDES: [char; 2] = ['\u{202d}', '\u{202e}'];
 
 pub fn printable(s: &str) -> String {
@@ -39,6 +96,16 @@ pub fn printable(s: &str) -> String {
             c => c,
         })
         .collect()
+}
+
+// Opening a pipe or a device can block forever, so only regular files are read.
+pub fn read_small(path: &Path, max: u64) -> std::io::Result<String> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > max {
+        let why = format!("not a file of at most {} KiB", max >> 10);
+        return Err(std::io::Error::other(why));
+    }
+    std::fs::read_to_string(path)
 }
 
 pub fn percent_encode(s: &str) -> String {
@@ -152,15 +219,89 @@ fn strip_git(p: &str) -> String {
     p.strip_suffix(".git").unwrap_or(p).to_string()
 }
 
+// fish reads `\\` and `\'` inside single quotes, so both characters are escaped outside them.
 pub fn shell_quote(s: &str) -> String {
     let safe = !s.is_empty()
+        && !s.starts_with(['=', '%'])
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_./:=@%+,-".contains(c));
     if safe {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        return s.to_string();
     }
+    let mut out = String::from("'");
+    for c in s.chars() {
+        match c {
+            '\'' => out.push_str("'\\''"),
+            '\\' => out.push_str("'\\\\'"),
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn powershell_quote(s: &str) -> String {
+    let safe = !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:\\-".contains(c));
+    if safe || is_flag(s) {
+        return s.to_string();
+    }
+    let mut out = String::from("'");
+    for c in s.chars() {
+        // PowerShell ends a string at a typographic quote too.
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+fn is_flag(s: &str) -> bool {
+    s.strip_prefix("--")
+        .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+pub fn uses_powershell() -> bool {
+    cfg!(windows)
+        || std::env::var_os("SHELL").is_some_and(|s| {
+            Path::new(&s)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("pwsh"))
+        })
+}
+
+pub fn shell_line(cwd: Option<&str>, argv: &[String], powershell: bool) -> Result<String, String> {
+    let mut parts = argv.iter().map(String::as_str).chain(cwd);
+    if parts.any(|s| s.contains(|c: char| c.is_control() || TEXT_OVERRIDES.contains(&c))) {
+        return Err("the folder or an argument of this command contains control characters or characters a terminal does not show, so it cannot be printed; run it without --print".into());
+    }
+    let folder = cwd.is_some_and(|d| d.starts_with('/') && d.contains('\\'));
+    if powershell && (folder || argv.iter().any(|a| a == "--%")) {
+        return Err("PowerShell cannot take a backslash in a folder name or the argument --%; run this command without --print".into());
+    }
+    if !powershell {
+        let words: Vec<String> = argv.iter().map(|a| shell_quote(a)).collect();
+        let cd = cwd.map_or(String::new(), |d| format!("cd {} && ", shell_quote(d)));
+        return Ok(format!("{cd}{}", words.join(" ")));
+    }
+    let words: Vec<String> = argv.iter().map(|a| powershell_quote(a)).collect();
+    let call = if words.first().is_some_and(|w| w.starts_with('\'')) {
+        "& "
+    } else {
+        ""
+    };
+    let run = format!("{call}{}", words.join(" "));
+    Ok(match cwd {
+        Some(d) => format!(
+            "Set-Location -LiteralPath {}; if ($?) {{ {run} }}",
+            powershell_quote(d)
+        ),
+        None => run,
+    })
 }
 
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -273,6 +414,13 @@ pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| p.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "unknown panic".into())
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn make_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
 }
 
 #[cfg(test)]
@@ -406,6 +554,27 @@ mod tests {
         assert_eq!(n(""), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_up_to_the_limit_are_read() {
+        let d = std::env::temp_dir().join(format!("ov-readsmall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (file, link, fifo) = (d.join("a"), d.join("b"), d.join("pipe"));
+        std::fs::write(&file, "1234").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        make_fifo(&fifo);
+        assert_eq!(read_small(&file, 4).unwrap(), "1234");
+        assert_eq!(read_small(&link, 4).unwrap(), "1234");
+        assert!(read_small(&file, 3).is_err());
+        assert!(read_small(&fifo, 4).is_err());
+        assert!(read_small(&d, 4).is_err());
+        assert!(read_small(Path::new("/dev/zero"), 4).is_err());
+        let gone = read_small(&d.join("none"), 4).unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn printable_text_has_no_control_characters_and_keeps_every_language() {
         assert_eq!(
@@ -422,6 +591,118 @@ mod tests {
         ] {
             assert_eq!(printable(s), s);
         }
+    }
+
+    #[test]
+    fn printable_output_keeps_lines_and_colours_only() {
+        assert_eq!(
+            coloured_text("a\tb\r\nc\rd\u{1b}[2J\u{1b}]0;t\u{7}\u{9b}e\u{8}"),
+            "a\tb\nc\nd\u{fffd}[2J\u{fffd}]0;t\u{fffd}\u{fffd}e\u{fffd}"
+        );
+        assert_eq!(
+            coloured_text("\u{1b}[1;38;5;208mété\u{1b}[0m 👩‍💻 שלום"),
+            "\u{1b}[1;38;5;208mété\u{1b}[0m 👩‍💻 שלום\u{1b}[0m"
+        );
+        assert_eq!(
+            coloured_text("\u{1b}[31\u{1b}[mx"),
+            "\u{fffd}[31\u{1b}[mx\u{1b}[0m"
+        );
+        assert_eq!(coloured_text("plain\n"), "plain\n");
+        assert_eq!(
+            printable_text("a\n\u{1b}[8mété\u{1b}[0m"),
+            "a\n\u{fffd}[8mété\u{fffd}[0m"
+        );
+    }
+
+    const WORDS: [&str; 17] = [
+        "/a b/c",
+        "it's",
+        "\\",
+        "a\\",
+        "\\\\x\\'y",
+        "=ls",
+        "$HOME `id` $(id)",
+        "!x !!",
+        "~",
+        "*?[a]{b,c}",
+        "a;b&c|d<e>f#g",
+        "\"q\"",
+        "",
+        "été 👩‍💻 שלום",
+        "-n",
+        "%self ^ @x",
+        "%self",
+    ];
+
+    #[cfg(unix)]
+    #[test]
+    fn quoted_words_come_back_unchanged_from_every_shell() {
+        let words: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
+        let line: Vec<String> = words.iter().map(|w| shell_quote(w)).collect();
+        let script = format!("printf '<%s>' {}", line.join(" "));
+        let want: String = words.iter().map(|w| format!("<{w}>")).collect();
+        let mut ran = 0;
+        for shell in ["sh", "bash", "zsh", "dash", "fish"] {
+            let Ok(o) = std::process::Command::new(shell)
+                .args(["-c", &script])
+                .output()
+            else {
+                continue;
+            };
+            assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{shell}");
+            ran += 1;
+        }
+        assert!(ran > 0);
+    }
+
+    #[test]
+    fn no_quoted_backslash_is_left_inside_single_quotes() {
+        for w in WORDS {
+            let q = shell_quote(w);
+            let mut inside = false;
+            let mut it = q.chars();
+            while let Some(c) = it.next() {
+                match c {
+                    '\'' => inside = !inside,
+                    '\\' => {
+                        assert!(!inside, "{q}");
+                        it.next();
+                    }
+                    _ => {}
+                }
+            }
+            assert!(!inside, "{q}");
+        }
+    }
+
+    #[test]
+    fn a_printed_command_fits_the_shell() {
+        let argv: Vec<String> = ["claude", "--resume", "abc-1", "it's"]
+            .map(String::from)
+            .into();
+        let line = |cwd, argv: &[String], ps| shell_line(cwd, argv, ps).unwrap();
+        assert_eq!(
+            line(Some("/w/a b"), &argv, false),
+            "cd '/w/a b' && claude --resume abc-1 'it'\\''s'"
+        );
+        assert_eq!(line(None, &argv[..2], false), "claude --resume");
+        assert!(shell_line(Some("/w/a\\b"), &argv, true).is_err());
+        assert!(shell_line(None, &["claude".into(), "--%".into()], true).is_err());
+        assert_eq!(
+            line(Some("C:\\Users\\Zoé\\it's"), &argv, true),
+            "Set-Location -LiteralPath 'C:\\Users\\Zoé\\it''s'; if ($?) { claude --resume abc-1 'it''s' }"
+        );
+        assert_eq!(
+            line(
+                Some("C:\\w"),
+                &["C:\\a b\\x.exe".into(), "$(id)".into(), "’q".into()],
+                true
+            ),
+            "Set-Location -LiteralPath C:\\w; if ($?) { & 'C:\\a b\\x.exe' '$(id)' '’’q' }"
+        );
+        assert!(shell_line(Some("/w/\u{1b}]0;x"), &argv, false).is_err());
+        assert!(shell_line(None, &["a\nb".into()], true).is_err());
+        assert!(shell_line(Some("/w/\u{202e}x"), &argv, false).is_err());
     }
 
     #[test]

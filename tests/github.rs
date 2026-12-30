@@ -590,3 +590,57 @@ fn files_that_agent_configuration_reaches_are_named_too() {
         "a removed script adds nothing to run"
     );
 }
+
+#[test]
+fn reviewing_again_keeps_commits_made_on_the_review_branch() {
+    let d = setup();
+    let (bare, _) = origin(&d);
+    let local = d.join("local");
+    git(
+        &d,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            local.to_str().unwrap(),
+        ],
+    );
+    let gh = script(&d, "exit 9");
+    let probe = Nobody;
+    let c = ctx(&d, &probe);
+    let l = Some(local.to_string_lossy().into_owned());
+    let p = github::prepare(
+        &c,
+        &gh,
+        &d.join("reviews"),
+        l.clone(),
+        &pull(None),
+        &|_, _| Ok(()),
+    )
+    .unwrap();
+    let wt = Path::new(&p.worktree);
+    std::fs::write(wt.join("fix.txt"), "fix\n").unwrap();
+    git(wt, &["add", "-A"]);
+    git(
+        wt,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "-m",
+            "local fix",
+        ],
+    );
+    let mine = git(wt, &["rev-parse", "HEAD"]);
+    std::fs::remove_dir_all(wt).unwrap();
+    overseer::worktrees::cleanup(&c, &p.worktree, false, Some(local.to_str().unwrap())).unwrap();
+    assert_eq!(git(&local, &["rev-parse", "review/pr-7"]), mine);
+    let e = github::prepare(&c, &gh, &d.join("reviews"), l, &pull(None), &|_, _| Ok(()))
+        .err()
+        .unwrap();
+    assert!(e.0 == 409 && e.1.contains("commits of its own"), "{e:?}");
+    assert_eq!(git(&local, &["rev-parse", "review/pr-7"]), mine);
+}

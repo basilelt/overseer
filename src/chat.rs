@@ -1857,7 +1857,7 @@ fn scan_dir(dir: &Path, prefix: &str, depth: u32, source: &str, out: &mut Vec<Va
                 source,
                 out,
             );
-        } else if let Some(stem) = name.strip_suffix(".md").filter(|_| !ft.is_dir()) {
+        } else if let Some(stem) = name.strip_suffix(".md").filter(|_| e.path().is_file()) {
             out.push(json!({
                 "name": format!("/{prefix}{stem}"),
                 "description": description(&e.path()),
@@ -1931,6 +1931,30 @@ pub fn commands(agent: &str, claude_dir: &Path, codex_dir: &Path, cwd: &str) -> 
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(unix)]
+    #[test]
+    fn commands_that_are_not_files_are_skipped_without_waiting_for_them() {
+        let d = std::env::temp_dir().join(format!("ov-cmdpipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let dir = d.join(".claude/commands");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(d.join("real.md"), "Ship it").unwrap();
+        std::os::unix::fs::symlink(d.join("real.md"), dir.join("linked.md")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("device.md")).unwrap();
+        std::fs::write(dir.join("long.md"), "x".repeat(2 << 20)).unwrap();
+        crate::util::make_fifo(&dir.join("pipe.md"));
+        let v = commands("claude", &d.join("none"), &d, d.to_str().unwrap());
+        let names: Vec<&str> = v["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["/linked", "/long"]);
+        assert_eq!(v["commands"][0]["description"], "Ship it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -73,8 +73,8 @@ fn read(wt: &str) -> Option<Declared> {
 }
 
 pub fn declared(wt: &str) -> Arc<Declared> {
-    let modules = stat(&Path::new(wt).join(".gitmodules"));
-    if modules.is_none_or(|(_, len)| len > MAX_BYTES) {
+    let modules = stat(&Path::new(wt).join(".gitmodules")).filter(|m| m.1 <= MAX_BYTES);
+    if modules.is_none() {
         return Arc::default();
     }
     let index = git_dirs(wt).and_then(|(gd, _)| stat(&gd.join("index")));
@@ -196,6 +196,8 @@ mod tests {
         for p in ["tools/own", "../lib", "/etc", ".", "a.txt"] {
             text.push_str(&format!("[submodule \"{p}\"]\n\tpath = {p}\n\turl = x\n"));
         }
+        std::fs::write(&file, format!("{text}#{}", "x".repeat(1 << 20))).unwrap();
+        assert!(names(&sup).is_empty(), "a huge file is not read");
         std::fs::write(&file, text).unwrap();
         let known = declared(&sup);
         assert_eq!(known.gitlinks, ["vendor/a", "vendor/b"]);

@@ -59,6 +59,7 @@ pub fn limit_for(args: &[&str]) -> Duration {
                 SLOW_TIMEOUT
             }
         }
+        "submodule" if args.contains(&"update") => SLOW_TIMEOUT,
         _ => TIMEOUT,
     }
 }
@@ -197,6 +198,104 @@ pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), S
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+pub fn operation(dir: &str) -> Result<Option<&'static str>, String> {
+    let git_dir = git_out(dir, &["rev-parse", "--absolute-git-dir"])?;
+    let d = Path::new(git_dir.trim_end_matches(['\r', '\n']));
+    let has = |n: &str| d.join(n).exists();
+    Ok(if has("rebase-merge") || has("rebase-apply") {
+        Some("rebase")
+    } else if has("MERGE_HEAD") {
+        Some("merge")
+    } else if has("CHERRY_PICK_HEAD") {
+        Some("cherry-pick")
+    } else if has("REVERT_HEAD") {
+        Some("revert")
+    } else if has("sequencer") {
+        Some(match std::fs::read_to_string(d.join("sequencer/todo")) {
+            Ok(t) if t.starts_with("revert") => "revert",
+            _ => "cherry-pick",
+        })
+    } else {
+        None
+    })
+}
+
+pub fn no_operation(dir: &str) -> Result<(), String> {
+    match operation(dir)? {
+        None => Ok(()),
+        Some(op) => Err(format!(
+            "a {op} is in progress in this worktree: finish or abort it first"
+        )),
+    }
+}
+
+pub fn conflicted(dir: &str) -> String {
+    git(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+fn left_behind(dir: &str, operation: &str) -> Option<String> {
+    match crate::git::operation(dir) {
+        Ok(Some(op)) => Some(format!(
+            "a {op} is now unfinished in this worktree: finish or abort it"
+        )),
+        Ok(None) if operation == "merge" => None,
+        Ok(None) => {
+            let staged = git_out(dir, &["diff", "--cached", "--name-only"]);
+            let staged = staged.is_ok_and(|s| !s.trim().is_empty());
+            staged.then(|| format!("the changes of the {operation} are still staged"))
+        }
+        Err(e) => Some(format!("could not check what is left in the worktree: {e}")),
+    }
+}
+
+pub fn all_or_nothing(dir: &str, args: &[&str], name: &str) -> Result<(), String> {
+    no_operation(dir)?;
+    let operation = args[0];
+    let out = output_within(
+        git_env(
+            command("git", dir, args)
+                .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
+                .args(args),
+        ),
+        limit_for(args),
+    );
+    let (e, stopped) = match out {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => (
+            format!(
+                "git {operation}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            o.status.code() == Some(1),
+        ),
+        Err(e) => (format!("git {operation}: {e}"), false),
+    };
+    let files = conflicted(dir);
+    let why = match (files.is_empty(), operation) {
+        (true, _) => e,
+        (false, "merge") => format!("merge conflicts in {files}"),
+        (false, _) => format!("conflicts in {files}"),
+    };
+    let undo: &[&str] = match crate::git::operation(dir) {
+        Ok(Some(op)) if stopped && op == operation => &[operation, "--abort"],
+        Ok(None) if stopped && operation == "merge" && !files.is_empty() => &["reset", "--merge"],
+        _ => {
+            return Err(match left_behind(dir, operation) {
+                Some(left) => format!("{why}; {left}"),
+                None => why,
+            })
+        }
+    };
+    Err(match git_out(dir, undo) {
+        Ok(_) => format!("{why}; the {name} was aborted"),
+        Err(left) => format!(
+            "{why}; the {name} could not be aborted, so the {operation} is still unfinished: {left}"
+        ),
+    })
 }
 
 pub fn current_branch(dir: &str) -> Option<String> {
@@ -408,14 +507,14 @@ pub fn git_dirs(dir: &str) -> Option<(PathBuf, PathBuf)> {
     if dot.is_dir() {
         return Some((dot.clone(), dot));
     }
-    let text = std::fs::read_to_string(&dot).ok()?;
+    let text = crate::util::read_small(&dot, 64 << 10).ok()?;
     let gd = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     let gd = if gd.is_absolute() {
         gd
     } else {
         Path::new(dir).join(gd)
     };
-    let common = std::fs::read_to_string(gd.join("commondir"))
+    let common = crate::util::read_small(&gd.join("commondir"), 64 << 10)
         .ok()
         .map(|c| {
             let c = PathBuf::from(c.trim());
