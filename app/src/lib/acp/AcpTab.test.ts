@@ -62,6 +62,17 @@ describe('ACP tab', () => {
     expect(h).toContain('old');
   });
 
+  it('drops the permission card and the stop button of a turn the daemon crash left unfinished', () => {
+    const h = show({ state: 'stopped' }, [
+      ev(1, { t: 'prompt', turn: 1, content: [{ type: 'text', text: 'perm' }] }),
+      ev(2, { t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'c', title: 'Edit file' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] }),
+    ]);
+    expect(h).not.toContain('data-option="allow"');
+    expect(h).not.toContain('Waiting for you');
+    expect(h).not.toContain('aria-label="Stop the current turn"');
+    expect(h).toContain('aria-label="Send"');
+  });
+
   it('shows the error and the agent output tail of a failed start', () => {
     const h = show({ state: 'failed', error: 'the agent exited during startup', stderr: ['boom line'] });
     expect(h).toContain('the agent exited during startup');

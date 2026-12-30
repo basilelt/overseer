@@ -122,6 +122,15 @@ describe('acp reducer', () => {
     expect(v.blocks[0]).toMatchObject({ kind: 'permission', outcome: { outcome: 'selected', optionId: 'allow' } });
   });
 
+  it.each(['starting', 'stopped', 'failed'])('cancels a permission the agent can no longer answer when the session goes %s', (state) => {
+    seq = 0;
+    const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }];
+    const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'x' }] }), ev({ t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'c' }, options }), ev({ t: 'state', state })]);
+    expect(pendingAsks(v)).toEqual([]);
+    expect(v.busy).toBe(false);
+    expect(v.blocks[1]).toMatchObject({ kind: 'permission', outcome: { outcome: 'cancelled' } });
+  });
+
   it('ignores a resolution for an unknown request', () => {
     seq = 0;
     const v = reduce(EMPTY_VIEW, [ev({ t: 'permission_resolved', reqId: 'nope', outcome: { outcome: 'cancelled' } })]);

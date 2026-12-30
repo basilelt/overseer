@@ -119,9 +119,18 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: e.message ?? '' });
         break;
       case 'state':
-        if (e.state === 'stopped' || e.state === 'failed') {
+        if (e.state === 'starting' || e.state === 'stopped' || e.state === 'failed') {
           v.busy = false;
           v.prompted = false;
+          for (const i of v.asks.values()) {
+            const b = v.blocks[i];
+            if (b?.kind === 'permission' && !b.outcome) {
+              edit(i, (x) => {
+                (x as Extract<Block, { kind: 'permission' }>).outcome = { outcome: 'cancelled' };
+                return x;
+              });
+            }
+          }
         }
         break;
       case 'permission': {

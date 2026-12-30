@@ -53,8 +53,9 @@
   const phaseOf = $derived(session?.state ?? 'starting');
   const name = $derived(session ? (session.name ?? session.agent) : '');
   const title = $derived(session ? titleOf({ title: view.title ?? session.title, name: session.name, agent: session.agent }) : t('tabs.acp'));
-  const asks = $derived(pendingAsks(view));
-  const busy = $derived(phaseOf === 'busy' || view.busy);
+  const live = $derived(phaseOf === 'ready' || phaseOf === 'busy');
+  const asks = $derived(live ? pendingAsks(view) : []);
+  const busy = $derived(phaseOf === 'busy' || (live && view.busy));
   const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
   const plan = $derived(view.plan ?? session?.plan ?? null);
   const modes = $derived(session?.modes?.availableModes ?? []);
