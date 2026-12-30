@@ -2641,8 +2641,10 @@ choice is remembered per tab. Other agents always show the terminal.
   next sentence sends it too); if the agent refuses a message, it is in the message box of the
   session's chat; with no session open, or an agent without a chat view, press **Retry** once the
   right session is open. The browser's own recognition keeps no recording, so when that service
-  fails only the words it already gave are saved. A kept recording lasts until you close or reload
-  Overseer. Voice is off until you start it; while it waits for you it only
+  fails only the words it already gave are saved. What is kept stays
+  on this device when you close or reload Overseer, and **Retry** is there again when it opens. It is
+  deleted as soon as it is sent or you discard it, and after a day at the latest once Overseer opens
+  again; when it takes more than 32 MB (about a quarter of an hour of speech) the oldest goes first. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a

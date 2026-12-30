@@ -23,7 +23,7 @@ const HALLUCINATION = [
   /thank you(?: very much| so much| for watching)?/g,
   /thanks(?: for watching)?/g,
   /(?:please )?(?:like and )?subscribe(?: to (?:my|the) channel)?/g,
-  /see you (?:next time|later|soon)/g,
+  /(?:(?:i|we)(?:'ll| will) )?see you(?: guys| all)?(?: in the)? (?:next (?:time|video|one)|later|soon)/g,
   /bye/g,
   /the end/g,
   /merci d'avoir regardé(?: cette vidéo)?/g,

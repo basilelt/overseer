@@ -98,6 +98,49 @@ describe('Vad', () => {
     expect(v.echoLevel).toBeGreaterThan(0.05);
   });
 
+  describe('in the first reply of a conversation', () => {
+    const start = (before = 0.003) => {
+      const v = new Vad();
+      feed(v, 0.003, 500);
+      v.setStrict(true);
+      const early = feed(v, before, 400);
+      v.anchorEcho();
+      return { v, early };
+    };
+
+    it.each([0.025, 0.05, 0.12])('hears a voice at %d that comes once the speakers would have been heard', (level) => {
+      for (const ms of [640, 900, 1400]) {
+        const { v } = start();
+        expect(feed(v, 0.003, ms)).toEqual([]);
+        expect(feed(v, level, 400)).toEqual(['start']);
+      }
+    });
+
+    it('hears a voice that was there before the reply started', () => {
+      const { v, early } = start(0.03);
+      expect(early).toEqual([]);
+      expect(feed(v, 0.03, 400)).toEqual(['start']);
+    });
+
+    it('does not take a noisy room for a voice that was there before', () => {
+      const v = new Vad();
+      feed(v, 0.02, 4000);
+      v.setStrict(true);
+      feed(v, 0.02, 600);
+      v.anchorEcho();
+      expect(feed(v, 0.02, 300)).toEqual([]);
+      expect(feed(v, 0.11, 8000)).toEqual([]);
+    });
+
+    it.each([0, 100, 300, 500])('does not take the speakers for the user when they are heard %d ms after the engine starts', (ms) => {
+      const { v } = start();
+      feed(v, 0.003, ms);
+      let events = 0;
+      for (let i = 0; i < 600; i++) if (v.push(0.04 + 0.03 * Math.abs(Math.sin(i / 7)))) events++;
+      expect(events).toBe(0);
+    });
+  });
+
   it('takes a playback that starts late for the user when the start was not announced', () => {
     const v = new Vad();
     feed(v, 0.003, 500);

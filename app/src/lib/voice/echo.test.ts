@@ -102,6 +102,7 @@ describe('the reply heard back through the microphone', () => {
     [PR, 'appointment.'],
     [PR, 'Thank you very much.'],
     [PR, 'I hope you enjoyed this video. Thank you very much.'],
+    [PR, "I'll see you guys next time."],
     [CI, 'Sure.'],
   ])('does not send the start of %j heard as %j, and shows it instead', (reply, heard) => {
     expect(hear(reply, heard, { at: 100, after: 100 })).toEqual({ text: '', ignored: heard });

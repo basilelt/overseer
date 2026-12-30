@@ -8,6 +8,9 @@ export const ECHO_JUMP = 2.5;
 export const LOUD_SHARE = 0.2;
 export const ECHO_ONSET = 75;
 export const ECHO_TAIL = 30;
+/** Speakers are heard this soon after an engine says it starts to speak. */
+export const ECHO_DUE = 30;
+const SOUND = 3;
 
 export interface VadOptions {
   minRms: number;
@@ -56,6 +59,9 @@ export class Vad {
   private silent = false;
   /** How loud the last reply was heard back: only trusted for the start of the next one, it may hold a voice. */
   private known = 0;
+  /** The engine said when the reply started, and nothing was heard since. */
+  private due = false;
+  private sound = 0;
   private before: [boolean, number] | null = null;
   private peak = 0;
   private loud = 0;
@@ -110,6 +116,8 @@ export class Vad {
   }
 
   private enter() {
+    this.due = false;
+    this.sound = 0;
     this.strict = true;
     this.echo = 0;
     this.peak = 0;
@@ -144,6 +152,10 @@ export class Vad {
     this.age = 0;
     this.pre = false;
     if (!this.on) this.run = 0;
+    this.due = !this.known;
+    // A voice that was there before the reply is not its echo.
+    if (this.due && this.sound >= this.o.strictFrames) this.silent = true;
+    this.sound = 0;
   }
 
   /** The sound that cut the reply was a person, not the reply coming out of speakers just plugged in. */
@@ -199,6 +211,9 @@ export class Vad {
       if (this.loudRun) this.loud++;
       this.longest = Math.max(this.longest, this.loudRun);
       this.age++;
+      this.sound = rms >= Math.max(this.o.minRms, this.base * this.o.onRatio) ? this.sound + 1 : 0;
+      if (this.sound >= SOUND) this.due = false;
+      if (this.due && this.age >= ECHO_DUE) this.silent = true;
       this.echo *= this.o.echoDecay;
       if (this.lagged.length > ECHO_LAG) {
         const v = this.lagged.shift()!;
