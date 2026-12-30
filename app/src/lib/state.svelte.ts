@@ -554,7 +554,9 @@ class AppState {
     const edit = this.wsEdits.begin(prev, patch as Partial<Workspace>);
     this.upsertWorkspace({ ...prev, ...patch });
     try {
-      this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
+      const saved = await this.api.patchWorkspace(id, patch);
+      edit.accept(saved);
+      this.upsertWorkspace(saved);
     } catch (e) {
       const cur = this.ws.workspaces.find((w) => w.id === id);
       if (cur) this.upsertWorkspace(edit.undo(cur));

@@ -85,14 +85,7 @@
       return gt('cherryDone', { sha: short, branch: w.branch ?? w.path, commit: r.commit.slice(0, 7) });
     });
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(sha);
-      app.notify(gt('copied', { sha: short }));
-    } catch (e) {
-      app.notify(errorText(e), 'error');
-    }
-  }
+  const copy = () => app.copyText(sha, gt('copied', { sha: short }));
 
   const statusClass = (s: string) => ({ A: 'add', D: 'del', R: 'ren' })[s[0]] ?? 'mod';
 </script>

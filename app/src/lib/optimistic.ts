@@ -5,7 +5,7 @@ type Open<T> = { edits: number; saved: Partial<T>; shown: Partial<T> };
 export class Optimistic<T extends Row> {
   private open = new Map<string, Open<T>>();
 
-  begin(cur: T, change: Partial<T>): { undo: (now: T) => T; end: () => void } {
+  begin(cur: T, change: Partial<T>): { undo: (now: T) => T; accept: (saved: T) => void; end: () => void } {
     const o: Open<T> = this.open.get(cur.id) ?? { edits: 0, saved: {}, shown: {} };
     this.open.set(cur.id, o);
     o.edits++;
@@ -19,6 +19,9 @@ export class Optimistic<T extends Row> {
         const out = { ...now };
         for (const k of keys) if (now[k] === change[k]) out[k] = o.saved[k] as T[keyof T];
         return out;
+      },
+      accept: (saved) => {
+        for (const k of keys) o.saved[k] = saved[k];
       },
       end: () => {
         if (!--o.edits) this.open.delete(cur.id);

@@ -6,6 +6,7 @@ import type { Folder, Group, Task, Workspace } from '../types';
 import SpacesView from './sidebar/SpacesView.svelte';
 import BroadcastDialog from './overlays/BroadcastDialog.svelte';
 import FileViewer from './overlays/FileViewer.svelte';
+import KanbanView from './kanban/KanbanView.svelte';
 import TaskDetail from './kanban/TaskDetail.svelte';
 
 const before = { connected: app.connected, ws: app.ws, data: app.data, client: app.client, overlayArg: app.overlayArg, agents: app.agents, projects: app.projects, broadcastTarget: app.broadcastTarget };
@@ -44,6 +45,23 @@ describe('a change the daemon did not save', () => {
     expect(app.ws.folders[0].collapsed).toBe(false);
   });
 
+  it('puts a queued card back in its column and keeps what an event changed', async () => {
+    let fail!: (e: Error) => void;
+    const patchTask = vi.fn(() => new Promise((_, r) => (fail = r)));
+    api({ patchTask });
+    app.connected = true;
+    app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
+    app.data = { ...app.data, tasks: [{ id: 't', number: 1, title: 'card', prompt: 'do it', model: '', priority: 'medium', status: 'pending', project: '/r', agent: 'claude', rank: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } as unknown as Task] };
+    show(KanbanView);
+    q('button.act[title*="uto"]').click();
+    expect(patchTask).toHaveBeenCalledWith('t', { status: 'auto' });
+    expect(app.data.tasks[0].status).toBe('auto');
+    app.data = { ...app.data, tasks: [{ ...app.data.tasks[0], title: 'renamed' }] };
+    fail(new Error('disk full'));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
+    expect(app.data.tasks[0]).toMatchObject({ title: 'renamed', status: 'pending', updatedAt: '2026-01-01T00:00:00Z' });
+  });
+
   it('unticks the notify box of a group', async () => {
     api({ patchGroup: () => Promise.reject(new Error('disk full')) });
     app.ws = { workspaces: [], folders: [], groups: [{ id: 'g', name: 'G', members: [], notifyIdle: false } as unknown as Group] };
@@ -71,6 +89,12 @@ describe('a change the daemon did not save', () => {
 });
 
 describe('copying', () => {
+  it('always goes through the client, which says why a copy failed', () => {
+    const sources = import.meta.glob<string>('/src/**/*.{ts,svelte}', { query: '?raw', import: 'default', eager: true });
+    const direct = Object.keys(sources).filter((f) => !f.endsWith('.test.ts') && sources[f].includes('navigator.clipboard.write'));
+    expect(direct).toEqual(['/src/lib/web/daemon.ts']);
+  });
+
   it('says when the path of a file could not be copied, and when it was', async () => {
     const copyText = vi.fn().mockRejectedValueOnce(new Error('no clipboard')).mockResolvedValue(undefined);
     app.client = { copyText, fetchBytes: async () => new Uint8Array() } as unknown as typeof app.client;

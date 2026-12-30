@@ -37,6 +37,15 @@ describe('Optimistic', () => {
     expect(second.undo(row({ name: 'two' })).name).toBe('accepted');
   });
 
+  it('goes back to an accepted edit when the later ones of the field are refused', () => {
+    const all = new Optimistic<Row>();
+    const edits = [true, false, true].map((pinned, i) => all.begin(row({ pinned: [false, true, false][i] }), { pinned }));
+    edits[0].accept(row({ pinned: true }));
+    let now = row({ pinned: true });
+    for (const e of edits.slice(1)) now = e.undo(now);
+    expect(now.pinned).toBe(true);
+  });
+
   it('starts afresh once every edit of a row has ended', () => {
     const all = new Optimistic<Row>();
     all.begin(row(), { name: 'one' }).end();

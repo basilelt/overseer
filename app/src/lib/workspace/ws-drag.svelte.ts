@@ -31,6 +31,7 @@ export async function patchFolder(id: string, patch: Partial<Folder>) {
   set((f) => ({ ...f, ...patch }));
   try {
     const next = await app.api.patchFolder(id, patch);
+    edit.accept(next);
     set(() => next);
   } catch (err) {
     set(edit.undo);

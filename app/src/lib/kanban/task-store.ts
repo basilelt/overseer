@@ -19,7 +19,9 @@ export async function saveTask(prev: Task, change: Partial<Task>, save: () => Pr
   const edit = edits.begin(cur, change);
   replaceTask({ ...cur, ...change });
   try {
-    replaceTask(await save());
+    const saved = await save();
+    edit.accept(saved);
+    replaceTask(saved);
     return true;
   } catch (e) {
     const left = now();
