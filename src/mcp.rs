@@ -66,6 +66,18 @@ fn tools(file_tasks: bool) -> Value {
         tool("find_overlaps", "List other running tasks of the project that changed the same files as a task (defaults to your own task).",
             json!({"id": s("Task id, defaults to your own task")}),
             json!([])),
+        tool("capture_proof", "Take a screenshot of your running app (a localhost url, for example the dev server) with a headless browser and keep it as visual proof on your task. The reviewer sees it in the review. Capture the screen that shows your change working.",
+            json!({"url": s("Localhost url of the page to capture"), "name": s("Short caption, for example the screen or state shown"),
+                   "note": s("What the screenshot proves"), "width": n("Viewport width in pixels (default 1280)"),
+                   "height": n("Viewport height in pixels (default 800)"), "theme": {"type": "string", "enum": ["light", "dark"]},
+                   "waitMs": n("Extra time the page may take to settle, in milliseconds (default 1000)")}),
+            json!(["url"])),
+        tool("attach_proof", "Keep an image or video file you made yourself (a png, jpg, gif, webp, webm or mp4 of at most 8 MB, for example a test run's screenshot or a screen recording) as visual proof on your task.",
+            json!({"path": s("Absolute path of the file"), "name": s("Short caption"), "note": s("What it proves")}),
+            json!(["path"])),
+        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description.",
+            json!({"id": s("Task id, defaults to your own task")}),
+            json!([])),
         tool("update_task_progress", "Report progress on a task (defaults to your own task).",
             json!({"id": s("Task id, defaults to your own task"), "done": n("Steps done"),
                    "total": n("Total steps"), "note": s("Short note")}),
@@ -346,6 +358,35 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             daemon(call, "GET", &format!("/v1/tasks/{id}/overlaps"), None)
                 .map(|v| json!({"overlaps": v}))
         }
+        "capture_proof" | "attach_proof" => {
+            let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
+            let mut body = json!({});
+            for k in ["url", "path", "name", "note", "theme"] {
+                if let Some(v) = s(k) {
+                    body[k] = json!(v);
+                }
+            }
+            for k in ["width", "height", "waitMs"] {
+                if !a[k].is_null() {
+                    body[k] = a[k].clone();
+                }
+            }
+            let route = if name == "capture_proof" {
+                "/capture"
+            } else {
+                ""
+            };
+            daemon(
+                call,
+                "POST",
+                &format!("/v1/tasks/{}/proofs{route}", encode(own)),
+                Some(&body),
+            )
+        }
+        "list_proofs" => {
+            let id = id()?;
+            daemon(call, "GET", &format!("/v1/tasks/{id}/proofs"), None)
+        }
         "update_task_progress" => {
             let id = id()?;
             let (Some(done), Some(total)) = (a["done"].as_u64(), a["total"].as_u64()) else {
@@ -575,6 +616,9 @@ fn call_tool(id: &Value, params: &Value, own: Option<&str>, call: &mut Call) -> 
             "send_message",
             "read_messages",
             "find_overlaps",
+            "capture_proof",
+            "attach_proof",
+            "list_proofs",
             "update_task_progress",
             "set_task_status",
             "list_review_comments",
@@ -975,6 +1019,9 @@ mod tests {
                 "send_message",
                 "read_messages",
                 "find_overlaps",
+                "capture_proof",
+                "attach_proof",
+                "list_proofs",
                 "update_task_progress",
                 "set_task_status",
                 "list_review_comments",

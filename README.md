@@ -110,7 +110,14 @@ radius, contract changes, where the agent struggled, untested or not yet seen co
 keyboard drives it: J and K walk the files hottest first, the arrows move across the map, Enter
 opens a diff, Esc clears the selection and M switches between list and map.
 
+Agents can also leave visual proof: a screenshot of the running app (taken by Overseer with a
+headless Chromium, Chrome or Edge from the dev server's localhost address) or a screenshot or
+recording of their own. The proof is kept with the task and shown as thumbnails above the diff when
+you review it, so you see the change working before you read the code. Open one full size, delete
+it, or copy it as markdown for the pull request description.
+
 ![Live review](app/docs/screenshots/review-light.png)
+![Visual proof above the diff](app/docs/screenshots/visual-proof-light.png)
 ![Review map](app/docs/screenshots/review-map-dark.png)
 
 <details>

@@ -545,6 +545,23 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
             201,
             crate::task_agents::send_message(ctx, id, body).map(|m| m.to_json()),
         ),
+        ("GET", ["v1", "tasks", id, "proofs"]) => res(
+            200,
+            crate::proof::list(ctx, id).map(|p| {
+                let markdown = crate::proof::markdown(&p);
+                json!({"proofs": p, "markdown": markdown})
+            }),
+        ),
+        ("POST", ["v1", "tasks", id, "proofs"]) => {
+            res(201, crate::proof::attach(ctx, id, body))
+        }
+        ("POST", ["v1", "tasks", id, "proofs", "capture"]) => {
+            res(201, crate::proof::capture(ctx, id, body))
+        }
+        ("GET", ["v1", "tasks", id, "proofs", pid]) => res(200, crate::proof::file(ctx, id, pid)),
+        ("DELETE", ["v1", "tasks", id, "proofs", pid]) => {
+            res(200, crate::proof::delete(ctx, id, pid))
+        }
         ("POST", ["v1", "tasks", id, "cancel"]) => {
             mark(Effect::Rescan);
             res(200, crate::delegation::cancel(ctx, id, body))
@@ -1530,6 +1547,7 @@ pub fn run(
                 &state_dir.join(crate::paths::STATE_UPLOADS_DIR),
                 std::time::SystemTime::now(),
             );
+            crate::proof::sweep(&state_dir, std::time::SystemTime::now());
             crate::discover::background();
         }
         let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
