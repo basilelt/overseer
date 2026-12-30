@@ -653,9 +653,6 @@ fn taken(
         }
         let screen = shown(ch, tmux);
         let typed = crate::hold::input_text(&screen);
-        if typed.as_deref() == Some("") {
-            return Ok(());
-        }
         if pasted::in_box(&screen, text) {
             if pressed.elapsed() < CONFIRM_AFTER {
                 continue;
@@ -666,6 +663,9 @@ fn taken(
             enter(ch, tmux)?;
             (pressed, resent) = (Instant::now(), resent + 1);
             continue;
+        }
+        if typed.as_deref() == Some("") {
+            return Ok(());
         }
         if text.starts_with('/')
             || pasted::copies(&screen, text) > copies

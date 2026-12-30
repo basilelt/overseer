@@ -192,14 +192,26 @@ pub fn in_box(screen: &str, text: &str) -> bool {
             return true;
         }
     }
-    if let Some(t) = hold::input_text(screen) {
+    let quotes: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(hold::is_marker))
+        .map(squash)
+        .collect();
+    let quoted = |line: &str| {
+        let l = squash(line);
+        quotes
+            .iter()
+            .any(|q| *q == l || !l.is_empty() && q.starts_with(&l))
+    };
+    if let Some(t) = hold::box_text(screen, false, &quoted) {
         return ours(&t, text);
     }
     let all = squash(text);
     if all.chars().count() <= TAIL {
         return false;
     }
-    if let Some(t) = hold::tall_text(screen) {
+    if let Some(t) = hold::box_text(screen, true, &quoted) {
         if ours(&t, text) {
             return true;
         }
@@ -221,10 +233,10 @@ pub fn copies(screen: &str, text: &str) -> usize {
     let long = all.chars().count() >= HEAD;
     crate::hold::echoes(screen)
         .iter()
-        .filter(|e| {
-            let said = squash(e);
-            said.starts_with(&all)
-                || long && (said.contains(&all) || e.trim_start().starts_with("[Pasted "))
+        .filter(|(said, rest)| {
+            squash(rest).starts_with(&all)
+                || long
+                    && (squash(said).contains(&all) || said.trim_start().starts_with("[Pasted "))
         })
         .count()
 }
@@ -306,6 +318,21 @@ mod tests {
         assert!(in_box(&screen, "!ls -la"));
         assert!(!in_box(&screen, "!ls"));
         assert!(!in_box(&screen, "ls -la"));
+    }
+
+    #[test]
+    fn a_quoted_line_of_the_text_is_not_taken_for_the_input_line() {
+        let rule = "─".repeat(40);
+        let text = "Address each one.\n\n1. a.txt:2\n   > two\n   Fine.";
+        let old = format!("❯ {text}\n● ok\n");
+        let screen = format!("{old}{rule}\n❯ {text}\n{rule}\n  footer");
+        assert!(in_box(&screen, text));
+        assert_eq!(copies(&screen, text), 2);
+        let mine = format!("{old}{rule}\n❯ mine {text}\n{rule}\n  footer");
+        assert!(!in_box(&mine, text));
+        let after = format!("{old}{rule}\n❯ {text} and mine\n{rule}\n  footer");
+        assert!(!in_box(&after, text));
+        assert!(!in_box(&format!("{old}{rule}\n❯ \n{rule}\n  footer"), text));
     }
 
     #[test]

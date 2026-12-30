@@ -220,7 +220,7 @@ fn is_rule(l: &[Cell]) -> bool {
 }
 
 fn prompt_input(screen: &str) -> Result<String, &'static str> {
-    typed_text(screen, false, MARKERS, 15)
+    typed_text(screen, false, MARKERS, 15, &|_| false)
 }
 
 // Codex draws no line under its input box: with `skip_footer`, the lines after the last blank
@@ -230,6 +230,7 @@ fn typed_text(
     skip_footer: bool,
     markers: &[char],
     height: usize,
+    quoted: &dyn Fn(&str) -> bool,
 ) -> Result<String, &'static str> {
     let lines = cells(screen);
     let last = lines.iter().rposition(|l| !trim_box(l).is_empty());
@@ -256,6 +257,7 @@ fn typed_text(
             && (!t[0].dim || dim_codex_composer)
             && t.get(1)
                 .is_none_or(|c| c.c.is_whitespace() || c.c == '\u{a0}')
+            && !quoted(&t.iter().map(|c| c.c).collect::<String>())
     });
     let Some(p) = prompt else {
         return Err("prompt not found on screen");
@@ -284,15 +286,18 @@ fn typed_text(
 }
 
 pub fn input_text(screen: &str) -> Option<String> {
-    typed_text(screen, true, MARKERS, 15).ok()
+    typed_text(screen, true, MARKERS, 15, &|_| false).ok()
 }
 
-pub fn tall_text(screen: &str) -> Option<String> {
-    typed_text(screen, true, MARKERS, usize::MAX).ok()
+// Like `input_text`, for a box as tall as the screen that holds a text with quoted lines:
+// a line of that text that starts with a marker ("> code") is not the prompt.
+pub fn box_text(screen: &str, tall: bool, quoted: &dyn Fn(&str) -> bool) -> Option<String> {
+    let height = if tall { usize::MAX } else { 15 };
+    typed_text(screen, true, MARKERS, height, quoted).ok()
 }
 
 pub fn shell_text(screen: &str) -> Option<String> {
-    typed_text(screen, true, &['!'], 15).ok()
+    typed_text(screen, true, &['!'], 15, &|_| false).ok()
 }
 
 pub fn above_footer(screen: &str) -> Vec<String> {
@@ -315,7 +320,12 @@ pub fn above_footer(screen: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn echoes(screen: &str) -> Vec<String> {
+pub fn is_marker(c: char) -> bool {
+    MARKERS.contains(&c)
+}
+
+// For each marker line: the text up to the next one, and all the text from it.
+pub fn echoes(screen: &str) -> Vec<(String, String)> {
     let lines = cells(screen);
     let starts: Vec<usize> = (0..lines.len())
         .filter(|&i| {
@@ -324,16 +334,19 @@ pub fn echoes(screen: &str) -> Vec<String> {
                 && t.get(1).is_some_and(|c| c.c.is_whitespace())
         })
         .collect();
+    let text = |from: usize, to: usize| {
+        lines[from..to]
+            .iter()
+            .flat_map(|l| trim_box(l).iter().map(|c| c.c).chain([' ']))
+            .skip(1)
+            .collect::<String>()
+    };
     starts
         .iter()
         .enumerate()
         .map(|(n, &i)| {
-            let end = starts.get(n + 1).copied().unwrap_or(lines.len());
-            lines[i..end]
-                .iter()
-                .flat_map(|l| trim_box(l).iter().map(|c| c.c).chain([' ']))
-                .skip(1)
-                .collect()
+            let next = starts.get(n + 1).copied().unwrap_or(lines.len());
+            (text(i, next), text(i, lines.len()))
         })
         .collect()
 }
