@@ -5,7 +5,7 @@ import type { ReviewFile } from '../../review/types';
 import FileDiff from './FileDiff.svelte';
 
 const file: ReviewFile = { path: 'run.sh', oldPath: 'run.sh', status: 'modified', binary: false, additions: 0, deletions: 0, hash: 'h', viewed: false, truncated: false, hunks: [] };
-const store = { expanded: {}, fileLines: {}, mode: 'unified', threads: [], draft: null, unfolded: {}, collapsed: {}, isCollapsed: () => false } as unknown as ReviewStore;
+const store = { expanded: new Map(), fileLines: new Map(), mode: 'unified', threads: [], draft: null, unfolded: new Map(), collapsed: new Map(), isCollapsed: () => false } as unknown as ReviewStore;
 const html = (modes?: ReviewFile['modes']) => render(FileDiff, { props: { store, file: { ...file, modes } } }).body;
 
 describe('FileDiff file kind', () => {
