@@ -1787,6 +1787,7 @@ impl Session {
                         conn.kill();
                         return;
                     }
+                    note_owned(&self.dir, &id);
                     g.acp_id = Some(id);
                     g.abandoned = None;
                     if v["modes"].is_object() {
@@ -2380,6 +2381,44 @@ fn evict(m: &mut HashMap<String, Arc<Session>>) {
     for (_, id) in idle.into_iter().take(drop) {
         m.remove(&id);
     }
+}
+
+static OWNED: Mutex<Option<HashMap<PathBuf, std::collections::HashSet<String>>>> = Mutex::new(None);
+
+fn note_owned(dir: &Path, agent_session: &str) {
+    let Some(root) = dir.parent() else { return };
+    if let Some(m) = lock(&OWNED).as_mut() {
+        if let Some(set) = m.get_mut(root) {
+            set.insert(agent_session.to_string());
+        }
+    }
+}
+
+pub fn owned_agent_sessions(state: &Path) -> std::collections::HashSet<String> {
+    let root = acp_dir(state);
+    let mut live: std::collections::HashSet<String> = lock(sessions())
+        .values()
+        .filter_map(|s| s.inner().acp_id.clone())
+        .collect();
+    let mut g = lock(&OWNED);
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some(set) = map.get(&root) {
+        live.extend(set.iter().cloned());
+        return live;
+    }
+    let mut set = std::collections::HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten() {
+            if let Some(id) =
+                load_meta(&e.path()).and_then(|m| m["acpSessionId"].as_str().map(str::to_string))
+            {
+                set.insert(id);
+            }
+        }
+    }
+    map.insert(root, set.clone());
+    live.extend(set);
+    live
 }
 
 fn load_meta(dir: &Path) -> Option<Value> {

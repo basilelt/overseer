@@ -1370,3 +1370,50 @@ fn a_stale_pidfile_never_kills_an_unrelated_group_in_the_project() {
     let _ = child.wait();
     assert!(survived, "an unrelated process was killed by the reap");
 }
+
+fn claude_rows(app: &App) -> Vec<String> {
+    app.ok("GET", "/v1/lines?all=true", Value::Null)
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["line"]["agent"] == "claude")
+        .filter_map(|l| l["line"]["agentSessionId"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn an_acp_agents_own_claude_process_and_transcript_are_not_external_sessions() {
+    let app = app("qa-acp-own", &[("GOOSE", "qa-acp-own --claude-live")]);
+    let claude = app.fx.base.join("home/.claude");
+    let projects = claude.join("projects/p");
+    std::fs::create_dir_all(&projects).unwrap();
+    let cwd = cwd(&app);
+    let transcript = |sid: &str| {
+        std::fs::write(
+            projects.join(format!("{sid}.jsonl")),
+            format!("{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{cwd}\"}}\n"),
+        )
+        .unwrap();
+    };
+    transcript("external-1");
+    transcript("stub-1");
+    let id = start(&app, "goose");
+    until(&app, &id, "ready");
+    let sessions = claude.join("sessions");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_dir(&sessions).map_or(0, |d| d.count()) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the stub never wrote its session"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let rows = claude_rows(&app);
+    assert!(rows.contains(&"external-1".to_string()), "{rows:?}");
+    assert!(
+        !rows.contains(&"claude-live-session".to_string()),
+        "{rows:?}"
+    );
+    assert!(!rows.contains(&"stub-1".to_string()), "{rows:?}");
+}

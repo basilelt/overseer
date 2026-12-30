@@ -80,6 +80,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--auth-on-prompt-no-methods",
                 "--busy-on-prompt",
                 "--grandchild",
+                "--claude-live",
                 "--need-vt-env",
                 "--future",
                 "--noise-first",
