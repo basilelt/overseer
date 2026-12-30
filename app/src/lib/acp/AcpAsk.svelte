@@ -53,7 +53,7 @@
         {#if info.cwd}<div class="path">{t('acp.perm.cwd', { folder: info.cwd })}</div>{/if}
         {#if info.text}<pre>{info.text}</pre>{/if}
         {#each info.files as f, i (i)}
-          <div class="path">{f.path}{#if f.runs.length}<span class="add"> +{f.added}</span><span class="del"> −{f.removed}</span>{/if}</div>
+          <div class="path">{f.path}{#if f.runs.length}<span class="add">+{f.added}</span><span class="del">−{f.removed}</span>{/if}</div>
           {#if f.runs.length}<div class="diff">{#each f.runs as r, j (j)}<pre class={r.kind}>{r.text}</pre>{/each}</div>{/if}
         {/each}
         {#if info.args}<pre>{info.args}</pre>{/if}
@@ -131,6 +131,9 @@
   }
   .del {
     color: var(--diff-del);
+  }
+  .path span {
+    margin-left: 1ch;
   }
   .diff pre.add,
   .diff pre.del {
