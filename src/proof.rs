@@ -19,6 +19,9 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 const THUMB_LIMIT: Duration = Duration::from_secs(10);
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 304;
+const THUMB_MARK: &str = "OVERSEER-THUMB:data:image/jpeg;base64,";
+const THUMB_JPEG: &str = "thumb.jpg";
+const THUMB_PNG: &str = "thumb.png";
 pub const THUMB_INLINE_MAX: u64 = 96 * 1024;
 const BROWSERS: [&str; 7] = [
     "chromium",
@@ -148,8 +151,14 @@ fn remove_proof(dir: &Path, id: &str) {
             let _ = std::fs::remove_file(dir.join(f));
         }
     }
-    let _ = std::fs::remove_file(dir.join(format!("{id}.thumb.png")));
+    remove_thumbs(dir, id);
     let _ = std::fs::remove_file(meta);
+}
+
+fn remove_thumbs(dir: &Path, id: &str) {
+    for ext in [THUMB_JPEG, THUMB_PNG] {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
+    }
 }
 
 fn plain_name(f: &str) -> bool {
@@ -182,7 +191,7 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
     let file = format!("{id}.{}", n.ext);
     let dest = dir.join(&file);
     std::fs::copy(from, &dest).map_err(|e| (500, format!("{}: {e}", dest.display())))?;
-    let thumb = kind == "image" && make_thumb(&dest, &dir.join(format!("{id}.thumb.png")));
+    let thumb = kind == "image" && make_thumb(&dest, &dir, &id);
     let at = now_ms();
     let mut v = json!({
         "id": id, "taskId": n.task.id, "name": n.name, "kind": kind, "mime": mime,
@@ -208,7 +217,7 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
         .and_then(|_| std::fs::rename(&tmp, &meta))
         .map_err(|e| {
             let _ = std::fs::remove_file(&dest);
-            let _ = std::fs::remove_file(dir.join(format!("{id}.thumb.png")));
+            remove_thumbs(&dir, &id);
             (500, format!("{}: {e}", meta.display()))
         })?;
     evict(&dir);
@@ -230,52 +239,84 @@ fn file_url(p: &Path) -> String {
 
 fn thumb_page(img: &Path) -> String {
     format!(
-        "<!doctype html><meta charset=utf-8><body style=\"margin:0;background:#000\"><img src=\"{}\" style=\"display:block;width:100vw;height:100vh;object-fit:cover\">",
+        "<!doctype html><meta charset=utf-8><body><pre id=o></pre><script>\
+var i=new Image();i.onload=function(){{var W={THUMB_W},H={THUMB_H},c=document.createElement('canvas');c.width=W;c.height=H;\
+var x=c.getContext('2d'),s=Math.max(W/i.width,H/i.height),w=i.width*s,h=i.height*s;\
+x.fillStyle='#000';x.fillRect(0,0,W,H);x.drawImage(i,(W-w)/2,(H-h)/2,w,h);\
+document.getElementById('o').textContent='OVERSEER-THUMB:'+c.toDataURL('image/jpeg',0.7)}};\
+i.onerror=function(){{document.getElementById('o').textContent='ERR'}};i.src='{}'</script>",
         file_url(img)
     )
 }
 
-fn make_thumb(src: &Path, dest: &Path) -> bool {
+fn thumb_args(cmd: &mut Command, work: &Path) {
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-dev-shm-usage",
+    ])
+    .arg(format!("--window-size={THUMB_W},{THUMB_H}"))
+    .arg(format!("--user-data-dir={}", work.join("profile").display()))
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+}
+
+pub fn thumb_from_dom(dom: &[u8]) -> Option<Vec<u8>> {
+    let text = String::from_utf8_lossy(dom);
+    let start = text.find(THUMB_MARK)? + THUMB_MARK.len();
+    let end = text[start..].find(['<', '"', ' ']).map_or(text.len(), |n| start + n);
+    let bytes = crate::chat::base64(&text[start..end])?;
+    (bytes.starts_with(&[0xFF, 0xD8]) && bytes.len() as u64 <= THUMB_INLINE_MAX).then_some(bytes)
+}
+
+fn jpeg_thumb(bin: &Path, work: &Path, page: &Path) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(bin);
+    thumb_args(&mut cmd, work);
+    cmd.arg("--allow-file-access-from-files")
+        .arg("--virtual-time-budget=5000")
+        .arg("--dump-dom")
+        .arg(file_url(page));
+    let out = crate::exec::run_within(&mut cmd, THUMB_LIMIT).ok()?;
+    out.status
+        .success()
+        .then(|| thumb_from_dom(&out.stdout))
+        .flatten()
+}
+
+fn png_thumb(bin: &Path, work: &Path, page: &Path, dest: &Path) -> bool {
+    let shot = work.join(THUMB_PNG);
+    let mut cmd = Command::new(bin);
+    thumb_args(&mut cmd, work);
+    cmd.arg(format!("--screenshot={}", shot.display()))
+        .arg(file_url(page));
+    crate::exec::run_within(&mut cmd, THUMB_LIMIT).is_ok_and(|o| o.status.success())
+        && std::fs::metadata(&shot).is_ok_and(|m| m.len() > 0 && m.len() <= THUMB_INLINE_MAX * 4)
+        && std::fs::rename(&shot, dest).is_ok()
+}
+
+fn make_thumb(src: &Path, dir: &Path, id: &str) -> bool {
     let Some(bin) = browser() else {
         return false;
     };
-    let work = root_of(dest).join(format!(".capture-{}", ulid(now_ms())));
+    let work = root_of(dir).join(format!(".capture-{}", ulid(now_ms())));
     if crate::mkdir_private(&work).is_err() {
         return false;
     }
     let page = work.join("thumb.html");
-    let shot = work.join("thumb.png");
-    let ok = std::fs::write(&page, thumb_page(src)).is_ok() && {
-        let mut cmd = Command::new(&bin);
-        cmd.args([
-            "--headless=new",
-            "--disable-gpu",
-            "--hide-scrollbars",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-extensions",
-            "--disable-dev-shm-usage",
-        ])
-        .arg(format!("--window-size={THUMB_W},{THUMB_H}"))
-        .arg(format!(
-            "--user-data-dir={}",
-            work.join("profile").display()
-        ))
-        .arg(format!("--screenshot={}", shot.display()))
-        .arg(file_url(&page))
-        .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
-        crate::exec::run_within(&mut cmd, THUMB_LIMIT).is_ok_and(|o| o.status.success())
-            && std::fs::metadata(&shot)
-                .is_ok_and(|m| m.len() > 0 && m.len() <= THUMB_INLINE_MAX * 4)
-            && std::fs::rename(&shot, dest).is_ok()
-    };
+    let ok = std::fs::write(&page, thumb_page(src)).is_ok()
+        && match jpeg_thumb(&bin, &work, &page) {
+            Some(bytes) => std::fs::write(dir.join(format!("{id}.{THUMB_JPEG}")), bytes).is_ok(),
+            None => png_thumb(&bin, &work, &page, &dir.join(format!("{id}.{THUMB_PNG}"))),
+        };
     let _ = std::fs::remove_dir_all(&work);
     ok
 }
 
-fn root_of(dest: &Path) -> PathBuf {
-    dest.parent()
-        .and_then(Path::parent)
+fn root_of(dir: &Path) -> PathBuf {
+    dir.parent()
         .map(Path::to_path_buf)
         .unwrap_or_default()
 }
@@ -561,9 +602,12 @@ pub fn thumb(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .ok_or((404, "no such proof".to_string()))?;
-    let own = dir.join(format!("{id}.thumb.png"));
-    let (path, mime) = if own.is_file() {
-        (own, "image/png".to_string())
+    let own = [(THUMB_JPEG, "image/jpeg"), (THUMB_PNG, "image/png")]
+        .into_iter()
+        .map(|(ext, mime)| (dir.join(format!("{id}.{ext}")), mime.to_string()))
+        .find(|(p, _)| p.is_file());
+    let (path, mime) = if let Some(own) = own {
+        own
     } else if meta["kind"] == "image"
         && meta["size"].as_u64().unwrap_or(u64::MAX) <= THUMB_INLINE_MAX
     {
@@ -881,6 +925,31 @@ pub fn base64(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbnail_is_read_from_the_dumped_page() {
+        let dom = b"<pre id=\"o\">OVERSEER-THUMB:data:image/jpeg;base64,/9j/4AAQ</pre>";
+        assert_eq!(thumb_from_dom(dom), Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]));
+        assert_eq!(thumb_from_dom(b"<pre id=\"o\">ERR</pre>"), None);
+        assert_eq!(thumb_from_dom(b""), None);
+        assert_eq!(
+            thumb_from_dom(b"OVERSEER-THUMB:data:image/jpeg;base64,AAAA</pre>"),
+            None
+        );
+        let huge = format!(
+            "{THUMB_MARK}/9j/{}</pre>",
+            "A".repeat(THUMB_INLINE_MAX as usize * 2)
+        );
+        assert_eq!(thumb_from_dom(huge.as_bytes()), None);
+    }
+
+    #[test]
+    fn the_thumbnail_page_covers_the_box_and_encodes_a_jpeg() {
+        let page = thumb_page(Path::new("/tmp/a b.png"));
+        assert!(page.contains("file:///tmp/a%20b.png"));
+        assert!(page.contains("image/jpeg"));
+        assert!(page.contains("W=480") && page.contains("H=304"));
+    }
 
     #[test]
     fn base64_pads() {

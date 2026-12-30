@@ -556,6 +556,75 @@ fn thumbnails_are_small_and_the_strip_never_loads_a_full_file() {
     );
 }
 
+fn dom_shooter(dir: &Path, reply: &str) -> PathBuf {
+    script(
+        dir,
+        "dom",
+        &format!(
+            "for a in \"$@\"; do case $a in --dump-dom) echo '{reply}'; exit 0;; esac; done\nexit 1"
+        ),
+    )
+}
+
+#[test]
+fn a_thumbnail_is_a_small_jpeg_the_browser_drew() {
+    let d = tempfile_dir("proof-thumb-jpg");
+    let reply = "<html><body><pre id=\"o\">OVERSEER-THUMB:data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==</pre></body></html>";
+    let (app, id, base) = app("proof-thumb-jpg", &dom_shooter(&d, reply));
+    let big = d.join("big.png");
+    std::fs::write(&big, vec![7u8; 1024 * 1024]).unwrap();
+    let v = app.ok("POST", &base, json!({"path": big, "name": "p"}));
+    assert_eq!(v["thumb"], true, "{v}");
+    let pid = v["id"].as_str().unwrap();
+    let t = app.ok("GET", &format!("{base}/{pid}/thumb"), Value::Null);
+    assert_eq!(t["mime"], "image/jpeg", "{t}");
+    assert!(t["data"].as_str().unwrap().starts_with("/9j/"));
+    let dir = app.fx.state.join("proofs").join(&id);
+    assert!(dir.join(format!("{pid}.thumb.jpg")).is_file());
+    assert!(!dir.join(format!("{pid}.thumb.png")).exists());
+    app.ok("DELETE", &format!("{base}/{pid}"), Value::Null);
+    assert!(!dir.join(format!("{pid}.thumb.jpg")).exists());
+}
+
+#[test]
+fn a_garbled_browser_reply_falls_back_to_a_png_thumbnail() {
+    let d = tempfile_dir("proof-thumb-fallback");
+    let png = "\\211PNG\\r\\n\\032\\n0000";
+    let b = script(
+        &d,
+        "mixed",
+        &format!(
+            "for a in \"$@\"; do case $a in --dump-dom) echo 'nothing here'; exit 0;; --screenshot=*) out=${{a#--screenshot=}};; esac; done\nprintf '{png}' > \"$out\""
+        ),
+    );
+    let (app, _id, base) = app("proof-thumb-fallback", &b);
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
+    assert_eq!(v["thumb"], true, "{v}");
+    let t = app.ok(
+        "GET",
+        &format!("{base}/{}/thumb", v["id"].as_str().unwrap()),
+        Value::Null,
+    );
+    assert_eq!(t["mime"], "image/png", "{t}");
+}
+
+#[test]
+fn a_thumbnail_made_before_jpeg_thumbnails_is_still_served() {
+    let d = tempfile_dir("proof-thumb-legacy");
+    let (app, id, base) = app("proof-thumb-legacy", &shooter(&d));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let v = app.ok("POST", &base, json!({"path": f, "name": "p"}));
+    let pid = v["id"].as_str().unwrap();
+    let dir = app.fx.state.join("proofs").join(&id);
+    assert!(dir.join(format!("{pid}.thumb.png")).is_file());
+    let t = app.ok("GET", &format!("{base}/{pid}/thumb"), Value::Null);
+    assert_eq!(t["mime"], "image/png");
+    assert!(t["data"].as_str().unwrap().starts_with("iVBOR"));
+}
+
 #[test]
 fn without_a_thumbnail_small_files_serve_themselves_and_big_ones_have_none() {
     let d = tempfile_dir("proof-nothumb");
@@ -729,6 +798,7 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
         &format!("/v1/tasks/{id}/proofs/{}/thumb", v["id"].as_str().unwrap()),
         Value::Null,
     );
-    assert!(t["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
-    assert!(t["data"].as_str().unwrap().len() < 150_000);
+    assert_eq!(t["mime"], "image/jpeg", "{t}");
+    assert!(t["data"].as_str().unwrap().starts_with("/9j/"));
+    assert!(t["data"].as_str().unwrap().len() < 60_000);
 }

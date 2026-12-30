@@ -1628,7 +1628,7 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
     Ok((mime, bytes))
 }
 
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0);
     for c in s.bytes().take_while(|&c| c != b'=') {
