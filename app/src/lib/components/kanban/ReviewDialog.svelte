@@ -91,8 +91,15 @@
   .meta {
     display: flex;
     align-items: center;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
     font-size: var(--fs-sm);
+  }
+  .meta > span:not(.spacer) {
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .small {
     height: 24px;

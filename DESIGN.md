@@ -140,6 +140,9 @@ Neutral zinc ramp plus one blue accent. All values are CSS custom properties on 
 
 Half-pixel sizes are not part of the scale. Phones raise tap targets, not font tokens.
 
+### Hierarchy
+The steps are deliberately close (12 / 13 / 14 / 16, largest ratio 1.17): Overseer is an Operate-mode tool where density matters more than drama, so the impeccable flat-type-hierarchy advisory is accepted. Hierarchy comes from weight and tone instead of size: titles are 600, labels 500, body 400, section labels are 11px uppercase 600 in `--text-3`, and secondary text steps down to `--text-2` then `--text-3`. A new surface must use at least two of these cues between a heading and its content, never size alone.
+
 ### Named Rules
 **The Scale Rule.** `font-size` is always `var(--fs-*)`.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { entryOf, toolOf } from './entries';
+import { entryOf, settled, toolOf } from './entries';
 import type { Block } from './reduce';
 
 describe('acp entries', () => {
@@ -31,5 +31,13 @@ describe('acp entries', () => {
     expect(entryOf({ id: 't', seq: 2, kind: 'thought', text: 'x' })).toBeNull();
     expect(entryOf({ id: 'u', seq: 3, kind: 'user', text: 'q', at: 1000 })).toMatchObject({ kind: 'user', at: '1970-01-01T00:00:01.000Z' });
     expect(entryOf({ id: 'n', seq: 4, kind: 'notice', text: 'n' })).toMatchObject({ kind: 'notice' });
+  });
+
+  it('settles a sub-agent that was still running when the turn ended', () => {
+    const running = { id: 'x', seq: 1, rev: 0, at: null, kind: 'tool', tool: { name: 'task', kind: 'task', label: 'Explore', state: 'running', agent: { agentId: 'a', type: 'Explore', description: 'Map', state: 'running', background: false, startedAt: null, endedAt: null, tokens: 0, toolCount: 0, lastActivity: null } } } as never;
+    expect(settled(running, true)).toBe(running);
+    expect(settled(running, false).tool?.agent?.state).toBe('stopped');
+    const done = { ...(running as object), tool: { name: 'task', kind: 'task', label: 'x', state: 'done', agent: { state: 'done' } } } as never;
+    expect(settled(done, false)).toBe(done);
   });
 });

@@ -84,7 +84,7 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   {#if !extensions.list.length}
-    <p class="empty">{xt('empty')}</p>
+    <p class="empty">{#each xt('empty').split('`') as part, i}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}</p>
   {/if}
   <ul>
     {#each extensions.list as e (e.id)}
@@ -171,9 +171,11 @@
   .state.running {
     color: var(--accent);
   }
-  .state.invalid,
-  .state.needsApproval {
+  .state.invalid {
     color: var(--st-failed);
+  }
+  .state.needsApproval {
+    color: var(--attention-ink);
   }
   p {
     margin: 4px 0 0;
