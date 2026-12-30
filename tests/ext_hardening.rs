@@ -489,7 +489,7 @@ fn an_extension_that_takes_no_events_is_stopped_once_its_queue_is_full() {
     );
     let deep = (0..7).fold(app.fx.base.clone(), |d, _| d.join("n".repeat(200)));
     for i in 0..180 {
-        poke_workspace_in(&app, &format!("w{i}"), &deep);
+        poke_workspace_in(&app, "w", &deep.join(i.to_string()));
     }
     let pid = app.daemon_pid();
     let kids = children(pid);
@@ -522,7 +522,7 @@ fn a_long_call_is_not_cut_short_by_events_that_find_no_room() {
             let mut full: Option<Instant> = None;
             while !full.is_some_and(|t| t.elapsed() > Duration::from_millis(2500)) {
                 let i = sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                poke_workspace_in(&app, &format!("w{i}"), &deep);
+                poke_workspace_in(&app, "w", &deep.join(i.to_string()));
                 if i >= fill {
                     full.get_or_insert_with(Instant::now);
                 }
