@@ -79,7 +79,9 @@ describe('connect', () => {
     await r.connect();
     await r.d.disconnect();
     const d = new WebDaemon({ ...r.deps, ssh: fakeSsh({ handler: base, hostKey: { ...FAKE_HOST_KEY, fingerprint: 'SHA256:other' } }) });
-    await expect(d.connect(T, () => {})).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+    const seen: ConnState[] = [];
+    await expect(d.connect(T, (s) => seen.push(s))).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+    expect(seen.at(-1)).toMatchObject({ phase: 'error', errorCode: 'hostKeyChanged' });
   });
 
   it('forgets a host key so the next connection asks again', async () => {
@@ -99,13 +101,27 @@ describe('connect', () => {
     await expect(r.connect()).rejects.toThrow("did not accept this device's key");
   });
 
+  it('emits a stable error code next to the text on a failed connect', async () => {
+    const codes = async (r: ReturnType<typeof rig>) => {
+      await r.connect().catch(() => {});
+      return r.states.filter((s) => s.phase === 'error').map((s) => s.errorCode);
+    };
+    expect(await codes(rig(base, { authFails: true }))).toEqual(['deviceKey']);
+    expect(await codes(rig(base, { version: null }))).toEqual(['notInstalled']);
+    expect(await codes(rig(base, { hello: 'SB:HELLO x\n' }))).toEqual(['badAnswer']);
+    const noRelay = rig(base);
+    await noRelay.d.saveHost({ ...HOST, relay: '' });
+    await noRelay.d.connect(T, (s) => noRelay.states.push(s)).catch(() => {});
+    expect(noRelay.states.at(-1)).toMatchObject({ phase: 'error', errorCode: 'noRelay' });
+  });
+
   it('reports a server without the overseer program', async () => {
     await expect(rig(base, { version: null }).connect()).rejects.toThrow('not installed on this host');
   });
 
   it('reports an error line and an unexpected line from the bootstrap', async () => {
     await expect(rig(base, { hello: 'SB:ERROR the daemon did not start\n' }).connect()).rejects.toThrow('did not start');
-    await expect(rig(base, { hello: 'SB:HELLO x\n' }).connect()).rejects.toThrow('unexpected answer');
+    await expect(rig(base, { hello: 'SB:HELLO x\n' }).connect()).rejects.toThrow('Unexpected answer');
   });
 
   it('asks for a relay address when the host has none, and reports an unreachable relay', async () => {
@@ -115,7 +131,7 @@ describe('connect', () => {
   });
 
   it('rejects an unknown server id', async () => {
-    await expect(rig(base).d.connect({ kind: 'direct', host: 'nope', label: '' }, () => {})).rejects.toThrow('unknown server');
+    await expect(rig(base).d.connect({ kind: 'direct', host: 'nope', label: '' }, () => {})).rejects.toThrow('Unknown server');
   });
 });
 
@@ -186,7 +202,7 @@ describe('request', () => {
   });
 
   it('fails with status 0 when it is not connected', async () => {
-    await expect(rig(base).d.request('GET', '/v1/version')).rejects.toMatchObject({ status: 0, message: 'not connected' });
+    await expect(rig(base).d.request('GET', '/v1/version')).rejects.toMatchObject({ status: 0, message: 'Not connected' });
   });
 
   it('fetches bytes and reports daemon errors', async () => {
@@ -355,7 +371,7 @@ describe('reconnecting', () => {
     auth = true;
     r.sessions.at(-1)!.close();
     await vi.waitFor(() => expect(states.at(-1)?.phase).toBe('error'));
-    await expect(d.request('GET', '/v1/version')).rejects.toThrow('not connected');
+    await expect(d.request('GET', '/v1/version')).rejects.toThrow('Not connected');
     await d.disconnect();
   });
 
@@ -365,7 +381,7 @@ describe('reconnecting', () => {
     (r.d as unknown as { target: unknown }).target = T;
     const p = r.d.request('GET', '/v1/version').catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(UP_WAIT_MS + 1);
-    expect(await p).toMatchObject({ status: 0, message: 'the server is not reachable' });
+    expect(await p).toMatchObject({ status: 0, message: 'The server is not reachable' });
   });
 
   it('replaces a link whose proxy cannot reach the daemon, so the bootstrap starts it again', async () => {
@@ -462,7 +478,7 @@ describe('uploads and clipboard', () => {
     const r = rig((req) => (req.path.startsWith('/v1/uploads') ? json({ error: 'too large' }, 413) : base(req)));
     await r.connect();
     await expect(r.d.uploadFile(await r.d.savePaste('x', utf8('y')))).rejects.toMatchObject({ status: 413, message: 'too large' });
-    await expect(r.d.uploadFile('/home/me/file')).rejects.toThrow('pick the file in the browser');
+    await expect(r.d.uploadFile('/home/me/file')).rejects.toThrow('Pick the file in the browser');
     await r.d.disconnect();
   });
 

@@ -147,7 +147,7 @@ export class Transport {
   private fail(e: unknown): void {
     const err = e instanceof WireError ? new SshError('protocol', e.message) : e instanceof Error ? e : new Error(String(e));
     this.readyReject(err);
-    this.shutdown(err.message, { code: err instanceof SshError && err.code === 'host-key' ? 9 : 2, text: err.message });
+    this.shutdown(err.message, { code: (err instanceof SshError && err.code === 'host-key') || (err as { code?: string }).code === 'hostKeyChanged' ? 9 : 2, text: err.message });
   }
 
   private async pump(): Promise<void> {
