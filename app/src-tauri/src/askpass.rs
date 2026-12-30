@@ -5,11 +5,15 @@ use std::io::{Read, Write};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch, Semaphore};
 
 pub const ENV_ADDR: &str = "OVERSEER_ASKPASS";
 pub const ENV_TOKEN: &str = "OVERSEER_ASKPASS_TOKEN";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_UNREAD: usize = 32;
+pub(crate) const ACCEPT_RETRY: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Prompt {
@@ -44,7 +48,7 @@ pub type Handler =
 
 #[derive(Default)]
 struct Registry {
-    handlers: HashMap<String, Handler>,
+    handlers: HashMap<String, (Handler, watch::Sender<()>)>,
     pending: HashMap<u32, oneshot::Sender<Option<String>>>,
 }
 
@@ -70,7 +74,8 @@ impl Drop for Registration {
 pub async fn register(handler: Handler) -> Result<Registration, String> {
     let endpoint = ENDPOINT.get_or_init(serve).await.clone()?;
     let token = random_token();
-    reg().handlers.insert(token.clone(), handler);
+    let entry = (handler, watch::Sender::new(()));
+    reg().handlers.insert(token.clone(), entry);
     Ok(Registration { token, endpoint })
 }
 
@@ -114,8 +119,13 @@ pub fn ask_as(
     )
 }
 
-pub fn forget(id: u32) {
-    reg().pending.remove(&id);
+/// Drops the question when nobody waits for its answer any more.
+pub struct Waiting(pub u32);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        reg().pending.remove(&self.0);
+    }
 }
 
 pub fn answer(id: u32, answer: Option<String>) -> bool {
@@ -142,16 +152,40 @@ pub(crate) fn random_token() -> String {
     out
 }
 
-async fn handle<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) {
-    let mut raw = Vec::new();
-    if (&mut s)
-        .take(64 * 1024)
-        .read_to_end(&mut raw)
-        .await
-        .is_err()
-    {
-        return;
+/// The slots only cover clients that have not sent their request yet, so a prompt waiting for the
+/// user never holds one.
+async fn accept_loop<S, F>(mut accept: impl FnMut() -> F, limit: Duration)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    F: Future<Output = std::io::Result<S>>,
+{
+    let slots = Arc::new(Semaphore::new(MAX_UNREAD));
+    while let Ok(slot) = slots.clone().acquire_owned().await {
+        match accept().await {
+            Ok(mut s) => {
+                tokio::spawn(async move {
+                    let raw = tokio::time::timeout(limit, request(&mut s)).await;
+                    drop(slot);
+                    if let Ok(Ok(raw)) = raw {
+                        handle(s, raw).await;
+                    }
+                });
+            }
+            Err(e) => {
+                crate::diag::warn("askpass", format!("accept: {e}"));
+                tokio::time::sleep(ACCEPT_RETRY).await;
+            }
+        }
     }
+}
+
+async fn request<S: AsyncRead + Unpin>(s: &mut S) -> std::io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    s.take(64 * 1024).read_to_end(&mut raw).await?;
+    Ok(raw)
+}
+
+async fn handle<S: AsyncWrite + Unpin>(mut s: S, raw: Vec<u8>) {
     let text = String::from_utf8_lossy(&raw).into_owned();
     let mut parts = text.splitn(3, '\n');
     let (token, hint, prompt) = (
@@ -159,17 +193,20 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(mut s: S) {
         parts.next().unwrap_or(""),
         parts.next().unwrap_or(""),
     );
-    let handler = reg().handlers.get(token).cloned();
+    let handler = reg()
+        .handlers
+        .get(token)
+        .map(|(h, open)| (h.clone(), open.subscribe()));
     let reply = match handler {
-        Some(h) => {
+        Some((h, mut open)) => {
             let (id, p, rx) = ask(prompt.to_string(), hint);
+            let _waiting = Waiting(id);
             let fut = h(p);
-            let ans = tokio::select! {
+            tokio::select! {
                 a = rx => a.ok().flatten(),
                 a = fut => a,
-            };
-            reg().pending.remove(&id);
-            ans
+                _ = open.changed() => None,
+            }
         }
         None => None,
     };
@@ -195,11 +232,14 @@ async fn serve() -> Result<String, String> {
     let path = dir.join("s");
     let l = tokio::net::UnixListener::bind(&path)
         .map_err(|e| format!("askpass socket {}: {e}", path.display()))?;
-    tokio::spawn(async move {
-        while let Ok((s, _)) = l.accept().await {
-            tokio::spawn(handle(s));
-        }
-    });
+    let l = Arc::new(l);
+    tokio::spawn(accept_loop(
+        move || {
+            let l = l.clone();
+            async move { l.accept().await.map(|(s, _)| s) }
+        },
+        REQUEST_TIMEOUT,
+    ));
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -209,11 +249,14 @@ async fn serve() -> Result<String, String> {
         .await
         .map_err(|e| format!("askpass: {e}"))?;
     let addr = l.local_addr().map_err(|e| e.to_string())?;
-    tokio::spawn(async move {
-        while let Ok((s, _)) = l.accept().await {
-            tokio::spawn(handle(s));
-        }
-    });
+    let l = Arc::new(l);
+    tokio::spawn(accept_loop(
+        move || {
+            let l = l.clone();
+            async move { l.accept().await.map(|(s, _)| s) }
+        },
+        REQUEST_TIMEOUT,
+    ));
     Ok(format!("tcp:{addr}"))
 }
 
@@ -287,6 +330,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_question_ends_with_the_connection_that_asked_it() {
+        let (asked, was_asked) = oneshot::channel();
+        let asked = Mutex::new(Some(asked));
+        let handler: Handler = Arc::new(move |p: Prompt| {
+            asked.lock().unwrap().take().unwrap().send(p.id).unwrap();
+            Box::pin(std::future::pending())
+        });
+        let open = Registration {
+            token: random_token(),
+            endpoint: String::new(),
+        };
+        let entry = (handler, watch::Sender::new(()));
+        reg().handlers.insert(open.token.clone(), entry);
+        let (client, mut server) = tokio::io::duplex(1024);
+        let request = format!("{}\n\npassword: ", open.token).into_bytes();
+        let asking = tokio::spawn(handle(client, request));
+        let id = was_asked.await.unwrap();
+        drop(open);
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), server.read_to_string(&mut out))
+            .await
+            .expect("the helper still waits")
+            .unwrap();
+        asking.await.unwrap();
+        assert_eq!(out, "NO\n");
+        assert!(!answer(id, Some("late".into())));
+    }
+
+    #[tokio::test]
     async fn helper_round_trip_through_the_app_endpoint() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s2 = seen.clone();
@@ -325,6 +397,43 @@ mod tests {
             Some("SHA256:AbCdEf0123+/xyz")
         );
         drop(reg);
+    }
+
+    #[tokio::test]
+    async fn silent_clients_and_accept_errors_do_not_block_the_helper() {
+        let reg = register(Arc::new(|_| Box::pin(async { Some("pw".to_string()) })))
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let rx = Arc::new(tokio::sync::Mutex::new(rx));
+        let server = tokio::spawn(accept_loop(
+            move || {
+                let rx = rx.clone();
+                async move { rx.lock().await.recv().await.unwrap() }
+            },
+            Duration::from_millis(100),
+        ));
+        tx.send(Err(std::io::Error::other("too many open files")))
+            .unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..MAX_UNREAD * 2 {
+            let (a, b) = tokio::io::duplex(1024);
+            silent.push(a);
+            tx.send(Ok(b)).unwrap();
+        }
+        let (mut a, b) = tokio::io::duplex(1024);
+        tx.send(Ok(b)).unwrap();
+        a.write_all(format!("{}\n\nPassword: ", reg.token).as_bytes())
+            .await
+            .unwrap();
+        a.shutdown().await.unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(5), a.read_to_string(&mut out))
+            .await
+            .expect("the real client got no answer")
+            .unwrap();
+        assert_eq!(out, "OK\npw");
+        server.abort();
     }
 
     #[tokio::test]

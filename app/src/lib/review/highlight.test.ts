@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { escapeHtml, highlightCode, highlightHunks, highlightLines, langFor, langOf, splitHtml } from './highlight';
+import { BATCH_CHARS, MAX_CHARS, escapeHtml, highlightCode, highlightHunks, highlightLines, langFor, langOf, splitHtml } from './highlight';
 
 const { render } = vi.hoisted(() => ({ render: vi.fn((code: string, lang: string) => code.split('\n').map((l) => `<span class="${lang}">${l}</span>`).join('\n')) }));
 vi.mock('./hljs', () => ({ render }));
@@ -149,5 +149,26 @@ describe('highlightCode', () => {
       throw new Error('bad');
     });
     expect(await highlightCode('x', 'rust')).toBeNull();
+  });
+});
+
+describe('large files', () => {
+  it('colours a large file in bounded passes and keeps every line', async () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `const x${i} = ${'y'.repeat(20)};`);
+    const out = (await highlightLines(lines, 'a.ts'))!;
+    expect(out).toEqual(lines.map((l) => tag('typescript', l)));
+    expect(render.mock.calls.length).toBeGreaterThan(1);
+    for (const [code] of render.mock.calls) expect(code.length).toBeLessThanOrEqual(BATCH_CHARS);
+  });
+
+  it('leaves one huge line and what follows the limit plain, but shown', async () => {
+    const huge = `<${'a'.repeat(BATCH_CHARS)}`;
+    expect(await highlightLines(['let a;', huge, 'let b;'], 'a.ts')).toEqual([tag('typescript', 'let a;'), escapeHtml(huge), tag('typescript', 'let b;')]);
+    render.mockClear();
+    const line = 'z'.repeat(99);
+    const out = (await highlightLines(Array.from({ length: (MAX_CHARS / 100) * 2 }, () => line), 'a.ts'))!;
+    expect(out).toHaveLength((MAX_CHARS / 100) * 2);
+    expect(out.at(-1)).toBe(line);
+    expect(render.mock.calls.reduce((n, [c]) => n + c.length, 0)).toBeLessThanOrEqual(MAX_CHARS);
   });
 });

@@ -32,6 +32,7 @@ mod mediaperm;
 mod mux;
 #[cfg_attr(desktop, allow(dead_code))]
 mod native;
+mod peer;
 pub mod relay;
 mod release_http;
 #[cfg(all(test, unix))]
@@ -51,6 +52,20 @@ mod window;
 mod ws;
 
 pub(crate) const MAIN: &str = "main";
+
+#[cfg(desktop)]
+fn for_app_pages(
+    commands: impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let webview = invoke.message.webview_ref();
+        if browser::is_app_page(webview.label(), webview.window_ref().label()) {
+            return commands(invoke);
+        }
+        invoke.resolver.reject("not available in this page");
+        true
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -116,7 +131,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updater::UpdaterState::default())
         .manage(browser::BrowserState::default())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(for_app_pages(tauri::generate_handler![
             commands::daemon_request,
             commands::daemon_bytes,
             commands::daemon_events,
@@ -186,7 +201,7 @@ pub fn run() {
             diag::diag_open_dir,
             native::start_dictation,
             native::open_notification_settings,
-        ]);
+        ]));
     #[cfg(all(target_os = "android", self_update))]
     let builder = builder.plugin(apk_update::installer_plugin());
     #[cfg(target_os = "android")]

@@ -888,7 +888,8 @@ unexpectedly" dialog) opens the feedback sheet: type (Bug, Idea, Other), an opti
 description and attachments (paste a screenshot, drop files or browse; they are uploaded to the
 active host). **Include diagnostics** adds the app and server versions, OS and architecture, the
 connection mode, the last 200 app and 100 server log lines, secrets masked and your hosts, users
-and addresses replaced by labels (`host-1`, `user-1`, `address-1`); once you switch it off it stays
+and addresses replaced by labels (`host-1`, `user-1`, `address-1`; a host named after an ordinary
+word, such as `server`, keeps its name); once you switch it off it stays
 off for later reports. **Preview what will be sent** shows the exact text. **Let the agent investigate first** asks the agent to read the
 logs and code, read-only, and add a likely cause.
 
@@ -1057,7 +1058,8 @@ output, so after a reconnect, an app restart or a second window attaching, an im
 that window (a very large image, or several images followed by a lot of text) is gone and its rows come
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
-least recently drawn images first. Copying a selection turns image cells into blanks.
+least recently drawn images first. Output that draws an unreasonable number of images at once gets the
+first ones, and the program is told the others did not fit. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -1624,6 +1626,11 @@ request, the event stream, every terminal and every forwarded port over that one
   the host and set `SSH_AUTH_SOCK` to that path in the shell's rc file. A key of its own on the
   host, or `ssh -A` from another terminal, needs none of this. The agents that `ProxyJump` and
   `ProxyCommand` use to reach the host are not affected.
+- **Forwarded ports**: servers started in a session of the host are forwarded to the same port
+  number here, or the next free one. Ports below 1024 and those of common services (databases,
+  Docker, Ollama…) get another local number, shown in the Ports panel, so a program here never
+  reaches the host's service by accident; forward them by hand to keep the number. Up to 64 ports
+  are forwarded automatically. Stopping a forward closes the connections open through it.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.
@@ -2121,6 +2128,7 @@ Stopped: no live agent process, resumable); the toggle is at the top of the side
   handling `http` in the XDG data dirs, Flatpak and Snap on Linux). **Ask every time** shows the
   picker for each link. Cmd/Ctrl+click opens a link in the default browser and Shift+click shows
   the picker (in a terminal, where Cmd/Ctrl+click opens links, use Cmd/Ctrl+Shift+click).
+  A terminal opens only `http`, `https` and `mailto` links; a click on any other address says so.
   Right-click a link (long-press on Android) for Open in Overseer, Open in the default
   browser, Open in each installed browser, and Copy link. The phone offers Overseer or the
   system browser only. Buttons that say "system browser" always use the OS default.
@@ -2240,7 +2248,11 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   review from the old commit. When the submodule is on a branch the agent created, its changed
   files are listed under that entry too; a submodule left on a detached commit or the default
   branch only shows the entry, and one with only uncommitted changes is skipped. File tree, unified or split diff, syntax highlighting, unchanged lines folded
-  (click to expand), a Viewed box per file (unticked again when the file changes). J and K walk
+  (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
+  million characters in one file the rest is shown without colours. A comment or string that spans tens of
+  thousands of characters may lose its colour part way. Characters that do not show, or
+  that reorder the text around them, appear as their code (`\u202e`) with a red outline, in the code
+  and in file names. J and K walk
   the files after a click anywhere in the review pane, its toolbar included, except on a text field. The view
   follows the agent's edits live: the daemon watches the worktree (file system events, polling as a fallback) and sends
   `review.changed`.

@@ -16,7 +16,7 @@ export function reserve(key: number, cols: number, rows: number, still: boolean,
   for (let row = 0; row < rows; row++) {
     s += home;
     for (let col = 0; col < cols; col++) s += `\x1b[48;2;${row};${col >> 8};${col & 255}m${mark}`;
-    if (row < rows - 1) s += '\n';
+    if (row < rows - 1) s += '\x1b[49m\n';
   }
   s += pen;
   if (still) return `${s}${home}${rows > 1 ? `\x1b[${rows - 1}A` : ''}`;

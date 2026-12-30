@@ -85,7 +85,7 @@ base) and sets one output per job. Each job `needs: changes` and runs only when 
 | `rust` | `src/`, `api/`, `tests/`, `board/` (embedded in the binary), `contract/` (schemas used by the tests), `Cargo.toml`, `Cargo.lock`, `build.rs` |
 | `app` | `app/` except `app/src-tauri/gen/` and `app/fastlane/`, `contract/`, and everything that triggers `rust` (`make app-test` builds the daemon and runs the Tauri tests against it) |
 | `perf` | same as `app`, plus `scripts/perf-cpu.sh` |
-| `windows` | `src/`, `api/` (path dependency), `tests/`, `board/`, `Cargo.toml`, `Cargo.lock`, `build.rs` (it checks the root crate only, not `app/src-tauri`) |
+| `windows` | `src/`, `api/` (path dependency), `tests/`, `board/`, `app/src-tauri/`, `Cargo.toml`, `Cargo.lock`, `build.rs` |
 | `android` | `app/src-tauri/` (including `gen/android/`), `app/package.json`, `app/pnpm-lock.yaml`, `scripts/android-*.sh` |
 | `macos` (signing steps) | `.github/workflows/release.yml`, `scripts/macos-sign.sh`, `app/src-tauri/tauri*.conf.json`, `app/src-tauri/Info.plist` |
 | `macos` (`procs`/`ports`/`review::watch` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `Cargo.toml` |
@@ -148,7 +148,7 @@ its `changes` job runs, a few seconds on `ubuntu-slim`. Pushes by `github-action
 | ci | `rust` | `ubuntu-24.04` | `cargo fmt --check` (root and `api/`), `make lint`, `timeout 1500 make test`; installs a pinned, checksummed `wasmtime` (cached) and the `wasm32-wasip1` target so the real-wasmtime extension test runs instead of skipping |
 | ci | `app` | `ubuntu-24.04` | `make app-test` (vitest with coverage, svelte-check, Tauri crate tests and clippy) |
 | ci | `perf` | `ubuntu-24.04` | release build of the app against the mock backend, `scripts/perf-cpu.sh` CPU budget (30 s idle, 30 s streaming) under Xvfb |
-| ci | `windows` | `windows-latest` | native `cargo clippy --target x86_64-pc-windows-msvc --lib --bins -- -D warnings` |
+| ci | `windows` | `windows-latest` | native `cargo clippy --target x86_64-pc-windows-msvc --lib --bins -- -D warnings`, the same for `app/src-tauri`, and its `peer` tests |
 | ci | `android` | `ubuntu-24.04` | debug APK for arm64 (`pnpm tauri android build --debug --apk --target aarch64`), 16 KB page alignment (`scripts/android-16k.sh` and its test), artifact `android-debug-apk` |
 | ci | `macos` | `macos-26` | throwaway self-signed identity on two builds must give one designated requirement; `cargo test --lib -- procs:: ports:: review::watch::`; pull requests and manual runs only |
 | ci | `store-guard` | `ubuntu-slim` | `scripts/store-guard.sh`: App Store / Play Store submission only in `store.yml`, `store.yml` only runs on `workflow_dispatch`, opaque iOS icons; then `scripts/store-guard.test.sh` |

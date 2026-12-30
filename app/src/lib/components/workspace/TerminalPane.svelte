@@ -1,8 +1,10 @@
 <script lang="ts" module>
+  import { visible } from '../../chat/visible';
+  import { t } from '../../i18n.svelte';
   import { routeTermUrls } from '../../terminal/termlinks';
   import { app as shared } from '../../state.svelte';
 
-  if (typeof window !== 'undefined') routeTermUrls(window, (url, termId, shift) => (shared.openUrl(url, { termId }, { shift, inTerminal: true }), true));
+  if (typeof window !== 'undefined') routeTermUrls(window, (url, termId, shift) => (shared.openUrl(url, { termId }, { shift, inTerminal: true }), true), undefined, (url) => shared.notify(t('term.linkRefused', { url: visible(url.slice(0, 80)) })));
 </script>
 
 <script lang="ts">
@@ -17,7 +19,6 @@
   import { findHit, viewportFor, type Hit } from '../../terminal/termfind';
   import { type TermIO } from '../../daemon/client';
   import { isTauri } from '../../platform';
-  import { t } from '../../i18n.svelte';
   import { attachIme } from '../../terminal/ime';
   import { keepInputFocus } from '../../terminal/termfocus';
   import { keyToInput } from '../../commands/keys';

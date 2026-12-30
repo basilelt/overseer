@@ -17,8 +17,13 @@ pub mod wire {
 pub const PROTOCOL: u64 = wire::PROTOCOL as u64;
 
 pub enum DaemonConn {
+    #[cfg_attr(windows, allow(dead_code))]
     Local(PathBuf),
-    Loopback { addr: String, token: String },
+    Loopback {
+        addr: String,
+        token: String,
+        pid: Option<u32>,
+    },
     Tunnel(Arc<Tunnel>),
 }
 
@@ -64,7 +69,26 @@ fn loopback_from(raw: &[u8]) -> Option<DaemonConn> {
     Some(DaemonConn::Loopback {
         addr: field("addr")?,
         token: field("token")?,
+        pid: v
+            .get("pid")
+            .and_then(|p| p.as_u64())
+            .and_then(|p| p.try_into().ok()),
     })
+}
+
+/// The caller writes the token to the stream it gets, so the listener is checked first.
+async fn open_loopback(
+    addr: &str,
+    pid: Option<u32>,
+    belongs: fn(std::net::SocketAddrV4, u32) -> bool,
+) -> std::io::Result<tokio::net::TcpStream> {
+    let io = tokio::net::TcpStream::connect(addr).await?;
+    match (io.peer_addr()?, pid) {
+        (std::net::SocketAddr::V4(at), Some(pid)) if !belongs(at, pid) => Err(
+            std::io::Error::other(format!("another program answers at {addr}, not the daemon")),
+        ),
+        _ => Ok(io),
+    }
 }
 
 impl DaemonConn {
@@ -77,8 +101,8 @@ impl DaemonConn {
                 std::io::ErrorKind::Unsupported,
                 "the local daemon is not supported on Windows yet; connect to a host instead",
             )),
-            DaemonConn::Loopback { addr, .. } => Ok(Box::new(
-                tokio::net::TcpStream::connect(addr.as_str()).await?,
+            DaemonConn::Loopback { addr, pid, .. } => Ok(Box::new(
+                open_loopback(addr, *pid, crate::peer::verify).await?,
             )),
             DaemonConn::Tunnel(t) => Ok(Box::new(t.mux.open("daemon").await?)),
         }
@@ -222,6 +246,24 @@ impl DaemonConn {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_listener_that_is_not_the_daemon() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let err = open_loopback(&addr, Some(3), |_, _| false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("another program answers"));
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut got = Vec::new();
+        s.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"");
+        assert!(open_loopback(&addr, Some(3), |_, pid| pid == 3)
+            .await
+            .is_ok());
+        assert!(open_loopback(&addr, None, |_, _| false).await.is_ok());
+    }
 
     #[test]
     fn loopback_adds_the_token_to_the_query() {

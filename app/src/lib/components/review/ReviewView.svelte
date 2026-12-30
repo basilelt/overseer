@@ -24,6 +24,7 @@
   import { reviewApi } from '../../review/api';
   import { app } from '../../state.svelte';
   import { countByFile } from '../../review/threads';
+  import { visible } from '../../chat/visible';
   import { reviewKey } from '../../review/keys';
   import { openReview, openReviewNear } from '../../review/open';
   import { isSince } from '../../review/base';
@@ -61,7 +62,7 @@
   if (memo) {
     store.view = memo.view;
     store.selected = memo.selected;
-    store.collapsed = { ...memo.collapsed };
+    for (const [path, v] of memo.collapsed) store.collapsed.set(path, v);
     folded = { ...memo.folded };
   }
   let scrollTop = memo?.scrollTop ?? 0;
@@ -117,7 +118,7 @@
   let mapView: { act: (a: ReviewAction) => boolean } | undefined = $state();
 
   onDestroy(() => {
-    remember(selfKey, { view: store.view, selected: store.selected, hot, ind, all, sortRisk, scrollTop, folded: $state.snapshot(folded), collapsed: $state.snapshot(store.collapsed) });
+    remember(selfKey, { view: store.view, selected: store.selected, hot, ind, all, sortRisk, scrollTop, folded: $state.snapshot(folded), collapsed: [...store.collapsed] });
   });
 
   $effect(() => {
@@ -150,7 +151,7 @@
   const upNext = $derived(walkable.length ? (step(walkable, hot, 1) ?? null) : null);
   const nameOf = (id: string) => {
     const s = maps.scored.find((x) => x.id === id);
-    return s ? `${s.region.name}/${s.file.path}` : id;
+    return s ? `${s.region.name}/${visible(s.file.path)}` : id;
   };
 
   function setView(v: 'list' | 'map') {
@@ -212,14 +213,14 @@
 
   function select(path: string) {
     store.selected = path;
-    store.collapsed[path] = false;
+    store.collapsed.set(path, false);
     reveal(scroller?.querySelector<HTMLElement>(`:scope > [data-path="${CSS.escape(path)}"]`));
   }
 
   function selectIn(s: ReviewStore, path: string) {
     const wt = s.worktree ?? '';
     s.selected = path;
-    s.collapsed[path] = false;
+    s.collapsed.set(path, false);
     folded[wt] = false;
     tick().then(() => reveal(scroller?.querySelector<HTMLElement>(`[data-wt="${CSS.escape(wt)}"] [data-path="${CSS.escape(path)}"]`)));
   }
@@ -309,7 +310,7 @@
     <span class="spacer"></span>
     {#if store.live && !store.readOnly}<button class="live" class:paused={!store.autoRefresh} title={t(store.autoRefresh ? 'review.live' : 'review.livePaused')} aria-pressed={store.autoRefresh} onclick={() => { const on = !store.autoRefresh; store.setAutoRefresh(on); linked.setAutoRefresh(on); }}><span class="dot"></span>{store.autoRefresh ? 'Live' : t('review.liveOff')}</button>{/if}
     {#if upNext}
-      <button class="upnext" onclick={() => walk(1)} title={`${t('review.nextHot')}: ${upNext.region.name}/${upNext.file.path} · ${t('review.nextHotKeys')}`}><Flame size={12} /><span class="mono">{upNext.file.path.split('/').pop()}</span><span class="faint">{walkable.indexOf(upNext) + 1}/{walkable.length}</span><ChevronRight size={12} /></button>
+      <button class="upnext" onclick={() => walk(1)} title={`${t('review.nextHot')}: ${upNext.region.name}/${visible(upNext.file.path)} · ${t('review.nextHotKeys')}`}><Flame size={12} /><span class="mono">{visible(upNext.file.path.split('/').pop() ?? '')}</span><span class="faint">{walkable.indexOf(upNext) + 1}/{walkable.length}</span><ChevronRight size={12} /></button>
     {/if}
     {#if anyFiles}
       <span class="vseg" data-tour="review-map"><Segmented
