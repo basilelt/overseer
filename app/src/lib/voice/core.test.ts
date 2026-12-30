@@ -634,6 +634,36 @@ describe('VoiceSession', () => {
         expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
       });
 
+      it('sends it nowhere else while it is not known which computer is on screen', async () => {
+        const { app, go, retry, sent, s } = two();
+        const r = app();
+        await r.start();
+        s.open = false;
+        await r.say();
+        await quiet();
+        go('b');
+        s.host = '';
+        await retry(r);
+        expect(sent()).toEqual(['l1']);
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'no-session' });
+        s.host = 'b';
+        await retry(r);
+        expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+      });
+
+      it('sends it to its session when the same computer goes by another name', async () => {
+        const { app, retry, sent, s } = two();
+        const r = app();
+        await r.start();
+        r.sess.finish.mockRejectedValueOnce(down());
+        await r.say();
+        await quiet();
+        s.host = 'a.lan';
+        await retry(r);
+        expect(sent()).toEqual(['l1']);
+        expect(r.v.state.kept).toBe(0);
+      });
+
       it('sends what is for this computer and says that the rest waits for the other', async () => {
         const { app, go, sent, m } = two();
         const r = app();

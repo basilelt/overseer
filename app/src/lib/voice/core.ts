@@ -172,14 +172,15 @@ export class VoiceSession {
     return to;
   }
 
-  private away({ host }: Pick<Job, 'host'>): boolean {
+  private away({ host, to, gone }: Pick<Job, 'host' | 'to' | 'gone'>): boolean {
     const now = this.d.host?.();
-    return !!host && !!now && host !== now;
+    const id = to ?? gone;
+    return !!host && !!now && host !== now && !(id && this.d.takes?.(id));
   }
 
   /** Why words for this session are kept. */
   private unsent(to: string | null | undefined): Unsent {
-    return !to ? 'no-session' : this.away({ host: this.hosts.get(to) }) ? 'other-host' : 'not-sent';
+    return !to ? 'no-session' : this.away({ to, host: this.hosts.get(to) }) ? 'other-host' : 'not-sent';
   }
 
   /** Saves how the speakers were heard once a reply is over. */
@@ -455,7 +456,7 @@ export class VoiceSession {
           failure = 'other-host';
           continue;
         }
-        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : this.target());
+        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : job.host && !this.d.host?.() ? null : this.target());
         if (job.text !== undefined) {
           if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
