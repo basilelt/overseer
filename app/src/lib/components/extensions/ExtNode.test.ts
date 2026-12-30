@@ -3,7 +3,7 @@ import { render } from 'svelte/server';
 import ExtNode from './ExtNode.svelte';
 import type { UiNode } from '../../extensions/types';
 
-const html = (node: UiNode, inputs: Record<string, string> = {}) => render(ExtNode, { props: { node, inputs, act: () => {}, busy: false } }).body;
+const html = (node: UiNode, inputs: Record<string, string> = {}, net = true) => render(ExtNode, { props: { node, inputs, act: () => {}, busy: false, net } }).body;
 
 describe('ExtNode', () => {
   it('escapes the text an extension sends, never rendering it as HTML', () => {
@@ -28,7 +28,7 @@ describe('ExtNode', () => {
   });
 
   it('draws a safe link and no link for an unsafe address', () => {
-    expect(html({ type: 'link', label: 'go', url: 'https://example.com' })).toContain('href="https://example.com"');
+    expect(html({ type: 'link', label: 'go', url: 'https://example.com' })).toContain('href="https://example.com/"');
     expect(html({ type: 'link', label: 'go', url: 'javascript:alert(1)' })).not.toContain('href');
   });
 

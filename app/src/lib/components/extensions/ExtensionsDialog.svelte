@@ -3,7 +3,7 @@
   import Modal from '../ui/Modal.svelte';
   import { extensionsApi } from '../../extensions/api';
   import { extensions, reloadExtensions } from '../../extensions/extensions.svelte';
-  import type { ExtInfo } from '../../extensions/types';
+  import type { ExtInfo, ExtReplace } from '../../extensions/types';
   import { xt } from '../../extensions/strings';
   import { app } from '../../state.svelte';
   import { errorText } from '../../error-text';
@@ -15,6 +15,8 @@
   let error = $state('');
   let granting = $state<string | null>(null);
   let removing = $state<string | null>(null);
+  let replacing = $state<ExtReplace | null>(null);
+  let clearData = $state(false);
   let logOf = $state<string | null>(null);
   let logText = $state('');
 
@@ -38,9 +40,20 @@
     }
   }
 
-  const install = () =>
+  const install = (over?: ExtReplace) =>
     guard(async () => {
-      const e = await api().install(path.trim());
+      const from = path.trim();
+      replacing = null;
+      let e: ExtInfo;
+      try {
+        e = await (over ? api().install(over.path, { replace: true, id: over.id, keepData: !clearData }) : api().install(from));
+      } catch (why) {
+        const found = (why as { body?: { replaces?: ExtReplace } }).body?.replaces;
+        if (!found) throw why;
+        clearData = !found.keepData;
+        replacing = found;
+        return;
+      }
       path = '';
       app.notify(xt('installed', { name: e.name }));
     });
@@ -80,9 +93,25 @@
       void install();
     }}
   >
-    <input class="mono" bind:value={path} placeholder={xt('installPath')} aria-label={xt('installPath')} spellcheck="false" />
+    <input class="mono" bind:value={path} oninput={() => (replacing = null)} placeholder={xt('installPath')} aria-label={xt('installPath')} spellcheck="false" />
     <button class="btn primary" type="submit" disabled={busy || !path.trim()}>{xt('install')}</button>
   </form>
+  {#if replacing}
+    <div class="grant replace" role="group" aria-label={xt('replaceConfirm')}>
+      {#if replacing.installed}
+        <strong>{xt('replace', { name: replacing.installed.name, version: replacing.installed.version })}</strong>
+        {#if replacing.installed.path}<span class="path">{xt('replaceFrom', { path: replacing.installed.path })}</span>{/if}
+        <span class="path">{xt('replaceWith', { name: replacing.name, version: replacing.version, path: replacing.path })}</span>
+      {:else}
+        <strong>{xt('replaceData', { name: replacing.name, version: replacing.version })}</strong>
+      {/if}
+      {#if replacing.data}<label><input type="checkbox" bind:checked={clearData} /> {xt('clearData')}</label>{/if}
+      <div class="row">
+        <button class="btn primary" disabled={busy} onclick={() => replacing && install(replacing)}>{replacing.installed ? xt('replaceConfirm') : xt('install')}</button>
+        <button class="btn" onclick={() => (replacing = null)}>{xt('cancel')}</button>
+      </div>
+    </div>
+  {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
   {#if !extensions.list.length}
@@ -214,6 +243,20 @@
     border-radius: var(--radius);
     background: var(--surface-2);
     font-size: var(--fs-sm);
+  }
+  .replace {
+    display: grid;
+    gap: 4px;
+    margin: 0 0 12px;
+  }
+  .replace label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .path {
+    color: var(--text-2);
+    overflow-wrap: anywhere;
   }
   .caps {
     margin: 4px 0;
