@@ -6,6 +6,7 @@ import { reviewApi } from './api';
 import { escapeHtml, highlightLines, langFor, splitHtml } from './highlight';
 import { itemWorktree, parseReviewKey, reviewKey, titleOf } from './keys';
 import { MOCK_WORKTREE } from './mock';
+import { suggestionsOf } from './threads';
 
 describe('review keys', () => {
   it('round-trips targets and resolves worktrees and titles', () => {
@@ -112,13 +113,16 @@ describe('mock review daemon', () => {
     d.subscribe((e) => events.push(e));
     const api = reviewApi(d);
     const t = (await api.threads({ worktree: MOCK_WORKTREE })).find((x) => x.path === 'app/src/lib/terminal.ts' && !x.outdated)!;
-    const applied = await api.apply(t.id);
+    const c = t.comments.find((x) => suggestionsOf(x.body).length)!;
+    await expect(api.apply(t.id, 'nope', ['x'])).rejects.toThrow('no comment nope');
+    await expect(api.apply(t.id, c.id, ['other'])).rejects.toThrow('the suggestion changed');
+    const applied = await api.apply(t.id, c.id, suggestionsOf(c.body)[0]);
     expect(applied.status).toBe('resolved');
     const f = await api.file(MOCK_WORKTREE, 'app/src/lib/terminal.ts');
     expect(f.lines[9]).toBe('  const cols = Math.floor(r.width / cell.cols);');
     expect(events.some((e) => e.type === 'review.changed')).toBe(true);
     const outdated = (await api.threads({ worktree: MOCK_WORKTREE })).find((x) => x.outdated)!;
-    await expect(api.apply(outdated.id)).rejects.toThrow();
+    await expect(api.apply(outdated.id, outdated.comments[0].id, ['x'])).rejects.toThrow('outdated');
     d.stop();
   });
 

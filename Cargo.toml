@@ -21,7 +21,6 @@ sha2 = "0.11"
 overseer-api = { path = "api" }
 overseer-ext = { path = "ext/sdk" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 
 [[example]]
 name = "hello_extension"

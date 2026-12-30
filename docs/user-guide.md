@@ -212,6 +212,9 @@ tunnel as above, or add `--insecure` when the network already encrypts the traff
 NetBird, Tailscale). The same goes for `login`. A station enrolled by an older version keeps
 connecting and prints a warning until `enroll` and `login` are run again.
 
+Enrolling again (a new token, another API) does not need a restart: a running `sync` closes its
+connection and uses the new enrolment within 15 seconds. When `sync.json` is deleted it stops.
+
 The station id comes from `config.json`, and so does `owner`: set it to your API user name. `sync`
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
@@ -541,9 +544,13 @@ A new token is generated at each start; open the URL printed by `overseer board`
 `<state>/board.json`, `0600`). Without the token, or with a `Host` other than `127.0.0.1`,
 `localhost` or `[::1]`, the daemon answers 403.
 
+Each listener lets 64 connections wait without an accepted request; past that it closes the oldest one for
+each new one. Connected apps are not counted.
+
 - Lines are grouped by ticket, then "No ticket", with state, flags (needs input, pinned, orphan,
   duplicate, missing worktree), agent, station, repo, branch, worktree, last activity, PR + CI
-  (read with `gh pr list`, cached 60 s; nothing shown if `gh` is missing or not logged in) and the
+  (read with `gh pr list`, cached 60 s; nothing shown if `gh` is missing or not logged in to the
+  remote's host: run `gh auth login --hostname <host>` for GitHub Enterprise) and the
   env link (`envRef` to `<yardUrl>/envs/<envRef>`).
 - Live: the page listens to `GET /v1/events` (SSE) and refreshes on each change; the daemon sees
   changes at each scan (`--interval`).
@@ -752,7 +759,13 @@ curl -X PATCH ... -d '{"owner":"bob"}' $API/v1/stations/vm-node2-dev1   # set th
 curl ... -d '{"name":"bob"}' $API/v1/users                          # {"name","token"}
 curl -X DELETE ... $API/v1/stations/vm-node2-dev1/token                  # revoke, closes its socket
 curl -X DELETE ... $API/v1/users/bob/token
+curl ... $API/v1/users       # [{"name","createdAt","revoked","revokedAt"}], admin only
+curl ... $API/v1/webhooks    # [{"id","url","types","createdAt"}], admin only
 ```
+
+After changing `OVERSEER_ADMIN_TOKEN`, go through both lists (and `GET /v1/stations`): tokens and
+webhooks created with the old one stay valid until you delete them. `createdAt` of a user is when its
+current token was issued.
 
 `kind` is `mac`, `vm` or `runner` (`runner` is what `POST /v1/lines` picks). `owner` is the API user
 name of the station's developer. The API lists the station's lines under that name, whatever git
@@ -763,6 +776,10 @@ Enrolling an active station again is refused (409); enrolling a revoked one issu
 
 A station may keep 10,000 lines on the API, each up to 16 KiB. At the limit the oldest `hung-up` lines
 make room; if there are none, new lines are skipped and `sync` says so.
+
+A request body may have 2 MiB and must arrive within 60 seconds, a request head within 30. At 256 open
+connections that have not sent a valid token, the API closes the oldest one for each new one;
+connections with a valid token are not counted.
 
 **Upgrading a shared API and its stations** to a version with these checks:
 
@@ -2247,7 +2264,9 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   collapsed entry (`old → new` commits) with **Review this submodule**, which opens its own
   review from the old commit. When the submodule is on a branch the agent created, its changed
   files are listed under that entry too; a submodule left on a detached commit or the default
-  branch only shows the entry, and one with only uncommitted changes is skipped. File tree, unified or split diff, syntax highlighting, unchanged lines folded
+  branch only shows the entry, and one with only uncommitted changes is skipped. A folder counts
+  as a submodule when `.gitmodules` names it, git tracks it as one and it is checked out there.
+  File tree, unified or split diff, syntax highlighting, unchanged lines folded
   (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
   million characters in one file the rest is shown without colours. A comment or string that spans tens of
   thousands of characters may lose its colour part way. Characters that do not show, or
@@ -2262,10 +2281,13 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   the gutter, and hunks with nothing but low-risk changes fold into one row ("Moved from
   src/x.rs", "Formatting only"): click Show to read them. Folding is separate from Viewed. The
   file tree shows a risk score per file (what is left to read, weighted up for changed
-  signatures and down for tests) and can sort by it. Copied files show as `C` when the repository
+  signatures and down for tests) and can sort by it. A line of code next to a comment counts as
+  logic, a file counts as generated when the marker was already in the base version, and an
+  indentation change counts as logic in Python, YAML and other languages where it matters. Copied files show as `C` when the repository
   sets `git config diff.renames copies`.
 - **Map**: List | Map in the header (the choice is remembered) draws every worktree of the review
-  on one map: the review's worktree, the worktrees the session's agent also edited, and their
+  on one map: the review's worktree, the worktrees the session's agent also edited (of the same
+  repository or of a project Overseer knows), and their
   checked-out submodules, each a region, files sized by bytes, unchanged folders folded into
   grey blocks. Changed files take the colour of the indicator picked above the map: **Real
   logic** (changed lines that are not moves, formatting, renames, imports or generated code),
@@ -2293,8 +2315,8 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   plus `with=` for each extra worktree the review already shows.
 - **Comment**: click a line number (shift-click or drag for a range), write, Add review comment
   (Ctrl/Cmd+Enter). Suggest inserts a ```` ```suggestion ```` block prefilled with the lines; the
-  thread then offers Apply suggestion, which writes it into the worktree if the lines did not
-  change since. Comments stay pending (drafts) until you submit.
+  thread then offers Apply suggestion on each block, which writes that block into the worktree if
+  the lines did not change since. Comments stay pending (drafts) until you submit.
 - **Submit**: Comment, Request changes or Approve sends every pending comment as **one**
   instruction to the agent of that worktree: file and line range, the quoted code, your comment,
   suggestions as a unified diff, the thread ids, then your overall comment. It is typed into the
@@ -2670,7 +2692,10 @@ overseer relay --listen 127.0.0.1:8022
   to. Anything else is refused with 403.
 - `--origin ORIGIN` (repeatable; default `https://basilelt.github.io` and localhost): the page
   origins it serves. A request without an `Origin` header is refused, so only browsers get in.
-- `--max-conns N` (default 16). A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s. A client that sends nothing for 60 s is asked for a sign of life, and one that does not answer within another 60 s loses its slot.
+- `--max-conns N` (default 16) connections to a target at once; more get a 503. When clients reach the
+  relay directly, one address (one /64 for IPv6) gets at most three quarters of them; behind a proxy on
+  the same machine, as below, all clients share them. A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+  A client that sends nothing for 60 s is asked for a sign of life, and one that does not answer within another 60 s loses its slot.
 
 Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
 TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):

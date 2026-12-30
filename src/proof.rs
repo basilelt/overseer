@@ -718,9 +718,19 @@ pub fn raw_base(remote: &str) -> Option<String> {
         .then(|| format!("https://raw.githubusercontent.com/{owner}/{repo}/{PROOF_BRANCH}"))
 }
 
-fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
-    crate::git::git_env(c.arg("-C").arg(dir).args(args));
+    c.arg("-C")
+        .arg(dir)
+        .args(crate::git::own_settings(args))
+        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(args);
+    c
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut c = git_command(dir, args);
+    crate::git::git_env(&mut c);
     let out = crate::exec::output_within(&mut c, GIT_LIMIT)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -894,8 +904,8 @@ pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
 }
 
 fn git_env_in(repo: &Path, index: &Path, args: &[&str]) -> Result<String, String> {
-    let mut c = Command::new("git");
-    crate::git::git_env(c.arg("-C").arg(repo).args(args))
+    let mut c = git_command(repo, args);
+    crate::git::git_env(&mut c)
         .env("GIT_INDEX_FILE", index)
         .env("GIT_AUTHOR_NAME", "Overseer")
         .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
@@ -943,7 +953,13 @@ fn push_images(
             let sha = git_env_in(
                 repo,
                 &index,
-                &["hash-object", "-w", "--", &path.to_string_lossy()],
+                &[
+                    "hash-object",
+                    "-w",
+                    "--no-filters",
+                    "--",
+                    &path.to_string_lossy(),
+                ],
             )?;
             git_env_in(
                 repo,
@@ -976,6 +992,7 @@ fn push_images(
                 &[
                     "push",
                     "-q",
+                    "--no-verify",
                     "origin",
                     &format!("{commit}:refs/heads/{PROOF_BRANCH}"),
                 ],

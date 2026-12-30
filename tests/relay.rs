@@ -511,3 +511,61 @@ fn a_head_that_trickles_in_is_cut_off_after_its_deadline() {
     let resp = raw(&r.addr, "GET /healthz HTTP/1.1\r\n\r\n");
     assert_eq!(status(&resp), 200, "{resp}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn refused_clients_that_stay_connected_do_not_pile_up() {
+    let e = echo();
+    let r = relay(&["--allow", &e]);
+    let refused: Vec<TcpStream> = (0..200)
+        .map(|_| {
+            let mut s = TcpStream::connect(&r.addr).unwrap();
+            let _ = s.write_all(b"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
+            s
+        })
+        .collect();
+    let threads = std::fs::read_dir(format!("/proc/{}/task", r.child.id()))
+        .unwrap()
+        .count();
+    assert!(threads < 80, "{threads}");
+    let mut ws = open(&r, "/ssh");
+    ws.send(Message::binary(vec![1])).unwrap();
+    assert_eq!(ws.read().unwrap(), Message::binary(vec![1]));
+    drop(refused);
+}
+
+#[test]
+fn idle_connections_leave_the_tunnels_to_real_clients() {
+    let e = echo();
+    let r = relay(&["--allow", &e, "--max-conns", "2"]);
+    #[cfg(target_os = "linux")]
+    let threads = || {
+        std::fs::read_dir(format!("/proc/{}/task", r.child.id()))
+            .unwrap()
+            .count()
+    };
+    #[cfg(target_os = "linux")]
+    let before = threads();
+    let mut idle: Vec<TcpStream> = (0..100)
+        .map(|_| TcpStream::connect(&r.addr).unwrap())
+        .collect();
+    let mut a = open(&r, "/ssh");
+    let _b = open(&r, "/ssh");
+    a.send(Message::binary(vec![1])).unwrap();
+    assert_eq!(a.read().unwrap(), Message::binary(vec![1]));
+    idle[0]
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut b = [0u8; 256];
+    let _ = idle[0].read(&mut b);
+    drop((idle, a, _b));
+    #[cfg(target_os = "linux")]
+    for _ in 0..100 {
+        if threads() == before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(target_os = "linux")]
+    assert_eq!(threads(), before);
+}

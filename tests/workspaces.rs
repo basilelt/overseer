@@ -1013,13 +1013,29 @@ fn meta_repo(root: &std::path::Path, subs: &[&str], checked_out: &[&str]) {
         ));
     }
     std::fs::write(root.join(".gitmodules"), text).unwrap();
-    for s in checked_out {
-        std::fs::create_dir_all(root.join(s)).unwrap();
-        std::fs::write(
-            root.join(s).join(".git"),
-            format!("gitdir: ../.git/modules/{s}\n"),
-        )
-        .unwrap();
+    let id = &[
+        "-c",
+        "user.name=Dev",
+        "-c",
+        "user.email=dev@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ];
+    for s in subs {
+        let gitdir = root.join(".git/modules").join(s);
+        let work = root.join(s);
+        std::fs::create_dir_all(gitdir.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let separate = format!("--separate-git-dir={}", gitdir.display());
+        common::git(&work, &["init", "-q", &separate]);
+        common::git(&work, id);
+        common::git(root, &["add", s]);
+        if !checked_out.contains(s) {
+            std::fs::remove_dir_all(&work).unwrap();
+        }
     }
 }
 

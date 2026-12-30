@@ -1,3 +1,4 @@
+use crate::forge::GH;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -43,20 +44,20 @@ pub fn ci(rollup: &Value) -> &'static str {
 
 fn fetch(repo: &str, branch: &str) -> Value {
     use crate::exec::RunError;
-    let out = match crate::git::run_gh(
-        [
-            "pr",
-            "list",
-            "--state",
-            "all",
-            "--limit",
-            "1",
-            &format!("--repo={repo}"),
-            &format!("--head={branch}"),
-            "--json=number,url,state,isDraft,title,baseRefName,statusCheckRollup",
-        ],
-        TIMEOUT,
-    ) {
+    let mut cmd = std::process::Command::new("gh");
+    cmd.args([
+        "pr",
+        "list",
+        "--state",
+        "all",
+        "--limit",
+        "1",
+        &format!("--repo={repo}"),
+        &format!("--head={branch}"),
+        "--json=number,url,state,isDraft,title,baseRefName,statusCheckRollup",
+    ]);
+    GH.limit_tokens(&mut cmd, repo.split('/').next().unwrap_or_default());
+    let out = match crate::exec::run_within(crate::git::gh_env(&mut cmd), TIMEOUT) {
         Ok(o) => o,
         Err(RunError::Spawn(e)) => {
             return json!({"pr": null, "error": format!("gh unavailable: {e}")})
@@ -84,6 +85,7 @@ fn askable(repo: &str, branch: &str) -> bool {
         || repo.starts_with('-')
         || repo.starts_with("local:")
         || repo.split('/').count() < 3)
+        && GH.knows(repo.split('/').next().unwrap_or_default())
 }
 
 pub fn pr_fresh(repo: &str, branch: &str) -> Value {
