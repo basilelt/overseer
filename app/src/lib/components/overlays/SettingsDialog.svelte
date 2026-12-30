@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/review.use';
   import '../../i18n/parts/settings.use';
   import { lidAvailable } from '../../lifecycle/lid.svelte';
   import { untrack } from 'svelte';
@@ -23,7 +25,8 @@
   import { createPreset, deletePreset, editPreset, selectPreset } from '../../theme/theme-edit.svelte';
   import { app } from '../../state.svelte';
   import { diag, dt } from '../../diag/diag.svelte';
-  import { feedback, ft } from '../../feedback/feedback.svelte';
+  import { feedback } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import { DEFAULT_REPO, PRIVACY_URL } from '../../feedback/feedback';
   import { openExternal } from '../../ports/ports.svelte';
   import { organizer } from '../../workspace/organize.svelte';

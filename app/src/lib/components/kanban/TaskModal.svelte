@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import { onMount } from 'svelte';
   import Paperclip from '@lucide/svelte/icons/paperclip';
   import X from '@lucide/svelte/icons/x';
@@ -17,7 +18,7 @@
   import { defaultQuorum, quorumBody } from '../../kanban/quorum';
   import type { Effort, TaskType } from '../../types';
   import { taskDrafts, type TaskDraft } from '../../kanban/task-drafts';
-  import { ft } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import { dropZone } from '../../drop';
   import { uploadBlobs, uploadPaths, type Attachment, type Failure } from '../../kanban/task-attachments';
   import { isSubmitChord } from '../../chord';

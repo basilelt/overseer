@@ -5,6 +5,8 @@
 </script>
 
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/mobile.use';
   import { atEdge, recall, type Recall } from '../../chat/history';
   import { dropZone } from '../../drop';
   import Mic from '@lucide/svelte/icons/mic';

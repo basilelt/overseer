@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/review.use';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { parseDiff, tokenize, type DiffFile, type DiffLine } from '../../diff';
   import { t } from '../../i18n.svelte';

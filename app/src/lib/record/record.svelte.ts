@@ -1,3 +1,4 @@
+import '../i18n/parts/dialogs.use';
 import { type Sub, t } from '../i18n.svelte';
 import { describe, isField, isRefusal, LOG, MAX_EVENTS, MAX_MS, pickMime, requestDisplay, shortcut, VIDEO_BPS, type EventKind, type RecEvent, type Recording } from './record';
 
