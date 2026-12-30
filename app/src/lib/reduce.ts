@@ -43,6 +43,7 @@ export type Touched = Map<string, number>;
 export function touchedKey(e: DaemonEvent): string | null {
   const d = e.data;
   if (/^line\.(created|updated|state_changed|hung_up)$/.test(e.type)) return d?.line?.id ? lineKey(d.line.id) : null;
+  if (e.type === 'line.removed') return d?.lineId ? lineKey(d.lineId) : null;
   if (/^term\.(created|updated|exited)$/.test(e.type)) {
     const id = unwrap<Term>(d, 'term')?.id;
     return id ? termKey(id) : null;
@@ -87,6 +88,12 @@ export function applyEvent(s: Snapshot, e: DaemonEvent): Snapshot {
       const next = { line: { ...prev?.line, ...line }, local };
       if (prev && same(prev, next)) return s;
       return { ...s, lines: upsert(s.lines, next, (l) => l.line.id) };
+    }
+    case 'line.removed': {
+      const lineId = e.data?.lineId;
+      if (!s.lines.some((l) => l.line.id === lineId)) return s;
+      const { [lineId]: _, ...activity } = s.activity;
+      return { ...s, lines: s.lines.filter((l) => l.line.id !== lineId), activity };
     }
     case 'line.activity': {
       const { lineId, activity } = e.data ?? {};

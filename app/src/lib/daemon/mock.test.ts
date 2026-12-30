@@ -4,7 +4,7 @@ import { inject, MockDaemon } from './mock';
 import { applyEvent, type Snapshot } from '../reduce';
 import { tabApi } from '../tabs/tab-edits';
 import { sourcesApi } from '../kanban/task-sources';
-import type { ConnPhase, DaemonEvent, SavedHost } from '../types';
+import type { ConnPhase, DaemonEvent, LocalLine, SavedHost } from '../types';
 import { quietMock } from '../../test/quiet-mock';
 
 function setup() {
@@ -964,5 +964,19 @@ describe('MockDaemon ACP child', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('MockDaemon sessions that disappear', () => {
+  it('announces the removed line and then answers for it like the daemon', async () => {
+    const d = new MockDaemon({ live: false, delayMs: 0 });
+    const events: DaemonEvent[] = [];
+    d.subscribe((e) => events.push(e));
+    const [first] = await d.request<LocalLine[]>('GET', '/v1/lines');
+    const id = first.line.id;
+    d.vanish(id);
+    await vi.waitFor(() => expect(events.find((e) => e.type === 'line.removed')?.data).toEqual({ lineId: id }));
+    expect((await d.request<LocalLine[]>('GET', '/v1/lines')).some((l) => l.line.id === id)).toBe(false);
+    await expect(d.request('POST', `/v1/lines/${encodeURIComponent(id)}/close?dryRun=false`)).rejects.toMatchObject({ status: 404, message: `no line matches '${id}'` });
   });
 });

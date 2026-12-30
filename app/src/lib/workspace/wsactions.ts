@@ -277,7 +277,10 @@ function runLineAction(a: LineAction, key: string, keys: string[]) {
 
 function pauseLine(lineId: string, kind: 'pause' | 'cancelPause') {
   return runSessionAction(app.api, lineId, kind)
-    .then((r) => r.notice && app.notify(t(r.notice)))
+    .then((r) => {
+      if (r.gone) app.dropLine(lineId);
+      else if (r.notice) app.notify(t(r.notice));
+    })
     .catch((e) => app.notify(t('chat.actionFailed', { reason: errorText(e) }), 'error'));
 }
 

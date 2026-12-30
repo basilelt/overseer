@@ -2,7 +2,7 @@ use crate::sys::OpenOptionsExt;
 use crate::util::{format_rfc3339, ulid};
 use crate::Line;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub struct Registry {
@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS hook_state (
   tasks INTEGER NOT NULL,
   pid INTEGER,
   pane TEXT,
+  PRIMARY KEY (agent, session_id)
+);
+CREATE TABLE IF NOT EXISTS kept_sessions (
+  agent TEXT NOT NULL,
+  session_id TEXT NOT NULL,
   PRIMARY KEY (agent, session_id)
 );
 CREATE TABLE IF NOT EXISTS spool_offsets (
@@ -377,6 +382,64 @@ impl Registry {
             .optional()
             .map(Option::unwrap_or_default)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn keep_session(&self, agent: &str, session_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO kept_sessions (agent, session_id) VALUES (?1, ?2)",
+                params![agent, session_id],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn keep_line(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO kept_sessions (agent, session_id)
+                 SELECT agent, session_id FROM lines WHERE id = ?1",
+                [id],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT agent, session_id FROM kept_sessions UNION
+                 SELECT agent, session_id FROM lines
+                 WHERE IFNULL(pinned, 0) != 0 OR IFNULL(title_override, '') != ''
+                   OR IFNULL(notes, '') NOT IN ('', '[]') OR ticket_override IS NOT NULL
+                   OR env_ref IS NOT NULL
+                   OR (IFNULL(held_by_user, 0) != 0 AND closed_at IS NULL)
+                   OR id IN (SELECT line_id FROM tasks WHERE line_id IS NOT NULL
+                     AND (IFNULL(origin, '') != 'session' OR manual_status IS NOT NULL
+                       OR urgent IS NOT NULL OR important IS NOT NULL
+                       OR IFNULL(title_source, '') = 'user'
+                       OR IFNULL(depends_on, '') NOT IN ('', '[]')))",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn session_tasks(&self) -> Result<Vec<(String, String, String)>, String> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT t.id, l.agent, l.session_id FROM tasks t JOIN lines l ON l.id = t.line_id
+                 WHERE t.origin = 'session'",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
     pub fn divergent(&self, agent: &str) -> Result<HashMap<String, String>, String> {

@@ -586,6 +586,10 @@ class AppState {
     this.onEvents([e]);
   }
 
+  dropLine(lineId: string) {
+    this.onEvent({ id: '', type: 'line.removed', at: new Date().toISOString(), data: { lineId } });
+  }
+
   // Events that arrive together are reduced into one snapshot and published once: everything
   // derived from the data is recomputed per burst, not per event. Listeners run after it, in the
   // order of their events, each with the snapshots around its own event.

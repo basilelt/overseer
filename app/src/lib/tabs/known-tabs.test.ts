@@ -27,6 +27,13 @@ describe('tabs closed before a relaunch', () => {
     expect(workspaceTabs([], items, items, new Set(['line:a', 'term:x']))).toEqual([]);
   });
 
+  it('keeps a closed session closed when only its terminal is listed for a while', () => {
+    const line = item('line:a', 'running', { lineId: 'a', termId: 't' });
+    const known = mergeKnown(new Set(), [line], [line]);
+    const shell = item('term:t', 'running', { termId: 't' });
+    expect(workspaceTabs([], [shell], [shell], known)).toEqual([]);
+  });
+
   it('trusts the saved layout when nothing was recorded yet, and opens every member on a first visit', () => {
     const items = [item('line:a'), item('line:b')];
     expect(workspaceTabs(['line:a'], items, items, startKnown(null, ['line:a'], items))).toEqual(['line:a']);

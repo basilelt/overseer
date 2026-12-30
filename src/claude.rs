@@ -1,4 +1,5 @@
 use crate::procs::{flags_after, launch_session, same_process, strip_resume, Probe};
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +20,7 @@ pub struct Transcript {
     pub started_ms: Option<i64>,
     pub title: Option<String>,
     pub mtime_ms: i64,
+    pub headless: bool,
 }
 
 const VALUE_FLAGS: &[&str] = &[
@@ -115,6 +117,7 @@ pub struct Live {
     pub alive: Option<Vec<String>>,
     pub launch_id: Option<String>,
     pub acp: bool,
+    pub headless: bool,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +132,33 @@ struct Entry {
     timestamp: Option<String>,
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
+    entrypoint: Option<String>,
+}
+
+fn headless(entrypoint: &str) -> bool {
+    entrypoint.starts_with("sdk-")
+}
+
+#[cfg(target_os = "linux")]
+fn piped(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/fd/1")).is_ok_and(|out| {
+        !out.starts_with("/dev/pts") && !out.to_string_lossy().contains("/dev/tty")
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn piped(_: u32) -> bool {
+    false
+}
+
+// Claude keeps an sdk entrypoint inherited from the environment, so a TUI opened from a shell
+// that an SDK agent started carries it too: only a process without a terminal UI is headless.
+fn prints(flags: &[String]) -> bool {
+    flags.iter().any(|f| match f.strip_prefix("--") {
+        Some(long) => ["print", "output-format", "input-format"]
+            .contains(&long.split_once('=').map_or(long, |(name, _)| name)),
+        None => f.starts_with('-') && f.contains('p'),
+    })
 }
 
 pub fn mtime_ms(p: &Path) -> i64 {
@@ -158,7 +188,9 @@ fn entries(buf: &[u8], skip_first: bool, sid: &str) -> Vec<Entry> {
 
 pub fn read_transcript(path: &Path) -> Option<Transcript> {
     let sid = path.file_stem()?.to_str()?.to_string();
-    let mut f = File::open(path).ok()?;
+    let mut f = File::open(path)
+        .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        .ok()?;
     let size = f.metadata().ok()?.len();
     let mut t = Transcript {
         session_id: sid.clone(),
@@ -201,6 +233,15 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
     if t.cwd.is_none() {
         t.cwd = last(|e| e.cwd.as_ref().filter(|c| !c.is_empty()));
     }
+    let opened = head.iter().find(|e| e.cwd.is_some());
+    let mut entrypoints = head
+        .iter()
+        .chain(&tail)
+        .filter_map(|e| e.entrypoint.as_deref())
+        .peekable();
+    t.headless = entrypoints.peek().is_some()
+        && entrypoints.all(headless)
+        && opened.is_none_or(|o| o.entrypoint.is_some());
     Some(t)
 }
 
@@ -240,12 +281,18 @@ pub fn subagent_file(subagents_dir: &Path, agent_id: &str) -> PathBuf {
 
 pub fn transcripts(claude_dir: &Path) -> Vec<Transcript> {
     let root = projects_dir(claude_dir);
-    let Ok(projects) = std::fs::read_dir(&root) else {
+    let Ok(projects) = std::fs::read_dir(&root).map_err(|_| partial(crate::agents::CLAUDE)) else {
         return vec![];
     };
     let mut files: Vec<(PathBuf, Stamp)> = vec![];
-    for p in projects.flatten().filter(|p| p.path().is_dir()) {
-        let Ok(dir) = std::fs::read_dir(p.path()) else {
+    for p in projects.flatten().filter(|p| {
+        std::fs::metadata(p.path())
+            .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+            .is_ok_and(|m| m.is_dir())
+    }) {
+        let Ok(dir) =
+            std::fs::read_dir(p.path()).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        else {
             continue;
         };
         for f in dir.flatten() {
@@ -253,7 +300,11 @@ pub fn transcripts(claude_dir: &Path) -> Vec<Transcript> {
             if path.extension().is_none_or(|e| e != "jsonl") {
                 continue;
             }
-            if let Some(m) = std::fs::metadata(&path).ok().filter(|m| m.is_file()) {
+            if let Some(m) = std::fs::metadata(&path)
+                .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+                .ok()
+                .filter(|m| m.is_file())
+            {
                 files.push((path, file_stamp(&m)));
             }
         }
@@ -315,7 +366,9 @@ pub fn titles(claude_dir: &Path, session_id: &str, n: usize) -> Vec<String> {
 static LAST_GOOD: OnceLock<Mutex<HashMap<PathBuf, Value>>> = OnceLock::new();
 
 fn read_session(path: &Path, seen: &mut HashSet<PathBuf>) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+        .ok()?;
     let mut cache = LAST_GOOD
         .get_or_init(Default::default)
         .lock()
@@ -332,7 +385,8 @@ fn read_session(path: &Path, seen: &mut HashSet<PathBuf>) -> Option<Value> {
 
 pub fn live(claude_dir: &Path, probe: &dyn Probe) -> Vec<Live> {
     let sessions = claude_dir.join("sessions");
-    let Ok(dir) = std::fs::read_dir(&sessions) else {
+    let Ok(dir) = std::fs::read_dir(&sessions).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+    else {
         return vec![];
     };
     let mut seen = HashSet::new();
@@ -384,6 +438,8 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
+        let headless = v["entrypoint"].as_str().is_some_and(headless)
+            && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
@@ -399,6 +455,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             alive,
             launch_id,
             acp,
+            headless,
         });
     }
     out
@@ -433,6 +490,18 @@ fn under_acp_guard(probe: &dyn Probe, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_print_and_sdk_flags_mark_a_process_without_a_terminal_ui() {
+        let has = |f: &[&str]| prints(&f.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(has(&["-p", "go"]));
+        assert!(has(&["-cp", "go"]));
+        assert!(has(&["--model", "opus", "--print"]));
+        assert!(has(&["--output-format", "stream-json", "--verbose"]));
+        assert!(has(&["--input-format=stream-json"]));
+        assert!(!has(&[]));
+        assert!(!has(&["--resume", "s1", "--permission-mode", "plan", "-c"]));
+    }
 
     #[test]
     fn transcript_path_shapes() {

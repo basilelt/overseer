@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runSessionAction, type ActionApi } from './session-action';
+import { DaemonError } from '../daemon/client';
 
 function fakeApi(plan = { action: 'held' }): ActionApi & { calls: string[] } {
   const calls: string[] = [];
@@ -14,6 +15,20 @@ function fakeApi(plan = { action: 'held' }): ActionApi & { calls: string[] } {
 }
 
 describe('runSessionAction', () => {
+  it('reports a session the daemon no longer knows instead of failing', async () => {
+    const api = fakeApi();
+    api.close = vi.fn(async () => Promise.reject(new DaemonError(404, "no line matches 'L1'")));
+    expect(await runSessionAction(api, 'L1', 'close')).toEqual({ gone: true, dropChat: true });
+  });
+
+  it('still fails for any other refusal', async () => {
+    const api = fakeApi();
+    api.close = vi.fn(async () => Promise.reject(new DaemonError(404, 'unknown route')));
+    await expect(runSessionAction(api, 'L1', 'close')).rejects.toThrow('unknown route');
+    api.close = vi.fn(async () => Promise.reject(new DaemonError(409, "no line matches 'L1'")));
+    await expect(runSessionAction(api, 'L1', 'close')).rejects.toThrow('no line matches');
+  });
+
   it('pauses through holdAfterTurn so a busy turn finishes first instead of being refused', async () => {
     const api = fakeApi({ action: 'hold-pending' });
     const r = await runSessionAction(api, 'L1', 'pause');

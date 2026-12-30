@@ -37,6 +37,15 @@ describe('tabClosed on a session', () => {
     expect(killTerm).not.toHaveBeenCalled();
   });
 
+  it('removes the row instead of erroring when the daemon no longer knows the session', async () => {
+    const { app, notify } = fakeApp('ln_1', null, new DaemonError(404, "no line matches 'ln_1'"));
+    const dropLine = vi.fn();
+    Object.assign(app as object, { dropLine });
+    await tabClosed(app, 'line:ln_1', true);
+    expect(dropLine).toHaveBeenCalledWith('ln_1');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it('reports a failed close and still refreshes so the session is not hidden from the board', async () => {
     const { app, notify, refresh } = fakeApp('ln_1', null, new Error('agent pid 1 did not exit'));
     await tabClosed(app, 'line:ln_1', true);
