@@ -44,7 +44,7 @@
   <button class="thumb" title={label} aria-label={label} onclick={() => (open = true)}><img src={url} alt={label} /></button>
   {#if open}
     <div use:portal>
-      <Modal title={label} onclose={() => (open = false)} width={960}>
+      <Modal closeOnEscape title={label} onclose={() => (open = false)} width={960}>
         <img class="full" src={url} alt={label} />
       </Modal>
     </div>

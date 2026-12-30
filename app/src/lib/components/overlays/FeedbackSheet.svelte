@@ -15,7 +15,6 @@
   import { feedbackApi } from '../../feedback/feedback-api';
   import { app } from '../../state.svelte';
   import { DaemonError } from '../../daemon/client';
-  import { isTauri } from '../../platform';
   import { saveSettings, settings } from '../../settings/settings.svelte';
   import { findAgent, taskAgents, isAgentId, DEFAULT_PTY } from '../../agents';
   import { openExternal } from '../../ports/ports.svelte';
@@ -25,7 +24,6 @@
   import { triage } from '../../feedback/attach';
   import { DRAFT_ID, feedbackDrafts, initialForm, ownsText } from '../../feedback/draft';
   import { APP_LINES, ATTACH_ACCEPT, VIDEO_FREE_MAX, buildBody, clock, buildDiagnostics, buildPrompt, DEFAULT_REPO, findClone, issueTitle, labelsFor, newIssueUrl, pickSender, SERVER_LINES, validate, wantsDiagnostics, type Kind } from '../../feedback/feedback';
-  import type { Term } from '../../types';
   import { basename } from '../../paths';
   import { errorText } from '../../error-text';
   import { launchDefaults } from '../../settings/launch';
@@ -212,6 +210,7 @@
     const chosen = findAgent(app.agents, id);
     if (!client || !chosen) return;
     busy = true;
+    const here = app.here();
     try {
       const cwd = findClone(app.projects, repo);
       const res = await feedbackApi(client).startFeedback({
@@ -223,7 +222,7 @@
         body: sentBody,
       });
       const term = res.term;
-      app.followSession(term);
+      if (here()) app.followSession(term);
       void feedback.watch(client, term.id, found);
       feedbackDrafts.delete(DRAFT_ID);
       feedback.close();
@@ -269,11 +268,15 @@
   async function openGithub() {
     const p = validate(form, repo);
     if (p === 'description' || p === 'repo') return reject(problem() ?? '');
+    let copied = false;
     try {
       await app.client?.copyText(body);
       app.notify(ft('copiedForGithub'));
-    } catch {}
-    await openExternal(newIssueUrl(repo, fullTitle, body)).catch((e) => app.notify(errorText(e), 'error'));
+      copied = true;
+    } catch (e) {
+      app.notify(errorText(e), 'error');
+    }
+    await openExternal(newIssueUrl(repo, fullTitle, body, copied)).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function copyLink(url: string) {

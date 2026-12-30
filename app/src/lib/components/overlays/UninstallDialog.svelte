@@ -8,7 +8,8 @@
 
   let { onclose = () => {} }: { onclose?: () => void } = $props();
 
-  const host = $derived(app.conn.target.kind === 'local' ? t('uninstall.thisComputer') : app.conn.target.label);
+  const target = $derived(uninstall.target ?? app.conn.target);
+  const host = $derived(target.kind === 'local' ? t('uninstall.thisComputer') : target.label);
   const report = $derived(uninstall.report);
   const busy = $derived(uninstall.phase === 'planning' || uninstall.phase === 'applying');
   const close = () => {

@@ -6,9 +6,9 @@ beforeAll(async () => {
   await import('./VoicePill.svelte');
 }, 60_000);
 
-async function render(state: Partial<{ phase: string; muted: boolean; suspended: boolean; error: string | null; micWait: boolean }>) {
+async function render(state: Partial<{ phase: string; muted: boolean; suspended: boolean; error: string | null; micWait: boolean; kept: number; ignored: string }>) {
   const { vstate } = await import('../../voice/voice-state.svelte');
-  Object.assign(vstate, { phase: 'listening', muted: false, suspended: false, error: null, micWait: false }, state);
+  Object.assign(vstate, { phase: 'listening', muted: false, suspended: false, error: null, micWait: false, kept: 0, ignored: '' }, state);
   const { render } = await import('svelte/server');
   const { default: Pill } = await import('./VoicePill.svelte');
   let html = render(Pill, { props: {} }).body;
@@ -19,7 +19,10 @@ async function render(state: Partial<{ phase: string; muted: boolean; suspended:
   return html;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe('VoicePill', () => {
   it('states that it is listening and offers mute and stop', async () => {
@@ -68,9 +71,33 @@ describe('VoicePill', () => {
     expect(html).toContain('aria-label="Dismiss"');
   });
 
+  it('offers to retry or discard the words it keeps, voice on or off', async () => {
+    for (const phase of ['listening', 'off']) {
+      const html = await render({ phase, error: 'stt-offline', kept: 1 });
+      expect(html).toContain('What you said is kept');
+      expect(html).toContain('>Retry<');
+      expect(html).toContain('aria-label="Discard the unsent words"');
+    }
+    expect(await render({ phase: 'off', kept: 1 })).toContain('Transcribing');
+  });
+
+  it('shows what it took for the reply with a way to send it', async () => {
+    const html = await render({ ignored: 'Postgres' });
+    expect(html).toContain('Not sent, it sounded like the reply: Postgres');
+    expect(html).toContain('>Send<');
+    expect(html).toContain('aria-label="Dismiss"');
+  });
+
+  it('does not send users of the web version to a server setting that is not there', async () => {
+    vi.stubEnv('VITE_WEB', '1');
+    const html = await render({ phase: 'off', error: 'stt-unsupported' });
+    expect(html).toContain('This browser has no speech recognition');
+    expect(html).not.toContain('Settings');
+  });
+
   it('floats centered above the composer on desktop so it never covers it', () => {
     expect(declOf(source, '.pill', 'left')).toBe('50%');
-    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + env(safe-area-inset-bottom, 0px))');
+    expect(declOf(source, '.pill', 'bottom')).toBe('calc(96px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))');
     expect(declOf(source, '.pill.phone', 'bottom')).toBe('auto');
   });
 });

@@ -1,4 +1,4 @@
-import type { Task, TaskStatus, TokenSplit } from '../types';
+import type { Task, TokenSplit } from '../types';
 import { isFinished as isFinishedStatus } from './task-status';
 
 export type CostBy = 'profile' | 'ticket' | 'task';

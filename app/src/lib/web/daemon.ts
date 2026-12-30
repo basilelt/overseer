@@ -718,11 +718,13 @@ export class WebDaemon implements DaemonClient {
     if (h) await this.known.forget(pinId(h));
   }
 
-  async copyText(t: string): Promise<void> {
-    await navigator.clipboard.writeText(t);
+  async copyText(text: string): Promise<void> {
+    if (!navigator.clipboard) throw new Error(t('clipboard.blocked'));
+    await navigator.clipboard.writeText(text);
   }
 
   async pasteText(): Promise<string> {
+    if (!navigator.clipboard) throw new Error(t('clipboard.blocked'));
     return navigator.clipboard.readText();
   }
 

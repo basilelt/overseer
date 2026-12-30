@@ -35,7 +35,6 @@
   $effect(() => (filesOpen ? holdPopup() : undefined));
   let related = $state.raw<Related | null>(null);
   let subs = $state.raw<Record<string, ScmSubmodule[]>>({});
-  let input: HTMLInputElement | undefined = $state();
 
   const target = $derived(liveTarget());
   const s = $derived(scm.status);
@@ -247,7 +246,7 @@
         <button class="btn primary" type="submit" disabled={busy || !newBranch.trim()}>{gt('createBranch')}</button>
       </form>
     {:else}
-      <input class="msg" bind:this={input} bind:value={message} onkeydown={onKey} placeholder={gt('live.messageHint')} aria-label={gt('sc.message')} disabled={busy || !(total || s.operation)} spellcheck="true" />
+      <input class="msg" bind:value={message} onkeydown={onKey} placeholder={gt('live.messageHint')} aria-label={gt('sc.message')} disabled={busy || !(total || s.operation)} spellcheck="true" />
       <button class="btn primary main" onclick={runPrimary} disabled={busy || !primary.enabled}>
         {#if primary.kind === 'push' || primary.kind === 'publish'}<ArrowUp size={13} />{:else if primary.kind === 'pull'}<ArrowDown size={13} />{:else}<Check size={13} />{/if}
         {primaryLabel}

@@ -13,6 +13,7 @@ import { app, NO_WORKSPACE, projectName, statusLine } from './state.svelte';
 import { allTabs, closeTabAt, EMPTY_LAYOUT, openInFocused, workspace } from './workspace/workspace.svelte';
 import type { Activity, ConnState, DaemonEvent, HostTarget, PlatformInfo, Project, SavedHost, Term, Workspace } from './types';
 import { flush } from '../test/flush';
+import { patchOptimistic } from './kanban/task-store';
 
 type Handler = (body: unknown) => unknown;
 
@@ -491,6 +492,45 @@ describe('refresh', () => {
     expect(app.data.lines.length).toBe(before.length);
   });
 
+  it.each(['tasks', 'workspaces'] as const)('does not bring back a refused change when the %s part of a refresh fails', async (part) => {
+    await connect();
+    const task = app.data.tasks[0];
+    const ws = app.ws.workspaces[0];
+    let release!: () => void;
+    let refuse!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const refused = new Promise<never>((_, r) => (refuse = () => r(new DaemonError(500, 'disk full'))));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    m.override[`GET /v1/${part}`] = fail(500);
+    m.override[part === 'tasks' ? `PATCH /v1/tasks/${task.id}` : `PATCH /v1/workspaces/${ws.id}`] = () => refused;
+    const edit = part === 'tasks' ? patchOptimistic(task, { title: 'refused' }) : app.patchWorkspace(ws.id, { name: 'refused' });
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(new RegExp(`GET /v1/${part}$`)).length).toBe(1));
+    refuse();
+    await edit;
+    release();
+    await pending;
+    expect(app.data.tasks[0].title).toBe(task.title);
+    expect(app.ws.workspaces[0].name).toBe(ws.name);
+  });
+
+  it('keeps workspace events that arrive while the rest of a refresh is under way', async () => {
+    await connect();
+    const [a, b] = app.ws.workspaces;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/groups$/).length).toBe(1));
+    await new Promise((r) => setTimeout(r));
+    m.emit('workspace.updated', { workspace: { ...a, name: 'renamed' } });
+    m.emit('workspace.deleted', { id: b.id });
+    release();
+    await pending;
+    expect(app.ws.workspaces.find((w) => w.id === a.id)?.name).toBe('renamed');
+    expect(app.ws.workspaces.some((w) => w.id === b.id)).toBe(false);
+  });
+
   it('drops a refresh that resolves after the app disconnected', async () => {
     await connect();
     const before = await m.request<unknown[]>('GET', '/v1/lines');
@@ -627,19 +667,21 @@ describe('refresh', () => {
     expect(app.selectedKey).toBe(app.groups.find((g) => g.items.length)?.items[0].key);
   });
 
-  it('uploads projects saved by older versions and keeps their colours', async () => {
+  it('uploads projects saved by older versions with their colours, dropping those refused and keeping those that failed for later', async () => {
     settings.extraProjects = [
       { path: '/srv/legacy', name: 'legacy', color: '#ff0000' } as Project,
       { path: '/srv/broken', name: 'broken' } as Project,
+      { path: '/srv/later', name: 'later' } as Project,
     ];
     m.override['POST /v1/projects'] = (body) => {
       const path = (body as { path: string }).path;
       if (path === '/srv/broken') throw new DaemonError(400, 'bad');
+      if (path === '/srv/later') throw new DaemonError(0, 'gone');
       return { path, name: 'legacy' };
     };
     await app.connect(local);
-    await vi.waitFor(() => expect(settings.extraProjects).toEqual([]));
-    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }]);
+    await vi.waitFor(() => expect(settings.extraProjects).toEqual([{ path: '/srv/later', name: 'later' }]));
+    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }, { path: '/srv/later' }]);
     expect(app.projects.filter((p) => p.path === '/srv/legacy')).toHaveLength(1);
     expect(settings.projectColors['/srv/legacy']).toBe('#ff0000');
     expect(app.allProjects.find((p) => p.path === '/srv/legacy')?.color).toBe('#ff0000');

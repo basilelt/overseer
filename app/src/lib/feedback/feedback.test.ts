@@ -293,6 +293,9 @@ describe('GitHub fallback', () => {
     expect(u.searchParams.get('title')).toBe('Bug: x');
     expect(u.searchParams.get('body')).toBe('body');
     expect(new URL(newIssueUrl('o/r', 't', 'y'.repeat(20_000))).searchParams.get('body')!.length).toBeLessThan(7_000);
+    const end = (copied: boolean) => new URL(newIssueUrl('o/r', 't', 'y'.repeat(20_000), copied)).searchParams.get('body')!.split('\n').at(-1);
+    expect(end(true)).toContain('copied to the clipboard');
+    expect(end(false)).toBe('(truncated)');
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MicError, micFailure, openMic } from './mic';
+import { LAST_WORDS_MS, STOP_MS, MicError, micFailure, openMic, RESUME_MS } from './mic';
 
 const handlers = { onFrames: vi.fn(), onLost: vi.fn() };
 
@@ -47,6 +47,116 @@ describe('openMic', () => {
     expect((addModule.mock.calls as unknown as string[][])[0][0]).toMatch(/^https?:\/\/.*voice-worklet\.js$/);
   });
 
+  function device(ctx: object, port: { onmessage: ((e: { data: unknown }) => void) | null; postMessage: (m: unknown) => void } = { onmessage: null, postMessage: () => {} }) {
+    const rates: (number | undefined)[] = [];
+    const stop = vi.fn();
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        port = port;
+        disconnect = vi.fn();
+      },
+    );
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop }], getAudioTracks: () => [] }) } });
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        state = 'running';
+        sampleRate: number;
+        audioWorklet = { addModule: () => Promise.resolve() };
+        resume = () => Promise.resolve();
+        createMediaStreamSource = () => ({ connect: vi.fn() });
+        close = () => Promise.resolve();
+        constructor(o?: { sampleRate?: number }) {
+          rates.push(o?.sampleRate);
+          this.sampleRate = o?.sampleRate ?? 48000;
+          Object.assign(this, ctx);
+        }
+      },
+    );
+    return { rates, stop, port };
+  }
+
+  it('reports audio that waits for a click instead of hanging on it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { stop } = device({ state: 'suspended', resume: () => new Promise(() => {}) });
+      const opened = expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-blocked' });
+      await vi.advanceTimersByTimeAsync(RESUME_MS);
+      await opened;
+      expect(stop).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('listens at the rate of the device when the browser refuses another one', async () => {
+    const { rates, port } = device({
+      createMediaStreamSource(this: { sampleRate: number }) {
+        if (this.sampleRate !== 48000) throw new DOMException('different sample-rate', 'NotSupportedError');
+        return { connect: vi.fn() };
+      },
+    });
+    const mic = await openMic(handlers);
+    expect(rates).toEqual([16000, undefined]);
+    mic.startCapture(320);
+    const done = mic.stopCapture();
+    port.onmessage?.({ data: { pcm: new Float32Array([1]), done: true } });
+    expect((await done).rate).toBe(48000);
+  });
+
+  it('gives what it has when the audio thread does not answer, and goes on', async () => {
+    vi.useFakeTimers();
+    try {
+      const { port } = device({});
+      const mic = await openMic(handlers);
+      mic.startCapture(320);
+      port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
+      const first = mic.stopCapture();
+      await vi.advanceTimersByTimeAsync(STOP_MS);
+      expect((await first).pcm).toEqual(new Float32Array([1]));
+      port.onmessage?.({ data: { done: true } });
+      mic.startCapture(320);
+      const second = mic.stopCapture();
+      port.onmessage?.({ data: { pcm: new Float32Array([2]), done: true } });
+      expect((await second).pcm).toEqual(new Float32Array([2]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps both halves apart when a new capture starts before the last one is delivered', async () => {
+    const { port } = device({});
+    const mic = await openMic(handlers);
+    mic.startCapture(320);
+    port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
+    const first = mic.stopCapture();
+    mic.startCapture(320);
+    port.onmessage?.({ data: { pcm: new Float32Array([2]), done: true } });
+    port.onmessage?.({ data: { pcm: new Float32Array([3]) } });
+    const second = mic.stopCapture();
+    port.onmessage?.({ data: { pcm: new Float32Array([4]), done: true } });
+    expect((await first).pcm).toEqual(new Float32Array([1, 2]));
+    expect((await second).pcm).toEqual(new Float32Array([3, 4]));
+  });
+
+  it('gives what it recorded when a closing microphone never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const { port } = device({});
+      const mic = await openMic(handlers);
+      mic.startCapture(320);
+      port.onmessage?.({ data: { pcm: new Float32Array([1]) } });
+      const done = mic.stopCapture();
+      mic.close();
+      mic.close();
+      await vi.advanceTimersByTimeAsync(LAST_WORDS_MS);
+      expect((await done).pcm).toEqual(new Float32Array([1]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses a suspended audio context instead of listening deaf', async () => {
     const stop = vi.fn();
     vi.stubGlobal('AudioWorkletNode', class {});
@@ -62,7 +172,7 @@ describe('openMic', () => {
     );
     URL.createObjectURL = vi.fn(() => 'blob:x');
     URL.revokeObjectURL = vi.fn();
-    await expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-unavailable' });
+    await expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-blocked' });
     expect(stop).toHaveBeenCalled();
   });
 
@@ -98,20 +208,25 @@ describe('openMic', () => {
     const mic = await openMic(h);
     port.onmessage?.({ data: { rms: [0.1, 0.2] } });
     expect(h.onFrames).toHaveBeenCalledWith([0.1, 0.2]);
-    mic.startCapture();
-    expect(posted).toContain('start');
+    mic.startCapture(320);
+    expect(posted).toContain(16);
     port.onmessage?.({ data: { pcm: new Float32Array([1, 2]) } });
     const done = mic.stopCapture();
     expect(posted).toContain('stop');
     port.onmessage?.({ data: { pcm: new Float32Array([3]), done: true } });
     expect(await done).toEqual({ pcm: new Float32Array([1, 2, 3]), rate: 16000 });
-    mic.discardCapture();
-    port.onmessage?.({ data: { done: true } });
+    mic.startCapture(320);
+    port.onmessage?.({ data: { pcm: new Float32Array([4]) } });
     const pendingStop = mic.stopCapture();
     ended();
     expect(h.onLost).toHaveBeenCalledTimes(1);
     mic.close();
-    expect((await pendingStop).pcm.length).toBe(0);
+    expect(stop).toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    port.onmessage?.({ data: { rms: [0.5] } });
+    expect(h.onFrames).toHaveBeenCalledTimes(1);
+    port.onmessage?.({ data: { pcm: new Float32Array([5]), done: true } });
+    expect((await pendingStop).pcm).toEqual(new Float32Array([4, 5]));
     ended();
     expect(h.onLost).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();

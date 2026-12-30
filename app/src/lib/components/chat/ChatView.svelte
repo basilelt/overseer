@@ -347,10 +347,11 @@
     closeArm.reset();
     acting = kind;
     try {
+      const here = app.here();
       const r = await runSessionAction(app.api, lineId, kind);
       if (r.dropChat) chats.drop(cacheKey(lineId));
       const term = r.term as Term | undefined;
-      if (term?.id) app.upsertTerm(term);
+      if (term?.id && here()) app.upsertTerm(term);
       if (r.notice) app.notify(t(r.notice));
       if (r.gone) app.dropLine(lineId);
     } catch (e) {

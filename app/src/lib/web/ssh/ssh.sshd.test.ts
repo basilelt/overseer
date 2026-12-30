@@ -8,7 +8,7 @@ type Loader = (name: string) => any;
 const load: Loader = (name) => (globalThis as unknown as { process: { getBuiltinModule: Loader } }).process.getBuiltinModule(name);
 const proc = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process;
 const SSHD = '/usr/sbin/sshd';
-const enabled = proc.env.OVERSEER_TEST_SSHD === '1' && load('node:fs').existsSync(SSHD);
+const enabled = proc.env.OVERSEER_TEST_SSHD === '1';
 
 interface Sshd {
   port: number;

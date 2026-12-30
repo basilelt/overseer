@@ -9,7 +9,7 @@ const USAGE: &str = "usage:
   overseer ext list
   overseer ext new <name>
   overseer ext check [<folder>]
-  overseer ext install <folder>
+  overseer ext install <folder> [--replace] [--keep-data|--clear-data]
   overseer ext enable|disable|remove <id>
   overseer ext log <id>";
 
@@ -35,12 +35,85 @@ fn call(method: &str, target: &str, body: Option<&Value>) -> Result<(u16, Value)
     Ok(crate::daemon::handle(&ctx, &req))
 }
 
+fn error_of(v: &Value) -> String {
+    v["error"].as_str().unwrap_or("request failed").to_string()
+}
+
 fn ask(method: &str, target: &str, body: Option<&Value>) -> Result<Value, String> {
     let (code, v) = call(method, target, body)?;
     if code >= 400 {
-        return Err(v["error"].as_str().unwrap_or("request failed").to_string());
+        return Err(error_of(&v));
     }
     Ok(v)
+}
+
+fn install_args<'a>(args: &[&'a str]) -> Option<(&'a str, Value)> {
+    let mut body = json!({});
+    let mut folder = None;
+    for a in args {
+        match *a {
+            "--replace" => body["replace"] = json!(true),
+            "--keep-data" | "--clear-data" if body["keepData"].is_null() => {
+                body["keepData"] = json!(*a == "--keep-data")
+            }
+            a if !a.starts_with("--") && folder.is_none() => folder = Some(a),
+            _ => return None,
+        }
+    }
+    Some((folder?, body))
+}
+
+fn replace_question(r: &Value, keep: bool) -> String {
+    let old = &r["installed"];
+    let what = if old.is_null() {
+        format!("what is left of an earlier extension {}", cell(r, "id", ""))
+    } else {
+        let mut what = format!("{} {}", cell(old, "name", ""), cell(old, "version", ""));
+        if let Some(p) = old["path"].as_str() {
+            what.push_str(&format!(" (from {})", printable(p)));
+        }
+        what
+    };
+    let data = match (r["data"] == true, keep) {
+        (false, _) => "",
+        (true, true) => ", keeping its data",
+        (true, false) => ", deleting its data (--keep-data keeps it)",
+    };
+    format!(
+        "replace {what} with {} {} (from {}){data}?",
+        cell(r, "name", ""),
+        cell(r, "version", ""),
+        cell(r, "path", "")
+    )
+}
+
+fn install(folder: &Path, mut body: Value) -> Result<Value, String> {
+    use std::io::IsTerminal;
+    body["path"] = json!(folder);
+    let target = "/v1/extensions/install";
+    let (code, v) = call("POST", target, Some(&body))?;
+    let r = &v["replaces"];
+    if code != 409 || r.is_null() {
+        return if code >= 400 {
+            Err(error_of(&v))
+        } else {
+            Ok(v)
+        };
+    }
+    let keep = body["keepData"].as_bool().unwrap_or(r["keepData"] == true);
+    let question = replace_question(r, keep);
+    if !std::io::stdin().is_terminal() {
+        return Err(format!(
+            "{question} Not a terminal; pass --replace to do it"
+        ));
+    }
+    if !crate::util::answers_yes(&question) {
+        return Err("nothing was changed".into());
+    }
+    body["replace"] = json!(true);
+    body["id"] = r["id"].clone();
+    body["keepData"] = json!(keep);
+    ask("POST", target, Some(&body))
 }
 
 pub fn scaffold(dir: &Path, name: &str) -> Result<(), String> {
@@ -183,12 +256,11 @@ pub fn run(args: &[String]) -> ExitCode {
                 Err(e) => fail(e),
             }
         }
-        (Some("install"), [dir]) => {
-            match ask(
-                "POST",
-                "/v1/extensions/install",
-                Some(&json!({"path": abs(dir)})),
-            ) {
+        (Some("install"), flags) => {
+            let Some((dir, body)) = install_args(flags) else {
+                return usage();
+            };
+            match install(&abs(dir), body) {
                 Ok(v) => {
                     println!(
                         "installed {} {}; it stays off until `overseer ext enable {}`\nit asks for: {}",
@@ -294,6 +366,35 @@ mod tests {
         assert!(t.contains("running") && t.contains("notify"));
         assert!(t.contains("invalid") && t.contains("invalid manifest"));
         assert!(t.contains("needs approval") && t.contains("(new: events.read)"));
+    }
+
+    #[test]
+    fn install_flags_say_what_happens_to_the_old_data() {
+        let parsed = |a: &[&str]| install_args(a).map(|(d, b)| (d.to_string(), b));
+        assert_eq!(parsed(&["d"]), Some(("d".into(), json!({}))));
+        assert_eq!(
+            parsed(&["--replace", "d", "--clear-data"]),
+            Some(("d".into(), json!({"replace": true, "keepData": false})))
+        );
+        for bad in [
+            &["--replace"][..],
+            &["a", "b"],
+            &["d", "--force"],
+            &["d", "--keep-data", "--clear-data"],
+        ] {
+            assert_eq!(parsed(bad), None, "{bad:?}");
+        }
+        let r = json!({"id": "x", "name": "New", "version": "2", "path": "/n", "data": true,
+            "installed": {"name": "Old\u{1b}", "version": "1", "path": "/o"}});
+        assert_eq!(
+            replace_question(&r, false),
+            "replace Old\u{fffd} 1 (from /o) with New 2 (from /n), deleting its data (--keep-data keeps it)?"
+        );
+        let r = json!({"id": "x", "name": "New", "version": "2", "path": "/n", "data": true, "installed": null});
+        assert_eq!(
+            replace_question(&r, true),
+            "replace what is left of an earlier extension x with New 2 (from /n), keeping its data?"
+        );
     }
 
     #[test]
