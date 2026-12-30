@@ -1,5 +1,5 @@
 use crate::claude::mtime_ms;
-use crate::scanner::unreadable;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use std::collections::HashMap;
 use std::io::Read;
@@ -84,8 +84,8 @@ fn is_session_file(name: &str) -> bool {
 }
 
 pub fn sessions(gemini_dir: &Path) -> Vec<Session> {
-    let Ok(projects) = std::fs::read_dir(gemini_dir.join("tmp"))
-        .map_err(|e| unreadable(crate::agents::GEMINI, &e))
+    let Ok(projects) =
+        std::fs::read_dir(gemini_dir.join("tmp")).map_err(|_| partial(crate::agents::GEMINI))
     else {
         return vec![];
     };

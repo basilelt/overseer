@@ -163,3 +163,15 @@ describe('sticky notes on sidebar items', () => {
     expect(stableItems(after, sidebarItems([line('a', {}, { pid: 1, notes: [note('9')] })], [], []))).toBe(after);
   });
 });
+
+describe('a terminal whose session left the list', () => {
+  const term = { id: 't1', cmd: ['sh'], cwd: '/w', cols: 80, rows: 24, exited: false, createdAt: '', lineId: 'gone' } as unknown as Term;
+
+  it('is listed as a terminal so its tab stays reachable', () => {
+    expect(sidebarItems([], [term], []).map((i) => i.key)).toEqual(['term:t1']);
+  });
+
+  it('stays folded into its session while the session is listed', () => {
+    expect(sidebarItems([line('gone')], [term], []).map((i) => i.key)).toEqual(['line:gone']);
+  });
+});

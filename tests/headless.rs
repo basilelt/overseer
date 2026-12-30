@@ -33,6 +33,16 @@ fn transcript(app: &App, sid: &str, entrypoints: &[Option<&str>]) {
 }
 
 fn run_claude(app: &App, sid: &str, args: &[&str], lazy: bool) -> Reap {
+    run_claude_as(app, sid, args, lazy, None)
+}
+
+fn run_claude_as(
+    app: &App,
+    sid: &str,
+    args: &[&str],
+    lazy: bool,
+    entrypoint: Option<&str>,
+) -> Reap {
     let stub = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stubs/claude");
     let mut c = Command::new(stub);
     app.fx.env(&mut c);
@@ -41,6 +51,8 @@ fn run_claude(app: &App, sid: &str, args: &[&str], lazy: bool) -> Reap {
         .env("SB_STUB_SESSION", sid)
         .env("SB_STUB_LOG", app.fx.base.join("stub.log"))
         .env("SB_BIN", env!("CARGO_BIN_EXE_overseer"))
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .envs(entrypoint.map(|e| ("CLAUDE_CODE_ENTRYPOINT", e)))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -119,6 +131,12 @@ fn headless_transcripts_get_no_row_and_interactive_ones_keep_theirs() {
     transcript(&app, "old", &[None]);
     transcript(&app, "resumed", &[Some("sdk-cli"), Some("cli")]);
     transcript(&app, "typed-then-scripted", &[Some("cli"), Some("sdk-cli")]);
+    transcript(&app, "old-then-scripted", &[None, Some("sdk-cli")]);
+    transcript(
+        &app,
+        "resumed-then-scripted",
+        &[Some("sdk-cli"), Some("cli"), Some("sdk-cli")],
+    );
     transcript(&app, "run-cli", &[Some("sdk-cli"), Some("sdk-cli")]);
     transcript(&app, "run-ts", &[Some("sdk-ts")]);
     let mut big = entry(&app, "big-resumed", Some("sdk-cli")).repeat(2000);
@@ -130,7 +148,9 @@ fn headless_transcripts_get_no_row_and_interactive_ones_keep_theirs() {
         &[
             "big-resumed",
             "old",
+            "old-then-scripted",
             "resumed",
+            "resumed-then-scripted",
             "typed-cli",
             "typed-desktop",
             "typed-then-scripted",
@@ -164,6 +184,18 @@ fn a_headless_session_resumed_in_a_terminal_shows_before_its_first_new_message()
 }
 
 #[test]
+fn a_terminal_session_that_inherited_an_sdk_entrypoint_stays_listed_after_it_ends() {
+    let app = App::new("headless-inherited", json!({}));
+    let tui = run_claude_as(&app, "typed", &["--model", "opus"], false, Some("sdk-ts"));
+    shows(&app, &["typed"]);
+    let id = line_id(&app, "typed");
+    drop(tui);
+    wait_until(|| lines(&app).iter().all(|l| l["local"]["pid"].is_null()));
+    shows(&app, &["typed"]);
+    assert_eq!(line_id(&app, "typed"), id);
+}
+
+#[test]
 fn a_program_resuming_an_open_session_adds_no_second_row() {
     let app = App::new("headless-dup", json!({}));
     let tui = run_claude(&app, "typed", &[], false);
@@ -185,6 +217,23 @@ fn a_headless_session_in_an_overseer_terminal_stays_listed() {
         json!({"cwd": cwd(&app), "cmd": ["claude", "-p", "--session-id", sid], "cols": 100, "rows": 30}),
     );
     shows(&app, &[sid]);
+}
+
+#[test]
+fn a_headless_run_overseer_started_stays_listed_after_its_terminal_ends() {
+    let app = App::new("headless-term-ended", json!({}));
+    let term = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": cwd(&app), "cmd": ["claude", "-p"], "cols": 100, "rows": 30}),
+    );
+    wait_until(|| sessions(&app).len() == 1);
+    let id = lines(&app)[0]["line"]["id"].clone();
+    let path = format!("/v1/terms/{}", term["id"].as_str().unwrap());
+    app.ok("DELETE", &path, Value::Null);
+    wait_until(|| lines(&app).iter().all(|l| l["local"]["pid"].is_null()));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(lines(&app)[0]["line"]["id"], id);
 }
 
 #[test]
@@ -314,6 +363,59 @@ fn an_unreadable_folder_removes_no_row() {
             buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
         }
     }
-    mode(0o755);
     assert!(!buf.contains("line.removed"), "{buf}");
+    mode(0o755);
+    if locked {
+        read_events(
+            &mut s,
+            &mut buf,
+            &["event: line.updated"],
+            Duration::from_secs(20),
+        );
+        shows(&app, &["kept"]);
+    }
+    assert!(!buf.contains("line.removed"), "{buf}");
+}
+
+#[test]
+fn a_missing_projects_folder_removes_no_row() {
+    let app = App::new("headless-unmounted", json!({}));
+    transcript(&app, "kept", &[Some("cli")]);
+    shows(&app, &["kept"]);
+    let (mut s, mut buf) = app.events(Duration::from_secs(10));
+    let dir = app.fx.base.join("home/.claude/projects");
+    let away = app.fx.base.join("home/.claude/away");
+    std::fs::rename(&dir, &away).unwrap();
+    shows(&app, &[]);
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::rename(&away, &dir).unwrap();
+    read_events(
+        &mut s,
+        &mut buf,
+        &["event: line.updated"],
+        Duration::from_secs(20),
+    );
+    assert!(!buf.contains("line.removed"), "{buf}");
+}
+
+#[test]
+fn headless_runs_started_inside_an_overseer_terminal_get_no_row() {
+    let app = App::new("headless-child", json!({}));
+    transcript(&app, "marker", &[Some("cli")]);
+    let script = "SB_STUB_SESSION=child claude -p go; true";
+    app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": cwd(&app), "cmd": ["sh", "-c", script], "cols": 100, "rows": 30}),
+    );
+    let sessions_dir = app.fx.base.join("home/.claude/sessions");
+    wait_until(|| std::fs::read_dir(&sessions_dir).is_ok_and(|d| d.count() == 1));
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        assert!(!sessions(&app).contains(&"child".to_string()));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    shows(&app, &["marker"]);
+    let terms = app.ok("GET", "/v1/terms", Value::Null);
+    assert!(terms[0]["lineId"].is_null(), "{terms}");
 }

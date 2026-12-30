@@ -90,8 +90,9 @@ export function sidebarItems(lines: LocalLine[], terms: Term[], tasks: Task[], b
       notes: l.local?.notes?.length || undefined,
     });
   }
+  const listed = new Set(lines.map((l) => l.line.id));
   for (const t of terms) {
-    if (t.lineId) continue;
+    if (t.lineId && listed.has(t.lineId)) continue;
     items.push({
       key: `term:${t.id}`,
       kind: t.agent ?? 'shell',

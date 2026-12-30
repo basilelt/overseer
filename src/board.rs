@@ -29,7 +29,11 @@ struct Bus {
 }
 
 static BUS: Mutex<Option<Bus>> = Mutex::new(None);
-type Prev = (HashMap<String, Seen>, HashMap<String, bool>);
+type Prev = (
+    HashMap<String, Seen>,
+    HashMap<String, bool>,
+    BTreeSet<&'static str>,
+);
 static PREV: Mutex<Option<Prev>> = Mutex::new(None);
 
 pub fn subscribe(after: Option<u64>) -> (Receiver<Arc<String>>, Vec<Arc<String>>) {
@@ -261,7 +265,10 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
     let (sts, entries) = entries(ctx, lines, false);
     let mut g = PREV.lock().unwrap_or_else(|e| e.into_inner());
     let first = g.is_none();
-    let (prev, prev_st) = g.get_or_insert_with(Default::default);
+    let (prev, prev_st, prev_partial) = g.get_or_insert_with(Default::default);
+    let partial = take_partial();
+    // A reader of a partial scan was told the line does not exist: tell it again once it is read.
+    let healed: BTreeSet<&str> = prev_partial.difference(&partial).copied().collect();
     let mut seen = HashMap::new();
     for e in &entries {
         let l = &e["line"];
@@ -269,6 +276,10 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
         let state = l["state"].as_str().unwrap_or_default().to_string();
         let body = change_key(e);
         let local = event_local(e);
+        let source = match e["remote"] == true {
+            true => REMOTE,
+            false => l["agent"].as_str().unwrap_or_default(),
+        };
         if !first {
             match prev.get(&id) {
                 None => publish("line.created", json!({"line": l, "local": local})),
@@ -281,17 +292,13 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
                         publish("line.hung_up", json!({"line": l}));
                     }
                 }
-                Some(Seen { body: b, .. }) if *b != body => {
+                Some(Seen { body: b, .. }) if *b != body || healed.contains(source) => {
                     publish("line.updated", json!({"line": l, "local": local}))
                 }
                 _ => {}
             }
         }
-        let source = match e["remote"] == true {
-            true => REMOTE,
-            false => l["agent"].as_str().unwrap_or_default(),
-        }
-        .to_string();
+        let source = source.to_string();
         seen.insert(
             id,
             Seen {
@@ -318,10 +325,11 @@ pub fn observe(ctx: &Ctx, lines: &[Line]) {
         }
         prev_st.insert(id, on);
     }
-    for id in carry_missing(prev, &mut seen, &take_partial(), Instant::now()) {
+    for id in carry_missing(prev, &mut seen, &partial, Instant::now()) {
         publish("line.removed", json!({"lineId": id}));
     }
     *prev = seen;
+    *prev_partial = partial;
 }
 
 fn event_local(entry: &Value) -> Value {

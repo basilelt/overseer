@@ -1,5 +1,5 @@
 use crate::claude::mtime_ms;
-use crate::scanner::unreadable;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
@@ -220,8 +220,7 @@ fn newest_journal(dir: &Path) -> Option<PathBuf> {
 
 pub fn sessions(home: &Path) -> Vec<Session> {
     let root = root(home);
-    let Ok(rd) =
-        std::fs::read_dir(root.join("unified")).map_err(|e| unreadable(crate::agents::VIBE, &e))
+    let Ok(rd) = std::fs::read_dir(root.join("unified")).map_err(|_| partial(crate::agents::VIBE))
     else {
         return vec![];
     };
@@ -236,6 +235,9 @@ pub fn sessions(home: &Path) -> Vec<Session> {
         let meta_path = dir.join("meta.json");
         let mtime = mtime_ms(&meta_path);
         if mtime == 0 {
+            if let Err(e) = std::fs::metadata(&meta_path) {
+                unreadable(crate::agents::VIBE, &e);
+            }
             continue;
         }
         let Some(m) = cached_meta(&meta_path, mtime).filter(|m| m.id == name) else {

@@ -128,8 +128,8 @@ A Codex whose hooks are not trusted yet falls back the same way in a daemon term
 
 A headless run that a program started (`claude -p` or an Agent SDK run, `codex exec` and
 `codex review`) is not a session you opened: it gets no row, no notification and no count, though its
-tokens still show in Usage. It is listed once you resume it in a terminal, and always when it runs
-in an Overseer terminal. Gemini CLI and Mistral Vibe do not record how a session was started, so
+tokens still show in Usage. It is listed once you resume it in a terminal, and always when Overseer
+started a terminal for it. Gemini CLI and Mistral Vibe do not record how a session was started, so
 their headless runs are listed.
 
 Hooks call `~/.overseer/bin/overseer`, a symlink the daemon points at its own binary on

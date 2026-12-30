@@ -595,7 +595,9 @@ fn claude_found_from(
                 f.title = title.clone();
             }
         }
-        f.headless = l.headless && seen.get(&l.session_id).is_none_or(|s| s.4);
+        let was_headless = seen.get(&l.session_id).map(|s| s.4);
+        f.resumed = !l.headless && was_headless == Some(true);
+        f.headless = l.headless && was_headless.unwrap_or(true);
         f.shared = reported.get(&l.session_id).copied().unwrap_or(0) > 1;
         f.duplicate = f.shared;
         f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);
@@ -1264,29 +1266,44 @@ fn remember_upserts(done: Vec<(UpsertKey, Upsert)>) {
     m.extend(done);
 }
 
-// A headless run is a program's, not a session the user opened, unless Overseer hosts it or
-// the user did something with its row.
+// A headless run is a program's, not a session the user opened, unless Overseer started a
+// terminal for it, it was seen resumed in a terminal, or the user did something with its row. A
+// run that merely descends from a terminal (a script, an agent's shell tool) is still a program's.
 fn hide_headless(
     ctx: &Ctx,
     reg: &registry::Registry,
     found: Vec<Found>,
+    probe_ok: bool,
 ) -> Result<Vec<Found>, String> {
     let kept = reg.kept_sessions()?;
-    let hosted: HashSet<String> = term::all()
-        .iter()
-        .filter_map(|t| t.info().session)
-        .collect();
-    let (shown, hidden): (Vec<_>, Vec<_>) = found.into_iter().partition(|f| {
-        !f.headless
-            || hosted.contains(&f.session_id)
-            || kept.contains(&(f.agent.to_string(), f.key.clone()))
-            || f.alive
-                .as_ref()
-                .is_some_and(|a| term::owner_of(a.0, ctx.probe).is_some())
-    });
-    let hidden: HashSet<(&str, &str)> = hidden.iter().map(|f| (f.agent, f.key.as_str())).collect();
+    let terms: Vec<term::Info> = term::all().iter().map(|t| t.info()).collect();
+    let launched = |f: &Found| {
+        terms.iter().any(|i| {
+            i.cmd.contains(&f.session_id)
+                || !i.exited && f.alive.as_ref().is_some_and(|a| i.pid > 0 && a.0 == i.pid)
+        })
+    };
+    let mut shown = Vec::with_capacity(found.len());
+    let mut hidden = HashSet::new();
+    for f in found {
+        let id = (f.agent.to_string(), f.key.clone());
+        if (f.headless || f.resumed) && !kept.contains(&id) {
+            if !f.resumed && !launched(&f) {
+                hidden.insert(id);
+                continue;
+            }
+            reg.keep_session(f.agent, &f.key)?;
+        }
+        shown.push(f);
+    }
+    if !probe_ok {
+        // Which runs are alive is unknown, so nothing is dropped for good.
+        scanner::partial(agents::CLAUDE);
+        scanner::partial(agents::CODEX);
+        return Ok(shown);
+    }
     for (task, agent, session) in reg.session_tasks()? {
-        if hidden.contains(&(agent.as_str(), session.as_str())) {
+        if hidden.contains(&(agent, session)) {
             tasks::discard(ctx, reg, &task);
         }
     }
@@ -1397,15 +1414,8 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         }
     }
     found.extend(term_found(&term_hooks, ctx.now_ms));
-    for f in found.iter().filter(|f| f.resumed) {
-        reg.keep_resumed(f.agent, &f.key)?;
-    }
-    if found.iter().any(|f| f.headless) {
-        if !probe_ok() {
-            scanner::partial(agents::CLAUDE);
-            scanner::partial(agents::CODEX);
-        }
-        found = hide_headless(ctx, &reg, found)?;
+    if found.iter().any(|f| f.headless || f.resumed) {
+        found = hide_headless(ctx, &reg, found, probe_ok())?;
     }
     let probed: Vec<_> = found
         .into_iter()

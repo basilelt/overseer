@@ -1,5 +1,5 @@
 use crate::procs::{flags_after, launch_session, same_process, strip_resume, Probe};
-use crate::scanner::unreadable;
+use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
 use serde::Deserialize;
 use serde_json::Value;
@@ -139,6 +139,16 @@ fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
 }
 
+// Claude keeps an sdk entrypoint inherited from the environment, so a TUI opened from a shell
+// that an SDK agent started carries it too: only a process without a terminal UI is headless.
+fn prints(flags: &[String]) -> bool {
+    flags.iter().any(|f| match f.strip_prefix("--") {
+        Some(long) => ["print", "output-format", "input-format"]
+            .contains(&long.split_once('=').map_or(long, |(name, _)| name)),
+        None => f.starts_with('-') && f.contains('p'),
+    })
+}
+
 pub fn mtime_ms(p: &Path) -> i64 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
@@ -212,8 +222,14 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
         t.cwd = last(|e| e.cwd.as_ref().filter(|c| !c.is_empty()));
     }
     let opened = head.iter().find(|e| e.cwd.is_some());
-    t.headless = last(|e| e.entrypoint.as_ref()).is_some_and(|e| headless(&e))
-        && opened.is_none_or(|o| o.entrypoint.as_deref().is_some_and(headless));
+    let mut entrypoints = head
+        .iter()
+        .chain(&tail)
+        .filter_map(|e| e.entrypoint.as_deref())
+        .peekable();
+    t.headless = entrypoints.peek().is_some()
+        && entrypoints.all(headless)
+        && opened.is_none_or(|o| o.entrypoint.is_some());
     Some(t)
 }
 
@@ -253,12 +269,15 @@ pub fn subagent_file(subagents_dir: &Path, agent_id: &str) -> PathBuf {
 
 pub fn transcripts(claude_dir: &Path) -> Vec<Transcript> {
     let root = projects_dir(claude_dir);
-    let Ok(projects) = std::fs::read_dir(&root).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
-    else {
+    let Ok(projects) = std::fs::read_dir(&root).map_err(|_| partial(crate::agents::CLAUDE)) else {
         return vec![];
     };
     let mut files: Vec<(PathBuf, Stamp)> = vec![];
-    for p in projects.flatten().filter(|p| p.path().is_dir()) {
+    for p in projects.flatten().filter(|p| {
+        std::fs::metadata(p.path())
+            .map_err(|e| unreadable(crate::agents::CLAUDE, &e))
+            .is_ok_and(|m| m.is_dir())
+    }) {
         let Ok(dir) =
             std::fs::read_dir(p.path()).map_err(|e| unreadable(crate::agents::CLAUDE, &e))
         else {
@@ -407,6 +426,8 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
+        let headless =
+            v["entrypoint"].as_str().is_some_and(headless) && flags.as_deref().is_none_or(prints);
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
@@ -422,7 +443,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             alive,
             launch_id,
             acp,
-            headless: v["entrypoint"].as_str().is_some_and(headless),
+            headless,
         });
     }
     out

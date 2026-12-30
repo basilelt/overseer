@@ -957,9 +957,17 @@ pub fn purge_files(ctx: &Ctx, id: &str) {
 }
 
 pub fn discard(ctx: &Ctx, reg: &Registry, id: &str) {
-    let _ = reg.conn.execute("DELETE FROM tasks WHERE id = ?1", [id]);
+    let Ok(dependents) = remove(reg, id) else {
+        return;
+    };
     purge_files(ctx, id);
     publish("task.deleted", json!({"id": id}));
+    for d in dependents {
+        publish(
+            "task.updated",
+            json!({"task": d.to_json(&ctx.config.station_id)}),
+        );
+    }
 }
 
 pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {

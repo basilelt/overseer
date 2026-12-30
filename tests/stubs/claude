@@ -2,7 +2,7 @@
 [ "${1:-}" = "--version" ] && { echo "0.0.0 (stub)"; exit 0; }
 sid=${SB_STUB_SESSION:-}
 prev=
-entry=cli
+entry=${CLAUDE_CODE_ENTRYPOINT:-cli}
 for a in "$@"; do
   [ "$a" = "-p" ] && entry=sdk-cli
   [ "$prev" = "--resume" ] && sid=$a

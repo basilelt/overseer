@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS hook_state (
   pane TEXT,
   PRIMARY KEY (agent, session_id)
 );
-CREATE TABLE IF NOT EXISTS resumed (
+CREATE TABLE IF NOT EXISTS kept_sessions (
   agent TEXT NOT NULL,
   session_id TEXT NOT NULL,
   PRIMARY KEY (agent, session_id)
@@ -384,10 +384,10 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
-    pub fn keep_resumed(&self, agent: &str, session_id: &str) -> Result<(), String> {
+    pub fn keep_session(&self, agent: &str, session_id: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO resumed (agent, session_id) VALUES (?1, ?2)",
+                "INSERT OR IGNORE INTO kept_sessions (agent, session_id) VALUES (?1, ?2)",
                 params![agent, session_id],
             )
             .map(drop)
@@ -398,14 +398,15 @@ impl Registry {
         let mut st = self
             .conn
             .prepare(
-                "SELECT agent, session_id FROM resumed UNION
+                "SELECT agent, session_id FROM kept_sessions UNION
                  SELECT agent, session_id FROM lines
                  WHERE IFNULL(pinned, 0) != 0 OR IFNULL(title_override, '') != ''
-                   OR IFNULL(notes, '') NOT IN ('', '[]') OR workspace_id IS NOT NULL
+                   OR IFNULL(notes, '') NOT IN ('', '[]') OR ticket_override IS NOT NULL
                    OR (IFNULL(held_by_user, 0) != 0 AND closed_at IS NULL)
                    OR id IN (SELECT line_id FROM tasks WHERE line_id IS NOT NULL
                      AND (IFNULL(origin, '') != 'session' OR manual_status IS NOT NULL
-                       OR IFNULL(title_source, '') = 'user'))",
+                       OR IFNULL(title_source, '') = 'user'
+                       OR IFNULL(depends_on, '') NOT IN ('', '[]')))",
             )
             .map_err(|e| e.to_string())?;
         let rows = st

@@ -23,6 +23,7 @@ pub struct Thread {
 
 fn state_db(codex_dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(codex_dir)
+        .map_err(|_| partial(crate::agents::CODEX))
         .ok()?
         .flatten()
         .filter_map(|e| {
