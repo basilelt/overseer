@@ -10,3 +10,5 @@
 957922f93799e41c682d0e5000d3fea5e1561f68:app/src/lib/web/ssh/keys.test.ts:private-key:75
 957922f93799e41c682d0e5000d3fea5e1561f68:app/src/lib/web/ssh/keys.ts:private-key:77
 eb9af83e07dda1fdb97d197b472848ab89264747:app/src/lib/web/web-key.svelte.test.ts:private-key:59
+552dd867dece54360189796bdbe64a4e7e134487:tests/fixtures/redact.json:gitlab-pat:51
+bac651664cb1c171cab745a9e38fd74fd366b93e:tests/fixtures/redact.json:curl-auth-header:4

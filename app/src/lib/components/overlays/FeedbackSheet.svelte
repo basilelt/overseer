@@ -16,7 +16,7 @@
   import { app } from '../../state.svelte';
   import { DaemonError } from '../../daemon/client';
   import { isTauri } from '../../platform';
-  import { settings } from '../../settings/settings.svelte';
+  import { saveSettings, settings } from '../../settings/settings.svelte';
   import { findAgent, taskAgents, isAgentId, DEFAULT_PTY } from '../../agents';
   import { openExternal } from '../../ports/ports.svelte';
   import { diagBackend, fetchServerLog } from '../../diag/diag.svelte';
@@ -44,7 +44,7 @@
   let title = $state(initial.title);
   let description = $state(initial.description);
   let attachments = $state<{ name: string; path: string }[]>([]);
-  let includeDiag = $state(wantsDiagnostics(initial.kind));
+  let includeDiag = $state(!settings.feedbackNoDiagnostics && wantsDiagnostics(initial.kind));
   let investigate = $state(false);
   let showPreview = $state(false);
   let diagText = $state<string | null>(null);
@@ -91,6 +91,8 @@
       crash: prefill?.crash ? [prefill.crash.summary, prefill.crash.report].filter(Boolean).join('\n\n') : null,
       appLog: appTail.lines,
       serverLog: server.status === 'ok' ? server.tail.lines : [],
+      targets: [app.conn.target, ...app.others.map((l) => l.target), ...settings.recentHosts, ...(settings.lastDirect ? [settings.lastDirect] : [])],
+      resolved: [app.conn, ...app.others.map((l) => l.conn)].flatMap((c) => c.resolved ?? []),
     });
   }
 
@@ -321,7 +323,7 @@
 
       <div class="seg" role="radiogroup" aria-label={ft('kind')}>
         {#each kinds as k (k)}
-          <button role="radio" aria-checked={kind === k} class:on={kind === k} onclick={() => ((kind = k), (includeDiag = wantsDiagnostics(k)))}>{ft(k)}</button>
+          <button role="radio" aria-checked={kind === k} class:on={kind === k} onclick={() => ((kind = k), (includeDiag = !settings.feedbackNoDiagnostics && wantsDiagnostics(k)))}>{ft(k)}</button>
         {/each}
       </div>
 
@@ -382,7 +384,7 @@
       {/if}
 
       <label class="check">
-        <input type="checkbox" class="switch" bind:checked={includeDiag} />
+        <input type="checkbox" class="switch" bind:checked={includeDiag} onchange={() => saveSettings({ feedbackNoDiagnostics: !includeDiag })} />
         <span>{ft('diagnostics')}<small>{ft('diagnosticsHint', { app: APP_LINES, server: SERVER_LINES })}</small></span>
       </label>
       <label class="check">

@@ -9,8 +9,8 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::release_http::{
-    asset_url, client, failed, get, manifest_url, network, release_url, stream_to,
-    sums_valid_match, ApkError, CheckResult, GITHUB, REPO, SUMS,
+    asset_url, client, failed, manifest_url, release_url, signed_sums, stream_to, sums_valid_match,
+    ApkError, CheckResult, GITHUB, RELEASE_KEY, REPO,
 };
 
 #[cfg(any(target_os = "macos", test))]
@@ -220,6 +220,7 @@ async fn install_msix(
     let path = download_verified(
         &client().map_err(http_error)?,
         GITHUB,
+        RELEASE_KEY,
         version,
         &name,
         &dir,
@@ -238,16 +239,13 @@ async fn install_msix(
 pub async fn download_verified(
     client: &Client,
     base: &str,
+    key: &str,
     version: &str,
     name: &str,
     dir: &Path,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<PathBuf, ApkError> {
-    let sums = get(client, &asset_url(base, version, SUMS))
-        .await?
-        .text()
-        .await
-        .map_err(network)?;
+    let sums = signed_sums(client, base, key, version).await?;
     let want = sums_valid_match(&sums, name)
         .ok_or_else(|| failed(format!("{name} is not in the release checksums")))?;
     tokio::fs::create_dir_all(dir).await.map_err(failed)?;
@@ -384,7 +382,7 @@ pub fn update_relaunch(app: AppHandle, reason: Option<String>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_http::testhttp;
+    use crate::release_http::testhttp::{self, TEST_KEY, TEST_SUMS, TEST_SUMS_SIG};
 
     #[test]
     fn app_bundle_location() {
@@ -499,7 +497,8 @@ mod tests {
         assert_eq!(msix_name("0.35.0", "aarch64"), "Overseer_0.35.0_arm64.msix");
     }
 
-    const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const ASSET: &str = "overseer-0.9.0-x86_64-unknown-linux-musl";
+    const BIN: &str = "#!/bin/sh\necho hi\n";
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sb-upd-{tag}-{}", std::process::id()));
@@ -507,87 +506,89 @@ mod tests {
         d
     }
 
+    async fn fetch(
+        base: &str,
+        key: &str,
+        name: &str,
+        dir: &Path,
+        progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<PathBuf, ApkError> {
+        download_verified(&client().unwrap(), base, key, "0.9.0", name, dir, progress).await
+    }
+
     #[tokio::test]
     async fn download_verified_keeps_a_matching_file() {
-        let sums = format!("{SHA}  pkg.msix\n");
-        let (base, reqs) =
-            testhttp::serve_script(vec![(200, vec![], &sums), (200, vec![], "abc")]).await;
+        let (base, reqs) = testhttp::serve_script(vec![
+            (200, vec![], TEST_SUMS),
+            (200, vec![], TEST_SUMS_SIG),
+            (200, vec![], BIN),
+        ])
+        .await;
         let dir = tmp("ok");
         let mut seen = Vec::new();
-        let out = download_verified(
-            &client().unwrap(),
-            &base,
-            "0.35.0",
-            "pkg.msix",
-            &dir,
-            |d, _| seen.push(d),
-        )
-        .await
-        .unwrap();
-        assert_eq!(out, dir.join("pkg.msix"));
-        assert_eq!(std::fs::read(&out).unwrap(), b"abc");
-        assert_eq!(seen.last(), Some(&3));
+        let out = fetch(&base, TEST_KEY, ASSET, &dir, |d, _| seen.push(d))
+            .await
+            .unwrap();
+        assert_eq!(out, dir.join(ASSET));
+        assert_eq!(std::fs::read(&out).unwrap(), BIN.as_bytes());
+        assert_eq!(seen.last(), Some(&(BIN.len() as u64)));
         let reqs = reqs.await.unwrap();
-        assert!(
-            reqs[0].starts_with("get /basilelt/overseer/releases/download/v0.35.0/sha256sums "),
-            "{}",
-            reqs[0]
-        );
-        assert!(
-            reqs[1].starts_with("get /basilelt/overseer/releases/download/v0.35.0/pkg.msix "),
-            "{}",
-            reqs[1]
-        );
+        for (req, file) in reqs.iter().zip(["sha256sums", "sha256sums.sig", ASSET]) {
+            let want = format!("get /basilelt/overseer/releases/download/v0.9.0/{file} ");
+            assert!(req.starts_with(&want), "{req}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
+    async fn download_verified_refuses_checksums_without_a_valid_signature() {
+        let other = format!("{}  {ASSET}\n", "0".repeat(64));
+        let cases = [
+            (TEST_KEY, TEST_SUMS, 404, "Not Found"),
+            (TEST_KEY, TEST_SUMS, 200, "not a signature"),
+            (TEST_KEY, other.as_str(), 200, TEST_SUMS_SIG),
+            (RELEASE_KEY, TEST_SUMS, 200, TEST_SUMS_SIG),
+        ];
+        for (key, sums, status, signature) in cases {
+            let (base, reqs) =
+                testhttp::serve_script(vec![(200, vec![], sums), (status, vec![], signature)])
+                    .await;
+            let dir = tmp("unsigned");
+            let err = fetch(&base, key, ASSET, &dir, |_, _| {}).await.unwrap_err();
+            assert!(http_error(err).contains("no valid signature (SHA256SUMS.sig)"));
+            assert!(!dir.exists());
+            assert_eq!(reqs.await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
     async fn download_verified_rejects_a_tampered_file() {
-        let sums = format!("{SHA}  pkg.msix\n");
-        let (base, _r) =
-            testhttp::serve_script(vec![(200, vec![], &sums), (200, vec![], "evil")]).await;
-        let dir = tmp("bad");
-        let err = download_verified(
-            &client().unwrap(),
-            &base,
-            "0.35.0",
-            "pkg.msix",
-            &dir,
-            |_, _| {},
-        )
+        let (base, _r) = testhttp::serve_script(vec![
+            (200, vec![], TEST_SUMS),
+            (200, vec![], TEST_SUMS_SIG),
+            (200, vec![], "evil"),
+        ])
         .await;
+        let dir = tmp("bad");
+        let err = fetch(&base, TEST_KEY, ASSET, &dir, |_, _| {}).await;
         assert_eq!(err, Err(ApkError::Checksum));
-        assert!(!dir.join("pkg.msix").exists() && !dir.join("pkg.msix.part").exists());
+        assert!(!dir.join(ASSET).exists() && !dir.join(format!("{ASSET}.part")).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn download_verified_fails_when_the_asset_is_not_listed() {
-        let (base, _r) = testhttp::serve_script(vec![(200, vec![], "")]).await;
-        let err = download_verified(
-            &client().unwrap(),
-            &base,
-            "0.35.0",
-            "pkg.msix",
-            &tmp("missing"),
-            |_, _| {},
-        )
-        .await;
+        let (base, _r) =
+            testhttp::serve_script(vec![(200, vec![], TEST_SUMS), (200, vec![], TEST_SUMS_SIG)])
+                .await;
+        let err = fetch(&base, TEST_KEY, "pkg.msix", &tmp("missing"), |_, _| {}).await;
         assert!(matches!(err, Err(ApkError::Failed { message }) if message.contains("pkg.msix")));
     }
 
     #[tokio::test]
     async fn download_verified_reports_a_missing_release() {
         let (base, _r) = testhttp::serve_script(vec![(404, vec![], "")]).await;
-        let err = download_verified(
-            &client().unwrap(),
-            &base,
-            "0.35.0",
-            "pkg.msix",
-            &tmp("404"),
-            |_, _| {},
-        )
-        .await;
+        let err = fetch(&base, TEST_KEY, ASSET, &tmp("404"), |_, _| {}).await;
         assert!(matches!(err, Err(ApkError::Failed { message }) if message.contains("404")));
     }
 

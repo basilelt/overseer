@@ -20,6 +20,7 @@
   import { localeName, locales, t, type Key } from '../../i18n.svelte';
   import { pullAutoConcurrency, pushAutoConcurrency } from '../../settings/auto-concurrency';
   import { saveSettings, settings } from '../../settings/settings.svelte';
+  import { setAgentForward } from '../../host/agent-forward';
   import { COLOR_TOKENS, type ColorToken, type Mode, type PresetColors, type ThemePref } from '../../theme/theme';
   import { contrastWarnings, fullColors, presetsFor, readableOn } from '../../theme/theme-edit';
   import { createPreset, deletePreset, editPreset, selectPreset } from '../../theme/theme-edit.svelte';
@@ -70,6 +71,11 @@
     dirty = false;
   };
   // WebKit's native picker can fire `input` on every drag step; saving recreates terminals, so preview live and save once settled.
+  function forgetHost(host?: string) {
+    const { [host ?? '']: _, ...agentForward } = settings.agentForward ?? {};
+    saveSettings({ recentHosts: settings.recentHosts.filter((x) => x.host !== host), agentForward });
+  }
+
   function touchDraft() {
     dirty = true;
     clearTimeout(colorTimer);
@@ -838,7 +844,13 @@
                 {#each settings.recentHosts as h (h.host)}
                   <li>
                     <span class="mono">{h.host}</span>
-                    <button class="icon-btn" aria-label={t('settings.removeHost')} title={t('settings.removeHost')} onclick={() => saveSettings({ recentHosts: settings.recentHosts.filter((x) => x.host !== h.host) })}><X size={14} /></button>
+                    {#if h.host && h.host in (settings.agentForward ?? {})}
+                      <label class="agent-forward">
+                        <span class="faint">{t('settings.agentForward')}</span>
+                        <input type="checkbox" class="switch" checked={settings.agentForward?.[h.host]} onchange={(e) => void setAgentForward(app, h.host!, e.currentTarget.checked)} />
+                      </label>
+                    {/if}
+                    <button class="icon-btn" aria-label={t('settings.removeHost')} title={t('settings.removeHost')} onclick={() => forgetHost(h.host)}><X size={14} /></button>
                   </li>
                 {/each}
               </ul>
@@ -1291,7 +1303,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 30px;
+    min-height: 30px;
+  }
+  .hosts .mono {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .agent-forward {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: 8px;
   }
   :global(.phone) .row {
     min-height: var(--touch);
