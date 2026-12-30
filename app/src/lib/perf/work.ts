@@ -201,7 +201,7 @@ function cpuPer(fn: () => void, n: number): number {
 
 // Regex backtracking is invisible to countWork, so regex-bound code also gets a CPU-time ratio.
 // process.cpuUsage() counts only this test process, so other processes on the machine do not move it.
-export function cpuRatio(small: () => void, big: () => void, limit = 30, runs = 5): number {
+export function cpuRatio(small: () => void, big: () => void, limit = 30, runs = 9): number {
   let best = Infinity;
   for (let attempt = 0; attempt < 3 && best >= limit; attempt++) {
     const ns = cpuReps(small);

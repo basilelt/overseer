@@ -76,8 +76,12 @@ describe('work counter', () => {
 
 describe('cpu ratio', () => {
   it('passes linear work and catches quadratic loops and regex backtracking', () => {
-    const lin = (n: number) => () => void 'ab'.repeat(n).split('').length;
-    expect(cpuRatio(lin(2000), lin(20000), 30)).toBeLessThan(30);
+    const lin = (n: number) => () => {
+      let x = 0;
+      for (let i = 0; i < n; i++) x += i ^ (i >> 3);
+      return x;
+    };
+    expect(cpuRatio(lin(20_000), lin(200_000), 30)).toBeLessThan(30);
     const quad = (n: number) => () => {
       let x = 0;
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) x += i ^ j;
