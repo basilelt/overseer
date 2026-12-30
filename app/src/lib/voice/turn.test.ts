@@ -258,6 +258,11 @@ describe('turn state machine', () => {
     expect(step(s, { type: 'dismissError' }).state).toMatchObject({ error: null, ignored: { text: 'Go left' } });
   });
 
+  it('sends kept words on Retry with voice off, but not a filler', () => {
+    expect(run([{ type: 'recovered', to: 'l1', text: 'go', send: true }]).effects[0]).toEqual([{ kind: 'send', to: 'l1', text: 'go' }]);
+    expect(run([{ type: 'recovered', to: 'l1', text: 'um', send: true }]).effects[0]).toEqual([]);
+  });
+
   it('says why words are kept, not what happened to the microphone, once voice is back', () => {
     const r = on({ type: 'kept', n: 1 }, { type: 'unsent', error: 'not-sent' }, { type: 'micFailed', error: 'mic-lost' });
     expect(r.state).toMatchObject({ phase: 'off', error: 'mic-lost', kept: 1 });

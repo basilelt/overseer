@@ -244,46 +244,82 @@ describe('Vad', () => {
     expect(feed(v, 0.3, 200)).toContain('start');
   });
 
-  describe('once a first reply was heard', () => {
-    const after = (echo: number) => {
-      const v = new Vad();
-      feed(v, 0.003, 500);
+  describe('once a reply was not heard back', () => {
+    const reply = (v: Vad, play: () => void) => {
       v.setStrict(true);
-      feed(v, echo, 5000);
+      play();
       v.setStrict(false);
       feed(v, 0.003, 3000);
-      v.setStrict(true);
+    };
+    const after = (play: (v: Vad) => void) => {
+      const v = new Vad();
+      feed(v, 0.003, 500);
+      reply(v, () => play(v));
       return v;
     };
+    const headphones = (v: Vad) => feed(v, 0.003, 5000);
 
-    it.each([0, 300, 1000])('hears a user in headphones who starts %d ms into the reply', (ms) => {
-      const v = after(0.003);
+    it.each([0, 300, 1000])('hears a user in headphones who starts %d ms into the next one', (ms) => {
+      const v = after(headphones);
+      v.setStrict(true);
       feed(v, 0.003, ms);
       expect(feed(v, 0.1, 400)).toEqual(['start']);
     });
 
-    it('hears a short answer right after the reply', () => {
-      const v = after(0.003);
+    it('hears a short answer right after a reply', () => {
+      const v = after(headphones);
+      v.setStrict(true);
       feed(v, 0.003, 3000);
       v.setStrict(false);
       feed(v, 0.003, 100);
       expect(feed(v, 0.1, 260)).toContain('start');
     });
 
-    it('still does not take the reply from the speakers for the user, from its first moment', () => {
-      const v = after(0.06);
-      expect(feed(v, 0.06, 6000)).toEqual([]);
-      expect(feed(v, 0.2, 400)).toEqual(['start']);
+    it('is not made deaf by a cough or a short word during a reply', () => {
+      const v = after((x) => (feed(x, 0.003, 2000), feed(x, 0.12, 100), feed(x, 0.003, 3000)));
+      v.setStrict(true);
+      feed(v, 0.003, 1600);
+      expect(feed(v, 0.12, 400)).toEqual(['start']);
     });
 
-    it('does not take the voice that cut a reply for the level of its echo', () => {
-      const v = after(0.02);
-      feed(v, 0.02, 3000);
-      expect(feed(v, 0.2, 1000)).toEqual(['start']);
-      v.setStrict(false);
-      feed(v, 0.003, 3000);
-      v.setStrict(true);
-      expect(feed(v, 0.1, 400)).toEqual(['start']);
+    it('lets one reply be cut when speakers replace the headphones, not the next ones', () => {
+      const v = after(headphones);
+      let cuts = 0;
+      for (let i = 0; i < 6; i++) reply(v, () => (cuts += feed(v, 0.06, 6000).filter((e) => e === 'start').length));
+      expect(cuts).toBe(1);
     });
+
+    it('expects the speakers to be as loud as in the last reply, so its start does not cut the next one', () => {
+      const start = (v: Vad) => [...feed(v, 0.003, 420), ...feed(v, 0.021, 200), ...feed(v, 0.06, 5000)];
+      let first: unknown[] = [];
+      const v = after((x) => (first = start(x)));
+      expect(first).toContain('start');
+      v.setStrict(true);
+      expect(start(v)).toEqual([]);
+    });
+
+    it('goes back to hearing a voice after the first moments even when the last reply held that voice', () => {
+      const v = after((x) => (feed(x, 0.02, 2000), feed(x, 0.12, 300), feed(x, 0.02, 3000)));
+      v.setStrict(true);
+      feed(v, 0.02, 1500);
+      expect(feed(v, 0.12, 400)).toEqual(['start']);
+    });
+
+    it('goes on hearing a user who interrupts every reply', () => {
+      const v = after(headphones);
+      for (let i = 0; i < 4; i++)
+        reply(v, () => {
+          expect(feed(v, 0.1, 1000)).toEqual(['start']);
+          v.wasUser();
+        });
+    });
+  });
+
+  it('hears a louder voice late in a long reply from the speakers', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 20_000);
+    expect(feed(v, 0.2, 400)).toEqual(['start']);
   });
 });

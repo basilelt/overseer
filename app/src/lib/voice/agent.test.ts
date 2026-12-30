@@ -158,6 +158,29 @@ describe('awaitReply', () => {
       expect(await wait(all, { text: 'continue' })).toMatchObject({ reply: 'done' });
     });
 
+    it('goes on paging after a page that failed', async () => {
+      const chat = served(all);
+      const serve = chat.getMockImplementation()!;
+      let failed = false;
+      chat.mockImplementation(async (id, q: { before?: number; after?: number }) => {
+        if (q.before !== undefined && !failed) {
+          failed = true;
+          throw new Error('restarting');
+        }
+        return q.after === 11 ? { ...page(11), reset: false } : serve(id, q);
+      });
+      const r = awaitReply(port({ chat }), { lineId: 'l1', cursor: 5, text: 'continue', last: 2000, queued: true }, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await r)?.text).toBe('done');
+    });
+
+    it('finds a message dated the same second as the entry before it, and prefers a later one', async () => {
+      expect((await wait(all, { text: 'continue', last: 3000, queued: true })).reply).toBe('done');
+      const same = [at(1, 'user', 'go'), at(2, 'assistant', 'old'), at(3, 'user', 'go'), at(4, 'assistant', 'new')];
+      same[0].at = same[1].at;
+      expect((await wait(same, { text: 'go', last: 2000, queued: true })).reply).toBe('new');
+    });
+
     it('reads the last reply when the message is no longer found', async () => {
       expect((await wait(all.filter((e) => e.kind !== 'user'), { text: 'continue' })).reply).toBe('done');
     });

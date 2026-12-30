@@ -52,15 +52,17 @@ const HEAD = 30;
 /** Messages of a session that an answer is already awaited for: the same words can be sent twice. */
 const claims = new Map<string, { waiting: number; taken: Map<symbol, string> }>();
 
-/** The entry of this message, that no other message being waited for has taken; the last such one with `latest`. */
-function find(entries: ChatEntry[], t: Ticket, latest: boolean, me: symbol): number {
+/** The entry of this message, that no other message being waited for has taken. */
+function find(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): number {
   const text = plain(t.text);
   if (!text) return -1;
   const claimed = claims.get(t.lineId)!.taken;
   const taken = new Set([...claimed].filter(([who]) => who !== me).map(([, id]) => id));
   const pick = (is: (said: string) => boolean) => {
     const hits = entries.map((e) => e.kind === 'user' && !taken.has(e.id) && is(plain(e.text)));
-    return latest ? hits.lastIndexOf(true) : hits.indexOf(true);
+    // Times are whole seconds: one dated like the last entry before the message is only taken without a later one.
+    const first = hits.findIndex((hit, i) => hit && (!whole || (!!t.last && time(entries[i]) !== t.last)));
+    return first >= 0 ? first : hits.lastIndexOf(true);
   };
   const exact = pick((said) => said === text);
   // The transcript shortens a long message or wraps it; the start of a short one can be in any other.
@@ -72,7 +74,7 @@ function find(entries: ChatEntry[], t: Ticket, latest: boolean, me: symbol): num
 /** The last thing the agent said to this message, and whether another message followed it. */
 function turnOf(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): Turn | null {
   const latest = whole && !t.last;
-  const named = find(entries, t, latest, me);
+  const named = find(entries, t, whole, me);
   if (t.text && named < 0 && t.queued) return null;
   const users = entries.map((e) => e.kind === 'user');
   const mine = named >= 0 ? named : latest ? users.lastIndexOf(true) : users.indexOf(true);
@@ -96,6 +98,8 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
     let over = false;
     let worked = false;
     let whole = false;
+    let more = false;
+    let paging = 0;
     let fails = 0;
     let asked = '';
     const since = Date.now();
@@ -124,19 +128,22 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
         if (page.reset) {
           seen.clear();
           whole = true;
+          more = page.more;
+          paging = MAX_PAGES;
         }
         cursor = page.reset ? page.cursor : Math.max(cursor, page.cursor);
         for (const e of page.entries) seen.set(e.id, e);
-        if (page.reset) {
-          let older = page;
-          for (let i = 0; i < MAX_PAGES && older.more && older.entries.length && !over; i++) {
-            const first = older.entries[0];
-            if (t.last ? time(first) <= t.last : older.entries.some((e) => e.kind === 'user' && plain(e.text) === plain(t.text))) break;
-            older = await port.chat(t.lineId, { before: first.seq });
+        for (; paging > 0 && !over; paging--) {
+          const list = [...seen.values()];
+          const reached = t.last ? list.some((e) => e.at && time(e) < t.last!) : list.some((e) => e.kind === 'user' && plain(e.text) === plain(t.text));
+          if (!more || !list.length || reached) paging = 0;
+          else {
+            const older = await port.chat(t.lineId, { before: Math.min(...list.map((e) => e.seq)) });
+            more = older.more && older.entries.length > 0;
             for (const e of older.entries) seen.set(e.id, e);
           }
-          for (const e of [...seen.values()]) if (t.last && e.at && time(e) <= t.last) seen.delete(e.id);
         }
+        if (whole && t.last) for (const e of [...seen.values()]) if (e.at && time(e) < t.last) seen.delete(e.id);
       } catch (e) {
         if (!noTranscript(e)) return fails < MAX_RETRIES ? bump(RETRY_MS * 2 ** fails++) : undefined;
         if (worked || Date.now() - since >= NO_TRANSCRIPT_MS) return finish(null);

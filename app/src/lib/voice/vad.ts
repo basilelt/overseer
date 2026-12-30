@@ -4,7 +4,6 @@ export const LOW_FRAMES = 100;
 export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 2.5;
-export const KNOWN_JUMP = 1.5;
 export const ECHO_ONSET = 75;
 export const ECHO_TAIL = 30;
 
@@ -51,10 +50,12 @@ export class Vad {
   private age = 0;
   private pre = false;
   private tail = 0;
-  /** The loudest the last reply was heard back, once one was played to its end. */
-  private known: number | null = null;
+  /** The last reply was not heard back at all: headphones, or an engine that cancels the echo. */
+  private silent = false;
+  /** How loud the last reply was heard back: only trusted for the start of the next one, it may hold a voice. */
+  private known = 0;
+  private before: [boolean, number] | null = null;
   private peak = 0;
-  private recent: number[] = [];
   private smooth = 0;
   private low = Infinity;
   private lowBefore = Infinity;
@@ -102,7 +103,6 @@ export class Vad {
     this.strict = true;
     this.echo = 0;
     this.peak = 0;
-    this.recent = [];
     this.base = this.floor;
     this.lagged = [];
     this.age = 0;
@@ -112,7 +112,8 @@ export class Vad {
 
   private leave() {
     this.tail = 0;
-    if (this.strict && this.age >= ECHO_GRACE) this.known = Math.max(this.peak, ...this.recent);
+    if (this.strict && !this.on && this.age >= ECHO_GRACE) this.silent = this.peak < this.o.minRms;
+    if (this.strict && this.age) this.known = this.peak;
     this.strict = false;
     this.echo = 0;
     this.base = this.floor;
@@ -130,6 +131,12 @@ export class Vad {
     this.age = 0;
     this.pre = false;
     if (!this.on) this.run = 0;
+  }
+
+  /** The sound that cut the reply was a person, not the reply coming out of speakers just plugged in. */
+  wasUser() {
+    if (this.before) [this.silent, this.known] = this.before;
+    this.before = null;
   }
 
   setHang(ms: number) {
@@ -174,18 +181,16 @@ export class Vad {
       this.echo *= this.o.echoDecay;
     } else if (this.strict && !this.on) {
       this.lagged.push(rms);
-      this.recent.push(rms);
-      if (this.recent.length > ECHO_LAG + this.o.strictFrames) this.peak = Math.max(this.peak, this.recent.shift()!);
+      this.peak = Math.max(this.peak, rms);
       this.age++;
       this.echo *= this.o.echoDecay;
       if (this.lagged.length > ECHO_LAG) {
         const v = this.lagged.shift()!;
-        const learn = this.known === null ? (this.echo < this.base * this.o.onRatio && this.age < ECHO_ONSET) || v <= this.echo * ECHO_JUMP : v <= Math.max(this.known, this.base) * KNOWN_JUMP;
-        if (learn) this.echo = Math.max(this.echo, v);
+        if (!this.silent && ((this.age < ECHO_ONSET && (this.echo < this.base * this.o.onRatio || v <= this.known)) || v <= this.echo * ECHO_JUMP)) this.echo = Math.max(this.echo, v);
       }
-      if (this.known === null && this.age < ECHO_GRACE) return null;
+      if (!this.silent && this.age < ECHO_GRACE) return null;
     }
-    const echo = this.strict ? Math.max(this.echo, this.known ?? 0) : 0;
+    const echo = this.strict && !tailing && !this.silent && this.age < ECHO_ONSET ? Math.max(this.echo, this.known) : this.echo;
     const hi = Math.max(this.o.minRms * k, this.floor * this.o.onRatio * k, echo * this.o.echoRatio);
     const lo = Math.max(this.o.minRms * 0.6, this.floor * this.o.offRatio);
     if (!this.on) {
@@ -198,7 +203,8 @@ export class Vad {
         this.run++;
         if (this.run >= (this.strict && !tailing ? this.o.strictFrames : this.o.startFrames)) {
           this.on = true;
-          this.recent = [];
+          this.before = this.strict ? [this.silent, this.known] : null;
+          if (this.strict) this.silent = false;
           this.run = 0;
           this.pre = false;
           this.quiet = 0;

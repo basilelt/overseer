@@ -189,7 +189,7 @@ export function step(s: TurnState, e: TurnEvent): Step {
       return rest(next);
     }
     case 'recovered':
-      if (e.send && s.phase === 'off' && e.text.trim()) return { state: s, effects: [{ kind: 'send', text: e.text.trim(), to: e.to }] };
+      if (e.send && s.phase === 'off' && !isFiller(e.text)) return { state: s, effects: [{ kind: 'send', text: e.text.trim(), to: e.to }] };
       return said({ ...s, pending: s.pending + 1 }, e);
     case 'retry':
       return s.kept ? stay({ ...s, error: null, pending: s.pending + 1, phase: s.phase === 'listening' || s.phase === 'waiting' ? 'transcribing' : s.phase }) : stay(s);
