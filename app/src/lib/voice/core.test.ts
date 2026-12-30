@@ -238,6 +238,45 @@ describe('VoiceSession', () => {
     expect(r.v.state.phase).toBe('listening');
   });
 
+  it('publishes the final state when an effect raises another event', async () => {
+    const r = rig({ stt: () => null });
+    await r.start();
+    r.frames(SPEECH, 400);
+    expect(r.v.state.phase).toBe('off');
+    expect(r.states.at(-1)?.phase).toBe('off');
+    expect(r.states.at(-1)?.error).toBe('stt-unsupported');
+  });
+
+  it('does not stay on speaking when the reply has nothing to say', async () => {
+    const r = rig({ reply: vi.fn(async () => '![](x.png)') });
+    r.speaker.speak.mockImplementation((_t, _l, _r, end) => (end(), () => {}));
+    await r.start();
+    await r.say();
+    await settle();
+    await settle();
+    await settle();
+    expect(r.states.at(-1)?.phase).toBe('listening');
+  });
+
+  it('never sends a turn that hit the length cap and recalibrates', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(SPEECH, MAX_TURN_MS + 1000);
+    await settle();
+    await settle();
+    expect(r.deps.send).not.toHaveBeenCalled();
+  });
+
+  it('reports the server as offline when recognition times out and cancels it', async () => {
+    const r = rig();
+    r.sess.finish.mockImplementation(() => new Promise(() => {}));
+    await r.start();
+    await r.say();
+    await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 10);
+    expect(r.sess.cancel).toHaveBeenCalled();
+    expect(r.v.state).toMatchObject({ phase: 'listening', error: 'stt-offline' });
+  });
+
   it('publishes only real state changes', async () => {
     const r = rig();
     await r.start();

@@ -108,9 +108,11 @@ describe('openMic', () => {
     expect(await done).toEqual({ pcm: new Float32Array([1, 2, 3]), rate: 16000 });
     mic.discardCapture();
     port.onmessage?.({ data: { done: true } });
+    const pendingStop = mic.stopCapture();
     ended();
     expect(h.onLost).toHaveBeenCalledTimes(1);
     mic.close();
+    expect((await pendingStop).pcm.length).toBe(0);
     ended();
     expect(h.onLost).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalled();

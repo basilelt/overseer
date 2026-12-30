@@ -83,6 +83,7 @@ export class Vad {
     }
     if (rms >= lo) {
       this.quiet = 0;
+      this.floor += (rms - this.floor) * 0.0002;
       return null;
     }
     this.quiet += FRAME_MS;

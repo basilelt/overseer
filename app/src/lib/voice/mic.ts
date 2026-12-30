@@ -57,8 +57,20 @@ export const openMic: MicOpener = async (h) => {
     void ctx?.close().catch(() => {});
     throw new MicError('mic-unavailable', String((e as Error)?.message ?? e));
   }
-  const node = new AudioWorkletNode(ctx, WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 0 });
-  ctx.createMediaStreamSource(stream).connect(node);
+  let node: AudioWorkletNode;
+  try {
+    node = new AudioWorkletNode(ctx, WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 0 });
+    ctx.createMediaStreamSource(stream).connect(node);
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx.close().catch(() => {});
+    throw new MicError('mic-unavailable', String((e as Error)?.message ?? e));
+  }
+  ctx.onstatechange = () => {
+    if (closed) return;
+    if (ctx.state === 'closed') h.onLost();
+    else if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+  };
   const rate = ctx.sampleRate;
   let chunks: Float32Array[] = [];
   let settle: ((u: Utterance) => void) | null = null;
@@ -98,6 +110,9 @@ export const openMic: MicOpener = async (h) => {
     close() {
       closed = true;
       node.port.onmessage = null;
+      const s = settle;
+      settle = null;
+      s?.({ pcm: new Float32Array(0), rate });
       stream.getTracks().forEach((t) => t.stop());
       node.disconnect();
       void ctx.close().catch(() => {});

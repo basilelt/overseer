@@ -46,6 +46,26 @@ describe('toSpeech', () => {
   });
 });
 
+describe('toSpeech fences', () => {
+  it('keeps a long fence open across a shorter inner fence', () => {
+    const out = toSpeech('Look:\n````md\n```ts\nconst a = 1;\n```\n````\nDone.');
+    expect(out).not.toContain('const');
+    expect(out).toContain('Done.');
+  });
+
+  it('treats a one-line fence as code without swallowing the rest', () => {
+    const out = toSpeech('Run ```npm i``` first.\nThen restart the server.');
+    expect(out).toContain('Then restart the server.');
+    expect(out).toContain(EN_WORDS.code);
+  });
+
+  it('skips indented code blocks', () => {
+    const out = toSpeech('Example:\n\n    rm -rf build\n\nThat is all.');
+    expect(out).not.toContain('rm');
+    expect(out).toContain('That is all.');
+  });
+});
+
 describe('lastReply', () => {
   it('returns the last assistant text after the last user message', () => {
     expect(lastReply([e('1', 'user', 'hi'), e('2', 'assistant', 'one'), e('3', 'tool'), e('4', 'assistant', 'two')])).toEqual({ id: '4', text: 'two' });

@@ -32,7 +32,7 @@ export async function sendTo(port: AgentPort, text: string): Promise<Ticket> {
   if (!req) throw new Error('nothing to send');
   const out = sendResult((await port.broadcast(req)).results);
   if (out.kind === 'busy' || out.kind === 'failed') throw new Error(out.reason);
-  return { lineId, cursor };
+  return { lineId, cursor, text: req.text, queued: st.busy || out.kind === 'queued' };
 }
 
 export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, quietMs = QUIET_MS, maxMs = REPLY_MAX_MS): Promise<string> {
@@ -65,12 +65,19 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, quie
         if (noTranscript(e)) finish('');
         return;
       }
-      const r = lastReply([...seen.values()].sort((a, b) => a.seq - b.seq));
+      const list = [...seen.values()].sort((a, b) => a.seq - b.seq);
+      const head = t.text?.slice(0, 30) ?? '';
+      const mine = list.findIndex((e) => e.kind === 'user' && (e.text ?? '').includes(head));
+      if (t.queued && head && mine < 0) return;
+      const r = lastReply(t.queued && head ? list.slice(mine) : list);
       if (r && !over) finish(r.text);
     };
     const bump = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => void check(), quietMs);
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void check();
+      }, quietMs);
     };
     if (signal.aborted) return finish('');
     signal.addEventListener('abort', onAbort);

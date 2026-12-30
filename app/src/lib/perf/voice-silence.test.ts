@@ -28,6 +28,16 @@ describe('voice costs nothing while silent', () => {
     expect(r.stt.start).not.toHaveBeenCalled();
   });
 
+  it('stops capturing when a fan or music starts and never lets it run turn after turn', async () => {
+    const r = rig();
+    await r.start();
+    r.frames(0.05, 185_000);
+    expect((r.stt.start as ReturnType<typeof vi.fn>).mock.calls.length).toBeLessThanOrEqual(2);
+    const before = (r.stt.start as ReturnType<typeof vi.fn>).mock.calls.length;
+    r.frames(0.05, 600_000);
+    expect((r.stt.start as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before);
+  });
+
   it('opens the microphone once and closes it when hidden, never polling while off', async () => {
     const r = rig();
     await r.start();

@@ -8,6 +8,8 @@ import { FRAME_MS, Vad } from './vad';
 export interface Ticket {
   lineId: string;
   cursor: number;
+  text?: string;
+  queued?: boolean;
 }
 
 export class NoSession extends Error {}
@@ -53,18 +55,30 @@ export class VoiceSession {
   private sess: SttSession | null = null;
   private epoch = 0;
   private frames = 0;
+  private queue: TurnEvent[] = [];
+  private draining = false;
+  private capped = false;
   private replyCtl: AbortController | null = null;
   private guard: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private d: VoiceDeps) {}
 
   dispatch(e: TurnEvent) {
-    const { state, effects } = step(this.state, e);
-    const changed = state !== this.state;
-    this.state = state;
-    for (const f of effects) this.run(f);
-    this.vad.setStrict(state.phase === 'speaking');
-    if (changed) this.d.onState(state);
+    this.queue.push(e);
+    if (this.draining) return;
+    this.draining = true;
+    const before = this.state;
+    try {
+      for (let ev = this.queue.shift(); ev; ev = this.queue.shift()) {
+        const { state, effects } = step(this.state, ev);
+        this.state = state;
+        for (const f of effects) this.run(f);
+      }
+    } finally {
+      this.draining = false;
+    }
+    this.vad.setStrict(this.state.phase === 'speaking');
+    if (this.state !== before) this.d.onState(this.state);
   }
 
   private handlers: MicHandlers = {
@@ -81,7 +95,8 @@ export class VoiceSession {
         this.dispatch({ type: 'speechStart' });
       } else if (ev === 'end') this.dispatch({ type: 'speechEnd' });
       else if (this.vad.speaking && ++this.frames * FRAME_MS > MAX_TURN_MS) {
-        this.vad.reset();
+        this.vad.reset(true);
+        this.capped = true;
         this.dispatch({ type: 'speechEnd' });
       }
     }
@@ -166,14 +181,21 @@ export class VoiceSession {
     this.sess = null;
     if (!sess || !mic) return this.dispatch({ type: 'noSpeech' });
     const u = await mic.stopCapture();
+    const capped = this.capped;
+    this.capped = false;
     if (epoch !== this.epoch) return sess.cancel();
-    if ((u.pcm.length / u.rate) * 1000 < MIN_UTTERANCE_MS) {
+    if (capped || (u.pcm.length / u.rate) * 1000 < MIN_UTTERANCE_MS) {
       sess.cancel();
       return this.dispatch({ type: 'noSpeech' });
     }
     try {
-      const text = await timeout(sess.finish(u), STT_TIMEOUT_MS, '');
-      if (epoch === this.epoch) this.dispatch({ type: 'transcript', text });
+      const text = await timeout<string | null>(sess.finish(u), STT_TIMEOUT_MS, null);
+      if (epoch !== this.epoch) return;
+      if (text === null) {
+        sess.cancel();
+        return this.dispatch({ type: 'sttFailed', error: 'stt-offline' });
+      }
+      this.dispatch({ type: 'transcript', text });
     } catch (e) {
       if (epoch !== this.epoch) return;
       const code = (e as { code?: string }).code;

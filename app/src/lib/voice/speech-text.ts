@@ -15,19 +15,26 @@ export function toSpeech(markdown: string, words: SpokenWords = EN_WORDS, max = 
   const lines: string[] = [];
   let fence = '';
   for (const raw of markdown.split('\n')) {
-    const m = /^\s*(```+|~~~+)/.exec(raw);
+    const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(raw);
+    if (fence) {
+      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(raw);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = '';
+      continue;
+    }
     if (m) {
-      if (!fence) fence = m[1][0];
-      else if (m[1][0] === fence) fence = '';
+      code = true;
+      if (!m[2].includes(m[1])) fence = m[1];
+      continue;
+    }
+    if (/^( {4}|\t)\S/.test(raw) && (lines.length === 0 || lines[lines.length - 1].trim() === '')) {
       code = true;
       continue;
     }
-    if (fence) continue;
-    if (/^\s*\|.*\|\s*$/.test(raw) || /^\s*[-:| ]{3,}$/.test(raw) && raw.includes('|')) {
+    if (/^\s*\|.*\|\s*$/.test(raw) || (/^\s*[-:| ]{3,}$/.test(raw) && raw.includes('|'))) {
       tables = true;
       continue;
     }
-    lines.push(raw);
+    lines.push(raw.replace(/`{3,}[^`]*`{3,}/g, () => ((code = true), '')));
   }
   const body = lines
     .join('\n')

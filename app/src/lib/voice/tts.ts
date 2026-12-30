@@ -27,7 +27,7 @@ export function browserSpeaker(synth: SpeechSynthesis | undefined = globalThis.s
       return !!synth && !!Utter;
     },
     speak(text, lang, rate, onEnd) {
-      if (!synth || !Utter) return onEnd();
+      if (!synth || !Utter || !text.trim()) return onEnd();
       synth.cancel();
       const mine = ++gen;
       const list = chunks(text);

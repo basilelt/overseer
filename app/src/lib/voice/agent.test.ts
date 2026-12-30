@@ -30,7 +30,7 @@ function port(over: Partial<AgentPort> = {}) {
 describe('sendTo', () => {
   it('sends to an idle session and returns the chat cursor before the message', async () => {
     const p = port();
-    expect(await sendTo(p, ' fix it ')).toEqual({ lineId: 'l1', cursor: 5 });
+    expect(await sendTo(p, ' fix it ')).toEqual({ lineId: 'l1', cursor: 5, text: 'fix it', queued: false });
     expect(p.sent[0]).toMatchObject({ text: 'fix it', lineIds: ['l1'], onlyIdle: true, queue: false });
   });
 
@@ -42,7 +42,7 @@ describe('sendTo', () => {
 
   it('sends even when the session has no transcript yet', async () => {
     const p = port({ chat: vi.fn().mockRejectedValue(Object.assign(new Error('no transcript'), { status: 409 })) });
-    expect(await sendTo(p, 'hi')).toEqual({ lineId: 'l1', cursor: 0 });
+    expect(await sendTo(p, 'hi')).toEqual({ lineId: 'l1', cursor: 0, text: 'hi', queued: false });
     expect(p.sent).toHaveLength(1);
   });
 
@@ -91,6 +91,30 @@ describe('awaitReply', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(await r).toBe('ok');
     expect(chat).toHaveBeenLastCalledWith('l1', { after: 6 });
+  });
+
+  it('ignores the previous answer while a queued message is not in the transcript yet', async () => {
+    const p = port();
+    const chat = vi
+      .fn()
+      .mockResolvedValueOnce(page(6, [entry(6, 'assistant', 'old answer')]))
+      .mockResolvedValueOnce(page(8, [entry(7, 'user', 'next please'), entry(8, 'assistant', 'new answer')]));
+    p.chat = chat;
+    const r = awaitReply(p, { lineId: 'l1', cursor: 5, text: 'next please', queued: true }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(2000);
+    p.fire();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await r).toBe('new answer');
+  });
+
+  it('is not starved by a steady stream of activity', async () => {
+    const p = port({ chat: vi.fn(async () => page(7, [entry(7, 'assistant', 'ok')])) });
+    const r = awaitReply(p, { lineId: 'l1', cursor: 5 }, new AbortController().signal);
+    for (let i = 0; i < 10; i++) {
+      p.fire();
+      await vi.advanceTimersByTimeAsync(400);
+    }
+    expect(await r).toBe('ok');
   });
 
   it('answers a session that needs input even though it is still marked busy', async () => {

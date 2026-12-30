@@ -169,6 +169,29 @@ describe('turn state machine', () => {
     expect(run([{ type: 'reply', text: 'x' }]).effects[0]).toEqual([]);
   });
 
+  it('sends both parts when a second turn is spoken while the first is still being transcribed', () => {
+    const r = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'speechStart' }, { type: 'speechEnd' }, { type: 'transcript', text: 'refactor the parser' }, { type: 'transcript', text: 'and add tests' });
+    expect(r.effects[5]).toEqual([]);
+    expect(r.effects[6]).toEqual([{ kind: 'send', text: 'refactor the parser and add tests' }]);
+    expect(r.state.pending).toBe(0);
+  });
+
+  it('does not lose the real transcript when a cough resolves first', () => {
+    const r = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'speechStart' }, { type: 'speechEnd' }, { type: 'transcript', text: '' }, { type: 'transcript', text: 'run the tests' });
+    expect(r.effects[6]).toEqual([{ kind: 'send', text: 'run the tests' }]);
+  });
+
+  it('does not speak a reply while the app is hidden', () => {
+    const r = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'transcript', text: 'go' }, { type: 'suspend' }, { type: 'reply', text: 'ok' });
+    expect(r.effects[5]).toEqual([]);
+    expect(r.state.phase).toBe('listening');
+  });
+
+  it('keeps transcribing when hidden mid-turn while an earlier capture is still pending', () => {
+    const r = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'speechStart' }, { type: 'suspend' });
+    expect(r.state.phase).toBe('transcribing');
+  });
+
   it('ignores stray events in the wrong phase', () => {
     expect(on({ type: 'speakEnd' }).state.phase).toBe('listening');
     expect(on({ type: 'speechEnd' }).state.phase).toBe('listening');
