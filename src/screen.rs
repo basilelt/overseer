@@ -82,8 +82,8 @@ struct Vt {
     st: St,
     cols: usize,
     rows: usize,
-    screen: Vec<Vec<Cell>>,
-    other: Vec<Vec<Cell>>,
+    screen: Vec<Row>,
+    other: Vec<Row>,
     alt: bool,
     x: usize,
     y: usize,
@@ -94,8 +94,59 @@ struct Vt {
     wrap: bool,
 }
 
-fn blank_screen(cols: usize, rows: usize) -> Vec<Vec<Cell>> {
-    vec![vec![BLANK; cols]; rows]
+// Cells from `used` on are blank, so clearing a row that was hardly written costs next to nothing.
+#[derive(Clone)]
+struct Row {
+    cells: Vec<Cell>,
+    used: usize,
+}
+
+impl Row {
+    fn put(&mut self, x: usize, c: Cell) {
+        self.cells[x] = c;
+        self.used = self.used.max(x + 1);
+    }
+
+    fn erase(&mut self, from: usize, to: usize) {
+        if from < self.used.min(to) {
+            self.cells[from..self.used.min(to)].fill(BLANK);
+            if to >= self.used {
+                self.used = from;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.erase(0, self.used);
+    }
+
+    fn insert(&mut self, x: usize, n: usize) {
+        if x < self.used {
+            self.cells[x..].rotate_right(n);
+            self.cells[x..x + n].fill(BLANK);
+            self.used = (self.used + n).min(self.cells.len());
+        }
+    }
+
+    fn delete(&mut self, x: usize, n: usize) {
+        if x < self.used {
+            self.cells[x..].rotate_left(n);
+            let end = self.cells.len() - n;
+            self.cells[end..].fill(BLANK);
+        }
+    }
+}
+
+fn blank_screen(cols: usize, rows: usize) -> Vec<Row> {
+    let row = Row {
+        cells: vec![BLANK; cols],
+        used: 0,
+    };
+    vec![row; rows]
+}
+
+fn cells(rows: Vec<Row>) -> Vec<Vec<Cell>> {
+    rows.into_iter().map(|r| r.cells).collect()
 }
 
 impl Vt {
@@ -117,18 +168,35 @@ impl Vt {
         }
     }
 
+    fn reset(&mut self) {
+        self.screen
+            .iter_mut()
+            .chain(&mut self.other)
+            .for_each(Row::clear);
+        self.alt = false;
+        (self.x, self.y, self.dim) = (0, 0, false);
+        (self.top, self.bottom) = (0, self.rows - 1);
+        self.saved = (0, 0, false);
+        self.wrap = false;
+    }
+
+    fn clear(&mut self) {
+        self.screen.iter_mut().for_each(Row::clear);
+    }
+
     fn scroll_up(&mut self, n: usize) {
-        for _ in 0..n.min(self.bottom + 1 - self.top) {
-            self.screen.remove(self.top);
-            self.screen.insert(self.bottom, vec![BLANK; self.cols]);
-        }
+        let region = &mut self.screen[self.top..=self.bottom];
+        let n = n.min(region.len());
+        region.rotate_left(n);
+        let kept = region.len() - n;
+        region[kept..].iter_mut().for_each(Row::clear);
     }
 
     fn scroll_down(&mut self, n: usize) {
-        for _ in 0..n.min(self.bottom + 1 - self.top) {
-            self.screen.remove(self.bottom);
-            self.screen.insert(self.top, vec![BLANK; self.cols]);
-        }
+        let region = &mut self.screen[self.top..=self.bottom];
+        let n = n.min(region.len());
+        region.rotate_right(n);
+        region[..n].iter_mut().for_each(Row::clear);
     }
 
     fn lf(&mut self) {
@@ -145,7 +213,7 @@ impl Vt {
             self.x = 0;
             self.lf();
         }
-        self.screen[self.y][self.x] = Cell { c, dim: self.dim };
+        self.screen[self.y].put(self.x, Cell { c, dim: self.dim });
         if self.x + 1 < self.cols {
             self.x += 1;
         } else {
@@ -160,10 +228,7 @@ impl Vt {
     }
 
     fn erase(&mut self, y: usize, from: usize, to: usize) {
-        let to = to.min(self.cols);
-        for c in self.screen[y].iter_mut().take(to).skip(from) {
-            *c = BLANK;
-        }
+        self.screen[y].erase(from, to);
     }
 
     fn set_alt(&mut self, on: bool, save: bool) {
@@ -176,7 +241,7 @@ impl Vt {
         std::mem::swap(&mut self.screen, &mut self.other);
         self.alt = on;
         if on {
-            self.screen = blank_screen(self.cols, self.rows);
+            self.clear();
         } else if save {
             let (x, y, d) = self.saved;
             self.goto(x, y);
@@ -189,7 +254,7 @@ impl Vt {
         let body = seq.trim_start_matches(['?', '>', '<', '=']);
         let body: String = body.chars().filter(|c| !(' '..='/').contains(c)).collect();
         let ps: Vec<usize> = body.split(';').map(|p| p.parse().unwrap_or(0)).collect();
-        let n = |i: usize| ps.get(i).copied().filter(|v| *v > 0).unwrap_or(1);
+        let n = |i: usize| ps.get(i).map_or(1, |v| (*v).clamp(1, 1000));
         if private {
             if matches!(fin, 'h' | 'l') && seq.starts_with('?') {
                 for p in &ps {
@@ -230,23 +295,11 @@ impl Vt {
                     }
                     self.erase(self.y, 0, self.x + 1);
                 }
-                _ => self.screen = blank_screen(self.cols, self.rows),
+                _ => self.clear(),
             },
             'X' => self.erase(self.y, self.x, self.x + n(0)),
-            '@' => {
-                let row = &mut self.screen[self.y];
-                for _ in 0..n(0).min(self.cols - self.x) {
-                    row.pop();
-                    row.insert(self.x, BLANK);
-                }
-            }
-            'P' => {
-                let row = &mut self.screen[self.y];
-                for _ in 0..n(0).min(self.cols - self.x) {
-                    row.remove(self.x);
-                    row.push(BLANK);
-                }
-            }
+            '@' => self.screen[self.y].insert(self.x, n(0).min(self.cols - self.x)),
+            'P' => self.screen[self.y].delete(self.x, n(0).min(self.cols - self.x)),
             'L' | 'M' if (self.top..=self.bottom).contains(&self.y) => {
                 let top = self.top;
                 self.top = self.y;
@@ -344,7 +397,7 @@ impl Vt {
                         St::Ground
                     }
                     'c' => {
-                        *self = Vt::new(self.cols, self.rows);
+                        self.reset();
                         St::Ground
                     }
                     ' '..='/' => St::EscSkip,
@@ -433,7 +486,7 @@ impl Screen {
 
     pub fn grid(&self) -> Grid {
         Grid {
-            rows: self.vt.screen.clone(),
+            rows: cells(self.vt.screen.clone()),
         }
     }
 }
@@ -444,7 +497,9 @@ pub fn render(bytes: &[u8], cols: u16, rows: u16) -> Grid {
     let tail = &bytes[bytes.len().saturating_sub(TAIL)..];
     let mut vt = Vt::new(cols, rows);
     vt.feed(&String::from_utf8_lossy(tail));
-    Grid { rows: vt.screen }
+    Grid {
+        rows: cells(vt.screen),
+    }
 }
 
 pub fn plain(captured: &str) -> Grid {

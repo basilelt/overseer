@@ -286,6 +286,7 @@ pub struct Term {
     killed: AtomicBool,
     thread: Mutex<Option<String>>,
     report: Mutex<Option<(u64, Instant, Vec<u8>)>>,
+    late: Arc<crate::termtheme::Late>,
 }
 
 #[derive(Default)]
@@ -713,6 +714,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
         report: Mutex::new(None),
+        late: Arc::default(),
     });
     lock(&TERMS).insert(id, term.clone());
     publish("term.created", json!({"term": term.to_json()}));
@@ -788,13 +790,9 @@ fn pump(t: &Arc<Term>, reader: Reader, gen: u64, mut handshake: bool) {
                 }
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.push(chunk))) {
                     Ok(true) => {
-                        let t = t.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(
-                                crate::termtheme::DA1_GRACE_MS,
-                            ));
-                            t.late_da1();
-                        });
+                        let grace = Duration::from_millis(crate::termtheme::DA1_GRACE_MS);
+                        let term = t.clone();
+                        t.late.after(grace, move || term.late_da1());
                     }
                     Ok(false) => {}
                     Err(p) => {
@@ -1311,6 +1309,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
         report: Mutex::new(None),
+        late: Arc::default(),
     });
     lock(&TERMS).insert(id, term.clone());
     if live {
