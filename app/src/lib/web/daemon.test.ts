@@ -256,8 +256,9 @@ describe('terminals', () => {
     await vi.waitFor(() => expect(out).toEqual(['prompt$ ']));
     io.write('ls\r');
     io.resize(100, 30);
-    await vi.waitFor(() => expect(frames).toHaveLength(2));
-    expect(frames).toEqual([[BINARY, 'ls\r'], [TEXT, '{"resize":{"cols":100,"rows":30},"client":"desktop"}']]);
+    io.resize(100, 30, { width: 9, height: 18 });
+    await vi.waitFor(() => expect(frames).toHaveLength(3));
+    expect(frames).toEqual([[BINARY, 'ls\r'], [TEXT, '{"resize":{"cols":100,"rows":30},"client":"desktop"}'], [TEXT, '{"resize":{"cols":100,"rows":30,"cellWidth":9,"cellHeight":18},"client":"desktop"}']]);
     server().send(utf8('more'));
     await vi.waitFor(() => expect(out.at(-1)).toBe('more'));
     io.close();

@@ -224,13 +224,15 @@ enum Master {
 }
 
 impl Master {
-    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+    fn resize(&self, cols: u16, rows: u16, cell: Option<(u16, u16)>) -> Result<(), String> {
+        let (xpixel, ypixel) = pixels(cols, rows, cell);
         match self {
             Master::Pty(m) => m
                 .resize(PtySize {
                     rows,
                     cols,
-                    ..Default::default()
+                    pixel_width: xpixel,
+                    pixel_height: ypixel,
                 })
                 .map_err(|e| e.to_string()),
             #[cfg(unix)]
@@ -239,8 +241,8 @@ impl Master {
                 let ws = libc::winsize {
                     ws_row: rows,
                     ws_col: cols,
-                    ws_xpixel: 0,
-                    ws_ypixel: 0,
+                    ws_xpixel: xpixel,
+                    ws_ypixel: ypixel,
                 };
                 if unsafe {
                     libc::ioctl(
@@ -331,6 +333,21 @@ pub fn client_kind(v: &Value) -> Option<String> {
 
 pub fn may_resize(i: &Info, by: Option<&str>) -> bool {
     by != Some("phone") || (i.line_id.is_none() && i.agent.is_none())
+}
+
+pub fn cell(v: &Value) -> Option<(u16, u16)> {
+    let n = |x: &Value| {
+        x.as_u64()
+            .filter(|n| (1..=512).contains(n))
+            .map(|n| n as u16)
+    };
+    Some((n(&v["cellWidth"])?, n(&v["cellHeight"])?))
+}
+
+fn pixels(cols: u16, rows: u16, cell: Option<(u16, u16)>) -> (u16, u16) {
+    cell.map_or((0, 0), |(w, h)| {
+        (cols.saturating_mul(w), rows.saturating_mul(h))
+    })
 }
 
 pub fn size(v: &Value) -> Result<Option<(u16, u16)>, String> {
@@ -948,7 +965,8 @@ impl Term {
         let _ = o.trim(over);
         let chunk: Arc<[u8]> = b.into();
         o.subs.retain(|s| s.feed(&chunk));
-        let reply = o.scan.feed(b, crate::termtheme::current());
+        let attached = !o.subs.is_empty();
+        let reply = o.scan.feed(b, crate::termtheme::current(), attached);
         drop(o);
         if !reply.is_empty() {
             let mut w = lock(&self.writer);
@@ -1042,11 +1060,17 @@ impl Term {
         w.flush()
     }
 
-    pub fn resize(&self, cols: u16, rows: u16, by: Option<String>) -> Result<(), String> {
+    pub fn resize(
+        &self,
+        cols: u16,
+        rows: u16,
+        by: Option<String>,
+        cell: Option<(u16, u16)>,
+    ) -> Result<(), String> {
         if !may_resize(&self.info(), by.as_deref()) {
             return Ok(());
         }
-        lock(&self.master).resize(cols, rows)?;
+        lock(&self.master).resize(cols, rows, cell)?;
         {
             let mut i = lock(&self.info);
             if (i.cols, i.rows) == (cols, rows) && (by.is_none() || i.sized_by == by) {
@@ -1228,7 +1252,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
     let mut scan = crate::termtheme::Scanner::default();
-    scan.feed(&ring, None);
+    scan.feed(&ring, None, false);
     let term = Arc::new(Term {
         info: Mutex::new(Info {
             exited: !live,
@@ -1470,7 +1494,7 @@ fn ws_input(r: Box<dyn Read + Send>, t: &Term, ctl: &Ctl, wake: &Waker) {
             Ok(Message::Text(m)) => {
                 let v = serde_json::from_str::<Value>(m.as_str()).unwrap_or_default();
                 if let Ok(Some((c, r))) = size(&v["resize"]) {
-                    let _ = t.resize(c, r, client_kind(&v["client"]));
+                    let _ = t.resize(c, r, client_kind(&v["client"]), cell(&v["resize"]));
                 }
             }
             Ok(Message::Ping(p)) => {
@@ -1528,6 +1552,22 @@ fn ws_output<S: Stream>(ws: &mut WebSocket<S>, t: &Term, ctl: &Ctl, rx: &Chunks)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cell_size_is_read_from_a_resize_message_and_scaled_to_pixels() {
+        use super::{cell, pixels};
+        use serde_json::json;
+        assert_eq!(
+            cell(&json!({"cellWidth": 9, "cellHeight": 18})),
+            Some((9, 18))
+        );
+        assert_eq!(cell(&json!({"cellWidth": 9})), None);
+        assert_eq!(cell(&json!({"cellWidth": 0, "cellHeight": 18})), None);
+        assert_eq!(cell(&json!({"cellWidth": 9, "cellHeight": 9000})), None);
+        assert_eq!(pixels(100, 30, Some((9, 18))), (900, 540));
+        assert_eq!(pixels(100, 30, None), (0, 0));
+        assert_eq!(pixels(1000, 30, Some((512, 18))), (u16::MAX, 540));
+    }
+
     #[test]
     fn info_survives_the_saved_term_round_trip() {
         let info = Info {

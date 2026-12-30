@@ -287,6 +287,19 @@ describe('transmission', () => {
     expect(r.replies).toEqual(['\x1b_Gi=1;OK\x1b\\']);
   });
 
+  it('continues a chunked transmission whose later chunks repeat the action, as kitten icat sends them', async () => {
+    const r = rig();
+    const data = rgba(2, 2);
+    r.feed(apc('a=T,q=2,f=32,m=1,s=2,v=2,X=2', data.slice(0, 8)));
+    r.feed(apc('a=T,q=2,m=1', data.slice(8, 16)));
+    r.feed(apc('a=T,q=2', data.slice(16)));
+    await settle();
+    const [img] = [...r.g.images.values()];
+    expect([img.width, img.height]).toEqual([2, 2]);
+    expect(img.bitmap).not.toBeNull();
+    expect(r.g.placements.size).toBe(1);
+  });
+
   it('starts over when a new command interrupts a chunked one', async () => {
     const r = rig();
     r.feed(apc('a=t,f=32,s=2,v=2,i=1,m=1', rgba(2, 2).slice(0, 8)));

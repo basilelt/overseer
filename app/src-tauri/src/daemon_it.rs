@@ -199,7 +199,7 @@ async fn app_talks_to_a_real_daemon() {
         .unwrap_or_else(|_| panic!("no {needle:?} in {seen:?}"));
     };
     wait_for("sb-ready").await;
-    tx.send(TermInput::Resize(100, 30)).await.unwrap();
+    tx.send(TermInput::Resize(100, 30, None)).await.unwrap();
     tx.send(TermInput::Data("hello\r".into())).await.unwrap();
     wait_for("got:hello").await;
     tokio::time::timeout(Duration::from_secs(10), pump)

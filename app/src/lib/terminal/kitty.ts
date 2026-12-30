@@ -318,7 +318,7 @@ export class KittyGraphics {
     const data = semi < 0 ? '' : body.slice(semi + 1);
     if (keys.a === undefined && (data === 'OK' || /^E[A-Z]+:/.test(data))) return;
     const p = this.pending;
-    if (p && keys.a === undefined && keys.f === undefined) {
+    if (p && (keys.a === undefined || keys.a === 't' || keys.a === 'T') && keys.f === undefined && keys.s === undefined && keys.v === undefined) {
       p.size += data.length;
       if (p.size > this.limits.payload) {
         this.pending = null;

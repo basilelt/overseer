@@ -370,7 +370,7 @@ fn terms(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
                 if t.exited() {
                     return Err((409, "term has exited".into()));
                 }
-                t.resize(c, rw, term::client_kind(&body["client"]))
+                t.resize(c, rw, term::client_kind(&body["client"]), term::cell(body))
                     .map_err(|e| (500, e))?;
                 Ok(t.to_json())
             }),

@@ -87,6 +87,7 @@ fn osc_color(code: u8, c: [u8; 3], st: &[u8]) -> Vec<u8> {
 enum Seq {
     Color(u8, usize, usize),
     Da1(usize),
+    Graphics,
     Mode(bool, usize),
     ThemeQuery(usize),
     Other,
@@ -148,6 +149,11 @@ fn classify(s: &[u8]) -> Seq {
         None => Seq::Partial,
         Some(b']') => osc_query(s),
         Some(b'[') => csi(s),
+        Some(b'_') => match s.get(2) {
+            None => Seq::Partial,
+            Some(b'G') => Seq::Graphics,
+            Some(_) => Seq::Other,
+        },
         Some(_) => Seq::Other,
     }
 }
@@ -155,11 +161,12 @@ fn classify(s: &[u8]) -> Seq {
 #[derive(Default)]
 pub struct Scanner {
     carry: Vec<u8>,
+    graphics: bool,
     pub notify: bool,
 }
 
 impl Scanner {
-    pub fn feed(&mut self, chunk: &[u8], theme: Option<Theme>) -> Vec<u8> {
+    pub fn feed(&mut self, chunk: &[u8], theme: Option<Theme>, attached: bool) -> Vec<u8> {
         let mut out = Vec::new();
         if self.carry.is_empty() && !chunk.contains(&0x1b) {
             return out;
@@ -197,8 +204,12 @@ impl Scanner {
                     }
                     i = at + n;
                 }
+                Seq::Graphics => self.graphics = true,
                 Seq::Da1(n) => {
-                    out.extend_from_slice(DA1);
+                    if !(self.graphics && attached) {
+                        out.extend_from_slice(DA1);
+                    }
+                    self.graphics = false;
                     i = at + n;
                 }
                 Seq::ThemeQuery(n) => {
@@ -251,6 +262,7 @@ mod tests {
         let out = s.feed(
             b"\x1b[?2031h\x1b]11;?\x07\x1b[c\x1b[>0q\x1b[?u",
             Some(LIGHT),
+            false,
         );
         assert_eq!(out, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c".to_vec());
         assert!(s.notify);
@@ -259,7 +271,7 @@ mod tests {
     #[test]
     fn foreground_query_keeps_the_st_terminator() {
         let mut s = Scanner::default();
-        let out = s.feed(b"x\x1b]10;?\x1b\\y", Some(LIGHT));
+        let out = s.feed(b"x\x1b]10;?\x1b\\y", Some(LIGHT), false);
         assert_eq!(out, b"\x1b]10;rgb:1818/1818/1b1b\x1b\\".to_vec());
     }
 
@@ -269,7 +281,7 @@ mod tests {
         let q = b"ab\x1b]11;?\x07\x1b[0c";
         let mut out = Vec::new();
         for c in q.chunks(3) {
-            out.extend(s.feed(c, Some(LIGHT)));
+            out.extend(s.feed(c, Some(LIGHT), false));
         }
         assert_eq!(out, b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c".to_vec());
         assert!(s.carry.is_empty());
@@ -278,10 +290,10 @@ mod tests {
     #[test]
     fn only_da1_is_answered_without_a_theme() {
         let mut s = Scanner::default();
-        let out = s.feed(b"\x1b[?1004;2031h\x1b]11;?\x07\x1b[c", None);
+        let out = s.feed(b"\x1b[?1004;2031h\x1b]11;?\x07\x1b[c", None, false);
         assert_eq!(out, DA1.to_vec());
         assert!(s.notify);
-        s.feed(b"\x1b[?2031l", None);
+        s.feed(b"\x1b[?2031l", None, false);
         assert!(!s.notify);
     }
 
@@ -291,21 +303,53 @@ mod tests {
         let out = s.feed(
             b"\x1b[38;5;123mhi\x1b[0m\x1b]0;title\x07\x1b[?25h\x1b[2c",
             Some(LIGHT),
+            false,
         );
         assert!(out.is_empty());
         assert!(s.carry.is_empty());
         assert!(!s.notify);
     }
 
+    const ICAT: &[u8] = b"\x1b_Gi=1,a=q,t=d,s=1,v=1,f=24;AAAA\x1b\\\x1b[c";
+
+    #[test]
+    fn leaves_da1_to_the_attached_client_after_a_graphics_query() {
+        let mut s = Scanner::default();
+        assert!(s.feed(ICAT, None, true).is_empty());
+        assert_eq!(s.feed(b"\x1b[c", None, true), DA1.to_vec());
+    }
+
+    #[test]
+    fn answers_da1_after_a_graphics_query_when_nobody_is_attached() {
+        let mut s = Scanner::default();
+        assert_eq!(s.feed(ICAT, None, false), DA1.to_vec());
+    }
+
+    #[test]
+    fn a_graphics_query_split_across_chunks_still_defers_da1() {
+        let mut s = Scanner::default();
+        let mut out = Vec::new();
+        for c in ICAT.chunks(2) {
+            out.extend(s.feed(c, None, true));
+        }
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn answers_theme_query_with_dark_or_light() {
         let mut s = Scanner::default();
-        assert_eq!(s.feed(b"\x1b[?996n", Some(LIGHT)), b"\x1b[?997;2n".to_vec());
+        assert_eq!(
+            s.feed(b"\x1b[?996n", Some(LIGHT), false),
+            b"\x1b[?997;2n".to_vec()
+        );
         let dark = Theme {
             dark: true,
             ..LIGHT
         };
-        assert_eq!(s.feed(b"\x1b[?996n", Some(dark)), b"\x1b[?997;1n".to_vec());
+        assert_eq!(
+            s.feed(b"\x1b[?996n", Some(dark), false),
+            b"\x1b[?997;1n".to_vec()
+        );
     }
 
     #[test]

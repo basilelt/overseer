@@ -128,10 +128,15 @@
     if (term) mine = { cols: term.cols, rows: term.rows };
   }
 
+  function cellSize() {
+    const m = term?.renderer?.metrics;
+    return m && m.width > 0 && m.height > 0 ? { width: Math.round(m.width), height: Math.round(m.height) } : undefined;
+  }
+
   function reassert() {
     if (!term || !io || fixed) return;
     refit?.();
-    io.resize(term.cols, term.rows);
+    io.resize(term.cols, term.rows, cellSize());
     measured();
   }
 
@@ -367,7 +372,7 @@
             painting.up();
             if (!term) return;
             if (!scheduler.shown(term as unknown as PaintTarget)) conn.background?.(true);
-            if (!fixed) conn.resize(term.cols, term.rows);
+            if (!fixed) conn.resize(term.cols, term.rows, cellSize());
             measured();
           },
           down: () => {
