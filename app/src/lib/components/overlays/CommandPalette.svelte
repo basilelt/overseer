@@ -27,6 +27,7 @@
   import { extensions } from '../../extensions/extensions.svelte';
   import { runExtCommand } from '../../extensions/run';
   import { errorText } from '../../error-text';
+  import { captureFocus } from '../../focus';
 
   registerMore();
 
@@ -170,10 +171,15 @@
   }
 
   const focus = (el: HTMLInputElement) => el.focus();
+  let palette: HTMLElement;
+  const restore = captureFocus();
+  $effect(() => () => {
+    if (!document.activeElement || document.activeElement === document.body || palette.contains(document.activeElement)) restore();
+  });
 </script>
 
 <div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="palette" role="dialog" aria-modal="true" aria-label={t('title.palette')}>
+  <div class="palette" role="dialog" aria-modal="true" aria-label={t('title.palette')} bind:this={palette}>
     <label class="search">
       <Search size={15} />
       <input

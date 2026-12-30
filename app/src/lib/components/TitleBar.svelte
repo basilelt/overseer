@@ -52,7 +52,7 @@
       onclick={() => (workspace.layout.panes.length > 1 ? closePaneAt(1) : update(toggleSplit))}><Columns2 size={15} /></button
     >
     <NewSessionMenu />
-    <button class="icon-btn" data-tour="palette" title={`${t('title.palette')} (${hint('palette')})`} aria-label={t('title.palette')} onclick={() => command('palette').run()}
+    <button class="icon-btn" data-tour="palette" title={`${t('title.palette')} (${hint('palette')})`} aria-label={t('title.palette')} onmousedown={(e) => e.preventDefault()} onclick={() => command('palette').run()}
       ><Search size={15} /></button
     >
   </div>
