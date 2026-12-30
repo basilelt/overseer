@@ -465,24 +465,6 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
                     .map(|_| json!({"enabled": on})),
             ),
         },
-        ("GET", ["v1", "tasks", "agent-messaging"]) => res(
-            200,
-            crate::registry::Registry::open(&ctx.state_dir)
-                .map_err(|e| (500, e))
-                .map(|reg| json!({"enabled": crate::task_agents::agent_messaging_enabled(&reg)})),
-        ),
-        ("PUT", ["v1", "tasks", "agent-messaging"]) => match body["enabled"].as_bool() {
-            None => err(400, "enabled must be a boolean"),
-            Some(on) => res(
-                200,
-                crate::registry::Registry::open(&ctx.state_dir)
-                    .map_err(|e| (500, e))
-                    .and_then(|reg| {
-                        crate::task_agents::set_agent_messaging(&reg, on).map_err(|e| (500, e))
-                    })
-                    .map(|_| json!({"enabled": on})),
-            ),
-        },
         ("GET", ["v1", "tasks", "agent-tasks"]) => res(
             200,
             crate::registry::Registry::open(&ctx.state_dir)
@@ -579,6 +561,10 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
         ("GET", ["v1", "tasks", id, "proofs", pid]) => res(200, crate::proof::file(ctx, id, pid)),
         ("DELETE", ["v1", "tasks", id, "proofs", pid]) => {
             res(200, crate::proof::delete(ctx, id, pid))
+        }
+        ("POST", ["v1", "tasks", id, "cancel"]) => {
+            mark(Effect::Rescan);
+            res(200, crate::delegation::cancel(ctx, id, body))
         }
         ("GET", ["v1", "tasks", id, "landed"]) => res(200, task_landed(ctx, id)),
         ("GET", ["v1", "tasks", id, "overlaps"]) => {
@@ -1007,6 +993,9 @@ pub fn handle(ctx: &Ctx, r: &Request) -> (u16, Value) {
         ("GET", ["v1", "lines", id, "chat", "agents", agent]) => chat(ctx, r, id, Some(agent)),
         ("GET", ["v1", "lines", id, "commands"]) => commands(ctx, id),
         ("GET", ["v1", "lines", id, "screen"]) => crate::screen::screen_route(ctx, id),
+        ("POST", ["v1", "lines", id, "agent-message"]) => {
+            res(200, crate::delegation::message_line(ctx, id, &body))
+        }
         ("POST", ["v1", "lines", id, "keys"]) => crate::screen::keys_route(ctx, id, &body),
         ("GET", ["v1", "status"]) => match crate::current_lines(ctx) {
             Ok(lines) => {

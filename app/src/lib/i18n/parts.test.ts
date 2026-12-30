@@ -7,8 +7,9 @@ import { extEn } from './parts/ext';
 import { proofEn } from './parts/proof';
 import { websshEn } from './parts/webssh';
 import { localnetEn } from './parts/localnet';
+import { delegationEn } from './parts/delegation';
 
-const LAZY = { settings: { prefix: 'settings.', dict: settingsEn, use: 'settings.use' }, tour: { prefix: 'tour.', dict: tourEn, use: 'tour.use' }, ext: { prefix: 'ext.', dict: extEn, use: 'ext.use' }, webssh: { prefix: 'webssh.', dict: websshEn, use: 'webssh.use' }, localnet: { prefix: 'localnet.', dict: localnetEn, use: 'localnet.use' }, proof: { prefix: 'proofs.', dict: proofEn, use: 'proof.use' } };
+const LAZY = { settings: { prefix: 'settings.', dict: settingsEn, use: 'settings.use' }, tour: { prefix: 'tour.', dict: tourEn, use: 'tour.use' }, ext: { prefix: 'ext.', dict: extEn, use: 'ext.use' }, webssh: { prefix: 'webssh.', dict: websshEn, use: 'webssh.use' }, localnet: { prefix: 'localnet.', dict: localnetEn, use: 'localnet.use' }, delegation: { prefix: 'delegation.', dict: delegationEn, use: 'delegation.use' }, proof: { prefix: 'proofs.', dict: proofEn, use: 'proof.use' } };
 
 afterEach(() => {
   vi.resetModules();
@@ -16,7 +17,7 @@ afterEach(() => {
 
 describe('split English dictionary', () => {
   it('keeps every key once across the startup and lazy parts', () => {
-    const parts = [core, settingsEn, tourEn, extEn, websshEn, localnetEn, proofEn];
+    const parts = [core, settingsEn, tourEn, extEn, websshEn, localnetEn, delegationEn, proofEn];
     const total = parts.reduce((n, p) => n + Object.keys(p).length, 0);
     expect(Object.keys(en).length).toBe(total);
   });
