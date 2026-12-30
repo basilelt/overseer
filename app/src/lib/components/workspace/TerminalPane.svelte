@@ -29,6 +29,7 @@
   import { termLink, type TermLink } from '../../terminal/termlink';
   import { replayGuard, replayPaint } from '../../terminal/termreplay';
   import type { KittyTap } from '../../terminal/kittyfeed';
+  import { ReplyQueue } from '../../terminal/replyqueue';
   import { LONG_PRESS_MS, pinchFontSize, pressTimer, touchDistance } from '../../mobile/gestures';
   import { canResize, fitTo, isAgentTerm, shouldReassert, sizedElsewhere, startSize } from '../../mobile/termsize';
   import { ui, isPhone } from '../../mobile/ui.svelte';
@@ -150,9 +151,10 @@
     });
   }
 
+  const replies = new ReplyQueue((d) => io?.write(d));
   let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
   function tapKitty() {
-    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => io?.write(d), replaying: replay.replaying } as never));
+    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
   }
 
   $effect(() => void tapKitty());
@@ -387,10 +389,10 @@
         const typed = (d: string) => {
           if (!replay.allow(d)) return;
           if (!writing) toBottom();
-          if (mods.ctrl === 'off' && mods.alt === 'off') return void io?.write(d);
+          if (mods.ctrl === 'off' && mods.alt === 'off') return replies.send(d);
           const p = applyMods(d, mods);
           mods = p.mods;
-          io?.write(p.send ?? d);
+          replies.send(p.send ?? d);
         };
         term.onData(typed);
         stopIme = attachIme(el, typed);

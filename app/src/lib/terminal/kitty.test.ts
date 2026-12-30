@@ -435,6 +435,22 @@ describe('transmission', () => {
     expect(f.replies[0]).toContain('EPERM');
   });
 
+  it('reserves the reply slot of a transmission so a later reply cannot overtake it', async () => {
+    const order: string[] = [];
+    const r = rig(DESKTOP_LIMITS, { slot: () => (d) => void (d && order.push(d)) });
+    r.feed(apc('a=t,f=32,s=1,v=1,i=7', rgba(1, 1)));
+    expect(order).toEqual([]);
+    await vi.waitFor(() => expect(order).toEqual(['\x1b_Gi=7;OK\x1b\\']));
+  });
+
+  it('settles the reserved slot empty when the image is replaced before it decodes', async () => {
+    const got: (string | undefined)[] = [];
+    const r = rig(DESKTOP_LIMITS, { slot: () => (d) => void got.push(d) });
+    r.feed(apc('a=t,f=32,s=1,v=1,i=7', rgba(1, 1)));
+    r.g.reset();
+    await vi.waitFor(() => expect(got).toEqual([undefined]));
+  });
+
   it('inflates compressed data and rejects a bomb', async () => {
     const raw = new Uint8Array(4 * 4 * 4).fill(9);
     const z = new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'));

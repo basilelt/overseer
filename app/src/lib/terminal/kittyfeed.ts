@@ -14,6 +14,7 @@ export interface FeedTerm {
 
 export interface FeedHost {
   reply(data: string): unknown;
+  slot?(): (data?: string) => void;
   replaying(): boolean;
   changed?(): void;
 }
@@ -43,7 +44,7 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       return orig(data);
     }
     if (!gfx) {
-      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
+      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, slot: h.slot, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
       bindImages(tm.renderer, gfx);
     }
     gfx.feed(data, orig);
