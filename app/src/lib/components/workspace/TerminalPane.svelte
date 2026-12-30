@@ -28,6 +28,7 @@
   import { attachRetryMs } from '../../conn';
   import { termLink, type TermLink } from '../../terminal/termlink';
   import { replayGuard, replayPaint } from '../../terminal/termreplay';
+  import type { KittyGraphics } from '../../terminal/kitty';
   import { LONG_PRESS_MS, pinchFontSize, pressTimer, touchDistance } from '../../mobile/gestures';
   import { canResize, fitTo, isAgentTerm, shouldReassert, sizedElsewhere, startSize } from '../../mobile/termsize';
   import { ui, isPhone } from '../../mobile/ui.svelte';
@@ -60,6 +61,10 @@
   let scheduler!: FrameScheduler;
   let io: TermIO | null = null;
   let link: TermLink | null = null;
+  let gfx: KittyGraphics | null = null;
+  let kitty: { kitty: typeof import('../../terminal/kitty'); paint: typeof import('../../terminal/kittypaint') } | null = null;
+  let kittyLoad: Promise<void> | null = null;
+  let replaying = () => false;
   let refit: (() => void) | null = null;
   let pickFiles: ((files: File[]) => void) | null = null;
   let pastePath: ((path: string) => Promise<void>) | null = null;
@@ -147,6 +152,49 @@
     });
   }
 
+  function loadKitty(): Promise<void> {
+    kittyLoad ??= Promise.all([import('../../terminal/kitty'), import('../../terminal/kittypaint')]).then(
+      ([k, p]) => void (kitty = { kitty: k, paint: p }),
+      () => void (kittyLoad = null),
+    );
+    return kittyLoad;
+  }
+
+  function feedOutput(tm: Terminal, bytes: Uint8Array) {
+    const put = (chunk: Uint8Array) => {
+      scrolledBack = writeAnchored(tm, chunk);
+    };
+    if (!settings.kittyGraphics) {
+      if (gfx?.hasPlacements() || gfx?.images.size) {
+        gfx.reset();
+        scheduler.invalidate(tm as unknown as PaintTarget);
+      }
+      return put(bytes);
+    }
+    if (!kitty) {
+      void loadKitty();
+      return put(bytes);
+    }
+    if (!gfx) {
+      const wasm = () => (tm as unknown as { wasmTerm?: { getCursor(): { x: number } } }).wasmTerm;
+      gfx = new kitty.kitty.KittyGraphics(
+        {
+          cell: () => (tm as unknown as Internals).renderer?.metrics ?? null,
+          cols: () => tm.cols,
+          cursorX: () => wasm()?.getCursor().x ?? 0,
+          write: put,
+          reply: (data) => {
+            if (!replaying()) io?.write(data);
+          },
+          changed: () => scheduler.invalidate(tm as unknown as PaintTarget),
+        },
+        phone ? kitty.kitty.PHONE_LIMITS : kitty.kitty.DESKTOP_LIMITS,
+      );
+      kitty.paint.bindImages((tm as unknown as Internals).renderer, gfx);
+    }
+    gfx.feed(bytes, put);
+  }
+
   function toBottom() {
     term?.scrollToBottom();
   }
@@ -173,6 +221,7 @@
     const stopTouch = touchGestures();
     const modes = new ModeTracker();
     const replay = replayGuard();
+    replaying = replay.replaying;
     const painting = replayPaint(
       () => term && scheduler.hold(term as unknown as PaintTarget),
       () => term && scheduler.release(term as unknown as PaintTarget),
@@ -329,6 +378,7 @@
             scrolledBack = false;
             unseen = false;
             modes.reset();
+            gfx?.reset();
             closed = false;
             replay.begin();
             painting.begin();
@@ -340,7 +390,7 @@
             writing = true;
             const wrote = busy.since('term.write', bytes.length);
             try {
-              scrolledBack = writeAnchored(term, bytes);
+              feedOutput(term, bytes);
               if (scrolledBack) unseen = true;
             } finally {
               writing = false;
@@ -409,6 +459,8 @@
           mine = { cols, rows };
           link?.reattach();
         });
+        if (settings.kittyGraphics) await loadKitty();
+        if (disposed) return;
         await link.attach();
         ro = new ResizeObserver(([e]) => {
           if (!phone) refit?.();
@@ -447,6 +499,8 @@
       stopFocus?.();
       stopShown?.();
       link?.dispose();
+      gfx?.reset();
+      gfx = null;
       replay.dispose();
       painting.end();
       link = null;

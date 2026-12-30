@@ -58,6 +58,8 @@ is done. Agent tabs also have a **Chat** view rebuilt live from the agent's sess
 Terminals can optionally be drawn on the GPU with WebGL (Settings, Terminal, **GPU rendering**,
 off by default and experimental), which keeps long output smooth. Clicking in the line you are
 typing, in a shell or an agent like Claude Code or Codex, moves the cursor there like in a text editor.
+Terminals can also show images that programs draw with the kitty graphics protocol (Settings,
+Terminal, **Terminal images**, off by default): they stay in the scrollback and come back after a reconnect.
 The **+** menus list only the agents you have installed; the rest wait under **Not installed**,
 where one click runs an agent's install command in a new terminal, then it is ready to start.
 Coming from Switchboard, the old name of Overseer? When its data is found, Overseer offers to import
