@@ -11,7 +11,7 @@ const hoisted = vi.hoisted(() => {
     pres,
     app: {
       selected: { lineId: 'l1' } as { lineId: string } | null,
-      data: { lines: [{ line: { id: 'l1', agent: 'claude' }, local: { busy: false } }] as { line: { id: string; agent?: string }; local?: { busy?: boolean; needsInput?: boolean } }[] },
+      data: { lines: [{ line: { id: 'l1', agent: 'claude' }, local: { busy: false } }] as { line: { id: string; agent?: string; state?: string }; local?: { busy?: boolean; needsInput?: boolean } }[] },
       api: { broadcast: vi.fn(async () => ({ id: 'b', results: [{ target: 'l1', result: 'sent' }] })), chat: vi.fn(async () => ({ cursor: 3, entries: [] })) },
       notify: vi.fn(),
       onChange: (fn: () => void) => (ch.add(fn), () => ch.delete(fn)),
@@ -193,6 +193,23 @@ describe('voice controller', () => {
       expect(hoisted.app.api.broadcast).toHaveBeenCalledTimes(2);
       expect(vstate).toMatchObject({ error: null, kept: 0 });
       hoisted.app.data.lines[0].line.agent = 'claude';
+    });
+
+    it.each(['held', 'hung-up'])('sends the kept words to the open session on Retry when theirs is %s', async (state) => {
+      const { line } = hoisted.app.data.lines[0];
+      Object.assign(line, { agent: 'opencode', state });
+      hoisted.app.data.lines.push({ line: { id: 'l2' }, local: { busy: false } });
+      hoisted.app.api.broadcast.mockResolvedValueOnce({ id: 'b', results: [{ target: 'l1', result: 'refused' }] });
+      await say(text('run the tests'));
+      expect(vstate).toMatchObject({ error: 'not-sent', kept: 1 });
+      const { selected } = hoisted.app;
+      hoisted.app.selected = { ...selected, lineId: 'l2' } as typeof selected;
+      voice.retry();
+      for (let i = 0; i < 5; i++) await tick();
+      expect(hoisted.app.api.broadcast).toHaveBeenLastCalledWith(expect.objectContaining({ lineIds: ['l2'] }));
+      hoisted.app.selected = selected;
+      hoisted.app.data.lines.pop();
+      Object.assign(line, { agent: 'claude', state: undefined });
     });
 
     it('keeps the audio when the server is down, even once voice is stopped, and sends it on Retry', async () => {

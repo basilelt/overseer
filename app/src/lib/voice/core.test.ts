@@ -505,7 +505,7 @@ describe('VoiceSession', () => {
         if (!there) throw new NoSession('not loaded');
         return { lineId: to, cursor: 1 };
       });
-      const r = rig({ send, draft: () => there, exists: () => there });
+      const r = rig({ send, draft: () => there, takes: () => there });
       await r.start();
       await r.say();
       await quiet();
@@ -924,6 +924,8 @@ describe('VoiceSession', () => {
     r.frames(QUIET, 1000);
     r.v.dispatch({ type: 'disable' });
     expect(save).toHaveBeenLastCalledWith({ silent: true, known: QUIET });
+    const known = save.mock.calls.length;
+    expect(known).toBe(2);
     const next = rig({ heardBack: { load: () => ({ silent: true, known: QUIET }), save } });
     await next.start();
     await next.say();

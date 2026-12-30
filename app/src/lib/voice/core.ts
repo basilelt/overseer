@@ -57,8 +57,8 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
-  /** Whether the session still exists. */
-  exists?: (to: string) => boolean;
+  /** Whether the session is open. */
+  takes?: (to: string) => boolean;
   saved?: KeptStore;
   /** Keeps how the speakers were heard for the next time. */
   heardBack?: { load(): HeardBack | null; save(h: HeardBack): void };
@@ -152,9 +152,17 @@ export class VoiceSession {
     } finally {
       this.draining = false;
     }
-    this.vad.setStrict(this.state.phase === 'speaking');
+    this.listened(() => this.vad.setStrict(this.state.phase === 'speaking'));
     if (this.early && this.state.phase !== 'listening') this.dropEarly();
     if (this.state !== before) this.d.onState(this.state);
+  }
+
+  /** Saves how the speakers were heard once a reply is over. */
+  private listened<T>(f: () => T): T {
+    const over = this.vad.guarded;
+    const out = f();
+    if (over && !this.vad.guarded) this.d.heardBack?.save(this.vad.heardBack);
+    return out;
   }
 
   private handlers: MicHandlers = {
@@ -165,7 +173,7 @@ export class VoiceSession {
   frame(rms: number[]) {
     this.vad.setHang(this.d.config().silenceMs);
     for (const r of rms) {
-      const ev = this.vad.push(r);
+      const ev = this.listened(() => this.vad.push(r));
       if (this.vad.speaking) this.frames++;
       if (ev === 'pre') this.warmUp();
       else if (ev === 'drop') this.dropEarly();
@@ -407,7 +415,7 @@ export class VoiceSession {
       const leave = () => ((done = false), left.push(job));
       try {
         if (this.drops !== drops) continue;
-        const to = job.to ?? (job.gone && this.d.exists?.(job.gone) ? job.gone : this.d.target());
+        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : this.d.target());
         if (job.text !== undefined) {
           if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });

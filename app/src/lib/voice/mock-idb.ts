@@ -1,7 +1,7 @@
 type Req = { result?: unknown; error?: Error; onsuccess?: () => void; onerror?: () => void; onupgradeneeded?: () => void };
 
 /** The part of IndexedDB and Web Locks voice uses: share `data` and `locks` between two stores to play two windows, or a reload. */
-export function mockIdb(o: { broken?: () => boolean; full?: () => boolean } = {}) {
+export function mockIdb(o: { broken?: () => boolean; full?: () => boolean; slow?: () => boolean } = {}) {
   const data = new Map<string, unknown>();
   const answer = (f: () => unknown): Req => {
     const req: Req = {};
@@ -17,12 +17,15 @@ export function mockIdb(o: { broken?: () => boolean; full?: () => boolean } = {}
     return req;
   };
   const transaction = () => {
-    const tx: { oncomplete?: () => void; onabort?: () => void; error?: Error } = {};
+    let aborted = false;
+    const tx: { oncomplete?: () => void; onabort?: () => void; error?: Error; abort?: () => void } = { abort: () => void (aborted = true) };
     /** Only a transaction that completes has written. */
     const run = (f: () => unknown, write?: () => void) => {
       const req = answer(f);
+      const later = (f: () => void) => (write && o.slow?.() ? setTimeout(f, 8000) : queueMicrotask(f));
       queueMicrotask(() =>
-        queueMicrotask(() => {
+        later(() => {
+          if (aborted) return;
           if (!req.error && !(write && o.full?.())) return (write?.(), tx.oncomplete?.());
           tx.error = req.error ?? new Error('quota');
           tx.onabort?.();

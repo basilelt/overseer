@@ -189,6 +189,15 @@ describe('Vad', () => {
     expect(Array.from({ length: 12 }, () => [...feed(v, 0.05, 160), ...feed(v, 0.02, 80)]).flat()).toEqual([]);
   });
 
+  it('does not take speakers it hardly hears at first for headphones', () => {
+    const v = new Vad();
+    feed(v, 0.002, 500);
+    v.setStrict(true);
+    v.anchorEcho();
+    const reply = Array.from({ length: 8 }, () => [...feed(v, 0.011, 120), ...feed(v, 0.002, 80)]);
+    expect([...reply, ...Array.from({ length: 8 }, () => [...feed(v, 0.016, 160), ...feed(v, 0.008, 80)])].flat()).toEqual([]);
+  });
+
   it('starts from what the last reply sounded like before a reload', () => {
     const v = new Vad();
     feed(v, 0.003, 500);

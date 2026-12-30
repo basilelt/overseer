@@ -73,6 +73,8 @@ export class Vad {
   /** The engine said when the reply started, and nothing was heard since. */
   private due = false;
   private sound = 0;
+  /** The same for a sound too low to be a voice, which can still be the speakers. */
+  private faint = 0;
   /** When the reply was first heard, in frames since it started. */
   private came = 0;
   private before: [boolean, number] | null = null;
@@ -131,6 +133,7 @@ export class Vad {
   private enter() {
     this.due = false;
     this.sound = 0;
+    this.faint = 0;
     this.came = 0;
     this.strict = true;
     this.echo = 0;
@@ -170,6 +173,7 @@ export class Vad {
     // A voice that was there before the reply is not its echo.
     if (this.due && this.sound >= this.o.strictFrames) this.silent = true;
     this.sound = 0;
+    this.faint = 0;
     this.came = 0;
   }
 
@@ -242,10 +246,9 @@ export class Vad {
       this.longest = Math.max(this.longest, this.loudRun);
       this.age++;
       this.sound = rms >= Math.max(this.o.minRms, this.base * this.o.onRatio) ? this.sound + 1 : 0;
-      if (this.sound >= SOUND) {
-        this.due = false;
-        this.came ||= this.age;
-      }
+      this.faint = rms >= this.base * this.o.onRatio ? this.faint + 1 : 0;
+      if (this.faint >= SOUND) this.due = false;
+      if (this.sound >= SOUND) this.came ||= this.age;
       if (this.due && this.age >= ECHO_DUE) this.silent = true;
       this.echo *= this.o.echoDecay;
       const { onset } = this;

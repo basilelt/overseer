@@ -2640,8 +2640,8 @@ choice is remembered per tab. Other agents always show the terminal.
   Nothing you say is lost: you can talk for minutes, and what could not be sent stays. If the
   transcription server does not answer, the pill keeps the recording and shows **Retry** (your
   next sentence sends it too); if the agent refuses a message, it is in the message box of the
-  session's chat; with no session open, or an agent without a chat view, press **Retry** once the
-  right session is open. The browser's own recognition keeps no recording, so when that service
+  session's chat; with no session open, or an agent without a chat view, press **Retry**: it goes to
+  the session it was for, or to the one on screen if that one was closed. The browser's own recognition keeps no recording, so when that service
   fails only the words it already gave are saved. What is kept stays
   on this device when you close or reload Overseer, and **Retry** is there again when it opens. It is
   deleted as soon as it is sent or you discard it, and after a day at the latest once Overseer opens

@@ -157,6 +157,24 @@ describe('keptStore', () => {
     }
   });
 
+  it('takes back a write that ends too late', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const m = mockIdb({ slow: () => true });
+      const s = keptStore(m.idb, m.locks);
+      const job: Job = { to: 'l1', sound: sound() };
+      s.save(job);
+      const free = s.claim(job);
+      await vi.advanceTimersByTimeAsync(3 * ANSWER_MS);
+      (await free)!(true);
+      await vi.advanceTimersByTimeAsync(3 * ANSWER_MS);
+      expect(m.data.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('still deletes what was sent when the browser refuses a lock', async () => {
     const m = mockIdb();
     const s = keptStore(m.idb, { request: () => Promise.reject(new Error('no')) } as unknown as LockManager);

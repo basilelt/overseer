@@ -28,8 +28,16 @@ const bytes = (id: string) => Number(id.split(':')[1]);
 const asked = <T>(req: IDBRequest<T>, tx?: IDBTransaction) =>
   new Promise<T>((resolve, reject) => {
     const failed = () => reject(tx?.error ?? req.error ?? new Error('IndexedDB failed'));
-    const timer = setTimeout(() => reject(SILENT), ANSWER_MS);
     const done = () => (clearTimeout(timer), resolve(req.result));
+    const timer = setTimeout(() => {
+      try {
+        // Left to end late, it would bring back what was sent from memory.
+        tx?.abort();
+      } catch {
+        return done();
+      }
+      reject(SILENT);
+    }, ANSWER_MS);
     // A full disk is only told when the transaction ends.
     if (tx) (tx.oncomplete = done), (tx.onabort = failed);
     else req.onsuccess = done;
