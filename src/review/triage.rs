@@ -457,7 +457,8 @@ fn local(f: &File) -> Local {
                 }
                 let inside = depth > 0;
                 depth = (depth + lang::open_brackets(&line.text)).max(0);
-                let declares = line.text.trim_end().ends_with([';', '{', '}']);
+                let declares =
+                    line.text.trim_end().ends_with([';', '{', '}']) && !line.text.contains("//");
                 l.annotation[side as usize] = inside || depth > 0 || !declares;
             }
         }
@@ -627,7 +628,6 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                 };
                 (indent(l).len() >= top && t.starts_with([')', '}']))
                     || t.starts_with("where")
-                    || (langs[f] == Lang::Other && t.starts_with('#'))
                     || indent(l).len() > top
                     || lang::movable(langs[f], l)
             })
@@ -645,25 +645,6 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
         cut
     };
     const REACH: usize = 64;
-    let above = |(f, h, start): Loc| {
-        let (hunk, side) = (&ls[f].hunks[h], side((f, h, start)));
-        let own = |&k: &usize| !hunk[k].change || hunk[k].add as usize == side;
-        let (mut found, mut kept) = (vec![], false);
-        for (n, k) in (0..start).rev().filter(own).enumerate() {
-            if hunk[k].annotation[side] {
-                found.push(hunk[k].norm);
-                kept |= !hunk[k].change;
-            } else if hunk[k].norm != 0 && !remark((f, h, k)) {
-                break;
-            }
-            if n == REACH {
-                kept = true;
-                break;
-            }
-        }
-        found.reverse();
-        (found, kept)
-    };
     let below = |(f, h, last): Loc| -> Vec<u64> {
         let (hunk, side) = (&ls[f].hunks[h], side((f, h, last)));
         let more = (last + 1..hunk.len())
@@ -674,9 +655,23 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
             .map(|k| hunk[k].norm)
             .collect()
     };
-    let left_behind = |at: Loc, last: usize, from: Loc| {
-        let (found, kept) = above(at);
-        kept && found != above(from).0 && found != below((at.0, at.1, last))
+    let left_behind = |(f, h, start): Loc, last: usize| {
+        let (hunk, side) = (&ls[f].hunks[h], side((f, h, start)));
+        let own = |&k: &usize| !hunk[k].change || hunk[k].add as usize == side;
+        let (mut found, mut kept) = (vec![], false);
+        for (n, k) in (0..start).rev().filter(own).enumerate() {
+            if n == REACH {
+                return true;
+            }
+            if hunk[k].annotation[side] {
+                found.push(hunk[k].norm);
+                kept |= !hunk[k].change;
+            } else if hunk[k].norm != 0 && !remark((f, h, k)) {
+                break;
+            }
+        }
+        found.reverse();
+        kept && found != below((f, h, last))
     };
     let step = |(f, h, l): Loc, back: bool| -> Option<Loc> {
         let hunk = &ls[f].hunks[h];
@@ -768,7 +763,7 @@ fn moves(files: &[File], ls: &[Arc<Local>]) -> HashMap<Loc, Loc> {
                     }
                     (first, start) = (a, b.2);
                 }
-                if left_behind((fi, hi, start), last, first) {
+                if left_behind((fi, hi, start), last) {
                     continue;
                 }
                 let side = h[last].add;
@@ -1195,6 +1190,10 @@ mod tests {
                 "a.tsx",
                 "-const hi = <p id=\"a\">Hello, {first} {last}\n+const hi = <p id=\"a\">Hello, {first}{last}\n",
             ),
+            ("a.svelte", "-.menu [open]:not(.x) {\n+.menu[open]:not(.x) {\n"),
+            ("a.svelte", "-a *:not(.x) {\n+a*:not(.x) {\n"),
+            ("a.svelte", "-  and (max-width: 600px) {\n+  and(max-width: 600px) {\n"),
+            ("a.tsx", "-  Total {count} (net) {\n+  Total {count}(net) {\n"),
             ("a.svelte", "-    calc(1px + 2px);\n+    calc(1px +2px);\n"),
             ("a.ts", "-<p>{{ first }} {{ last }}</p>\n+<p>{{ first }}{{ last }}</p>\n"),
         ] {
@@ -1394,6 +1393,42 @@ mod tests {
             );
             assert!(t.by_kind["move"] >= 6, "{path} {:?}", t.by_kind);
         }
+        let far = format!("[Conditional]\n{}", " /// note\n".repeat(70));
+        for (path, start, end) in [
+            ("a.py", "@admin", " def b(r):\n     pass\n @admin\n"),
+            ("a.c", "#else", " int b;\n #else\n"),
+            ("a.c", "# if BAR", " # endif\n"),
+            ("a.c", "#pragma GCC optimize(\"O0\")", " int b;\n"),
+            ("a.cs", "[Authorize] // see ticket;", " int b;\n"),
+            ("a.cs", far.trim_end(), " int b;\n"),
+            ("a.cpp", "[[nodiscard]]", " int b;\n"),
+            ("a.php", "#[Admin]", " $b = 1;\n"),
+        ] {
+            let body = |k: &str| {
+                if path == "a.py" {
+                    format!("{k}def purge(db):\n{k}    db.purge_everything(now=True)\n{k}    return db.done\n")
+                } else {
+                    format!(
+                        "{k}static int purge(int a) {{\n{k}  return look_up_the_thing(a);\n{k}}}\n"
+                    )
+                }
+            };
+            let f = file(
+                path,
+                &format!(
+                    "@@ -1,99 +1,99 @@\n {start}\n{}{end}{}",
+                    body("-"),
+                    body("+")
+                ),
+            );
+            let got = analyze(&[f]).by_kind;
+            assert!(
+                got.get("logic").is_some_and(|n| *n >= 3),
+                "{path} {start} {got:?}"
+            );
+        }
+        let define = "static int f(int a) {\n  return look_up_the_thing(a);\n}\n#define FAST 1";
+        assert!(moved("a.c", define, define).get("logic").is_some());
         let guard = "@permission_required(\"billing.delete_invoice\")";
         let a = file("a.py", &format!("@@ -1,1 +1,0 @@\n-{guard}\n"));
         let b = file("b.py", &format!("@@ -1,0 +1,1 @@\n+{guard}\n"));

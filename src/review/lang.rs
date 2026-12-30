@@ -321,6 +321,14 @@ fn spaced(text: &str) -> bool {
     })
 }
 
+fn signature(t: &str) -> bool {
+    let head = t.strip_suffix(") {").unwrap_or("");
+    let query = ["and ", "or ", "not ", "only "];
+    head.starts_with(char::is_alphabetic)
+        && !query.iter().any(|q| head.starts_with(q))
+        && !head.contains(['{', '}', '*', '[', ':', '#', '&'])
+}
+
 pub fn statement(path: &str, code: &str) -> bool {
     let t = code.trim();
     let marked = ["</", "/>", "?>", "{{", "&nbsp;", "calc("];
@@ -338,7 +346,7 @@ pub fn statement(path: &str, code: &str) -> bool {
     let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
     let assigns = t.contains('=');
     (t.ends_with(';') && (assigns || t.contains('(') || t.starts_with("return ")))
-        || (t.ends_with(") {") && !t.starts_with('@'))
+        || signature(t)
         || (assigns && starts(&["const ", "let ", "export const "]))
         || starts(&[
             "if (",
@@ -368,7 +376,15 @@ pub fn annotation(path: &str, line: &str) -> bool {
         _ if t.starts_with('@') => true,
         Lang::Rust => starts(&["#[", "#!["]),
         Lang::Other => {
-            starts(&["#[", "#if", "#el", "[["]) || (extension(path) == "cs" && t.starts_with('['))
+            let directive = t.strip_prefix('#').map_or("", str::trim_start);
+            let pragma = directive
+                .strip_prefix("pragma ")
+                .map_or("", str::trim_start);
+            let neutral = ["", "once", "mark", "region", "endregion"];
+            starts(&["#[", "[["])
+                || ["if", "el"].iter().any(|d| directive.starts_with(d))
+                || !neutral.contains(&pragma.split_whitespace().next().unwrap_or(""))
+                || (extension(path) == "cs" && t.starts_with('['))
         }
         _ => false,
     }
