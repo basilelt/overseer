@@ -460,14 +460,11 @@ describe('VoiceSession', () => {
       return { p, grant, deny };
     };
 
-    it('reports waiting only when the prompt stays open past the grace period, and clears it on grant', async () => {
+    it('reports waiting as soon as the first microphone request starts and clears it on grant', async () => {
       const g = pending();
       const onMicWait = vi.fn();
       const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
       r.v.dispatch({ type: 'enable' });
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS - 50);
-      expect(onMicWait).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(100);
       expect(onMicWait).toHaveBeenLastCalledWith(true);
       g.grant(r.mic);
       await settle();
@@ -475,12 +472,28 @@ describe('VoiceSession', () => {
       expect(onMicWait).toHaveBeenCalledTimes(2);
     });
 
-    it('never flickers waiting when the microphone opens at once', async () => {
+    it('does not flash waiting when the microphone is opened again after it worked once', async () => {
       const onMicWait = vi.fn();
       const r = rig({ onMicWait });
       await r.start();
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS * 2);
+      onMicWait.mockClear();
+      r.v.dispatch({ type: 'suspend' });
+      r.v.dispatch({ type: 'resume' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS - 50);
       expect(onMicWait).not.toHaveBeenCalled();
+    });
+
+    it('reports waiting on a reopen that stays pending past the grace period', async () => {
+      const g = pending();
+      const onMicWait = vi.fn();
+      const r = rig({ onMicWait });
+      await r.start();
+      (r.deps.open as ReturnType<typeof vi.fn>).mockReturnValueOnce(g.p);
+      onMicWait.mockClear();
+      r.v.dispatch({ type: 'suspend' });
+      r.v.dispatch({ type: 'resume' });
+      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
+      expect(onMicWait).toHaveBeenLastCalledWith(true);
     });
 
     it('clears waiting when the permission is denied', async () => {
@@ -488,7 +501,6 @@ describe('VoiceSession', () => {
       const onMicWait = vi.fn();
       const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
       r.v.dispatch({ type: 'enable' });
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
       g.deny(Object.assign(new Error('no'), { code: 'mic-denied' }));
       await settle();
       expect(onMicWait).toHaveBeenLastCalledWith(false);
@@ -533,11 +545,9 @@ describe('VoiceSession', () => {
       const onMicWait = vi.fn();
       const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
       r.v.dispatch({ type: 'enable' });
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
       r.v.dispatch({ type: 'suspend' });
       expect(onMicWait).toHaveBeenLastCalledWith(false);
       r.v.dispatch({ type: 'resume' });
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
       expect(onMicWait).toHaveBeenLastCalledWith(true);
     });
 
@@ -546,7 +556,6 @@ describe('VoiceSession', () => {
       const onMicWait = vi.fn();
       const r = rig({ open: vi.fn(() => g.p as never), onMicWait });
       r.v.dispatch({ type: 'enable' });
-      await vi.advanceTimersByTimeAsync(MIC_WAIT_MS + 10);
       r.v.dispatch({ type: 'disable' });
       expect(onMicWait).toHaveBeenLastCalledWith(false);
       g.grant(r.mic);

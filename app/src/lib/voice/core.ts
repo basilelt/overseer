@@ -56,6 +56,7 @@ export class VoiceSession {
   private mic: Mic | null = null;
   private inflight = false;
   private wanted = false;
+  private opened = false;
   private vad = new Vad();
   private echo: EchoGuard;
   private sess: SttSession | null = null;
@@ -202,13 +203,15 @@ export class VoiceSession {
   private async openMic() {
     this.wanted = true;
     this.micWait(false);
-    this.waitTimer = setTimeout(() => this.micWait(true), MIC_WAIT_MS);
+    if (this.opened) this.waitTimer = setTimeout(() => this.micWait(true), MIC_WAIT_MS);
+    else this.micWait(true);
     if (this.inflight) return;
     this.inflight = true;
     try {
       const mic = await this.d.open(this.handlers);
       this.inflight = false;
       this.micWait(false);
+      this.opened = true;
       if (!this.wanted) return mic.close();
       this.mic = mic;
     } catch (e) {
