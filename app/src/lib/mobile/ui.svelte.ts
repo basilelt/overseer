@@ -57,6 +57,10 @@ function trackKeyboard(): () => void {
   };
   apply();
   addEventListener('overseer:keyboard', shell);
+  try {
+    const boot = (globalThis as { OverseerInsets?: { get(): string } }).OverseerInsets;
+    if (boot && JSON.parse(boot.get()).open === true) shell({ detail: { open: true } } as unknown as Event);
+  } catch {}
   vv.addEventListener('resize', schedule);
   vv.addEventListener('scroll', pin);
   addEventListener('resize', schedule);

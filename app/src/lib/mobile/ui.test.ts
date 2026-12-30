@@ -326,6 +326,14 @@ describe('mobile layout', () => {
       stop();
     });
 
+    it('picks up a keyboard that is already open when the page starts, as after a reload', () => {
+      vi.stubGlobal('OverseerInsets', { get: () => JSON.stringify({ open: true, top: 24, right: 0, bottom: 0, left: 0 }) });
+      page.activeElement = el('body');
+      const stop = startLayout();
+      expect(doc.classes.has('kb')).toBe(true);
+      stop();
+    });
+
     it('keeps the page at the top when the native keyboard opens', () => {
       const stop = startLayout();
       vi.mocked(globalThis.scrollTo).mockClear();

@@ -39,7 +39,7 @@ describe('ChatView while a resumed agent starts', () => {
 });
 
 describe('CSS guard: phone chat above the keyboard in a short landscape viewport', () => {
-  const SHORT = '@media (max-height: 500px) and (orientation: landscape)';
+  const SHORT = '@media (max-height: 500px) and (min-width: 560px)';
 
   it('hides the status header and the running agents row so the composer stays on screen', () => {
     expect(declOf(chatSrc, ':global(:root.kb) .phone .head', 'display', SHORT)).toBe('none');

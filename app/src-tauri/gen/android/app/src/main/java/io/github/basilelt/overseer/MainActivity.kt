@@ -16,7 +16,7 @@ class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var night: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
   private var imeOpen = false
-  @Volatile private var safe = "{\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}"
+  @Volatile private var safe = "{\"open\":false,\"top\":0,\"right\":0,\"bottom\":0,\"left\":0}"
 
   inner class Insets {
     @JavascriptInterface
@@ -40,7 +40,7 @@ class MainActivity : TauriActivity() {
       if (view.paddingBottom != bottom) view.setPadding(0, 0, 0, bottom)
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       val d = resources.displayMetrics.density
-      val next = "{\"top\":${bars.top / d},\"right\":${bars.right / d},\"bottom\":${if (open) 0f else bars.bottom / d},\"left\":${bars.left / d}}"
+      val next = "{\"open\":$open,\"top\":${bars.top / d},\"right\":${bars.right / d},\"bottom\":${if (open) 0f else bars.bottom / d},\"left\":${bars.left / d}}"
       if (next != safe) {
         safe = next
         webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:insets',{detail:$next}))", null)
