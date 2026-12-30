@@ -304,7 +304,7 @@ pub static AGENTS: &[Agent] = &[
         profile: ProfileKind::MarkdownSubagents,
         effort_levels: AGY_EFFORTS,
         auto_approve: Some(&["--mode=auto"]),
-        approval_overrides: &["--mode"],
+        approval_overrides: &["--mode", "--dangerously-skip-permissions"],
         name: "Antigravity",
         bin: "agy",
         install: Install::Manual("see https://antigravity.google/download"),
@@ -509,49 +509,230 @@ pub fn auto_approve_args(id: &str) -> Option<&'static [&'static str]> {
     get(id)?.auto_approve
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Level {
+    ReadOnly,
+    Ask,
+    Permissive,
+}
+
+struct Hit {
+    start: usize,
+    len: usize,
+    approval: bool,
+    level: Option<Level>,
+}
+
+const STRIP_ONLY: &[(&str, &[&str])] = &[
+    ("claude", &["--allowedTools", "--allowed-tools"]),
+    ("gemini", &["--allowed-tools"]),
+    ("copilot", &["--allow-tool"]),
+];
+
+fn takes_value(id: &str, name: &str) -> bool {
+    match id {
+        "claude" => name == "--permission-mode",
+        "codex" => matches!(
+            name,
+            "--ask-for-approval" | "-a" | "--sandbox" | "-s" | "--config" | "-c"
+        ),
+        "gemini" => name == "--approval-mode",
+        "agy" => name == "--mode",
+        "vibe" => name == "--agent",
+        _ => false,
+    }
+}
+
+fn clean(v: &str) -> String {
+    v.trim().trim_matches(['"', '\'']).to_ascii_lowercase()
+}
+
+fn codex_sandbox(v: &str) -> Option<Level> {
+    (v == "read-only").then_some(Level::ReadOnly)
+}
+
+fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
+    let v = clean(value);
+    Some(match id {
+        "claude" if name == "--permission-mode" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "acceptedits" | "auto" | "bypasspermissions" | "dontask" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "codex" => {
+            if !takes_value(id, name) {
+                return Some(Level::Permissive);
+            }
+            let (key, val) = match name {
+                "-c" | "--config" => {
+                    let (k, val) = value.split_once('=').unwrap_or((value, ""));
+                    (clean(k), clean(val))
+                }
+                "-s" | "--sandbox" => ("sandbox_mode".to_string(), v),
+                _ => ("approval_policy".to_string(), v),
+            };
+            if key == "sandbox_mode" {
+                return codex_sandbox(&val);
+            }
+            if val == "never" {
+                Level::Permissive
+            } else {
+                Level::Ask
+            }
+        }
+        "gemini" if name == "--approval-mode" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "yolo" | "auto_edit" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "agy" if name == "--mode" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "auto" | "accept-edits" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "vibe" if name == "--agent" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "auto-approve" | "accept-edits" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        _ => Level::Permissive,
+    })
+}
+
+fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
+    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
+    let strip_only = STRIP_ONLY
+        .iter()
+        .find(|(a, _)| *a == id)
+        .map_or(&[][..], |(_, f)| *f);
+    let mut hits = vec![];
+    let mut i = 0;
+    while i < extra.len() {
+        let arg = &extra[i];
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)));
+        let config = id == "codex" && matches!(name, "-c" | "--config");
+        let sandbox = id == "codex" && matches!(name, "-s" | "--sandbox");
+        if strip_only.contains(&name) {
+            let mut len = 1;
+            if inline.is_none() {
+                while extra.get(i + len).is_some_and(|n| !n.starts_with('-')) {
+                    len += 1;
+                }
+            }
+            hits.push(Hit {
+                start: i,
+                len,
+                approval: false,
+                level: None,
+            });
+            i += len;
+            continue;
+        }
+        if !(overrides.contains(&name) || config || sandbox) {
+            i += 1;
+            continue;
+        }
+        let mut len = 1;
+        let value = match inline {
+            Some(v) => Some(v.to_string()),
+            None if takes_value(id, name) => extra
+                .get(i + 1)
+                .filter(|n| !n.starts_with('-'))
+                .inspect(|_| len = 2)
+                .cloned(),
+            None => None,
+        };
+        let key = value
+            .as_deref()
+            .and_then(|v| v.split_once('=').map(|(k, _)| clean(k)));
+        let relevant = !config || matches!(key.as_deref(), Some("approval_policy" | "sandbox_mode"));
+        if relevant {
+            let sandbox_only =
+                sandbox || (config && key.as_deref() == Some("sandbox_mode"));
+            hits.push(Hit {
+                start: i,
+                len,
+                approval: !sandbox_only,
+                level: level_of(id, name, value.as_deref().unwrap_or("")),
+            });
+        }
+        i += len;
+    }
+    hits
+}
+
 pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     let Some(flags) = auto_approve_args(id) else {
         return vec![];
     };
-    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
-    let set = extra.iter().any(|arg| {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(n, _)| n);
-        overrides.contains(&name)
-    });
-    if set {
+    if scan(id, extra).iter().any(|h| h.approval) {
         vec![]
     } else {
         flags.iter().map(|f| (*f).to_string()).collect()
     }
 }
 
-const TAKES_VALUE: [&str; 5] = [
-    "--ask-for-approval",
-    "--approval-mode",
-    "--mode",
-    "--agent",
-    "--permission-mode",
-];
-
 pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
-    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
-    let mut out = vec![];
-    let mut skip_value = false;
-    for arg in extra {
-        if skip_value {
-            skip_value = false;
-            if !arg.starts_with('-') {
-                continue;
+    let hits = scan(id, extra);
+    extra
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !hits.iter().any(|h| (h.start..h.start + h.len).contains(i)))
+        .map(|(_, a)| a.clone())
+        .collect()
+}
+
+pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
+    let hits = scan(id, extra);
+    let mut level = hits
+        .iter()
+        .filter(|h| h.approval)
+        .filter_map(|h| h.level)
+        .min()
+        .unwrap_or(
+            if auto && auto_approve_args(id).is_some() && !hits.iter().any(|h| h.approval) {
+                Level::Permissive
+            } else {
+                Level::Ask
+            },
+        );
+    if hits.iter().any(|h| h.level == Some(Level::ReadOnly)) {
+        level = Level::ReadOnly;
+    }
+    level
+}
+
+pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        "claude" => Some(&["--permission-mode", "plan"]),
+        "codex" => Some(&["--sandbox", "read-only", "--ask-for-approval", "on-request"]),
+        "gemini" => Some(&["--approval-mode=plan"]),
+        "agy" => Some(&["--mode=plan"]),
+        _ => None,
+    }
+}
+
+const NEUTRAL_PERMISSION_ENV: &[(&str, &str)] = &[("opencode", "OPENCODE_PERMISSION")];
+
+pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env
+        .into_iter()
+        .filter_map(|(k, v)| {
+            if id == "opencode" && k == "OPENCODE_CONFIG_CONTENT" {
+                let mut cfg: Value = serde_json::from_str(&v).ok()?;
+                cfg.as_object_mut()?.remove("permission");
+                return Some((k, cfg.to_string()));
             }
+            Some((k, v))
+        })
+        .collect();
+    for (agent, key) in NEUTRAL_PERMISSION_ENV {
+        if *agent == id {
+            out.retain(|(k, _)| k != key);
+            out.push(((*key).to_string(), "{\"*\":\"ask\"}".to_string()));
         }
-        let (name, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), false), |(n, _)| (n, true));
-        if overrides.contains(&name) {
-            skip_value = !inline && TAKES_VALUE.contains(&name);
-            continue;
-        }
-        out.push(arg.clone());
     }
     out
 }

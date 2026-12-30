@@ -703,3 +703,115 @@ fn a_task_an_agent_filed_can_still_be_queued_after_its_parent_is_deleted() {
     );
     assert_eq!(code, 200, "{v}");
 }
+
+fn strict_root(app: &App, wt: &str, agent: &str) -> Value {
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": agent, "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": agent}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    root
+}
+
+#[test]
+fn equivalent_permissive_switches_do_not_escape_the_cap() {
+    let cases: [(&str, &str, &[&str]); 11] = [
+        ("claude", "codex", &["-c", "approval_policy=\"never\""]),
+        (
+            "claude",
+            "codex",
+            &["--config=sandbox_mode=\"danger-full-access\""],
+        ),
+        ("claude", "codex", &["--full-auto"]),
+        ("claude", "codex", &["--yolo"]),
+        ("claude", "codex", &["-s", "danger-full-access"]),
+        ("codex", "claude", &["--permission-mode", "bypassPermissions"]),
+        ("codex", "claude", &["--permission-mode=acceptEdits"]),
+        ("codex", "claude", &["--allowedTools", "Bash", "Edit"]),
+        ("claude", "gemini", &["--approval-mode", "yolo"]),
+        ("claude", "gemini", &["--yolo"]),
+        ("claude", "agy", &["--dangerously-skip-permissions"]),
+    ];
+    for (n, (parent, agent, flags)) in cases.iter().enumerate() {
+        let start: Vec<Value> = flags.iter().map(|f| json!(f)).collect();
+        let app = App::new(
+            &format!("xa-equiv-{n}"),
+            json!({"autoConcurrency": 4, "startArgs": start}),
+        );
+        let wt = app.fx.wt.to_string_lossy().into_owned();
+        let root = strict_root(&app, &wt, parent);
+        let cmd = started_child(&app, &wt, &root, agent);
+        let joined = cmd.join(" ");
+        for f in flags.iter().filter(|f| f.starts_with('-')) {
+            let name = f.split('=').next().unwrap();
+            assert!(!cmd.iter().any(|c| c.split('=').next() == Some(name)), "{agent}: {joined}");
+        }
+        assert!(
+            !joined.contains("approval_policy") && !joined.contains("sandbox_mode"),
+            "{agent}: {joined}"
+        );
+        assert!(!joined.contains("Bash"), "{agent}: {joined}");
+    }
+}
+
+#[test]
+fn a_read_only_parent_gives_its_children_the_closest_read_only_mode() {
+    let app = App::new(
+        "xa-readonly",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--sandbox", "read-only"]),
+        "{cmd:?}"
+    );
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "gemini");
+    assert!(cmd.iter().any(|s| s == "--approval-mode=plan"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "agy");
+    assert!(cmd.iter().any(|s| s == "--mode=plan"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_read_only_parent_cannot_delegate_to_an_agent_without_a_read_only_mode() {
+    let app = App::new(
+        "xa-readonly-closed",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let (code, v) = child(&app, &wt, &id(&root), "part", "opencode");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("read-only"), "{v}");
+}
+
+#[test]
+fn a_read_only_cap_reaches_grandchildren() {
+    let app = App::new(
+        "xa-readonly-deep",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let (code, c) = child(&app, &wt, &id(&root), "mid", "codex");
+    assert_eq!(code, 201, "{c}");
+    let mid = wait_for(|| {
+        let t = task(&app, &id(&c));
+        t["termId"].is_string().then_some(t)
+    });
+    let cmd = started_child(&app, &wt, &mid, "gemini");
+    assert!(cmd.iter().any(|s| s == "--approval-mode=plan"), "{cmd:?}");
+}

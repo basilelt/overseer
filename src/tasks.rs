@@ -724,6 +724,7 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
                     return Err(bad(format!("agent {agent} is not installed")));
                 }
                 crate::delegation::check_spawn(&all(&reg)?, p, &project)?;
+                crate::delegation::check_child(ctx, &reg, p, agent)?;
             }
         }
     }
@@ -1190,7 +1191,8 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
-    let capped = !crate::delegation::may_auto_approve(ctx, &reg, &t).map_err(|e| (500, e))?;
+    let cap = crate::delegation::check_cap(ctx, &reg, &t)?;
+    let capped = cap != crate::delegation::Cap::None;
     let auto_approve = auto_approve && !capped;
     let wt = if here {
         in_place(&mut t)
@@ -1226,6 +1228,7 @@ fn launch(
     let mut p = applied(ctx, &t);
     if capped {
         p.extra = crate::agents::without_approval_overrides(agent.id, &p.extra);
+        p.env = crate::agents::capped_env(agent.id, p.env);
     }
     let injected = match agent.mcp {
         crate::agents::Mcp::Codex => crate::codex::overseer_mcp(
@@ -1243,6 +1246,15 @@ fn launch(
     };
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
+    let read_only: Vec<String> = match cap {
+        crate::delegation::Cap::ReadOnly => crate::agents::read_only_args(agent.id)
+            .unwrap_or_default()
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect(),
+        _ => vec![],
+    };
+    launch.extra.extend(read_only.iter().cloned());
     launch.extra.extend(extra.iter().cloned());
     let cmd = argv(
         ctx,
@@ -1256,6 +1268,7 @@ fn launch(
     let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
     flags.extend(p.extra.iter().cloned());
+    flags.extend(read_only);
     if auto_approve {
         let mut set = launch.extra.clone();
         if agent.start_args {
