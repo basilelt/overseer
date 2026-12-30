@@ -28,7 +28,7 @@ done
 [ -n "$addr" ] || { cat "$demo/api.log"; exit 1; }
 url="http://$addr"
 as_admin() { curl -fsS -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' "$@"; }
-user=$(as_admin -d '{"name":"demo"}' "$url/v1/users" | jq -r .token)
+user=$(as_admin -d '{"name":"demo@example.com"}' "$url/v1/users" | jq -r .token)
 as_user() { curl -fsS -H "Authorization: Bearer $user" -H 'Content-Type: application/json' "$@"; }
 relay() {
   as_user -o /dev/null -d "{\"id\":\"$2\",\"kind\":\"$3\",\"args\":$4}" "$url/v1/lines/$1/commands"
@@ -44,7 +44,7 @@ say "api on $url; this station is demo-st1 (acceptRemoteCommands on), a second o
 mkdir -p "$OVERSEER_STATE_DIR"
 printf '{"stationId":"demo-st1","owner":"demo@example.com","acceptRemoteCommands":true,"ssh":{"demo-vm2":"dev@vm2.example"}}\n' \
   >"$OVERSEER_STATE_DIR/config.json"
-as_admin -d '{"stationId":"demo-st1","kind":"vm"}' "$url/v1/stations" | jq -r .token | sb enroll --api "$url"
+as_admin -d '{"stationId":"demo-st1","kind":"vm","owner":"demo@example.com"}' "$url/v1/stations" | jq -r .token | sb enroll --api "$url"
 start_agent agent "$SID"
 ID=$(line_id "$SID")
 PANE=$(pane_of "$SID")
@@ -82,7 +82,7 @@ find "$vm/claude" -type f | while read -r f; do
     -e "s#{{CLONE}}#/home/demo/clone#g" "$f" >"$f.tmp" && mv "$f.tmp" "$f"
 done
 printf '{"stationId":"demo-vm2","owner":"demo@example.com"}\n' >"$vm/state/config.json"
-as_admin -d '{"stationId":"demo-vm2","kind":"vm"}' "$url/v1/stations" | jq -r .token |
+as_admin -d '{"stationId":"demo-vm2","kind":"vm","owner":"demo@example.com"}' "$url/v1/stations" | jq -r .token |
   OVERSEER_STATE_DIR="$vm/state" "$SB" enroll --api "$url"
 OVERSEER_STATE_DIR="$vm/state" CLAUDE_CONFIG_DIR="$vm/claude" CODEX_HOME="$vm/codex" \
   "$SB" sync --once

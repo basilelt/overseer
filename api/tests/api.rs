@@ -48,6 +48,38 @@ impl Station {
         self.send(json!({ "kind": "hello", "stationId": station, "daemonVersion": "test", "lastAckedSeq": last }));
         self.recv()
     }
+
+    fn hello_with(&mut self, station: &str, policy: Value) -> Value {
+        let mut h = json!({ "kind": "hello", "stationId": station, "daemonVersion": "test", "lastAckedSeq": 0 });
+        h.as_object_mut()
+            .unwrap()
+            .extend(policy.as_object().unwrap().clone());
+        self.send(h);
+        self.recv()
+    }
+
+    fn snapshot(&mut self, seq: i64, lines: Value) -> Value {
+        self.send(json!({ "kind": "snapshot", "seq": seq, "lines": lines }));
+        self.recv()
+    }
+
+    fn others(&mut self) -> Value {
+        self.send(json!({ "kind": "heartbeat" }));
+        self.recv()
+    }
+
+    fn closed(&mut self) -> bool {
+        loop {
+            match self.0.read() {
+                Ok(Message::Close(_)) => return true,
+                Err(tungstenite::Error::Io(e)) => {
+                    return e.kind() == std::io::ErrorKind::ConnectionReset
+                }
+                Err(_) => return true,
+                Ok(_) => {}
+            }
+        }
+    }
 }
 
 fn line(id: &str, station: &str, owner: &str, state: &str, ticket: Option<&str>) -> Value {
@@ -150,11 +182,15 @@ impl Srv {
     }
 
     fn enrol(&self, station: &str, kind: &str) -> String {
+        self.enrol_for(station, kind, "alice")
+    }
+
+    fn enrol_for(&self, station: &str, kind: &str, owner: &str) -> String {
         let (st, v) = self.http(
             "POST",
             "/v1/stations",
             Some(ADMIN),
-            Some(json!({ "stationId": station, "kind": kind })),
+            Some(json!({ "stationId": station, "kind": kind, "owner": owner })),
         );
         assert_eq!(st, 201, "{v}");
         v["token"].as_str().unwrap().to_string()
@@ -311,7 +347,7 @@ fn two_stations_lines_appear_in_one_read_and_tokens_are_hashed() {
 
     let (st, v) = srv.http("GET", "/v1/lines?owner=alice", Some(&u), None);
     assert_eq!(st, 200);
-    assert_eq!(ids(&v), ["mac-bob-1", "vm-node2-dev1-1"]);
+    assert_eq!(ids(&v), ["mac-bob-1", "mac-bob-2", "vm-node2-dev1-1"]);
     assert!(v
         .as_array()
         .unwrap()
@@ -331,7 +367,7 @@ fn two_stations_lines_appear_in_one_read_and_tokens_are_hashed() {
         ["vm-node2-dev1-1"]
     );
     let (st, one) = srv.http("GET", "/v1/lines/mac-bob-2", Some(&u), None);
-    assert_eq!((st, one["line"]["owner"].as_str()), (200, Some("bob")));
+    assert_eq!((st, one["line"]["owner"].as_str()), (200, Some("alice")));
     assert_eq!(srv.http("GET", "/v1/lines/nope", Some(&u), None).0, 404);
 
     let stored = srv.stored_bytes();
@@ -441,7 +477,7 @@ fn station_offline_ten_minutes_resyncs_without_duplicates() {
 fn relayed_hold_is_audited_and_content_is_not_stored() {
     let srv = Srv::start();
     let t = srv.enrol("vm", "vm");
-    let u = srv.user("bob");
+    let u = srv.user("alice");
     let mut s = srv.station("vm", &t).unwrap();
     s.hello("vm", 0);
     s.send(json!({ "kind": "snapshot", "seq": 1, "lines": [line("vm-1", "vm", "alice", "idle", None)] }));
@@ -452,7 +488,7 @@ fn relayed_hold_is_audited_and_content_is_not_stored() {
     assert_eq!(st, 202, "{cmd}");
     assert_eq!(
         (cmd["status"].as_str(), cmd["requestedBy"].as_str()),
-        (Some("pending"), Some("bob"))
+        (Some("pending"), Some("alice"))
     );
     let frame = s.recv();
     assert_eq!(
@@ -471,7 +507,7 @@ fn relayed_hold_is_audited_and_content_is_not_stored() {
     let a = audit();
     assert_eq!(a.as_array().unwrap().len(), 1);
     assert_eq!(a[0]["reason"], "agent is mid-turn");
-    assert_eq!(a[0]["requestedBy"], "bob");
+    assert_eq!(a[0]["requestedBy"], "alice");
     assert!(a[0]["completedAt"].is_string());
 
     assert_eq!(
@@ -706,6 +742,7 @@ fn webhooks_are_hmac_signed() {
 #[test]
 fn post_lines_starts_on_a_runner_without_storing_the_prompt() {
     let srv = Srv::start();
+    srv.app.act_for_others(vec!["feedback-hub".into()]);
     let u = srv.user("feedback-hub");
     let prompt = "USER-FEEDBACK-CONTENT-4242";
     let body = json!({
@@ -721,7 +758,10 @@ fn post_lines_starts_on_a_runner_without_storing_the_prompt() {
 
     let t = srv.enrol("runner-3", "runner");
     let mut s = srv.station("runner-3", &t).unwrap();
-    s.hello("runner-3", 0);
+    s.hello_with(
+        "runner-3",
+        json!({ "owner": "alice", "trustedRequesters": ["feedback-hub"] }),
+    );
     s.send(json!({ "kind": "snapshot", "seq": 1, "lines": [] }));
     s.recv();
 
@@ -828,4 +868,507 @@ fn failed_snapshot_asks_for_a_resync_then_closes_the_connection() {
         srv.count("SELECT last_seq FROM stations WHERE id = 'vm'"),
         0
     );
+}
+
+fn hold(srv: &Srv, token: &str, line: &str, id: &str) -> (u16, Value) {
+    srv.http(
+        "POST",
+        &format!("/v1/lines/{line}/commands"),
+        Some(token),
+        Some(json!({ "id": id, "kind": "hold" })),
+    )
+}
+
+fn start_line(srv: &Srv, token: &str, owner: &str, key: &str) -> (u16, Value) {
+    srv.http(
+        "POST",
+        "/v1/lines",
+        Some(token),
+        Some(json!({
+            "owner": owner, "repo": "github.com/acme/webshop", "branch": "b", "agent": "claude",
+            "origin": "dev", "prompt": "p", "idempotencyKey": key,
+        })),
+    )
+}
+
+#[test]
+fn only_the_station_owner_or_a_listed_requester_may_send_commands() {
+    let srv = Srv::start();
+    let t = srv.enrol_for("vm", "vm", "alice@example.com");
+    let (alice, bob, hub) = (srv.user("alice"), srv.user("bob"), srv.user("hub"));
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello_with(
+        "vm",
+        json!({ "owner": "alice", "trustedRequesters": ["hub"] }),
+    );
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+
+    for (i, token) in [&alice, &hub].into_iter().enumerate() {
+        let (st, v) = hold(&srv, token, "vm-1", &format!("ok-{i}"));
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(s.recv()["command"]["id"], format!("ok-{i}"));
+    }
+    for (token, name) in [(bob.as_str(), "bob"), (ADMIN, "admin")] {
+        let (st, v) = hold(&srv, token, "vm-1", &format!("no-{name}"));
+        assert_eq!(st, 403, "{v}");
+        let e = v["error"].as_str().unwrap();
+        for part in [
+            "whose owner is \"alice\"",
+            "config.json on vm",
+            &format!("\"owner\": \"{name}\""),
+            &format!("add \"{name}\" to \"trustedRequesters\""),
+        ] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+    }
+    assert_eq!(srv.count("SELECT count(*) FROM commands"), 2);
+
+    s.send(json!({ "kind": "heartbeat", "owner": "alice", "trustedRequesters": ["bob"] }));
+    assert_eq!(s.recv()["kind"], "stations");
+    assert_eq!(hold(&srv, &bob, "vm-1", "ok-bob").0, 202);
+    assert_eq!(hold(&srv, &hub, "vm-1", "no-hub").0, 403);
+}
+
+#[test]
+fn a_station_that_does_not_send_its_list_takes_commands_from_its_enrolled_owner() {
+    let srv = Srv::start();
+    let t = srv.enrol_for("vm", "vm", "alice");
+    let none = srv.enrol_for("old", "vm", "");
+    let (alice, bob) = (srv.user("alice"), srv.user("bob"));
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello("vm", 0);
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+    assert_eq!(hold(&srv, &alice, "vm-1", "a").0, 202);
+    let (st, v) = hold(&srv, &bob, "vm-1", "b");
+    assert_eq!(st, 403);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("update overseer on vm"),
+        "{v}"
+    );
+
+    let mut o = srv.station("old", &none).unwrap();
+    let ack = o.hello("old", 0);
+    assert_eq!(
+        (ack["seq"].as_i64(), ack["resync"].as_bool()),
+        (Some(0), Some(true))
+    );
+    assert!(
+        ack["notice"]
+            .as_str()
+            .unwrap()
+            .contains("PATCH /v1/stations/old"),
+        "{ack}"
+    );
+    o.snapshot(1, json!([line("old-1", "old", "bob", "idle", None)]));
+    let (st, v) = hold(&srv, &bob, "old-1", "c");
+    assert_eq!(st, 403);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("no owner on this api"),
+        "{v}"
+    );
+
+    let set = |token: &str, station: &str, owner: &str| {
+        srv.http(
+            "PATCH",
+            &format!("/v1/stations/{station}"),
+            Some(token),
+            Some(json!({ "owner": owner })),
+        )
+        .0
+    };
+    assert_eq!(set(&bob, "old", "bob"), 403);
+    assert_eq!(set(ADMIN, "nope", "bob"), 404);
+    assert_eq!(set(ADMIN, "old", ""), 400);
+    assert_eq!(set(ADMIN, "old", "unknown"), 400);
+    assert_eq!(set(ADMIN, "old", "bob"), 200);
+    assert_eq!(hold(&srv, &bob, "old-1", "d").0, 202);
+}
+
+#[test]
+fn a_line_is_started_under_the_requesters_name_unless_the_api_lists_it() {
+    let srv = Srv::start();
+    srv.app.act_for_others(vec!["hub".into()]);
+    let t = srv.enrol_for("run", "runner", "alice");
+    let (alice, bob, hub) = (srv.user("alice"), srv.user("bob"), srv.user("hub"));
+    let mut s = srv.station("run", &t).unwrap();
+    s.hello_with(
+        "run",
+        json!({ "owner": "alice", "trustedRequesters": ["hub"] }),
+    );
+    s.snapshot(1, json!([]));
+
+    let (st, v) = start_line(&srv, &alice, "bob", "k1");
+    assert_eq!(st, 403);
+    assert!(
+        v["error"]
+            .as_str()
+            .unwrap()
+            .contains("OVERSEER_API_ACT_FOR_OTHERS"),
+        "{v}"
+    );
+    let (st, v) = start_line(&srv, &bob, "bob", "k2");
+    assert_eq!(st, 403);
+    assert!(
+        v["error"].as_str().unwrap().contains("trustedRequesters"),
+        "{v}"
+    );
+    assert_eq!(srv.count("SELECT count(*) FROM lines"), 0);
+
+    std::thread::scope(|scope| {
+        for (token, owner, key) in [(&alice, "alice", "k3"), (&hub, "carol", "k4")] {
+            let call = scope.spawn(|| start_line(&srv, token, owner, key));
+            let cmd = s.recv();
+            assert_eq!(cmd["command"]["args"]["owner"], owner);
+            s.send(json!({ "kind": "command_result", "command": { "id": key, "status": "delivered" } }));
+            let (st, v) = call.join().unwrap();
+            assert_eq!((st, v["owner"].as_str()), (202, Some(owner)), "{v}");
+            let id = v["id"].as_str().unwrap();
+            s.send(json!({ "kind": "snapshot", "seq": 9, "lines": [line(id, "run", owner, "idle", None)] }));
+            s.recv();
+            let v = srv
+                .http("GET", &format!("/v1/lines/{id}"), Some(&bob), None)
+                .1;
+            assert_eq!(v["line"]["owner"], owner);
+        }
+    });
+}
+
+#[test]
+fn lines_carry_the_owner_the_station_was_enrolled_with() {
+    let srv = Srv::start();
+    let (a, none) = (
+        srv.enrol_for("vm", "vm", "alice"),
+        srv.enrol_for("old", "vm", ""),
+    );
+    let u = srv.user("bob");
+    let mut s = srv.station("vm", &a).unwrap();
+    s.hello("vm", 0);
+    s.snapshot(1, json!([line("vm-1", "vm", "bob", "idle", None)]));
+    let mut o = srv.station("old", &none).unwrap();
+    o.hello("old", 0);
+    o.snapshot(1, json!([line("old-1", "old", "alice", "idle", None)]));
+
+    let owners = || {
+        let v = srv.http("GET", "/v1/lines", Some(&u), None).1;
+        let mut o: Vec<(String, String)> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                let f = |k: &str| l["line"][k].as_str().unwrap().to_string();
+                (f("id"), f("owner"))
+            })
+            .collect();
+        o.sort();
+        o
+    };
+    let pair = |i: &str, o: &str| (i.to_string(), o.to_string());
+    assert_eq!(owners(), [pair("old-1", "unknown"), pair("vm-1", "alice")]);
+    let set = json!({ "owner": "bob" });
+    assert_eq!(
+        srv.http("PATCH", "/v1/stations/old", Some(ADMIN), Some(set))
+            .0,
+        200
+    );
+    assert_eq!(owners(), [pair("old-1", "bob"), pair("vm-1", "alice")]);
+    let v = srv.http("GET", "/v1/lines?owner=bob", Some(&u), None).1;
+    assert_eq!(ids(&v), ["old-1"]);
+}
+
+#[test]
+fn lines_stored_by_an_older_api_get_their_owner_on_open() {
+    let srv = Srv::start();
+    srv.enrol_for("vm", "vm", "alice");
+    let db = srv.db();
+    for id in ["vm-1", "vm-2"] {
+        db.execute(
+            "INSERT INTO lines VALUES (?1, 'vm', 'x@example.com', NULL, 'idle', ?2, 1)",
+            [
+                id,
+                &line(id, "vm", "x@example.com", "idle", None).to_string(),
+            ],
+        )
+        .unwrap();
+    }
+    let start = json!({ "id": "c", "lineId": "vm-2", "kind": "start", "args": { "owner": "feedback-bot" } });
+    db.execute(
+        "INSERT INTO commands VALUES ('c', 'vm-2', 'vm', 'succeeded', 1, ?1)",
+        [start.to_string()],
+    )
+    .unwrap();
+    App::open(&srv.dir.join("api.db"), None, Arc::new(|| T0)).unwrap();
+    let owner = |id: &str| {
+        db.query_row(
+            "SELECT owner, json_extract(body, '$.owner') FROM lines WHERE id = ?1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(owner("vm-1"), ("alice".into(), "alice".into()));
+    assert_eq!(
+        owner("vm-2"),
+        ("feedback-bot".into(), "feedback-bot".into())
+    );
+}
+
+#[test]
+fn a_station_receives_only_the_lines_of_its_owner() {
+    let srv = Srv::start();
+    let mut open: Vec<(String, Station)> = vec![];
+    for (id, owner) in [
+        ("a1", "alice"),
+        ("a2", "alice"),
+        ("b1", "bob"),
+        ("n1", ""),
+        ("gone", "alice"),
+    ] {
+        let t = srv.enrol_for(id, "vm", owner);
+        let mut s = srv.station(id, &t).unwrap();
+        s.hello(id, 0);
+        s.snapshot(
+            1,
+            json!([line(&format!("{id}-1"), id, "alice", "idle", None)]),
+        );
+        open.push((id.into(), s));
+    }
+    srv.http("DELETE", "/v1/stations/gone/token", Some(ADMIN), None);
+    let mut got = std::collections::BTreeMap::new();
+    for (id, s) in open.iter_mut().filter(|(id, _)| id != "gone") {
+        let f = s.others();
+        let ids: Vec<String> = f["stations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|st| st["lines"].as_array().unwrap())
+            .map(|l| l["id"].as_str().unwrap().to_string())
+            .collect();
+        got.insert(id.clone(), (f["owner"].clone(), ids));
+    }
+    assert_eq!(got["a1"], (json!("alice"), vec!["a2-1".to_string()]));
+    assert_eq!(got["a2"], (json!("alice"), vec!["a1-1".to_string()]));
+    assert_eq!(got["b1"], (json!("bob"), vec![]));
+    assert_eq!(got["n1"], (Value::Null, vec![]));
+}
+
+#[test]
+fn a_socket_opened_with_a_replaced_token_is_closed_at_its_next_frame() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let mut old = srv.station("vm", &t).unwrap();
+    old.hello("vm", 0);
+    srv.db()
+        .execute(
+            "UPDATE stations SET token_hash = ?1 WHERE id = 'vm'",
+            [sha256("new-token")],
+        )
+        .unwrap();
+    old.send(json!({ "kind": "snapshot", "seq": 1, "lines": [line("vm-1", "vm", "alice", "idle", None)] }));
+    assert!(old.closed());
+    assert_eq!(srv.count("SELECT count(*) FROM lines"), 0);
+    let mut new = srv.station("vm", "new-token").unwrap();
+    assert_eq!(new.hello("vm", 0)["kind"], "ack");
+}
+
+#[test]
+fn oversized_and_surplus_lines_are_skipped_with_a_notice() {
+    let srv = Srv::start();
+    let (a, b) = (srv.enrol("vm", "vm"), srv.enrol("mac", "mac"));
+    let mut other = srv.station("mac", &b).unwrap();
+    other.hello("mac", 0);
+    let mut s = srv.station("vm", &a).unwrap();
+    s.hello("vm", 0);
+    let mut big = line("vm-big", "vm", "alice", "idle", None);
+    big["branch"] = json!("x".repeat(overseer_api::MAX_LINE_BYTES));
+    let ack = s.snapshot(1, json!([big, line("vm-1", "vm", "alice", "idle", None)]));
+    assert_eq!(ack["seq"], 1);
+    assert!(
+        ack["notice"].as_str().unwrap().contains("skipped 1 lines"),
+        "{ack}"
+    );
+    assert_eq!(srv.count("SELECT count(*) FROM lines"), 1);
+
+    srv.db()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO lines SELECT 'vm-' || i, 'vm', 'alice', NULL, 'idle', '{}', 1 FROM n",
+            [overseer_api::MAX_LINES],
+        )
+        .unwrap();
+    s.send(json!({ "kind": "delta", "seq": 2, "upsert": [
+        line("vm-new", "vm", "alice", "idle", None),
+        line("vm-1", "vm", "alice", "held", None),
+    ] }));
+    let ack = s.recv();
+    assert!(
+        ack["notice"].as_str().unwrap().contains("skipped 1 lines"),
+        "{ack}"
+    );
+    assert_eq!(
+        srv.count("SELECT count(*) FROM lines WHERE id = 'vm-new' OR state = 'held'"),
+        1
+    );
+    assert_eq!(other.others()["kind"], "stations");
+
+    srv.db()
+        .execute("UPDATE lines SET state = 'hung-up' WHERE id != 'vm-1'", [])
+        .unwrap();
+    s.send(json!({ "kind": "delta", "seq": 3, "upsert": [line("vm-new", "vm", "alice", "idle", None)] }));
+    assert_eq!(
+        s.recv(),
+        json!({ "kind": "ack", "seq": 3, "resync": false })
+    );
+    assert_eq!(
+        srv.count("SELECT count(*) FROM lines WHERE id IN ('vm-1', 'vm-new')"),
+        2
+    );
+    assert!(srv.count("SELECT count(*) FROM lines") <= overseer_api::MAX_LINES);
+}
+
+#[test]
+fn undelivered_commands_end_with_their_requester_their_station_or_time() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let (mut alice, bob) = (srv.user("alice"), srv.user("bob"));
+    let policy = json!({ "owner": "alice", "trustedRequesters": ["bob"] });
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello_with("vm", policy.clone());
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+    let status = |id: &str| -> (String, String) {
+        srv.db()
+            .query_row(
+                "SELECT json_extract(body, '$.status'), COALESCE(json_extract(body, '$.reason'), '') FROM commands WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    let resent = |s: &mut Station| -> Vec<String> {
+        s.send(json!({ "kind": "heartbeat", "owner": "alice", "trustedRequesters": ["bob"] }));
+        let mut out = vec![];
+        loop {
+            let v = s.recv();
+            match v["kind"].as_str() {
+                Some("command") => out.push(v["command"]["id"].as_str().unwrap().to_string()),
+                Some("stations") => return out,
+                _ => {}
+            }
+        }
+    };
+
+    assert_eq!(hold(&srv, &alice, "vm-1", "fresh").0, 202);
+    assert_eq!(hold(&srv, &bob, "vm-1", "of-bob").0, 202);
+    srv.http("DELETE", "/v1/users/bob/token", Some(ADMIN), None);
+    let (st, reason) = status("of-bob");
+    assert_eq!(st, "failed");
+    assert!(reason.contains("requester was revoked"), "{reason}");
+    drop(s);
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello_with("vm", policy.clone());
+    assert_eq!(resent(&mut s), ["fresh"]);
+
+    drop(s);
+    srv.advance(60_000);
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello_with("vm", policy.clone());
+    assert_eq!(resent(&mut s), Vec::<String>::new());
+    let (st, reason) = status("fresh");
+    assert_eq!(st, "failed");
+    assert!(reason.contains("did not confirm"), "{reason}");
+
+    assert_eq!(hold(&srv, &alice, "vm-1", "before-revoke").0, 202);
+    srv.http("DELETE", "/v1/stations/vm/token", Some(ADMIN), None);
+    assert_eq!(status("before-revoke").0, "failed");
+    let t = srv.enrol("vm", "vm");
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello_with("vm", policy);
+    assert_eq!(resent(&mut s), Vec::<String>::new());
+    srv.http("DELETE", "/v1/users/alice/token", Some(ADMIN), None);
+    alice = srv.user("alice");
+    assert_eq!(hold(&srv, &alice, "vm-1", "after").0, 202);
+}
+
+#[test]
+fn a_command_left_pending_by_a_restart_expires_without_a_reconnect() {
+    let srv = Srv::start();
+    srv.enrol("vm", "vm");
+    let cmd = json!({ "id": "c", "lineId": "vm-1", "kind": "hold", "requestedBy": "alice", "status": "pending" });
+    srv.db()
+        .execute(
+            "INSERT INTO commands VALUES ('c', 'vm-1', 'vm', 'pending', ?1, ?2)",
+            (T0, cmd.to_string()),
+        )
+        .unwrap();
+    let u = srv.user("alice");
+    let status =
+        || srv.http("GET", "/v1/lines/vm-1/commands", Some(&u), None).1[0]["status"].clone();
+    srv.app.sweep();
+    assert_eq!(status(), "pending");
+    srv.advance(60_000);
+    srv.app.sweep();
+    assert_eq!(status(), "failed");
+}
+
+#[test]
+fn what_the_station_reports_replaces_an_expiry_or_a_revocation() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let u = srv.user("alice");
+    let mut s = srv.station("vm", &t).unwrap();
+    s.hello("vm", 0);
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+    let audit = || {
+        srv.http("GET", "/v1/lines/vm-1/commands", Some(ADMIN), None)
+            .1[0]
+            .clone()
+    };
+    assert_eq!(hold(&srv, &u, "vm-1", "c").0, 202);
+    srv.http("DELETE", "/v1/users/alice/token", Some(ADMIN), None);
+    assert_eq!(audit()["status"], "failed");
+    for status in ["delivered", "succeeded", "refused"] {
+        s.send(json!({ "kind": "command_result", "command": { "id": "c", "status": status } }));
+    }
+    wait_for(|| audit()["status"] == "succeeded");
+    s.others();
+    s.others();
+    let c = audit();
+    assert_eq!(c["status"], "succeeded");
+    assert!(c.get("reason").is_none(), "{c}");
+    assert!(c["completedAt"].is_string());
+}
+
+#[test]
+fn the_owner_notice_names_the_side_that_is_not_an_api_user() {
+    let srv = Srv::start();
+    let t = srv.enrol_for("vm", "vm", "bob@example.com");
+    let notice = |owner: &str| {
+        let mut s = srv.station("vm", &t).unwrap();
+        s.hello_with("vm", json!({ "owner": owner }))["notice"].clone()
+    };
+    assert_eq!(notice("bob@example.com"), Value::Null);
+    let both = notice("bob").as_str().unwrap().to_string();
+    assert!(
+        both.contains("in config.json, and ask the api admin"),
+        "{both}"
+    );
+    srv.user("bob");
+    let n = notice("bob").as_str().unwrap().to_string();
+    assert!(
+        n.contains("PATCH /v1/stations/vm {\"owner\": \"bob\"}") && !n.contains("config.json"),
+        "{n}"
+    );
+    srv.http(
+        "PATCH",
+        "/v1/stations/vm",
+        Some(ADMIN),
+        Some(json!({ "owner": "bob" })),
+    );
+    let n = notice("bob@example.com").as_str().unwrap().to_string();
+    assert!(n.ends_with("set \"owner\": \"bob\" in config.json"), "{n}");
 }

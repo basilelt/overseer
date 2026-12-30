@@ -11,7 +11,9 @@
         "kind": { "const": "hello" },
         "stationId": { "type": "string" },
         "daemonVersion": { "type": "string" },
-        "lastAckedSeq": { "type": "integer", "minimum": 0 }
+        "lastAckedSeq": { "type": "integer", "minimum": 0 },
+        "owner": { "type": "string", "description": "The station's configured owner." },
+        "trustedRequesters": { "type": "array", "items": { "type": "string" }, "description": "API user names that may send commands besides the owner." }
       },
       "required": ["kind", "stationId", "daemonVersion", "lastAckedSeq"]
     },
@@ -38,7 +40,9 @@
         "seq": { "type": "integer", "minimum": 0 },
         "activeCount": { "type": "integer", "minimum": 0 },
         "memUsedBytes": { "type": "integer", "minimum": 0 },
-        "memTotalBytes": { "type": "integer", "minimum": 0 }
+        "memTotalBytes": { "type": "integer", "minimum": 0 },
+        "owner": { "type": "string", "description": "The station's configured owner." },
+        "trustedRequesters": { "type": "array", "items": { "type": "string" }, "description": "API user names that may send commands besides the owner." }
       },
       "required": ["kind"]
     },
@@ -46,14 +50,16 @@
       "properties": {
         "kind": { "const": "ack" },
         "seq": { "type": "integer", "minimum": 0 },
-        "resync": { "type": "boolean", "description": "API asks for a full snapshot." }
+        "resync": { "type": "boolean", "description": "API asks for a full snapshot." },
+        "notice": { "type": "string", "description": "What to set when the station has no owner, another owner, or skipped lines." }
       },
       "required": ["kind", "seq"]
     },
     {
-      "description": "API reply to a heartbeat: the other stations and their non hung-up lines (ADR 0019).",
+      "description": "API reply to a heartbeat: the other stations and the non hung-up lines of this station's owner (ADR 0019, 0045).",
       "properties": {
         "kind": { "const": "stations" },
+        "owner": { "type": ["string", "null"], "description": "Owner of this station on the API; null when it was enrolled without one." },
         "stations": {
           "type": "array",
           "items": {

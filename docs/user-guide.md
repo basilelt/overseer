@@ -55,6 +55,7 @@ left by older versions is emptied after 7 days and removed.
   "idleAfterSeconds": 600,
   "mcpCommands": ["linear-server"],
   "acceptRemoteCommands": false,
+  "trustedRequesters": [],
   "ssh": { "mac-dev": "dev@mac.example.com" },
   "remoteCommand": "overseer",
   "yardUrl": "http://yard.example.com",
@@ -69,11 +70,12 @@ left by older versions is emptied after 7 days and removed.
 | Key | Default | Meaning |
 |---|---|---|
 | `stationId` | short hostname | Station id, also the prefix of line ids. |
-| `owner` | `git config user.email` run from `$HOME`, else `$USER` | Owner of lines whose worktree has no `user.email`; filter for other stations' lines. |
+| `owner` | `git config user.email` run from `$HOME`, else `$USER` | Owner of lines whose worktree has no `user.email`; on a shared API, your API user name (section 6.1). |
 | `roots` | none | Extra directories whose repos (the root itself and its direct children) are recorded and searched for clones. |
 | `idleAfterSeconds` | `600` | A live line without activity for longer is `idle`. |
 | `mcpCommands` | none | Substrings of MCP server command lines that `hold` may stop (anything containing `mcp` is already recognised). |
 | `acceptRemoteCommands` | `false` | Run commands relayed by the API (section 6). |
+| `trustedRequesters` | none | API user names, besides `owner`, whose relayed commands this station runs (section 6.1). |
 | `ssh` | none | Station id to ssh target for remote resume / patch; default target is the station id (an `~/.ssh/config` Host alias). |
 | `remoteCommand` | `overseer` | The `overseer` to run on the other station over ssh. |
 | `yardUrl` | none | Board env links: `envRef` opens `<yardUrl>/envs/<envRef>`. |
@@ -186,20 +188,28 @@ execution.
 An admin creates the station on the API (section 9.3) and hands over its token once:
 
 ```
-printf '%s\n' "$STATION_TOKEN" | overseer enroll --api http://api.example.com:8080
+ssh -fN -L 8080:127.0.0.1:8080 api.example.com
+printf '%s\n' "$STATION_TOKEN" | overseer enroll --api http://127.0.0.1:8080
 overseer sync --once      # one pass: scan, push, wait for the ack, exit (non-zero if not fully acked)
 overseer sync             # keep running: rescan + heartbeat every 15 s, reconnect with backoff (1 s to 60 s)
 ```
 
-`enroll` accepts `http://` (or `ws://`) URLs only and writes `<state>/sync.json` (`0600`). The
-station id and owner come from `config.json`. Sync state lives in `<state>/sync.db` (outbox of
+`enroll` accepts `http://` (or `ws://`) URLs only and writes `<state>/sync.json` (`0600`). There
+is no TLS in the daemon (ADR 0009), so a URL of another machine is refused: go through an SSH
+tunnel as above, or add `--insecure` when the network already encrypts the traffic (WireGuard,
+NetBird, Tailscale). The same goes for `login`. A station enrolled by an older version keeps
+connecting and prints a warning until `enroll` and `login` are run again.
+
+The station id comes from `config.json`, and so does `owner`: set it to your API user name. `sync`
+prints what to change when the API has no owner or another owner for this station, or when it
+skipped lines. Sync state lives in `<state>/sync.db` (outbox of
 deltas, last pushed lines): an outage is replayed from the outbox, a lost outbox costs one
-snapshot. Stations reach the API over a private network; there is no TLS in the daemon (ADR 0009).
+snapshot.
 
 ### 3.5 Login (user token)
 
 ```
-printf '%s\n' "$USER_TOKEN" | overseer login --api http://api.example.com:8080
+printf '%s\n' "$USER_TOKEN" | overseer login --api http://127.0.0.1:8080
 ```
 
 `login` takes an `http://` URL, checks the token with `GET /v1/stations`, then writes
@@ -211,10 +221,10 @@ independent.
 ### 3.6 Dev Mac
 
 1. Build, copy `overseer` to `~/.local/bin`, export `OVERSEER_STATE_DIR`.
-2. Write `config.json` (`stationId`, `owner`, `roots`, `ssh` targets of your VMs, `yardUrl`).
+2. Write `config.json` (`stationId`, `owner` = your API user name, `roots`, `ssh` targets of your VMs, `yardUrl`).
 3. `overseer hooks install`, then `--apply`.
 4. Load the launchd daemon plist; open the Board with `overseer board`.
-5. Ask the admin to create the station with `"kind": "mac"`, `overseer enroll`, load the sync plist, `overseer login`.
+5. Ask the admin to create the station with `"kind": "mac"` and your user name as `owner`, `overseer enroll`, load the sync plist, `overseer login`.
 6. Optionally register the `overseer://` URL handler (see `open`).
 
 Leave `acceptRemoteCommands` off unless you want the API to hold/close/resume lines here.
@@ -251,6 +261,7 @@ Runner `config.json` (in the volume, at `<state>/config.json`):
   "stationId": "runner-1",
   "owner": "feedback@example.com",
   "acceptRemoteCommands": true,
+  "trustedRequesters": ["feedback-hub"],
   "repos": { "github.com/acme/live": "/home/runner/repos/live" },
   "worktreeDir": "/home/runner/worktrees",
   "startArgs": ["--permission-mode", "acceptEdits"]
@@ -262,9 +273,11 @@ with `"kind": "runner"` on the API, then enrol from a one-off container on the s
 
 ```
 docker run -i --rm -v runner-home:/home/runner overseer-runner \
-  overseer enroll --api http://api.example.com:8080 < station-token.txt
+  overseer enroll --api http://api.example.com:8080 --insecure < station-token.txt
 docker run -d --name runner-1 -v runner-home:/home/runner -e ANTHROPIC_API_KEY overseer-runner
 ```
+
+`--insecure` is for a runner that reaches the API over an encrypted private network (3.4).
 
 `overseer doctor` shows a `runner` item when `acceptRemoteCommands` is on: `claude` on PATH,
 `tmux`, every `repos` entry is a clone, at least one of `repos`/`roots` set.
@@ -290,9 +303,9 @@ overseer version [--json]
 overseer mcp                       (stdio MCP server for agents, section 14.5)
 overseer hooks install|uninstall [AGENT...] [--apply]
 overseer ext list|new|check|install|enable|disable|remove|log   (extensions, section 14.12)
-overseer enroll --api URL          (station token on stdin)
+overseer enroll --api URL [--insecure]   (station token on stdin)
 overseer sync [--once]
-overseer login --api URL           (user token on stdin)
+overseer login --api URL [--insecure]    (user token on stdin)
 overseer hook <claude|codex> <Event> [agent-pid]   (internal)
 overseer stub <line>                               (internal)
 overseer titles <line>                             (internal)
@@ -523,22 +536,22 @@ A new token is generated at each start; open the URL printed by `overseer board`
   stash (`git stash push -u`) refuse a mid-turn line or a clean worktree; they use the worktree's
   git config and hooks. All of them are logged to `actions.log`.
 - Other stations: read from `<state>/stations/<stationId>.json`, which `overseer sync` writes
-  from the `stations` frame the API sends in reply to each heartbeat. Only lines whose owner equals
-  this station's `owner` are kept. A station whose last heartbeat seen by the API is older than
+  from the `stations` frame the API sends in reply to each heartbeat. The API sends only the
+  lines of this station's owner (9.3); a station without an owner gets none. A station whose last heartbeat seen by the API is older than
   2 minutes is offline: its lines are greyed and their actions disabled with the reason.
 - Lines of other online stations are actionable for resume, hold, close and link when this
   station is logged in (`overseer login`): the daemon relays the command through the API
   (`POST /v1/lines/{id}/commands`) and waits up to `OVERSEER_RELAY_TIMEOUT_MS` (default 15 s)
   for the outcome. Hold, close and resume are relayed as a dry run first, then for real after
   confirmation; link is applied directly. The target station must have
-  `acceptRemoteCommands: true`. Without login those lines show the reason
+  `acceptRemoteCommands: true` and take commands from you (6.1). Without login those lines show the reason
   `run overseer login here to act through the api`. Pin, diff, commit and stash stay local-only.
 - Language: English by default, French with the header toggle or `?lang=fr`. Strings live in
   `STRINGS` at the top of `board/board.js`.
 
 ## 6. Relayed commands, feedback-hub and runners
 
-### 6.1 Relayed commands (ADR 0016)
+### 6.1 Relayed commands (ADR 0016, 0045)
 
 A user (or admin) sends a command for a line to the API, which relays it to the line's station over
 the sync WebSocket:
@@ -562,6 +575,19 @@ and in the `command.completed` event.
 
 - Off unless `"acceptRemoteCommands": true` on the station; otherwise `refused`,
   `disabled: acceptRemoteCommands is false on this station`.
+- Only for the station's owner and the requesters it lists. A command is accepted when the API user
+  name of the requester equals `owner` in the station's `config.json`, or is in its
+  `trustedRequesters` (empty by default). The admin token counts as the user `admin`. This file is
+  the only list: the station sends it to the API, which answers 403 before relaying, and checks it
+  again itself. Changes need no restart; the API sees them within 15 seconds. `owner` defaults to your git email, so if
+  your API user is `bob`, set `"owner": "bob"`; otherwise the refusal reads
+  `"bob" may not run commands on station vm-1, whose owner is "bob@example.com": in config.json on
+  vm-1, set "owner": "bob" if the station is yours, or add "bob" to "trustedRequesters"`.
+- A command is not kept for later. One that the station does not confirm within 45 seconds becomes
+  `failed`, as does one whose requester or station is revoked first. The station itself refuses a
+  command requested more than 5 minutes ago by its own clock, so a machine that sleeps longer does
+  not run it on waking. A command already on its way when it failed may still run within those
+  5 minutes; the audit then shows what the station reports.
 - `args.dryRun` defaults to `true` for every kind: send `"dryRun": false` to act.
 - `hold`/`close` run every predicate: a failing one gives `refused`, e.g.
   `inputEmpty: input box is not empty`.
@@ -597,9 +623,11 @@ The API creates a provisional line `<stationId>-<ULID>`, relays a `start` comman
 | Answer | Meaning |
 |---|---|
 | 202 + provisional line | delivered to the runner; the outcome comes later in `GET /v1/lines/{id}/commands` or the `command.completed` event |
-| 409 `runner refused the line` | the runner refused or failed within the wait (e.g. no clone) |
+| 409 `runner refused the line: <reason>` | the runner refused or did not confirm (e.g. no clone); a new attempt needs a new `idempotencyKey` |
 | 503 `no runner online` | no connected runner (or the given `stationId` is not connected) |
 | 504 `runner did not accept in time` | retry with the same `idempotencyKey` |
+| 403 `... may not run commands on station ...` | the runner does not list `feedback-hub` in `trustedRequesters` (6.1) |
+| 403 `owner: ... may only start lines as ...` | a user starts lines under its own name; add it to `OVERSEER_API_ACT_FOR_OTHERS` on the API (9.1) to let it name another `owner` |
 
 Retrying with the same `idempotencyKey` never starts a second line.
 
@@ -680,6 +708,8 @@ OVERSEER_API_ADDR=127.0.0.1:8080 OVERSEER_API_DB=./api.db target/release/oversee
 - `OVERSEER_API_DB` (SQLite file, default `overseer-api.db` in the working directory,
   created `0600`).
 - `OVERSEER_ADMIN_TOKEN`: admin endpoints are disabled without it.
+- `OVERSEER_API_ACT_FOR_OTHERS`: comma-separated API user names that may start lines (6.2) for an
+  `owner` other than themselves, for example `feedback-hub`. Empty by default.
 - `GET /healthz` answers `ok`. A station is marked offline 45 s after its last frame.
 
 ### 9.2 Docker compose and Kubernetes
@@ -700,14 +730,36 @@ Every call sends `Authorization: Bearer <token>`. Tokens are shown once and stor
 
 ```
 curl -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
-  -d '{"stationId":"vm-node2-dev1","kind":"vm"}' $API/v1/stations      # {"stationId","token"}
+  -d '{"stationId":"vm-node2-dev1","kind":"vm","owner":"bob"}' $API/v1/stations   # {"stationId","token"}
+curl -X PATCH ... -d '{"owner":"bob"}' $API/v1/stations/vm-node2-dev1   # set the owner, same token
 curl ... -d '{"name":"bob"}' $API/v1/users                          # {"name","token"}
 curl -X DELETE ... $API/v1/stations/vm-node2-dev1/token                  # revoke, closes its socket
 curl -X DELETE ... $API/v1/users/bob/token
 ```
 
-`kind` is `mac`, `vm` or `runner` (`runner` is what `POST /v1/lines` picks); `owner` is optional.
+`kind` is `mac`, `vm` or `runner` (`runner` is what `POST /v1/lines` picks). `owner` is the API user
+name of the station's developer. The API lists the station's lines under that name, whatever git
+email a worktree uses, and sends the station the lines of the same owner's other stations. Without
+an owner its lines are listed under `unknown` and it receives no lines of other stations. Lines
+started through `POST /v1/lines` keep the owner they were started for.
 Enrolling an active station again is refused (409); enrolling a revoked one issues a new token.
+
+A station may keep 10,000 lines on the API, each up to 16 KiB. At the limit the oldest `hung-up` lines
+make room; if there are none, new lines are skipped and `sync` says so.
+
+**Upgrading a shared API and its stations** to a version with these checks:
+
+1. Give each station its owner: `PATCH /v1/stations/{id}` as above (`GET /v1/stations` shows who has
+   one). Station tokens stay valid.
+2. On each station, set `owner` in `config.json` to the same API user name.
+3. On stations that take commands from someone else (a colleague, `feedback-hub`, `admin`), update
+   Overseer and list them in `trustedRequesters`. Until a station is updated, the API relays only
+   the commands of the owner set in step 1.
+4. If an integration starts lines for others, set `OVERSEER_API_ACT_FOR_OTHERS` on the API.
+5. Where the API is on another machine, run `enroll` and `login` again through a tunnel or with
+   `--insecure` to end the warning. The saved tokens stay valid:
+   `jq -r .token <state>/sync.json | overseer enroll --api URL --insecure`, and `user.json` for
+   `login`.
 
 ### 9.4 Reads (user or admin token)
 
@@ -725,7 +777,7 @@ GET /v1/stations           # online, lastSeenAt, activeCount, memory, revoked
 `GET /v1/stations/{id}/sync` (station token) carries `hello`/`ack`, `snapshot`/`delta`,
 `heartbeat`, `command`/`command_result` frames (`contract/schemas/sync-message.schema.json`). In
 reply to each heartbeat the API also sends a `stations` frame: the other stations with their
-`lastSeenAt` and their open lines, which `sync` writes to `<state>/stations/` for the Board.
+`lastSeenAt` and the open lines of this station's owner, which `sync` writes to `<state>/stations/` for the Board.
 
 ### 9.6 Events
 
@@ -781,6 +833,10 @@ fake consumer against the API and checks every payload against the schemas.
 | `api unreachable, showing this station only` | API down or wrong URL in `user.json`; `doctor` shows `api reachable`. `ls` falls back to local lines. |
 | `the api refused the user token` | Token revoked: `overseer login` again. |
 | `refused: disabled: acceptRemoteCommands is false on this station` | Set `"acceptRemoteCommands": true` in that station's `config.json`. |
+| `... may not run commands on station ...` | Set `owner` in that station's `config.json` to your API user name, or add your name to its `trustedRequesters` (6.1). |
+| Board or `ls`: another station's lines are missing | The station has no owner on the API, or `owner` here differs from it: `overseer sync` prints what to set (9.3). |
+| `... is plain HTTP to another machine` | Use an SSH tunnel, or `--insecure` on an encrypted private network (3.4). |
+| `the command is too old` | It reached the station more than 5 minutes after it was sent, or the clocks of the API and the station differ. |
 | Relayed command `succeeded` but nothing happened | It was a dry run: send `"dryRun": false`. |
 | `refused: inputEmpty: ...`, `atPrompt: ...`, `noToolRunning: ...` | A predicate failed: wait for the turn to end, clear the prompt, or act from the pane. |
 | 409 `station offline; not queued` / `... which is offline` | The station has not been seen for 45 s by the API: check its `sync` service. |
@@ -920,7 +976,7 @@ Station (mostly for tests and services):
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code data and settings. |
 | `CODEX_HOME` | `~/.codex` | Codex data and hooks. |
 
-API: `OVERSEER_API_ADDR`, `OVERSEER_API_DB`, `OVERSEER_ADMIN_TOKEN` (section 9.1).
+API: `OVERSEER_API_ADDR`, `OVERSEER_API_DB`, `OVERSEER_ADMIN_TOKEN`, `OVERSEER_API_ACT_FOR_OTHERS` (section 9.1).
 
 ## 14. Desktop app: terminals, tasks, activity, MCP, server mode
 
