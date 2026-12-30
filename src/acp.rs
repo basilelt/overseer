@@ -2083,7 +2083,21 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     });
     let mut m = lock(sessions());
     evict(&mut m);
-    Ok(m.entry(id.to_string()).or_insert(s).clone())
+    let fresh = !m.contains_key(id);
+    let s = m.entry(id.to_string()).or_insert(s).clone();
+    if fresh && !ended_cleanly(&s) {
+        s.emit(json!({"t": "state", "state": "stopped"}));
+    }
+    drop(m);
+    Ok(s)
+}
+
+fn ended_cleanly(s: &Session) -> bool {
+    let g = s.inner();
+    match g.events.back() {
+        None => true,
+        Some(e) => e["t"] == "state" && matches!(e["state"].as_str(), Some("stopped" | "failed")),
+    }
 }
 
 pub fn delegated() -> Vec<Arc<Session>> {
@@ -2922,7 +2936,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("events.jsonl"),
-            "{\"seq\":1,\"t\":\"x\"}\nnot json\n{\"seq\":2,\"t\":\"y\"}\n",
+            "{\"seq\":1,\"t\":\"x\"}\nnot json\n{\"seq\":2,\"t\":\"state\",\"state\":\"stopped\"}\n",
         )
         .unwrap();
         let l = list(&state);
@@ -2940,6 +2954,42 @@ mod tests {
         assert_eq!(s.json()["acpSessionId"], "abc");
         assert_eq!(remove(&state, "01PERSIST").unwrap()["ok"], true);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_session_loaded_after_a_crash_closes_its_open_turn() {
+        let state = tmp("crashed");
+        let cwd = tmp("crashed-cwd");
+        let dir = acp_dir(&state).join("01CRASH");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({"id": "01CRASH", "agent": "goose", "cwd": cwd, "acpSessionId": "abc", "updatedAt": 5, "createdAt": 4}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("events.jsonl"),
+            "{\"seq\":1,\"t\":\"prompt\"}\n{\"seq\":2,\"t\":\"update\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"status\":\"in_progress\"}}\n",
+        )
+        .unwrap();
+        let s = get(&state, "01CRASH").unwrap();
+        let ev = s.events(0, Duration::ZERO)["events"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(ev.len(), 3);
+        assert_eq!(ev[2]["t"], "state");
+        assert_eq!(ev[2]["state"], "stopped");
+        assert_eq!(ev[2]["seq"], 3);
+        let again = get(&state, "01CRASH").unwrap();
+        assert_eq!(
+            again.events(0, Duration::ZERO)["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        remove(&state, "01CRASH").unwrap();
     }
 
     #[test]

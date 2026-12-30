@@ -1,26 +1,26 @@
 import type { Delegation } from '../panel/delegations';
 import { NO_PROGRESS, withDelegated, type PlanStep, type ProgressAgent, type RunProgress, type StepState } from '../chat/progress';
 import type { SubagentSummary } from '../types';
+import { clip, isObj, MAX_AGENTS, MAX_PLAN, MAX_PLAN_TEXT } from './limits';
 import type { AcpView, Block } from './reduce';
 import type { AcpPlanEntry, AcpSession, AcpToolCall } from './types';
 
 type ToolBlock = Extract<Block, { kind: 'tool' }>;
 
-const STATES: Record<string, StepState> = { pending: 'pending', in_progress: 'in_progress', completed: 'completed' };
+const STATES = new Map<string, StepState>([['pending', 'pending'], ['in_progress', 'in_progress'], ['completed', 'completed']]);
 const PRIORITIES = new Set(['high', 'medium', 'low']);
 
-const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const str = (v: unknown): string => (typeof v === 'string' ? clip(v, 4000).trim() : '');
 
 function inputOf(call: AcpToolCall): Record<string, unknown> {
-  const raw = call.rawInput;
-  return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return isObj(call.rawInput) ? call.rawInput : {};
 }
 
 export function delegateOf(call: AcpToolCall): { type: string; description: string; model: string } | null {
   const i = inputOf(call);
   const type = str(i.subagent_type) || str(i.subagentType) || str(i.agent_type);
   if (!type) return null;
-  return { type, description: (str(i.description) || str(i.prompt)).slice(0, 120) || str(call.title) || type, model: str(i.model) };
+  return { type: type.slice(0, 80), description: (str(i.description) || str(i.prompt)).slice(0, 120) || str(call.title) || type, model: str(i.model) };
 }
 
 function stateOf(call: AcpToolCall): SubagentSummary['state'] {
@@ -50,20 +50,26 @@ export function planSteps(plan: AcpPlanEntry[] | null | undefined): PlanStep[] {
   if (!Array.isArray(plan)) return [];
   const out: PlanStep[] = [];
   for (const e of plan) {
-    const text = str(e?.content);
+    if (!isObj(e)) continue;
+    const text = clip(str(e.content), MAX_PLAN_TEXT);
     if (!text) continue;
-    const step: PlanStep = { text, state: (Object.hasOwn(STATES, e.status) ? STATES[e.status] : 'pending') };
-    if (e.priority && PRIORITIES.has(e.priority)) step.priority = e.priority;
+    const step: PlanStep = { text, state: (typeof e.status === 'string' && STATES.get(e.status)) || 'pending' };
+    if (typeof e.priority === 'string' && PRIORITIES.has(e.priority)) step.priority = e.priority as PlanStep['priority'];
     out.push(step);
+    if (out.length >= MAX_PLAN) break;
   }
   return out;
 }
 
 export function harnessOf(s: AcpSession | null | undefined): { harness?: string; model?: string } {
-  if (!s) return {};
-  const harness = str(s.agentInfo?.name) || str(s.name) || str(s.agent);
-  const id = s.models?.currentModelId;
-  const model = str(s.models?.availableModels?.find((m) => m.modelId === id)?.name) || str(id);
+  if (!isObj(s)) return {};
+  const info = isObj(s.agentInfo) ? s.agentInfo : undefined;
+  const harness = str(info?.name) || str(s.name) || str(s.agent);
+  const models = isObj(s.models) ? s.models : undefined;
+  const id = models?.currentModelId;
+  const list = Array.isArray(models?.availableModels) ? models.availableModels : [];
+  const hit = list.find((m) => isObj(m) && m.modelId === id);
+  const model = str(isObj(hit) ? hit.name : undefined) || str(id);
   return { harness: harness || undefined, model: model || undefined };
 }
 
@@ -112,7 +118,7 @@ export function acpProgress(view: AcpView, session?: AcpSession | null, delegate
     if (steps[i].state === 'completed') done++;
     else if (steps[i].state === 'in_progress' && current < 0) current = i;
   }
-  const p: RunProgress = { ...NO_PROGRESS, steps, done, current, activity, agents, running, failed, startedAt };
+  const p: RunProgress = { ...NO_PROGRESS, steps, done, current, activity, agents: agents.length > MAX_AGENTS ? agents.slice(-MAX_AGENTS) : agents, running, failed, startedAt };
   const h = harnessOf(session);
   if (h.harness) p.harness = h.harness;
   if (h.model) p.model = h.model;

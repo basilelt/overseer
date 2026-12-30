@@ -200,3 +200,19 @@ describe('acp reducer', () => {
     expect((stale.blocks[1] as { call: { status?: string } }).call.status).toBe('failed');
   });
 });
+
+describe('acp reducer plan across turns', () => {
+  it('clears the previous turn plan when a new prompt starts', () => {
+    seq = 0;
+    const a = reduce(EMPTY_VIEW, [upd({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'completed' }] })]);
+    expect(a.plan).toHaveLength(1);
+    const b = reduce(a, [ev({ t: 'prompt', content: [{ type: 'text', text: 'next' }] })]);
+    expect(b.plan).toEqual([]);
+  });
+
+  it('keeps a plan sent during the new turn', () => {
+    seq = 0;
+    const a = reduce(EMPTY_VIEW, [ev({ t: 'prompt', content: [] }), upd({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'pending' }] })]);
+    expect(a.plan).toHaveLength(1);
+  });
+});

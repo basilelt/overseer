@@ -440,6 +440,31 @@ fn sessions_survive_a_daemon_restart_and_resume_with_session_load() {
 }
 
 #[test]
+fn a_turn_open_at_a_kill_is_closed_when_the_session_loads_again() {
+    let mut app = app("acp-kill-mid-turn", &[]);
+    let id = ready(&app);
+    let (code, _) = app.req("POST", &path(&id, "/prompt"), json!({"text": "task hold"}));
+    assert_eq!(code, 202);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !events(&app, &id)
+        .iter()
+        .any(|e| e["update"]["sessionUpdate"] == "tool_call")
+    {
+        assert!(Instant::now() < end, "no tool call seen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    app.crash_and_restart();
+    let ev = events(&app, &id);
+    let last = ev.last().unwrap();
+    assert_eq!(last["t"], "state");
+    assert_eq!(last["state"], "stopped");
+    assert!(!ev.iter().any(|e| e["t"] == "turn_end"));
+    let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+    assert_eq!(state(&app, &id)["state"], "stopped");
+}
+
+#[test]
 fn explicit_resume_restarts_a_stopped_session_and_rejects_a_running_one() {
     let app = app("acp-resume", &[]);
     let id = ready(&app);
