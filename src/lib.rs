@@ -8,6 +8,7 @@ pub mod approval_cfg;
 pub mod autostart;
 pub mod board;
 pub mod broadcast;
+pub mod caller;
 pub mod chat;
 pub mod claude;
 pub mod claude_limits;

@@ -21,6 +21,10 @@ pub trait Stream: Read + Write + Send {
         None
     }
 
+    fn peer(&self) -> Option<u32> {
+        None
+    }
+
     fn hang_up(&self) {}
 
     fn closer(&self) -> Option<Box<dyn FnOnce() + Send>> {
@@ -37,6 +41,11 @@ impl Stream for TcpStream {
         self.try_clone()
             .ok()
             .map(|s| Box::new(s) as Box<dyn Read + Send>)
+    }
+
+    #[cfg(windows)]
+    fn peer(&self) -> Option<u32> {
+        crate::caller::win::peer(self.peer_addr().ok()?, self.local_addr().ok()?)
     }
 
     fn hang_up(&self) {
@@ -59,6 +68,10 @@ impl Stream for std::os::unix::net::UnixStream {
         self.try_clone()
             .ok()
             .map(|s| Box::new(s) as Box<dyn Read + Send>)
+    }
+
+    fn peer(&self) -> Option<u32> {
+        crate::caller::peer(self)
     }
 
     fn hang_up(&self) {
@@ -1250,6 +1263,7 @@ fn admit(s: impl Stream, token: Option<&str>, waiting: Option<Pass>) {
         return;
     }
     r.get_mut().untimed(Some(HEAD_TIMEOUT));
+    let me = crate::caller::task_of(r.get_ref().peer());
     if head.req.method == "POST" && head.req.path.trim_matches('/') == "v1/uploads" {
         let (code, v) = upload(&mut r, &head);
         drop(r);
@@ -1271,6 +1285,9 @@ fn admit(s: impl Stream, token: Option<&str>, waiting: Option<Pass>) {
         return respond_err(&mut s, 400, "bad request");
     }
     req.body = body;
+    if let Some(Err((code, e))) = &me.map(|me| crate::caller::admit(&me, &mut req)) {
+        return respond_err(&mut s, *code, e);
+    }
     let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
     if let ("GET", ["v1", "terms", id, "io"]) = (req.method.as_str(), segs.as_slice()) {
         return crate::term::ws(id, &req, s);

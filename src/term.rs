@@ -1369,6 +1369,15 @@ pub fn remove(id: &str) {
     lock(&TERMS).remove(id);
 }
 
+pub fn task_roots() -> Vec<(u32, String)> {
+    all()
+        .iter()
+        .map(|t| t.info())
+        .filter(|i| !i.exited)
+        .filter_map(|i| Some((i.pid, i.task_id?)))
+        .collect()
+}
+
 pub fn owner_of(pid: u32, probe: &dyn Probe) -> Option<String> {
     let live: Vec<(u32, String)> = lock(&TERMS)
         .values()

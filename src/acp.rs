@@ -2781,6 +2781,13 @@ pub fn live_parent_of(id: &str) -> Option<Option<String>> {
     Some(meta["parent"].as_str().map(String::from))
 }
 
+pub fn roots() -> Vec<(u32, String)> {
+    let all: Vec<_> = lock(sessions()).values().cloned().collect();
+    all.iter()
+        .filter_map(|s| Some((s.conn()?.pid, s.id.clone())))
+        .collect()
+}
+
 pub fn delegated() -> Vec<Arc<Session>> {
     lock(sessions())
         .values()
