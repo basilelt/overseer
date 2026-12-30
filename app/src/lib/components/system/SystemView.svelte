@@ -336,7 +336,7 @@
     align-items: center;
     gap: 4px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     color: var(--text-2);
@@ -374,8 +374,8 @@
     align-items: center;
     gap: 8px;
     padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     cursor: pointer;
     white-space: nowrap;
   }
