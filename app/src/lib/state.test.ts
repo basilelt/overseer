@@ -3,6 +3,7 @@ import { FALLBACK_AGENTS } from './agents';
 import { DaemonError, setClient } from './daemon/client';
 import { t } from './i18n.svelte';
 import { MOCK_AGENTS, MockDaemon } from './daemon/mock';
+import { extensions } from './extensions/extensions.svelte';
 import { center } from './notify/notifications.svelte';
 import { setPresence } from './presence';
 import { pages } from './session/session-pages.svelte';
@@ -633,6 +634,17 @@ describe('daemon events', () => {
     const before = m.hits(/^GET \/v1\/extensions$/).length;
     await app.refresh();
     expect(m.hits(/^GET \/v1\/extensions$/).length).toBe(before + 1);
+  });
+
+  it('drops the extensions of the previous host when the next one cannot list its own', async () => {
+    const ssh = (host: string): HostTarget => ({ kind: 'ssh', host }) as HostTarget;
+    await app.connect(ssh('ext-a'));
+    await vi.waitFor(() => expect(extensions.list.map((e) => e.id)).toEqual(['hello']));
+    m.override['GET /v1/extensions'] = fail(500);
+    await app.connect(ssh('ext-a'));
+    expect(extensions.list.map((e) => e.id)).toEqual(['hello']);
+    await app.connect(ssh('ext-b'));
+    await vi.waitFor(() => expect(extensions.list).toEqual([]));
   });
 
   it('offers a review of an extension whose access has to be approved again', async () => {

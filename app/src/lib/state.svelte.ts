@@ -228,6 +228,7 @@ class AppState {
       link.target = target;
       if (prev !== key) this.hostOrder = this.hostOrder.map((k) => (k === prev ? key : k));
     }
+    if (key !== hostKey(this.conn.target)) void reloadExtensions(null);
     this.attachOnReady = false;
     this.unsubscribe?.();
     this.cancelWsRetry();
