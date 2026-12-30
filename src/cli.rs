@@ -75,6 +75,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--no-load",
                 "--resume-only",
                 "--load-fails",
+                "--load-only-fails",
                 "--future",
                 "--noise-first",
             ],

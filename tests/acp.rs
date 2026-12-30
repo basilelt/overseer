@@ -467,6 +467,47 @@ fn agents_with_resume_only_and_failing_loads_are_handled() {
 }
 
 #[test]
+fn a_fresh_context_after_a_failed_reload_carries_the_earlier_conversation() {
+    let app = app("acp-seed", &[("QWEN", "--load-fails")]);
+    let a = start(&app, "qwen");
+    until(&app, &a, "ready");
+    say(&app, &a, "remember the number 4242");
+    app.ok("POST", &path(&a, "/stop"), Value::Null);
+    let end = say(&app, &a, "what was it?");
+    let text = end["text"].as_str().unwrap();
+    assert!(text.contains("User: remember the number 4242"), "{text}");
+    assert!(
+        text.contains("Assistant: echo: remember the number 4242"),
+        "{text}"
+    );
+    assert!(text.ends_with("what was it?"), "{text}");
+    let shown = events(&app, &a)
+        .into_iter()
+        .rev()
+        .find(|e| e["t"] == "prompt")
+        .unwrap();
+    assert_eq!(shown["content"][0]["text"], "what was it?");
+    app.ok("POST", &path(&a, "/stop"), Value::Null);
+    let again = say(&app, &a, "and now?");
+    assert!(again["text"]
+        .as_str()
+        .unwrap()
+        .contains("User: what was it?"));
+}
+
+#[test]
+fn a_failed_load_falls_back_to_resume_before_starting_over() {
+    let app = app("acp-resume-first", &[("QWEN", "--load-only-fails")]);
+    let a = start(&app, "qwen");
+    until(&app, &a, "ready");
+    say(&app, &a, "first");
+    app.ok("POST", &path(&a, "/stop"), Value::Null);
+    let end = say(&app, &a, "second");
+    assert_eq!(end["text"], "echo: second");
+    assert!(!events(&app, &a).iter().any(|e| e["t"] == "notice"));
+}
+
+#[test]
 fn authentication_is_surfaced_and_unlocks_the_session() {
     let app = app("acp-auth", &[("QWEN", "--auth")]);
     let id = start(&app, "qwen");

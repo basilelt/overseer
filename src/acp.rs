@@ -398,6 +398,7 @@ struct Inner {
     gen: u64,
     stopping: bool,
     replay: bool,
+    seed: Option<String>,
     idle_gen: u64,
     reqs: usize,
     log_lines: usize,
@@ -418,6 +419,68 @@ pub struct Session {
     conn: Mutex<Option<Arc<Conn>>>,
     sent_turn: AtomicU64,
     cancel_turn: AtomicU64,
+}
+
+const SEED_CAP: usize = 24 << 10;
+const SEED_MSG: usize = 4 << 10;
+
+fn transcript(events: &VecDeque<Value>) -> Option<String> {
+    let mut turns: Vec<String> = Vec::new();
+    for e in events {
+        let (who, text) = match e["t"].as_str() {
+            Some("prompt") => (
+                "User",
+                e["content"]
+                    .as_array()
+                    .map(|b| {
+                        b.iter()
+                            .filter_map(|b| b["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default(),
+            ),
+            Some("turn_end") if e["stopReason"] != "error" => {
+                ("Assistant", e["text"].as_str().unwrap_or("").to_string())
+            }
+            _ => continue,
+        };
+        let mut text = text.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        cut(&mut text, SEED_MSG);
+        turns.push(format!("{who}: {text}"));
+    }
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for t in turns.iter().rev() {
+        size += t.len() + 2;
+        if size > SEED_CAP && !kept.is_empty() {
+            break;
+        }
+        kept.push(t.as_str());
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    kept.reverse();
+    Some(format!(
+        "[Overseer: the agent restarted and lost this session's context. The earlier conversation, for reference only:]\n\n{}\n\n[End of the earlier conversation. The current message follows.]\n\n",
+        kept.join("\n\n")
+    ))
+}
+
+fn with_context(blocks: &[Value], ctx: &str) -> Vec<Value> {
+    let mut out = blocks.to_vec();
+    match out.first_mut() {
+        Some(b) if b["type"] == "text" => {
+            let t = b["text"].as_str().unwrap_or("");
+            b["text"] = json!(format!("{ctx}{t}"));
+        }
+        _ => out.insert(0, json!({"type": "text", "text": ctx.trim_end()})),
+    }
+    out
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
@@ -1295,6 +1358,21 @@ impl Session {
         self.open(&conn);
     }
 
+    fn fresh(
+        &self,
+        conn: &Arc<Conn>,
+        base: Value,
+        t: Option<Duration>,
+    ) -> Result<(String, Value), CallError> {
+        {
+            let mut g = self.inner();
+            g.acp_id = None;
+            g.seed = transcript(&g.events);
+        }
+        conn.call("session/new", base, t)
+            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+    }
+
     fn open(self: &Arc<Self>, conn: &Arc<Conn>) {
         let existing = self.inner().acp_id.clone();
         let (caps_load, caps_resume) = {
@@ -1309,36 +1387,50 @@ impl Session {
         let mut notice = None;
         let res = match existing {
             Some(id) if caps_load || caps_resume => {
-                let mut p = base.clone();
-                p["sessionId"] = json!(id);
-                let method = if caps_load {
-                    "session/load"
-                } else {
-                    "session/resume"
-                };
-                self.inner().replay = true;
-                let r = conn.call(method, p, t);
-                self.inner().replay = false;
-                match r {
-                    Ok(v) => Ok((id, v)),
-                    Err(CallError::Rpc(c, m, d)) if c != AUTH_REQUIRED => {
-                        notice = Some(format!(
-                            "the agent could not reload the session ({m}); started a fresh context"
-                        ));
-                        let _ = d;
-                        self.inner().acp_id = None;
-                        self.inner().acp_id = None;
-                        conn.call("session/new", base, t)
-                            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+                let mut methods = Vec::new();
+                if caps_load {
+                    methods.push("session/load");
+                }
+                if caps_resume {
+                    methods.push("session/resume");
+                }
+                let mut last = None;
+                let mut reloaded = None;
+                for method in methods {
+                    let mut p = base.clone();
+                    p["sessionId"] = json!(id);
+                    self.inner().replay = true;
+                    let r = conn.call(method, p, t);
+                    self.inner().replay = false;
+                    match r {
+                        Ok(v) => {
+                            reloaded = Some(Ok((id.clone(), v)));
+                            break;
+                        }
+                        Err(CallError::Rpc(c, m, _)) if c != AUTH_REQUIRED => last = Some(m),
+                        Err(e) => {
+                            reloaded = Some(Err(e));
+                            break;
+                        }
                     }
-                    Err(e) => Err(e),
+                }
+                match reloaded {
+                    Some(r) => r,
+                    None => {
+                        let m = last.unwrap_or_default();
+                        notice = Some(format!(
+                            "the agent could not reload the session ({m}); started a fresh context with the earlier conversation attached to your next message"
+                        ));
+                        self.fresh(conn, base, t)
+                    }
                 }
             }
             Some(_) => {
-                self.inner().acp_id = None;
-                notice = Some("the agent cannot reload sessions; started a fresh context".into());
-                conn.call("session/new", base, t)
-                    .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+                notice = Some(
+                    "the agent cannot reload sessions; started a fresh context with the earlier conversation attached to your next message"
+                        .into(),
+                );
+                self.fresh(conn, base, t)
             }
             None => conn
                 .call("session/new", base, t)
@@ -1500,8 +1592,15 @@ impl Session {
                 return finish("error", Some(e));
             }
         };
-        let sid = self.inner().acp_id.clone().unwrap_or_default();
+        let (sid, seed) = {
+            let mut g = self.inner();
+            (g.acp_id.clone().unwrap_or_default(), g.seed.take())
+        };
         self.emit(json!({"t": "prompt", "turn": turn, "content": blocks}));
+        let sent = match &seed {
+            Some(c) => with_context(&blocks, c),
+            None => blocks,
+        };
         let hook = || {
             self.sent_turn.store(turn, Ordering::SeqCst);
             (self.cancel_turn.load(Ordering::SeqCst) == turn).then(|| {
@@ -1510,7 +1609,7 @@ impl Session {
         };
         match conn.call_with(
             "session/prompt",
-            json!({"sessionId": sid, "prompt": blocks}),
+            json!({"sessionId": sid, "prompt": sent}),
             None,
             Some(&hook),
         ) {
@@ -1518,7 +1617,12 @@ impl Session {
                 let stop = v["stopReason"].as_str().unwrap_or("end_turn").to_string();
                 finish(&stop, None)
             }
-            Err(e) => finish("error", Some(e.text())),
+            Err(e) => {
+                if seed.is_some() {
+                    self.inner().seed = seed;
+                }
+                finish("error", Some(e.text()))
+            }
         }
         self.save();
     }
@@ -1684,6 +1788,7 @@ fn new_inner(
         gen: 0,
         stopping: false,
         replay: false,
+        seed: None,
         idle_gen: 0,
         reqs: 0,
         log_lines: 0,
@@ -2413,6 +2518,32 @@ mod tests {
         assert!(scoped(&d, d.join("link").to_str().unwrap(), true).is_err());
         assert!(scoped(&d, d.join("sub/.GIT/hooks/x").to_str().unwrap(), true).is_err());
         assert!(scoped(&d, d.join("sub/.gitignore").to_str().unwrap(), true).is_ok());
+    }
+
+    #[test]
+    fn transcript_keeps_the_newest_turns_within_its_cap_and_skips_errors() {
+        let mut ev = VecDeque::new();
+        for i in 0..40 {
+            ev.push_back(json!({"t": "prompt", "content": [{"type": "text", "text": format!("q{i} {}", "x".repeat(3000))}]}));
+            ev.push_back(
+                json!({"t": "turn_end", "stopReason": "end_turn", "text": format!("a{i}")}),
+            );
+        }
+        ev.push_back(json!({"t": "turn_end", "stopReason": "error", "text": "boom"}));
+        let t = transcript(&ev).unwrap();
+        assert!(t.len() < SEED_CAP + 1024);
+        assert!(t.contains("Assistant: a39"));
+        assert!(!t.contains("Assistant: a0\n"));
+        assert!(!t.contains("boom"));
+        assert!(transcript(&VecDeque::new()).is_none());
+    }
+
+    #[test]
+    fn context_goes_into_the_first_text_block_or_a_new_one() {
+        let b = with_context(&[json!({"type": "text", "text": "hi"})], "C: ");
+        assert_eq!(b[0]["text"], "C: hi");
+        let b = with_context(&[json!({"type": "image", "data": "x"})], "C: ");
+        assert_eq!((b.len(), b[0]["text"].as_str()), (2, Some("C:")));
     }
 
     #[test]
