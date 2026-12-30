@@ -107,7 +107,7 @@ MESSAGE = """() => {
 def long_title(pg):
     base = os.environ.get("QA_API", f"http://127.0.0.1:{os.environ.get('QA_PORT', '47811')}")
     lines = json.load(urllib.request.urlopen(f"{base}/v1/lines"))
-    text = " ".join(["A very long session title that has to wrap"] * 4)
+    text = "W" * 300
     for item in lines:
         req = urllib.request.Request(f"{base}/v1/lines/{item['line']['id']}/title", data=json.dumps({"title": text}).encode(), headers={"Content-Type": "application/json"}, method="PUT")
         urllib.request.urlopen(req).read()
