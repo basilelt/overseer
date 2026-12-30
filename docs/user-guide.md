@@ -1455,9 +1455,13 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted
   again unless the set of shared files changes.
 - **Agent messaging**: agents only message tasks of their own project; a message to a task of
-  another project is refused (403, "belongs to another project"), and `list_tasks` lists the
-  agent's own project unless it names another. There is no switch for it (the old **Agents
+  another project is refused (403, "belongs to another project"). There is no switch for it (the old **Agents
   message each other** setting is gone: a stored value is dropped on upgrade).
+- **What an agent can reach**: with the MCP tools an agent reads the tasks, sessions, worktrees,
+  proof and review comments of its own project, and changes only its own task, the tasks it
+  created or delegated (in any project) and the review comments on its own worktree. Anything else
+  is refused (403, "Do not retry"). The Kanban organizer and the session configurator reach every
+  project, and so do the app, the CLI and an MCP server you configured yourself, which has no task.
 - **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
   installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
   you name, in its own worktree and in the caller's project, started at once; the same as
@@ -1959,6 +1963,11 @@ dir.
 The same server has two review tools (§14.8): `list_review_comments {status?, worktree?}` (default
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
+
+The tools send the caller's task id as `from` (in the query of a read, in the body of a change) and
+the daemon keeps the call to what that agent may reach (see **What an agent can reach** in
+section 14.2). Without `from` a request is not limited: `list_sessions`, `list_projects` and
+`list_layout` then cover every project.
 
 Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
 height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.

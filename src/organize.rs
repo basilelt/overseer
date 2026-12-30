@@ -1,7 +1,7 @@
 use crate::board::publish;
 use crate::http::{err, res, Request, Res};
 use crate::registry::{self, sql, Registry};
-use crate::task_agents::CONFIGURATOR;
+use crate::task_agents::{scope, Scope, CONFIGURATOR};
 use crate::tasks::{self, Task};
 use crate::util::{format_rfc3339, ticket, ulid};
 use crate::workspaces::{self, Folder, Group, Workspace};
@@ -1167,12 +1167,17 @@ fn sessions(ctx: &Ctx, r: &Request) -> Res<Value> {
         .min(MAX_SESSIONS);
     let since = r.param("sinceDays").and_then(|v| v.parse::<i64>().ok());
     let project = r.param("project").filter(|p| !p.is_empty());
+    let scope = scoped(ctx, r)?;
+    if let (Some(s), Some(p)) = (&scope, project.as_deref().filter(|p| p.starts_with('/'))) {
+        s.read_dir(p)?;
+    }
     let mut lines = crate::daemon::lines(ctx);
     lines.retain(|l| {
         since.is_none_or(|d| l.alive() || ctx.now_ms - l.last_activity_ms <= d * DAY_MS)
             && project.as_deref().is_none_or(|p| {
                 l.worktree_path.starts_with(p) || l.cwd.starts_with(p) || l.repo.contains(p)
             })
+            && scope.as_ref().is_none_or(|s| s.reads_line(l))
     });
     lines.sort_by_key(|l| std::cmp::Reverse(l.last_activity_ms));
     let total = lines.len();
@@ -1184,14 +1189,44 @@ fn sessions(ctx: &Ctx, r: &Request) -> Res<Value> {
     }))
 }
 
-fn layout(ctx: &Ctx) -> Res<Value> {
-    let ws = workspaces::list(ctx)?;
+fn scoped(ctx: &Ctx, r: &Request) -> Res<Option<Scope>> {
+    scope(ctx, &db(ctx)?, r.param("from").as_deref())
+}
+
+fn layout(ctx: &Ctx, r: &Request) -> Res<Value> {
+    let mut ws = workspaces::list(ctx)?;
     let reg = db(ctx)?;
     let st = &ctx.config.station_id;
+    let mut folders = workspaces::folders(&reg)?;
+    let mut groups = workspaces::groups(&reg)?;
+    if let Some(s) = scoped(ctx, r)? {
+        ws.retain(|w| !w.subject && s.reads_dir(&w.path));
+        let mut kept: HashSet<String> = ws.iter().filter_map(|w| w.folder_id.clone()).collect();
+        for _ in 0..folders.len() {
+            let up = folders
+                .iter()
+                .filter(|f| kept.contains(&f.id))
+                .filter_map(|f| f.parent_id.clone());
+            kept.extend(up.collect::<Vec<_>>());
+        }
+        folders.retain(|f| kept.contains(&f.id));
+        let keys: HashSet<String> = crate::daemon::lines(ctx)
+            .into_iter()
+            .filter(|l| s.reads_line(l))
+            .flat_map(|l| {
+                let term = l.term_id.map(|t| format!("term:{t}"));
+                std::iter::once(format!("line:{}", l.id)).chain(term)
+            })
+            .collect();
+        for g in &mut groups {
+            g.members.retain(|m| keys.contains(m));
+        }
+        groups.retain(|g| !g.members.is_empty());
+    }
     Ok(json!({
         "workspaces": ws.iter().map(|w| w.to_json(st)).collect::<Vec<_>>(),
-        "folders": workspaces::folders(&reg)?.iter().map(Folder::to_json).collect::<Vec<_>>(),
-        "groups": workspaces::groups(&reg)?.iter().map(Group::to_json).collect::<Vec<_>>(),
+        "folders": folders.iter().map(Folder::to_json).collect::<Vec<_>>(),
+        "groups": groups.iter().map(Group::to_json).collect::<Vec<_>>(),
     }))
 }
 
@@ -1219,9 +1254,15 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
         ("GET", ["v1", "organize", "sessions"]) => res(200, sessions(ctx, r)),
         ("GET", ["v1", "organize", "projects"]) => res(
             200,
-            tasks::projects(ctx, &crate::daemon::lines(ctx)).map(Value::from),
+            scoped(ctx, r).and_then(|s| {
+                let mut ps = tasks::projects(ctx, &crate::daemon::lines(ctx))?;
+                if let Some(s) = s {
+                    ps.retain(|p| p["path"].as_str().is_some_and(|p| s.owns_project(p)));
+                }
+                Ok(Value::from(ps))
+            }),
         ),
-        ("GET", ["v1", "organize", "layout"]) => res(200, layout(ctx)),
+        ("GET", ["v1", "organize", "layout"]) => res(200, layout(ctx, r)),
         _ => err(404, "not found"),
     })
 }

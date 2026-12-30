@@ -848,6 +848,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let obj = b.as_object().ok_or_else(|| bad("JSON object expected"))?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        s.write_task(&t)?;
+    }
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let was = t.status.clone();
     let mut _spawn = None;

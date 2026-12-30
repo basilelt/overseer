@@ -984,6 +984,7 @@ paths:
       parameters:
         - { name: lineId, in: path, required: true, schema: { type: string } }
         - { name: since, in: query, description: Only work-log entries changed after this time, schema: { type: string, format: date-time } }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Activity
@@ -992,6 +993,7 @@ paths:
               schema: { $ref: "#/components/schemas/Activity" }
         "404": { description: Unknown line }
         "409": { description: Transcript not found }
+        "403": { description: The calling agent may not reach it }
   /lines/{lineId}/chat:
     get:
       summary: Chat view entries parsed incrementally from the line's transcript (contract/app-daemon.md §6b)
@@ -1096,12 +1098,14 @@ paths:
       parameters:
         - { name: project, in: query, schema: { type: string } }
         - { name: status, in: query, description: One status or a comma list, schema: { type: string } }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Tasks
           content:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/Task" } }
+        "403": { description: The calling agent may not reach it }
     post:
       summary: Create a task
       operationId: createTask
@@ -1123,6 +1127,8 @@ paths:
     get:
       summary: One task
       operationId: getTask
+      parameters:
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Task
@@ -1130,6 +1136,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
         "404": { description: Unknown task }
+        "403": { description: The calling agent may not reach it }
     patch:
       summary: Edit a task (status in_progress only through /start)
       operationId: updateTask
@@ -1146,6 +1153,7 @@ paths:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { description: Invalid }
         "404": { description: Unknown task }
+        "403": { description: The calling agent may not reach it }
     delete:
       summary: Delete a task (worktree and branch kept)
       operationId: deleteTask
@@ -1241,6 +1249,8 @@ paths:
     get:
       summary: Messages sent to or from the task, oldest first
       operationId: listTaskMessages
+      parameters:
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Messages
@@ -1248,6 +1258,7 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/TaskMessage" } }
         "404": { description: Unknown task }
+        "403": { description: The calling agent may not reach it }
     post:
       summary: Send a message to the task's agent (typed in at once when its term runs, else with its next start)
       operationId: sendTaskMessage
@@ -1275,6 +1286,7 @@ paths:
       operationId: taskOverlaps
       parameters:
         - { name: taskId, in: path, required: true, schema: { type: string } }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Overlaps
@@ -1282,6 +1294,7 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/TaskOverlap" } }
         "404": { description: Unknown task }
+        "403": { description: The calling agent may not reach it }
   /tasks/{taskId}/review:
     post:
       summary: approve → completed; reject → in_progress (+ message to the agent); commit → git commit, completed
@@ -1739,6 +1752,7 @@ paths:
         - { name: project, in: query, schema: { type: string } }
         - { name: sinceDays, in: query, schema: { type: integer, minimum: 0 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 300 } }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Sessions, most recent first
@@ -1769,10 +1783,13 @@ paths:
                         workspaceId: { type: string }
                         taskId: { type: string }
                         taskStatus: { type: string }
+        "403": { description: The calling agent may not reach it }
   /organize/layout:
     get:
       summary: Workspaces, folders and groups in one call (MCP list_layout)
       operationId: organizeLayout
+      parameters:
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Layout
@@ -1785,16 +1802,20 @@ paths:
                   workspaces: { type: array, items: { $ref: "#/components/schemas/Workspace" } }
                   folders: { type: array, items: { $ref: "#/components/schemas/Folder" } }
                   groups: { type: array, items: { $ref: "#/components/schemas/Group" } }
+        "403": { description: The calling agent may not reach it }
   /organize/projects:
     get:
       summary: Known projects from the cached scan (MCP list_projects)
       operationId: organizeProjects
+      parameters:
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Projects, like GET /projects
           content:
             application/json:
               schema: { type: array, items: { type: object } }
+        "403": { description: The calling agent may not reach it }
   /review:
     get:
       summary: Changed files and hunks of a worktree against its merge base, plus uncommitted and untracked files (ADR 0030)
@@ -1917,12 +1938,14 @@ paths:
         - { $ref: "#/components/parameters/ReviewLine" }
         - { $ref: "#/components/parameters/ReviewTask" }
         - { name: status, in: query, schema: { type: string }, description: "pending, sent, addressed, resolved, or a comma list" }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Threads
           content:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/ReviewThread" } }
+        "403": { description: The calling agent may not reach it }
     post:
       summary: Start a thread on a line range, or reply to a thread; the new comment is pending
       operationId: createReviewComment
@@ -1970,6 +1993,7 @@ paths:
                 status: { type: string, enum: [resolved, open, addressed] }
                 note: { type: string }
                 body: { type: string }
+                from: { type: string, description: "Id of the calling agent's task: the thread must be on its own work" }
       responses:
         "200":
           description: Thread
@@ -1979,6 +2003,7 @@ paths:
         "400": { description: Bad status or body }
         "404": { description: Unknown id }
         "409": { description: "addressed on a pending thread, editing a sent comment" }
+        "403": { description: The calling agent may not reach it }
     delete:
       summary: Discard a pending comment, or a pending thread
       operationId: deleteReviewComment
@@ -2075,6 +2100,7 @@ paths:
       operationId: listWorktrees
       parameters:
         - { name: project, in: path, required: true, schema: { type: string } }
+        - { $ref: "#/components/parameters/Caller" }
       responses:
         "200":
           description: Worktrees
@@ -2088,6 +2114,7 @@ paths:
                   base: { type: string }
                   worktrees: { type: array, items: { $ref: "#/components/schemas/Worktree" } }
                   orphans: { type: array, items: { $ref: "#/components/schemas/Worktree" } }
+        "403": { description: The calling agent may not reach it }
   /worktrees:
     post:
       summary: Create a worktree in the store (sb/<agent>/<slug>, sb/<slug> or the given branch) from the base
@@ -2599,6 +2626,7 @@ components:
     TaskPatch:
       type: object
       properties:
+        from: { type: string, description: "Id of the calling agent's task: it may only change itself and the tasks it created" }
         title: { type: string, minLength: 1 }
         description: { type: string }
         status: { type: string, enum: [pending, auto, in_testing, merged, completed] }
@@ -3052,6 +3080,11 @@ components:
               createdAt: { type: string, format: date-time }
               updatedAt: { type: string, format: date-time }
   parameters:
+    Caller:
+      name: from
+      in: query
+      description: Id of the calling agent's task, sent by the MCP tools. The read is limited to its project and the tasks it created; organizer and configurator tasks, and requests without it, are not limited
+      schema: { type: string }
     ReviewWorktree: { name: worktree, in: query, schema: { type: string }, description: Absolute worktree path }
     ReviewLine: { name: line, in: query, schema: { type: string }, description: Line id }
     ReviewTask: { name: task, in: query, schema: { type: string }, description: Task id }

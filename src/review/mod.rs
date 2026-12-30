@@ -989,6 +989,10 @@ fn comment_by_id(reg: &Registry, id: &str) -> Res<Option<Comment>> {
 
 fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let reg = open(ctx)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        let tid = comment_by_id(&reg, id)?.map_or_else(|| id.to_string(), |c| c.thread_id);
+        s.write_thread(&thread(&reg, &tid)?)?;
+    }
     let now = crate::util::now_ms();
     if let Some(c) = comment_by_id(&reg, id)? {
         let body = b["body"]
@@ -1336,10 +1340,16 @@ fn list(ctx: &Ctx, r: &Request) -> Res<Value> {
         .map(|s| s.split(',').collect())
         .unwrap_or_default();
     let reg = open(ctx)?;
-    let ts = match &wt {
+    let mut ts = match &wt {
         Some(w) => threads_where(&reg, "WHERE worktree = ?1", &[w])?,
         None => threads_where(&reg, "", &[])?,
     };
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, r.param("from").as_deref())? {
+        ts.retain(|t| s.reads_dir(&t.worktree) || s.owns_thread(t));
+        if let (Some(w), true) = (&wt, ts.is_empty()) {
+            s.read_dir(w)?;
+        }
+    }
     ts.iter()
         .filter(|t| wanted.is_empty() || wanted.contains(&t.status.as_str()))
         .map(|t| to_json(&reg, t))
