@@ -39,6 +39,18 @@ describe('thresholds', () => {
   });
 });
 
+describe('compact chip', () => {
+  it('shortens the labels to one letter and keeps every shown metric', () => {
+    expect(chipText(sample(23.4, 61), null, true)).toBe('C 23% · R 61%');
+    expect(chipText(withGpus([gpu(8.2, 3.1 * GB, 10 * GB)]), null, true)).toBe('C 12% · R 40% · G 8% · V 31%');
+    expect(chipText(withGpus([gpu(8.2, 3.1 * GB, 10 * GB)]), ['cpu'], true)).toBe('R 40% · G 8% · V 31%');
+  });
+
+  it('stays hidden when unsupported', () => {
+    expect(chipText({ t: 0, platform: 'windows', supported: false }, null, true)).toBeNull();
+  });
+});
+
 describe('formatting', () => {
   it('formats bytes, rates, percents and uptime', () => {
     expect(formatBytes(0)).toBe('0 B');

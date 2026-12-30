@@ -10,6 +10,7 @@
 
   const session = $derived(systemSession(app.connected, app.conn, !!app.client));
   const text = $derived(system.unavailable ? null : chipText(system.current, settings.systemHidden));
+  const short = $derived(system.unavailable ? null : chipText(system.current, settings.systemHidden, true));
   const tone = $derived(chipLevel(system.current, settings.systemHidden));
   const host = $derived(app.conn.target.kind === 'local' ? t('host.local') : app.conn.target.label);
 
@@ -24,7 +25,8 @@
 {#if text}
   <button class="chip {tone}" data-tour="chips" title={`${st('chip', { host })}: ${text}`} aria-label={st('chip', { host })} onclick={() => app.open('system')}>
     <Activity size={13} />
-    <span class="mono">{text}</span>
+    <span class="mono full">{text}</span>
+    <span class="mono short">{short}</span>
   </button>
 {/if}
 
@@ -40,13 +42,24 @@
     color: var(--text-2);
     font-size: var(--fs-sm);
     white-space: nowrap;
-    min-width: 0;
-    overflow: hidden;
+    flex: none;
     transition: background var(--ease);
   }
-  .mono {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .short {
+    display: none;
+  }
+  @container titlebar (max-width: 1320px) {
+    .full {
+      display: none;
+    }
+    .short {
+      display: inline;
+    }
+  }
+  @container titlebar (max-width: 1100px) {
+    .short {
+      display: none;
+    }
   }
   .chip:hover {
     background: var(--surface-hover);

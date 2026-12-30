@@ -83,10 +83,13 @@ function metricValue(s: SysSample | null | undefined, m: SysMetric): number | nu
   return m === 'cpu' ? cpuPct(s) : m === 'ram' ? memPct(s) : m === 'gpu' ? gpuPct(s) : vramPct(s);
 }
 
-export function chipText(s: SysSample | null | undefined, hidden?: readonly string[] | null): string | null {
+const SHORT: Record<SysMetric, string> = { cpu: 'C', ram: 'R', gpu: 'G', vram: 'V' };
+
+export function chipText(s: SysSample | null | undefined, hidden?: readonly string[] | null, compact = false): string | null {
   if (!s?.supported) return null;
   const shown = systemMetrics(s, hidden);
-  return shown.length ? shown.map((m) => `${LABELS[m]} ${formatPct(metricValue(s, m))}`).join(' · ') : null;
+  const names = compact ? SHORT : LABELS;
+  return shown.length ? shown.map((m) => `${names[m]} ${formatPct(metricValue(s, m))}`).join(' · ') : null;
 }
 
 export function chipLevel(s: SysSample | null | undefined, hidden?: readonly string[] | null): Level {
