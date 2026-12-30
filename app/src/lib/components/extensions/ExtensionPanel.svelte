@@ -62,7 +62,7 @@
     <p class="error" role="alert">{xt('panelFailed', { error })}</p>
   {/if}
   {#if ui}
-    <ExtNode node={ui} {inputs} {act} {busy} />
+    <ExtNode node={ui} {inputs} {act} {busy} net={info?.capabilities?.includes('net') ?? false} />
   {:else if loaded && !error}
     <p class="empty">{xt('panelEmpty')}</p>
   {/if}

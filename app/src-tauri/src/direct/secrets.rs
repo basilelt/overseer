@@ -5,7 +5,7 @@ use std::sync::Arc;
 pub trait Keystore: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<String>, String>;
     fn set(&self, name: &str, value: &str) -> Result<(), String>;
-    fn delete(&self, name: &str);
+    fn delete(&self, name: &str) -> Result<(), String>;
 }
 
 pub struct Secrets {
@@ -83,11 +83,14 @@ impl Secrets {
         write_private(&path, value).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    pub fn delete(&self, name: &str) {
-        if let Some(k) = &self.keystore {
-            k.delete(name);
-        }
+    pub fn delete(&self, name: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(self.file(name));
+        let Some(k) = &self.keystore else {
+            return Ok(());
+        };
+        k.delete(name).inspect_err(|e| {
+            crate::diag::warn("direct", format!("{name} not erased: {e}"));
+        })
     }
 }
 
@@ -190,9 +193,10 @@ mod platform {
                 .map_err(refused)
         }
 
-        fn delete(&self, name: &str) {
-            if let Ok(e) = entry(name) {
-                let _ = e.delete_credential();
+        fn delete(&self, name: &str) -> Result<(), String> {
+            match entry(name).and_then(|e| e.delete_credential()) {
+                Ok(()) | Err(Error::NoEntry) => Ok(()),
+                Err(e) => Err(refused(e)),
             }
         }
     }
@@ -247,8 +251,10 @@ pub mod tests {
             Ok(())
         }
 
-        fn delete(&self, name: &str) {
+        fn delete(&self, name: &str) -> Result<(), String> {
+            self.check()?;
             self.values.lock().unwrap().remove(name);
+            Ok(())
         }
     }
 
@@ -309,7 +315,7 @@ pub mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
-        s.delete("device-key");
+        s.delete("device-key").unwrap();
         assert_eq!(s.get("device-key").unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
