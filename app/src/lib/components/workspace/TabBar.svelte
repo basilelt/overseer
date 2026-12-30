@@ -34,6 +34,7 @@
   import ModeToggle from '../chat/ModeToggle.svelte';
   import { chipLabel, chipShort } from '../../profiles/profiles';
   import { pages } from '../../session/session-pages.svelte';
+  import { waitingRow } from '../../session/acp-rows';
   import { STATE_COLOR } from '../../workspace/ws-color';
   import { indexBy } from '../../index-by';
   import { tick } from 'svelte';
@@ -307,6 +308,7 @@
           <span class="dot" style:background={STATE_COLOR[tab.item.state]}></span>
         {:else}
           <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-{KIND_ICON[tab.kind] ?? 'git-compare'}" /></svg></span>
+          {#if waitingRow(key, app.data.acp)}<span class="dot" style:background={STATE_COLOR.attention}></span>{/if}
         {/if}
         <span class="label">
           <span class="name">{label(tab)}</span>

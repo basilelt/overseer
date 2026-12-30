@@ -7,6 +7,7 @@ import { settings } from '../settings/settings.svelte';
 import type { app as App } from '../state.svelte';
 import { readItem, writeItem, KEY_NOTIFY_ASKED } from '../storage';
 import { hasFocus, type OsNote } from './os-notify';
+import { selectOn } from './notifications.svelte';
 
 type Plugin = typeof import('@tauri-apps/plugin-notification');
 type AppLike = typeof App;
@@ -22,19 +23,24 @@ export function osId(n: { key: string | null; title: string }): number {
   return (h & 0x7fffffff) || 1;
 }
 
-export function routeOf(e: Tapped, known: Map<number, string>): string | null {
+export interface Route {
+  key: string;
+  host?: string;
+}
+
+export function routeOf(e: Tapped, known: Map<number, Route>): Route | null {
   if (e.actionId && e.actionId !== 'tap') return null;
-  const extra = e.notification?.extra?.key;
-  if (typeof extra === 'string' && extra) return extra;
+  const extra = e.notification?.extra;
+  if (typeof extra?.key === 'string' && extra.key) return { key: extra.key, host: typeof extra.host === 'string' ? extra.host : undefined };
   const id = e.notification?.id;
   return (id !== undefined && known.get(id)) || null;
 }
 
 const ASKED = KEY_NOTIFY_ASKED;
-const sent = new Map<number, string>();
+const sent = new Map<number, Route>();
 let taps: Promise<unknown> | null = null;
 let channels: Promise<unknown> | null = null;
-let pendingFocus: { key: string; at: number } | null = null;
+let pendingFocus: (Route & { at: number }) | null = null;
 
 function asked(): boolean {
   return readItem(ASKED) === '1';
@@ -70,7 +76,7 @@ export async function requestPermission(os: string, fromUser: boolean): Promise<
   return r === 'granted' ? 'granted' : 'denied';
 }
 
-async function focusKey(app: AppLike, key: string) {
+async function focusKey(app: AppLike, { key, host }: Route) {
   if (isTauri()) {
     try {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -80,16 +86,16 @@ async function focusKey(app: AppLike, key: string) {
     } catch {}
   } else globalThis.focus?.();
   app.open(null);
-  app.select(key);
+  selectOn(app, key, host);
 }
 
 function listen(app: AppLike, mod: Plugin): Promise<unknown> {
   taps ??= mod
     .onAction((e) => {
-      const key = routeOf(e as Tapped, sent);
-      if (!key) return;
+      const to = routeOf(e as Tapped, sent);
+      if (!to) return;
       pendingFocus = null;
-      void focusKey(app, key);
+      void focusKey(app, to);
     })
     .catch(() => {});
   return taps;
@@ -115,7 +121,7 @@ export async function sendOs(app: AppLike, n: OsNote, fromUser = false): Promise
     if (fromUser) await requestPermission(app.os, true);
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
     const note = new Notification(n.title, { body, tag: n.target, silent: !settings.notifySound });
-    if (n.target) note.onclick = () => focusKey(app, n.target!);
+    if (n.target) note.onclick = () => focusKey(app, { key: n.target!, host: n.host });
     return true;
   }
   const os = app.os;
@@ -127,7 +133,7 @@ export async function sendOs(app: AppLike, n: OsNote, fromUser = false): Promise
   const id = osId({ key: n.target ?? null, title: n.title });
   if (n.target) {
     sent.delete(id);
-    sent.set(id, n.target);
+    sent.set(id, { key: n.target, host: n.host });
     if (sent.size > 200) sent.delete(sent.keys().next().value!);
   }
   if (os === 'linux') await mod.removeActive([{ id }]).catch(() => {});
@@ -135,13 +141,13 @@ export async function sendOs(app: AppLike, n: OsNote, fromUser = false): Promise
     id,
     title: n.title,
     body,
-    extra: n.target ? { key: n.target } : undefined,
+    extra: n.target ? { key: n.target, host: n.host } : undefined,
     group: n.target,
     channelId: os === 'android' ? channelFor(n.kind, settings.notifySound) : undefined,
     sound: soundFor(os, settings.notifySound),
     autoCancel: true,
   });
-  if (n.target && clickFallback(os) && !hasFocus()) pendingFocus = { key: n.target, at: Date.now() };
+  if (n.target && clickFallback(os) && !hasFocus()) pendingFocus = { key: n.target, host: n.host, at: Date.now() };
   return true;
 }
 
@@ -175,7 +181,7 @@ export function startOs(app: AppLike): () => void {
     pendingFocus = null;
     if (p && Date.now() - p.at < FOCUS_FALLBACK_MS) {
       app.open(null);
-      app.select(p.key);
+      selectOn(app, p.key, p.host);
     }
   };
   globalThis.addEventListener?.('focus', onFocus);

@@ -1,11 +1,14 @@
-import type { Activity, DaemonEvent, LocalLine, Task, Term } from './types';
+import type { AcpRow, Activity, DaemonEvent, LocalLine, Task, Term } from './types';
 import { lineKey, termKey } from './session/keys';
+import { acpKey } from './session/acp-rows';
 
 export interface Snapshot {
   lines: LocalLine[];
   terms: Term[];
   tasks: Task[];
   activity: Record<string, Activity>;
+  /** ACP sessions the daemon holds in memory; undefined until they are first loaded. */
+  acp?: AcpRow[];
   /** The computer the lines were read from: not the one being dialed. */
   host?: string;
 }
@@ -58,6 +61,11 @@ export function touchedKey(e: DaemonEvent): string | null {
     const id = d?.id ?? d?.task?.id;
     return id ? `task:${id}` : null;
   }
+  if (e.type === 'acp.updated' || e.type === 'acp.removed') {
+    const id = d?.session?.id ?? d?.id;
+    return id ? acpKey(id) : null;
+  }
+  if (e.type === 'project.added') return d?.project?.path ? `project:${d.project.path}` : null;
   const [, kind, op] = /^(workspace|folder|group)\.(created|updated|deleted)$/.exec(e.type) ?? [];
   const id = op === 'deleted' ? d?.id : kind && d?.[kind]?.id;
   return id ? `${kind}:${id}` : null;
@@ -131,6 +139,17 @@ export function applyEvent(s: Snapshot, e: DaemonEvent): Snapshot {
     case 'task.deleted': {
       const id = e.data?.id ?? e.data?.task?.id;
       return id ? { ...s, tasks: s.tasks.filter((t) => t.id !== id) } : s;
+    }
+    case 'acp.updated': {
+      const row = e.data?.session as AcpRow | undefined;
+      if (!row?.id) return s;
+      const prev = s.acp?.find((r) => r.id === row.id);
+      if (prev && same(prev, row)) return s;
+      return { ...s, acp: upsert(s.acp ?? [], row, (r) => r.id) };
+    }
+    case 'acp.removed': {
+      const id = e.data?.id;
+      return s.acp?.some((r) => r.id === id) ? { ...s, acp: s.acp.filter((r) => r.id !== id) } : s;
     }
     default:
       return s;

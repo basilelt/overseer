@@ -49,6 +49,13 @@ describe('ACP tab', () => {
     expect(h).toContain('Waiting for you');
   });
 
+  it('lets you answer an agent that asks while it starts', () => {
+    const asks = [ev(1, { t: 'state', state: 'starting' }), ev(2, { t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'c', title: 'Trust this folder' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] })];
+    expect(show({ state: 'starting', needsInput: true }, asks)).toContain('data-option="allow"');
+    expect(show({ state: 'auth_required', needsInput: true }, asks)).toContain('data-option="allow"');
+    expect(show({ state: 'failed' }, asks)).not.toContain('data-option="allow"');
+  });
+
   it('swaps send for stop while a turn is running', () => {
     const h = show({ state: 'busy' }, [ev(1, { t: 'prompt', turn: 1, content: [{ type: 'text', text: 'x' }] })]);
     expect(h).toContain('aria-label="Stop the current turn"');
@@ -125,6 +132,11 @@ describe('ACP tab', () => {
     const g = show({}, [], { gone: true });
     expect(g).toContain('no longer exists');
     expect(g).not.toContain('Message the agent');
+    expect(g).not.toContain('class="head');
+  });
+
+  it('marks a sign-in as waiting for the user, as the tab and the sidebar do', () => {
+    expect(show({ state: 'auth_required' })).toMatch(/class="state input[^"]*" title="Sign-in required"/);
   });
 
   it('describes abnormal turn ends', () => {

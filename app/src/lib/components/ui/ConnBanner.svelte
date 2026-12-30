@@ -78,8 +78,8 @@
 {:else if update}
   <div class="banner" role="status">
     <Server size={14} />
-    <span class="msg" title={t('server.running', { running: update.running, reason: update.reason })}>{t(update.key, { version: update.version, n: update.n })}</span>
-    <button class="btn primary" disabled={restarting} onclick={restart}>{t('server.restart')}</button>
+    <span class="msg" title={t('server.running', { running: update.running, reason: update.reason })}>{update.text}</span>
+    {#if update.restart}<button class="btn primary" disabled={restarting} onclick={restart}>{t('server.restart')}</button>{/if}
     <button class="btn ghost" onclick={() => (dismissed = update.id)}>{t('server.later')}</button>
   </div>
 {:else if keep}

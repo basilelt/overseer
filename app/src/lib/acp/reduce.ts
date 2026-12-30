@@ -232,9 +232,17 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         v.prompted = false;
         abandon(v, edit, e.at, e.stopReason === 'end_turn' && !e.error ? 'completed' : 'failed');
         if (typeof e.turn === 'number') v.turn = e.turn;
-        if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: clip(String(e.stopReason), 100), error: typeof e.error === 'string' ? clip(e.error, 2000) : undefined });
+        if (!e.unsent && e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: clip(String(e.stopReason), 100), error: typeof e.error === 'string' ? clip(e.error, 2000) : undefined });
         break;
       }
+      case 'sent':
+        v.busy = true;
+        v.prompted = true;
+        v.plan = [];
+        break;
+      case 'taken_back':
+        push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: 'taken_back' });
+        break;
       case 'notice':
         push({ id: `notice-${e.seq}`, seq: e.seq, kind: 'notice', text: str(e.message) ?? '' });
         break;
@@ -242,11 +250,6 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: str(e.message) ?? '' });
         break;
       case 'state':
-        if (e.state === 'ready' && v.busy) {
-          v.busy = false;
-          v.prompted = false;
-          abandon(v, edit, e.at);
-        }
         if (e.state === 'stopped' || e.state === 'failed') {
           v.busy = false;
           v.prompted = false;
