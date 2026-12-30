@@ -13,6 +13,7 @@ import Undo2 from '@lucide/svelte/icons/undo-2';
 import X2 from '@lucide/svelte/icons/square-x';
 import Activity from '@lucide/svelte/icons/activity';
 import Bell from '@lucide/svelte/icons/bell';
+import Blocks from '@lucide/svelte/icons/blocks';
 import Clapperboard from '@lucide/svelte/icons/clapperboard';
 import Compass from '@lucide/svelte/icons/compass';
 import EthernetPort from '@lucide/svelte/icons/ethernet-port';
@@ -38,6 +39,7 @@ import WandSparkles from '@lucide/svelte/icons/wand-sparkles';
 import { phoneOrMobile } from '../mobile/phone.svelte';
 import { allCommands, connected, register, type CommandDef, type CommandIcon, type CoreId } from './commands';
 import { diag, dt } from '../diag/diag.svelte';
+import { xt } from '../extensions/strings';
 import { feedback, ft } from '../feedback/feedback.svelte';
 import { toggleLiveReview } from '../git/live-actions';
 import { openPrReviews } from '../github/open.svelte';
@@ -128,6 +130,7 @@ export const more = [
   { id: 'disconnect', icon: Unplug, label: label('palette.disconnect'), available: connected, run: () => app.disconnect() },
   { id: 'theme', icon: SunMoon, label: label('palette.toggleTheme'), run: () => saveSettings({ theme: nextTheme[settings.theme] }) },
   { id: 'live-review', icon: GitGraph, label: label('palette.toggleLiveReview'), run: () => toggleLiveReview() },
+  { id: 'extensions', icon: Blocks, label: () => xt('title'), section: 'views', available: connected, run: () => app.open('extensions') },
   { id: 'skills', icon: Puzzle, label: label('palette.skills'), available: connected, run: () => app.open('settings', 'skills') },
   { id: 'logs', icon: ScrollText, label: () => dt('show'), run: () => diag.open('live') },
   { id: 'feedback', icon: MessageSquarePlus, label: () => ft('title'), run: () => feedback.show() },

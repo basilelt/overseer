@@ -1,0 +1,28 @@
+export interface ExtItem {
+  id: string;
+  title: string;
+}
+
+export interface ExtInfo {
+  id: string;
+  name: string;
+  version?: string;
+  description?: string;
+  runtime?: 'native' | 'wasi';
+  capabilities?: string[];
+  commands?: ExtItem[];
+  panels?: ExtItem[];
+  tools?: { name: string; description: string }[];
+  events?: string[];
+  enabled: boolean;
+  needsApproval?: boolean;
+  running: boolean;
+  log?: boolean;
+  error?: string;
+}
+
+export interface UiNode {
+  type: string;
+  children?: UiNode[];
+  [key: string]: unknown;
+}
