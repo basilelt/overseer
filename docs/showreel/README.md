@@ -16,6 +16,6 @@ Publish: merge the change into `next`; the Pages workflow renders both cuts (cac
 
 When to remake it: [REGENERATE.md](REGENERATE.md). Agents ask the user first, and it is never redone without a yes.
 
-The reel uses no screenshots: every app view in it (quorum votes, review map, live review, hosts and subjects, the task type dialog, sticky notes, recording a bug, installing an agent) is drawn in code in `reel.html` after the app's real look, with the wording of `app/src/lib/i18n/en.ts`.
+The reel uses no screenshots: every app view in it (quorum votes, review map, live review, hosts and subjects, the task type dialog, the ACP agent list, delegation, the run progress strip, hands-free voice, visual proof, the web version over SSH, the system monitor, terminal images, extensions) is drawn in code in `reel.html` after the app's real look, with the wording of `app/src/lib/i18n/en.ts`.
 
 Fonts: Inter and JetBrains Mono, under the SIL Open Font License (`fonts/`).
