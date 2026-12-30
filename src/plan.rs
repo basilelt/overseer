@@ -21,6 +21,9 @@ impl TaskPlan {
             let Some(text) = input["subject"].as_str() else {
                 return false;
             };
+            if self.items.iter().all(|x| x.state == "completed") {
+                self.items.clear();
+            }
             self.created += 1;
             self.items.push(PlanItem {
                 call: call.to_string(),
@@ -155,6 +158,23 @@ mod tests {
             &json!({"taskId": "7", "status": "in_progress"}),
         );
         assert_eq!(texts(&p), [("A".into(), "in_progress".into())]);
+    }
+
+    #[test]
+    fn a_new_plan_replaces_a_finished_one_and_numbering_goes_on() {
+        let mut p = TaskPlan::default();
+        let done = |id: &str| json!({"taskId": id, "status": "completed"});
+        p.apply("c1", "TaskCreate", &json!({"subject": "A"}));
+        p.apply("c2", "TaskCreate", &json!({"subject": "B"}));
+        p.apply("u1", "TaskUpdate", &done("1"));
+        p.apply("c3", "TaskCreate", &json!({"subject": "C"}));
+        assert_eq!(p.items().len(), 3);
+        p.apply("u2", "TaskUpdate", &done("2"));
+        p.apply("u3", "TaskUpdate", &done("3"));
+        p.apply("c4", "TaskCreate", &json!({"subject": "D"}));
+        assert_eq!(texts(&p), [("D".into(), "pending".into())]);
+        assert!(p.apply("u4", "TaskUpdate", &done("4")));
+        assert_eq!(texts(&p), [("D".into(), "completed".into())]);
     }
 
     #[test]
