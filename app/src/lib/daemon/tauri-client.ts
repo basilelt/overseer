@@ -93,7 +93,7 @@ export class TauriDaemon implements DaemonClient {
   async connect(target: HostTarget, onState: (s: ConnState) => void, opts: ConnectOptions = {}): Promise<void> {
     const channel = new Channel<ConnState>();
     channel.onmessage = onState;
-    await invoke(CMD.connConnect, this.s({ target, onState: channel, serverBinDir: opts.serverBinDir ?? null }));
+    await invoke(CMD.connConnect, this.s({ target, onState: channel, serverBinDir: opts.serverBinDir ?? null, forwardAgent: opts.forwardAgent ?? false }));
   }
 
   async dropSlots(): Promise<void> {

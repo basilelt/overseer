@@ -648,6 +648,7 @@ export interface ConnState {
   attempt?: number;
   detail?: string;
   resolved?: string;
+  agentForward?: boolean;
   prompt?: ConnPrompt;
   server?: ServerUpdate;
 }

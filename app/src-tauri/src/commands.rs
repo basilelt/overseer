@@ -644,6 +644,7 @@ pub fn term_detach(window: Window, state: State<'_, AppState>, slot: Option<Stri
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn conn_connect(
     app: AppHandle,
     window: Window,
@@ -652,6 +653,7 @@ pub async fn conn_connect(
     target: Target,
     on_state: Channel<ConnState>,
     server_bin_dir: Option<String>,
+    forward_agent: Option<bool>,
 ) -> Result<(), String> {
     let ctx = Ctx {
         resource_dir: app.path().resource_dir().ok(),
@@ -665,6 +667,7 @@ pub async fn conn_connect(
         askpass: std::env::current_exe().ok(),
         data_dir: app.path().app_data_dir().ok(),
         cache_dir: app.path().app_cache_dir().ok(),
+        forward_agent: forward_agent.unwrap_or(false),
     };
     let emit = Arc::new(move |s: ConnState| {
         let _ = on_state.send(s);

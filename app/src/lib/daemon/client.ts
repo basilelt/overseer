@@ -17,6 +17,7 @@ export interface TermIO {
 
 export interface ConnectOptions {
   serverBinDir?: string;
+  forwardAgent?: boolean;
 }
 
 export interface DaemonClient {

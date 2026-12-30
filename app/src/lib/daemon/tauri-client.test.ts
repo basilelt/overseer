@@ -32,6 +32,18 @@ describe('TauriDaemon device key', () => {
   });
 });
 
+describe('TauriDaemon connection', () => {
+  it('asks for agent forwarding only when told to', async () => {
+    invoke.mockResolvedValue(undefined);
+    const d = new TauriDaemon();
+    const target = { kind: 'ssh' as const, host: 'prod', label: 'prod' };
+    await d.connect(target, () => {});
+    expect(invoke).toHaveBeenLastCalledWith('conn_connect', expect.objectContaining({ target, forwardAgent: false }));
+    await d.connect(target, () => {}, { forwardAgent: true });
+    expect(invoke).toHaveBeenLastCalledWith('conn_connect', expect.objectContaining({ forwardAgent: true }));
+  });
+});
+
 describe('TauriDaemon slots', () => {
   it('sends no slot for the window connection, as before', async () => {
     invoke.mockResolvedValue({ status: 200, body: [] });

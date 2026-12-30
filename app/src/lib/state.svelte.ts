@@ -8,7 +8,7 @@ import { api, type Api } from './daemon/api';
 import { DaemonError, getClient, isMockClient, type DaemonClient } from './daemon/client';
 import { groupItems, sidebarItems, stableItems, type SidebarItem } from './session/grouping';
 import { applyEvent, EMPTY_SNAPSHOT, deepEqual, mergeFetched, touchedKey, type Snapshot, type Touched } from './reduce';
-import { rememberHost, rememberWorkspace, saveSettings, settings, workspaceFor } from './settings/settings.svelte';
+import { connectOptions, rememberHost, rememberWorkspace, saveSettings, settings, workspaceFor } from './settings/settings.svelte';
 import { hostKey, isMainWindow } from './window';
 import { sharesWindow } from './host/host-choice';
 import type { HostLink, LinkChange } from './host/host-link.svelte';
@@ -243,7 +243,7 @@ class AppState {
         if (l) l.onState(st);
         else if (this.client === c) this.onActiveState(st, this.conn);
       };
-      await c.connect(target, onState, { serverBinDir: settings.serverBinDir || undefined });
+      await c.connect(target, onState, connectOptions(target));
       if (this.client !== c) return;
       if (link) link.ready = true;
       this.connected = true;
@@ -262,6 +262,11 @@ class AppState {
     }
   }
 
+  /** @internal */
+  noteAgentForward(target: HostTarget) {
+    if (!(target.host! in (settings.agentForward ?? {}))) void import('./host/agent-forward').then((m) => m.noteAgentForward(this, target));
+  }
+
   async restartServer() {
     await this.client?.restartServer();
   }
@@ -270,6 +275,7 @@ class AppState {
   readonly onActiveState = (s: ConnState, prev: ConnState) => {
     const resumed = this.conn.phase === 'reconnecting' && s.phase === 'connected';
     this.conn = s;
+    if (s.phase === 'connected' && s.agentForward === false) this.noteAgentForward(s.target);
     if (s.phase === 'connected' && this.attachOnReady) {
       this.attachOnReady = false;
       void hostOps().then((m) => m.attach(this));
