@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/map.use';
   import { t } from '../../i18n.svelte';
   import { heat, type Band } from '../../review/map.svelte';
 

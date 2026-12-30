@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/map.use';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import { tick } from 'svelte';

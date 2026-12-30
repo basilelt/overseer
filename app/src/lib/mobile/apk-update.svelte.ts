@@ -1,3 +1,4 @@
+import '../i18n/parts/apk.use';
 import * as CMD from '../daemon/tauri-commands';
 import { isTauri } from '../platform';
 import { isDemo } from '../daemon/demo';
