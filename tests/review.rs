@@ -433,7 +433,7 @@ fn a_review_that_cannot_be_stored_leaves_the_task_and_its_comments_alone() {
     let t = app.ok(
         "POST",
         "/v1/tasks",
-        json!({"title": "Store it", "project": app.repo.to_string_lossy(), "agent": "claude"}),
+        json!({"title": "Store it", "project": app.fx.wt.to_string_lossy(), "agent": "claude"}),
     );
     let task = t["id"].as_str().unwrap().to_string();
     let run = app.ok("POST", &format!("/v1/tasks/{task}/start"), json!({}));
