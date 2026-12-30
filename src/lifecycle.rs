@@ -284,11 +284,16 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
     out
 }
 
-fn agent_made(state_dir: &Path, task: &str) -> bool {
-    Registry::open(state_dir)
+fn capped_task(state_dir: &Path, task: &str) -> bool {
+    let probe = crate::procs::System;
+    let ctx = crate::Ctx::from_env(&probe);
+    let Ok(reg) = Registry::open(state_dir) else {
+        return false;
+    };
+    crate::tasks::get(&reg, task)
         .ok()
-        .and_then(|reg| crate::tasks::get(&reg, task).ok())
-        .is_some_and(|t| t.origin.as_deref() == Some("agent"))
+        .and_then(|t| crate::delegation::cap(&ctx, &reg, &t).ok())
+        .is_some_and(|c| c != crate::delegation::Cap::None)
 }
 
 pub fn continue_prompt(cause: &str) -> String {
@@ -378,7 +383,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
             .unwrap_or_default();
         let applied = match (agent, &s.task_id) {
             (Some(a), Some(task))
-                if a.id == crate::agents::OPENCODE && agent_made(state_dir, task) =>
+                if a.id == crate::agents::OPENCODE && capped_task(state_dir, task) =>
             {
                 crate::profiles::Applied {
                     env: crate::agents::capped_env(a.id, applied.env.clone()),

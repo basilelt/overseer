@@ -617,7 +617,7 @@ fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
         let attached = id == "codex"
             && arg.len() > 2
             && !arg.starts_with("--")
-            && matches!(&arg[..2], "-a" | "-s" | "-c");
+            && matches!(arg.get(..2), Some("-a" | "-s" | "-c"));
         let (name, inline) = if attached {
             (&arg[..2], Some(arg[2..].trim_start_matches('=')))
         } else {
@@ -1661,6 +1661,15 @@ mod cap_tests {
             ),
             args(&["-m", "y"])
         );
+    }
+
+    #[test]
+    fn multibyte_codex_args_never_panic_the_scan() {
+        for a in ["/été", "日本語", "–yolo", "où"] {
+            let v = args(&["--cd", a]);
+            assert_eq!(without_approval_overrides("codex", &v), v);
+            assert_eq!(approval_level("codex", &v, false), Level::Ask);
+        }
     }
 
     #[test]

@@ -299,7 +299,11 @@ fn empty_prompt_when_changed(t: &Term, limit: Duration, poll: Duration) -> bool 
         if begin.elapsed() >= limit {
             return false;
         }
-        std::thread::sleep(poll);
+        std::thread::sleep(if begin.elapsed() > Duration::from_secs(30) {
+            poll * 8
+        } else {
+            poll
+        });
     }
 }
 
