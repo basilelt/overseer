@@ -59,3 +59,35 @@ describe('Pen', () => {
     expect(p.restore()).toBe('\x1b[39;49m');
   });
 });
+
+describe('Pen with DECSC and DECRC', () => {
+  it('returns to the saved colours after a restore', () => {
+    expect(pen('\x1b[31m\x1b7\x1b[34;42m\x1b8')).toBe('\x1b[39;49;31m');
+  });
+
+  it('restores defaults when the saved pen was the default', () => {
+    expect(pen('\x1b7\x1b[34m\x1b8')).toBe('\x1b[39;49m');
+  });
+
+  it('keeps the slot across chunks and clears it on a full reset', () => {
+    expect(pen('\x1b[31m\x1b', '7\x1b[32m\x1b', '8')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b7\x1bc\x1b8')).toBe('\x1b[39;49m');
+  });
+});
+
+describe('Pen with CSI s/u and private modes', () => {
+  it('follows CSI s and CSI u but not the keyboard protocol forms', () => {
+    expect(pen('\x1b[31m\x1b[s\x1b[34m\x1b[u')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b[s\x1b[34m\x1b[>1u\x1b[?u\x1b[=1u\x1b[<u')).toBe('\x1b[39;49;34m');
+  });
+
+  it('follows save and restore through 1048 and 1049', () => {
+    expect(pen('\x1b[31m\x1b[?1048h\x1b[34m\x1b[?1048l')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b[?1049h\x1b[34m\x1b[?1049l')).toBe('\x1b[39;49;31m');
+  });
+
+  it('keeps one saved slot per screen', () => {
+    expect(pen('\x1b[31m\x1b7\x1b[?1047h\x1b[32m\x1b7\x1b[?1047l\x1b[35m\x1b8')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b7\x1b[?47h\x1b[32m\x1b7\x1b[?47l\x1b[?47h\x1b[35m\x1b8')).toBe('\x1b[39;49;32m');
+  });
+});

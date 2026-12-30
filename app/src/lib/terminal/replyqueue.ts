@@ -1,7 +1,15 @@
-export class ReplyQueue {
-  private line: { data?: string; open: boolean }[] = [];
+export const SLOT_TIMEOUT_MS = 3000;
 
-  constructor(private write: (data: string) => unknown) {}
+type Entry = { data?: string; open: boolean };
+
+export class ReplyQueue {
+  private line: Entry[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private write: (data: string) => unknown,
+    private timeout = SLOT_TIMEOUT_MS,
+  ) {}
 
   send(data: string): void {
     if (!this.line.length) return this.emit(data);
@@ -9,14 +17,36 @@ export class ReplyQueue {
   }
 
   slot(): (data?: string) => void {
-    const entry: { data?: string; open: boolean } = { open: true };
+    const entry: Entry = { open: true };
     this.line.push(entry);
+    this.arm();
     return (data) => {
       if (!entry.open) return;
       entry.open = false;
       entry.data = data;
+      if (this.line[0] === entry) this.disarm();
       this.drain();
     };
+  }
+
+  dispose(): void {
+    this.disarm();
+    this.line = [];
+  }
+
+  private arm(): void {
+    if (this.timer || !this.line[0]?.open) return;
+    const head = this.line[0];
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      head.open = false;
+      this.drain();
+    }, this.timeout);
+  }
+
+  private disarm(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
   }
 
   private drain(): void {
@@ -24,6 +54,7 @@ export class ReplyQueue {
       const { data } = this.line.shift()!;
       if (data) this.emit(data);
     }
+    this.arm();
   }
 
   private emit(data: string): void {

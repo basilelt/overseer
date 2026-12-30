@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ReplyQueue } from './replyqueue';
 
 function rig() {
@@ -63,5 +63,59 @@ describe('ReplyQueue', () => {
     q.send('a');
     q.send('b');
     expect(sent).toEqual(['b']);
+  });
+});
+
+describe('ReplyQueue watchdog', () => {
+  it('drops a slot that never settles and releases what waits behind it', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 1000);
+      const stuck = q.slot();
+      q.send('typed');
+      vi.advanceTimersByTime(999);
+      expect(sent).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(sent).toEqual(['typed']);
+      stuck('late');
+      expect(sent).toEqual(['typed']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives each slot its own timeout once it reaches the head', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 3000);
+      const a = q.slot();
+      const b = q.slot();
+      vi.advanceTimersByTime(2500);
+      a('A');
+      vi.advanceTimersByTime(1000);
+      b('B');
+      expect(sent).toEqual(['A', 'B']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs one timer however many slots are open, and none once settled or disposed', () => {
+    vi.useFakeTimers();
+    try {
+      const q = new ReplyQueue(() => {});
+      const slots = Array.from({ length: 20 }, () => q.slot());
+      expect(vi.getTimerCount()).toBe(1);
+      slots.forEach((s) => s('x'));
+      expect(vi.getTimerCount()).toBe(0);
+      q.slot();
+      expect(vi.getTimerCount()).toBe(1);
+      q.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
