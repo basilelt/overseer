@@ -557,4 +557,10 @@
   .small {
     font-size: var(--fs-sm);
   }
+  @media (max-height: 500px) and (min-width: 560px) {
+    :global(:root.kb) .phone .head,
+    :global(:root.kb) .phone :global(.run) {
+      display: none;
+    }
+  }
 </style>
