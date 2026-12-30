@@ -64,7 +64,7 @@
     {#if info.cut}<div class="none">{t('acp.perm.cut')}</div>{/if}
     <div class="opts">
       {#each ask.options as o (o.optionId)}
-        <button class="btn" class:primary={o === primary} disabled={busy} data-option={o.optionId} onclick={() => onanswer(o.optionId)}>{visible(o.name)}</button>
+        <button class="btn" class:primary={o === primary} class:long={o.name.length > 24} disabled={busy} data-option={o.optionId} onclick={() => onanswer(o.optionId)}>{visible(o.name)}</button>
       {/each}
       <button class="btn" disabled={busy} data-cancel onclick={() => onanswer(null)}>{t('acp.perm.cancel')}</button>
     </div>
@@ -192,5 +192,16 @@
     padding-block: 11px;
     flex: 1 1 40%;
     justify-content: center;
+  }
+  :global(.phone) .opts .btn.long {
+    max-height: 5lh;
+    padding-block: 7px;
+    flex-basis: 100%;
+    font-size: var(--fs-md);
+  }
+  @media (max-height: 700px) {
+    :global(.phone) .opts .btn.long {
+      max-height: 3lh;
+    }
   }
 </style>
