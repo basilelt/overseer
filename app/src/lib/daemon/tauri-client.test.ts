@@ -17,12 +17,14 @@ describe('TauriDaemon device key', () => {
   it('reads, rotates, sends, removes the old and forgets the previous device key through the native commands', async () => {
     invoke.mockResolvedValue({ kind: 'rsa-3072' });
     const d = new TauriDaemon();
+    await d.keystoreState();
     await d.deviceKey();
     await d.newDeviceKey('ecdsa-p384');
     await d.forgetPreviousDeviceKey();
     await d.sendDeviceKey('h1');
     await d.removeOldDeviceKey('h1');
     expect(invoke.mock.calls).toEqual([
+      ['direct_keystore_state'],
       ['direct_device_key'],
       ['direct_device_key_new', { kind: 'ecdsa-p384', replace: false }],
       ['direct_device_key_forget_previous'],

@@ -39,7 +39,10 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   if (select) tm.getSelection = () => blankMarkers(select.call(tm));
   let gfx: KittyGraphics | null = null;
   tm.write = (data) => {
-    if (typeof data === 'string') return orig(data);
+    if (typeof data === 'string') {
+      gfx?.release();
+      return orig(data);
+    }
     if (!settings.kittyGraphics) {
       if (gfx) {
         const shown = gfx.images.size > 0;
@@ -64,7 +67,10 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   };
   return {
     reset: () => gfx?.reset(),
-    off,
+    off() {
+      gfx?.release();
+      off();
+    },
     dispose() {
       off();
       tm.write = orig;

@@ -1,5 +1,5 @@
 import * as CMD from './tauri-commands';
-import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
+import type { ConnState, DaemonEvent, DeviceKey, KeystoreState, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
 import { isDemo } from './demo';
 import { isTauri } from '../platform';
 
@@ -56,6 +56,7 @@ export interface DaemonClient {
   uploadFile(path: string, onProgress?: (p: UploadProgress) => void): Promise<UploadResult>;
   savePaste(name: string, bytes: Uint8Array): Promise<string>;
   saveDownload(name: string, bytes: Uint8Array): Promise<string>;
+  keystoreState?(): Promise<KeystoreState>;
   importDeviceKey?(pem: string): Promise<DeviceKey>;
 }
 

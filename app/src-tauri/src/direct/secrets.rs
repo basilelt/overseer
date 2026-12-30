@@ -1,5 +1,13 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+const NOT_ERASED: &str = "not-erased.json";
+
+static ERASING: Mutex<()> = Mutex::new(());
+
+fn erasing() -> std::sync::MutexGuard<'static, ()> {
+    ERASING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The keystore of the phone. Desktops have none and keep private files.
 pub trait Keystore: Send + Sync {
@@ -71,26 +79,113 @@ impl Secrets {
     }
 
     pub fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        let _guard = erasing();
         if let Some(k) = &self.keystore {
             k.set(name, value)?;
             let _ = std::fs::remove_file(self.file(name));
-            return Ok(());
+        } else {
+            self.write_file(name, value)?;
         }
+        self.mark(name, false);
+        Ok(())
+    }
+
+    fn write_file(&self, name: &str, value: &str) -> Result<(), String> {
         let path = self.file(name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
+        self.leave_backups();
         write_private(&path, value).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    pub fn delete(&self, name: &str) -> Result<(), String> {
-        let _ = std::fs::remove_file(self.file(name));
-        let Some(k) = &self.keystore else {
-            return Ok(());
+    /// These files must not reach another device through the backup of this one.
+    pub fn leave_backups(&self) {
+        let dir = self.dir.join("secrets");
+        if cfg!(target_os = "ios") && dir.is_dir() {
+            if let Err(e) = crate::backup::exclude(&dir) {
+                crate::diag::warn("direct", e);
+            }
+        }
+    }
+
+    fn erase(&self, name: &str) -> Result<(), String> {
+        let file = match std::fs::remove_file(self.file(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{}: {e}", self.file(name).display()))
+            }
+            _ => Ok(()),
         };
-        k.delete(name).inspect_err(|e| {
+        let Some(k) = &self.keystore else {
+            return file;
+        };
+        match k.delete(name) {
+            Err(e) if k.get(name) != Ok(None) => Err(e),
+            _ => file,
+        }
+    }
+
+    /// An entry that cannot be erased stays on a list, for `retry_erase`.
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        let _guard = erasing();
+        let done = self.erase(name).inspect_err(|e| {
             crate::diag::warn("direct", format!("{name} not erased: {e}"));
-        })
+        });
+        self.mark(name, done.is_err());
+        done
+    }
+
+    /// For an entry that should not exist: a refusal says nothing about one, so it is not listed.
+    pub fn forget(&self, name: &str) {
+        let _guard = erasing();
+        if self.erase(name).is_ok() {
+            self.mark(name, false);
+        }
+    }
+
+    fn not_erased(&self) -> Vec<String> {
+        let list = self.read_file(NOT_ERASED).ok().flatten();
+        list.and_then(|l| serde_json::from_str(&l).ok())
+            .unwrap_or_default()
+    }
+
+    fn mark(&self, name: &str, listed: bool) {
+        let mut all = self.not_erased();
+        if all.iter().any(|n| n == name) == listed {
+            return;
+        }
+        if listed {
+            all.push(name.to_string());
+        } else {
+            all.retain(|n| n != name);
+        }
+        self.write_not_erased(&all);
+    }
+
+    fn write_not_erased(&self, all: &[String]) {
+        let done = if all.is_empty() {
+            std::fs::remove_file(self.file(NOT_ERASED)).map_err(|e| e.to_string())
+        } else {
+            self.write_file(NOT_ERASED, &serde_json::json!(all).to_string())
+        };
+        if let Err(e) = done {
+            crate::diag::warn("direct", format!("list of entries to erase: {e}"));
+        }
+    }
+
+    /// Tries again every entry that could not be erased, and gives the names of those still there.
+    pub fn retry_erase(&self) -> Vec<String> {
+        let _guard = erasing();
+        let all = self.not_erased();
+        let left: Vec<String> = all
+            .iter()
+            .filter(|n| self.erase(n).is_err())
+            .cloned()
+            .collect();
+        if left.len() != all.len() {
+            self.write_not_erased(&left);
+        }
+        left
     }
 }
 
@@ -220,7 +315,7 @@ pub mod tests {
             self.broken.store(on, std::sync::atomic::Ordering::Relaxed);
         }
 
-        /// Refuses to write this entry only.
+        /// Refuses to write or erase this entry only.
         pub fn refuse(&self, name: Option<&str>) {
             *self.refused.lock().unwrap() = name.map(String::from);
         }
@@ -253,6 +348,9 @@ pub mod tests {
 
         fn delete(&self, name: &str) -> Result<(), String> {
             self.check()?;
+            if self.refused.lock().unwrap().as_deref() == Some(name) {
+                return Err("refused".into());
+            }
             self.values.lock().unwrap().remove(name);
             Ok(())
         }
@@ -272,6 +370,59 @@ pub mod tests {
         store.fail(false);
         assert_eq!(s.get("device-key").unwrap().as_deref(), Some("pem"));
         assert_eq!(s.get("other").unwrap(), None);
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_erased_is_tried_again_until_it_is_gone() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-er-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Fake::default());
+        let s = Secrets::with_keystore(&dir, store.clone());
+        s.set("password:a", "x").unwrap();
+        s.set("password:b", "y").unwrap();
+        store.fail(true);
+        s.delete("password:a").unwrap_err();
+        s.delete("password:a").unwrap_err();
+        s.delete("password:b").unwrap_err();
+        let again = Secrets::with_keystore(&dir, store.clone());
+        assert_eq!(again.retry_erase(), ["password:a", "password:b"]);
+        store.fail(false);
+        store.refuse(Some("password:b"));
+        assert_eq!(again.retry_erase(), ["password:b"]);
+        assert_eq!(again.get("password:a").unwrap(), None);
+        store.refuse(None);
+        assert!(again.retry_erase().is_empty());
+        assert_eq!(again.get("password:b").unwrap(), None);
+        assert!(!dir.join("secrets/not-erased.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_password_saved_again_is_not_erased_by_a_later_try() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-ag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Fake::default());
+        let s = Secrets::with_keystore(&dir, store.clone());
+        s.set("password:a", "x").unwrap();
+        store.refuse(Some("password:a"));
+        s.delete("password:a").unwrap_err();
+        store.refuse(None);
+        s.set("password:a", "new").unwrap();
+        assert!(s.retry_erase().is_empty());
+        assert_eq!(s.get("password:a").unwrap().as_deref(), Some("new"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refusal_about_an_entry_that_does_not_exist_is_not_a_failure() {
+        let dir = std::env::temp_dir().join(format!("sb-secrets-no-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(Fake::default());
+        let s = Secrets::with_keystore(&dir, store.clone());
+        store.refuse(Some("password:a"));
+        s.delete("password:a").unwrap();
+        assert!(s.retry_erase().is_empty());
+        assert!(!dir.exists());
     }
 
     #[test]

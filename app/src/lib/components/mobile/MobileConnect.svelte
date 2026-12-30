@@ -27,7 +27,7 @@
   import { isBusy, steps } from '../../conn';
   import { exitDemo, isDemo, startDemo } from '../../daemon/demo';
   import { connectHint, describeHost, emptyForm, formFromHost, hostFromForm, type FormError, type HostForm } from '../../mobile/hosts';
-  import type { ConnPhase, HostTarget, SavedHost } from '../../types';
+  import type { ConnPhase, HostTarget, KeystoreState, SavedHost } from '../../types';
   import { errorText } from '../../error-text';
 
   let { onclose, initial = null }: { onclose: () => void; initial?: string | null } = $props();
@@ -38,6 +38,7 @@
   let screen = $state<Screen>(initial === 'devicekey' ? 'key' : resuming ? 'progress' : 'list');
   let back = $state<Screen>('list');
   let hosts = $state<SavedHost[]>([]);
+  let keystore = $state<KeystoreState | null>(null);
   let form = $state<HostForm>(emptyForm());
   let formError = $state<FormError | null>(null);
   let saveError = $state<string | null>(null);
@@ -50,7 +51,12 @@
     load();
   });
 
+  async function checkKeystore() {
+    keystore = (await app.client?.keystoreState?.().catch(() => null)) ?? null;
+  }
+
   async function load() {
+    void checkKeystore();
     try {
       hosts = (await app.client?.savedHosts()) ?? [];
     } catch (e) {
@@ -119,6 +125,7 @@
       const all = (await app.client?.saveHost(r.host)) ?? [];
       const known = new Set(hosts.map((h) => h.id));
       hosts = all;
+      void checkKeystore();
       const saved = r.host.id ? all.find((h) => h.id === r.host.id) : all.find((h) => !known.has(h.id));
       if (andConnect && saved) connect(saved, true);
       else screen = 'list';
@@ -139,6 +146,7 @@
     try {
       if (app.conn.phase !== 'idle' && app.conn.target.host === h.id) await app.disconnect();
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
+      void checkKeystore();
     } catch (e) {
       app.notify(errorText(e), 'error');
       await load();
@@ -187,6 +195,11 @@
   <div class="body">
     {#if screen === 'list'}
       <p class="intro">{t(web ? 'webssh.connect.intro' : 'mobile.connect.intro')}</p>
+      {#if keystore}
+        {#each keystore.passwords as who (who)}<p class="error kept" role="status">{t('mobile.keystore.password', { who })}</p>{/each}
+        {#if keystore.oldKey}<p class="error kept" role="status">{t('mobile.keystore.oldKey')}</p>{/if}
+        {#if keystore.previousError}<p class="error kept" role="status">{t('app.previousKeyUnreadable')}</p>{/if}
+      {/if}
       {#if !hosts.length}
         <p class="empty">{t(web ? 'webssh.connect.empty' : 'mobile.connect.empty')}</p>
       {/if}
@@ -629,6 +642,10 @@
   .error {
     color: var(--st-failed);
     margin: 0;
+  }
+  .kept {
+    margin-bottom: 14px;
+    line-height: 1.5;
   }
   .spin {
     display: inline-grid;

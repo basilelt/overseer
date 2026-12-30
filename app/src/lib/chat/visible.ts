@@ -1,20 +1,25 @@
-const UNSEEN =
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]|\r(?!\n|$|<\/span>)|[\u200c\u200d]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|(?<!\u{1f3f4}[\u{e0020}-\u{e007e}]{0,6})[\u{e0000}-\u{e007f}]/gu;
+const UNSEEN = /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\ufff9-\ufffb]|\r(?!\n|$|<\/span>)|\p{Default_Ignorable_Code_Point}/gu;
 
 const code = (c: string) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`;
 
+const FLAG = '\u{1f3f4}';
 const JOINER = /[\u200c\u200d]/;
-const VARIANT = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]$/u;
-const JOINS = /[\u0620-\u0dff]/;
+const VARIANT = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+const JOINS = /[\u0620-\u0dff]|(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Georgian}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Common}\p{Script=Inherited}])[\p{L}\p{M}]/u;
+const PICTURE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u20e3]/u;
+const VARIES = /(?![\u0000-\u00a8\u00aa-\u00ad\u00af-\u00ff])[\p{S}\p{Emoji}\p{Script=Han}\p{Script=Myanmar}\p{Script=Phags_Pa}\p{Script=Manichaean}\p{Script=Egyptian_Hieroglyphs}\p{Script=Khitan_Small_Script}\u2010-\u205e\u2100-\u214f\u3000-\u303f\uff01-\uff5e]/u;
+
+const last = (s: string, end: number): string => [...s.slice(Math.max(0, end - 2), end)].at(-1) ?? '';
+const next = (s: string, at: number): string => (at < s.length ? String.fromCodePoint(s.codePointAt(at)!) : '');
 
 /** Joiners, variants and vowel separators are part of emoji and of some scripts: only where neither expects them are they out of place. */
 function expected(s: string, c: string, at: number): boolean {
-  const before = s[at - 1] ?? '';
-  const after = s[at + c.length] ?? '';
-  const ascii = before < '\u0080';
-  if (JOINER.test(c)) return !JOINER.test(before) && (JOINS.test(before) || JOINS.test(after) || (!ascii && !/\w/.test(after)));
-  if (VARIANT.test(c)) return after === '\u20e3' || (!ascii && !JOINER.test(before) && !VARIANT.test(s.slice(Math.max(0, at - 2), at)));
-  if (c === '\u180e') return /[\u1820-\u18aa]/.test(before);
+  if (c.startsWith(FLAG)) return true;
+  const before = last(s, at);
+  const after = next(s, at + c.length);
+  if (JOINER.test(c)) return !JOINER.test(before) && (JOINS.test(before) || JOINS.test(after) || (PICTURE.test(before) && PICTURE.test(after)));
+  if (VARIANT.test(c)) return after === '\u20e3' || VARIES.test(before);
+  if (/[\u180b-\u180f]/.test(c)) return /[\u1820-\u18aa]/.test(before);
   if (c === '\u034f') return /[\u0591-\u05c7]/.test(before);
   return false;
 }

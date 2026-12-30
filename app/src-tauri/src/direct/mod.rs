@@ -248,7 +248,24 @@ impl Store {
 
     pub fn describe_device_key(&self) -> Result<keys::DeviceKey, String> {
         let (current, previous) = self.device_keys()?;
-        keys::describe(&current, &previous, self.host_states())
+        let mut key = keys::describe(&current, &previous, self.host_states())?;
+        key.previous_error = self.previous_error();
+        Ok(key)
+    }
+
+    /// Tries again to erase what the keystore kept, then says what the owner should know of it.
+    pub fn keystore_state(&self) -> KeystoreState {
+        let left = self.secrets().retry_erase();
+        let passwords: Vec<String> = left
+            .iter()
+            .filter_map(|n| n.strip_prefix(PASSWORD_PREFIX))
+            .map(String::from)
+            .collect();
+        KeystoreState {
+            old_key: passwords.len() < left.len(),
+            passwords,
+            previous_error: self.previous_error(),
+        }
     }
 
     pub fn save_host(&self, host: SavedHost) -> Result<Vec<SavedHost>, String> {
@@ -268,12 +285,15 @@ impl Store {
         for who in old.logins() {
             let kept = |h: &SavedHost| h.remember_password && h.logins().contains(&who);
             if !left.iter().any(kept) {
+                if !old.remember_password {
+                    secrets.forget(&password_name(&who));
+                    continue;
+                }
                 let erased = secrets.delete(&password_name(&who));
-                if old.remember_password {
-                    done = done.and(erased.map_err(|e| {
+                done =
+                    done.and(erased.map_err(|e| {
                         format!("the saved password of {who} could not be erased: {e}")
                     }));
-                }
             }
         }
         done
@@ -310,8 +330,31 @@ impl Store {
     }
 }
 
+const PASSWORD_PREFIX: &str = "password:";
+
 pub fn password_name(who: &str) -> String {
-    format!("password:{who}")
+    format!("{PASSWORD_PREFIX}{who}")
+}
+
+/// What the keystore of the phone refuses to do.
+#[derive(Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeystoreState {
+    /// Saved logins whose password is still there.
+    pub passwords: Vec<String>,
+    /// A replaced or forgotten device key is still there.
+    pub old_key: bool,
+    pub previous_error: Option<String>,
+}
+
+/// A new start may find a keystore that works again.
+#[cfg(mobile)]
+pub fn start(app: &AppHandle) {
+    let Ok(s) = store(app) else { return };
+    std::thread::spawn(move || {
+        s.secrets().leave_backups();
+        s.secrets().retry_erase();
+    });
 }
 
 struct PasswordCache {
@@ -356,7 +399,11 @@ impl Passwords for PasswordCache {
         if let Some(m) = TYPED.lock().unwrap().as_mut() {
             m.remove(who);
         }
-        let _ = self.secrets.delete(&password_name(who));
+        if self.remember {
+            let _ = self.secrets.delete(&password_name(who));
+        } else {
+            self.secrets.forget(&password_name(who));
+        }
     }
 }
 
@@ -670,6 +717,14 @@ pub fn app_platform() -> PlatformInfo {
         os: std::env::consts::OS,
         mobile: cfg!(any(target_os = "android", target_os = "ios")),
     }
+}
+
+#[tauri::command]
+pub async fn direct_keystore_state(app: AppHandle) -> Result<KeystoreState, String> {
+    let s = store(&app)?;
+    tokio::task::spawn_blocking(move || s.keystore_state())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -995,6 +1050,58 @@ mod tests {
         let all = s.save_host(key_only).unwrap();
         s.save_host(all[0].clone()).unwrap();
         s.delete_host(&all[0].id).unwrap();
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_password_the_keystore_kept_is_shown_until_a_later_try_erases_it() {
+        let (s, fake) = on_keystore("kept");
+        let mut host = s.save_host(remembering("a", None)).unwrap().remove(0);
+        let name = password_name("u@a:22");
+        s.secrets().set(&name, "x").unwrap();
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        fake.refuse(Some(&name));
+        host.remember_password = false;
+        let err = s.save_host(host.clone()).unwrap_err();
+        assert!(err.contains("could not be erased"), "{err}");
+        for _ in 0..2 {
+            assert_eq!(s.keystore_state().passwords, ["u@a:22"]);
+        }
+        fake.refuse(None);
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(!fake.values.lock().unwrap().contains_key(&name));
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn an_old_key_the_keystore_kept_is_shown_until_it_is_gone() {
+        let (s, fake) = on_keystore("kept-key");
+        s.new_device_key("ed25519", false).unwrap();
+        s.new_device_key("ed25519", false).unwrap();
+        let name = format!("{PREVIOUS_PREFIX}0");
+        fake.refuse(Some(&name));
+        s.forget_previous_device_key();
+        assert!(s.keystore_state().old_key);
+        fake.refuse(None);
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(s.device_keys().unwrap().1.is_empty());
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn an_unreadable_previous_key_is_described_before_any_server_refuses() {
+        let (s, fake) = on_keystore("early");
+        s.new_device_key("ed25519", false).unwrap();
+        assert_eq!(s.describe_device_key().unwrap().previous_error, None);
+        s.new_device_key("ed25519", false).unwrap();
+        let name = format!("{PREVIOUS_PREFIX}0");
+        fake.values.lock().unwrap().insert(name, "not a key".into());
+        let key = s.describe_device_key().unwrap();
+        assert!(key.previous.is_empty());
+        assert!(key.previous_error.is_some());
+        assert_eq!(s.keystore_state().previous_error, key.previous_error);
+        s.forget_previous_device_key();
+        assert_eq!(s.describe_device_key().unwrap().previous_error, None);
         let _ = std::fs::remove_dir_all(&s.dir);
     }
 

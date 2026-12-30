@@ -22,7 +22,7 @@ import { isShellId } from '../agents';
 import type { DirListing } from '../dirs';
 import type { Action, Proposal, Result } from '../workspace/organize';
 import type {
-  DeviceKey,
+  DeviceKey, KeystoreState,
   DeviceKeyHost,
   KeyInfo,
   PlatformInfo,
@@ -2572,6 +2572,12 @@ export class MockDaemon implements DaemonClient {
     this.onConn?.({ phase: 'connected', target, version: '0.2.0' });
   }
 
+  keystore: KeystoreState = { passwords: [], oldKey: false };
+
+  async keystoreState(): Promise<KeystoreState> {
+    return structuredClone(this.keystore);
+  }
+
   private key: DeviceKey = mockDeviceKey('ed25519', 0);
   private keyGen = 0;
 
@@ -2586,7 +2592,7 @@ export class MockDaemon implements DaemonClient {
   }
 
   async forgetPreviousDeviceKey(): Promise<DeviceKey> {
-    this.key = { ...this.key, previous: [] };
+    this.key = { ...this.key, previous: [], previousError: undefined };
     return structuredClone(this.key);
   }
 
