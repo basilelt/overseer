@@ -478,12 +478,13 @@ fn claude_found(
     hooks: &HashMap<String, HookState>,
     remembered: &HashMap<String, String>,
 ) -> Vec<Found> {
-    claude_found_from(
-        claude::transcripts(&ctx.claude_dir),
-        claude::live(&ctx.claude_dir, ctx.probe),
-        hooks,
-        remembered,
-    )
+    let mut live = claude::live(&ctx.claude_dir, ctx.probe);
+    let mut owned = acp::owned_agent_sessions(&ctx.state_dir);
+    owned.extend(live.iter().filter(|l| l.acp).map(|l| l.session_id.clone()));
+    live.retain(|l| !owned.contains(&l.session_id));
+    let mut transcripts = claude::transcripts(&ctx.claude_dir);
+    transcripts.retain(|t| !owned.contains(&t.session_id));
+    claude_found_from(transcripts, live, hooks, remembered)
 }
 
 fn claude_found_from(

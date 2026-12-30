@@ -1960,6 +1960,7 @@ impl Session {
                         conn.kill();
                         return;
                     }
+                    note_owned(&self.dir, &id);
                     g.acp_id = Some(id);
                     g.abandoned = None;
                     if v["modes"].is_object() {
@@ -2571,6 +2572,44 @@ fn evict(m: &mut HashMap<String, Arc<Session>>) {
     }
 }
 
+static OWNED: Mutex<Option<HashMap<PathBuf, std::collections::HashSet<String>>>> = Mutex::new(None);
+
+fn note_owned(dir: &Path, agent_session: &str) {
+    let Some(root) = dir.parent() else { return };
+    if let Some(m) = lock(&OWNED).as_mut() {
+        if let Some(set) = m.get_mut(root) {
+            set.insert(agent_session.to_string());
+        }
+    }
+}
+
+pub fn owned_agent_sessions(state: &Path) -> std::collections::HashSet<String> {
+    let root = acp_dir(state);
+    let mut live: std::collections::HashSet<String> = lock(sessions())
+        .values()
+        .filter_map(|s| s.inner().acp_id.clone())
+        .collect();
+    let mut g = lock(&OWNED);
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some(set) = map.get(&root) {
+        live.extend(set.iter().cloned());
+        return live;
+    }
+    let mut set = std::collections::HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(&root) {
+        for e in rd.flatten() {
+            if let Some(id) =
+                load_meta(&e.path()).and_then(|m| m["acpSessionId"].as_str().map(str::to_string))
+            {
+                set.insert(id);
+            }
+        }
+    }
+    map.insert(root, set.clone());
+    live.extend(set);
+    live
+}
+
 fn load_meta(dir: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(dir.join("meta.json")).ok()?).ok()
 }
@@ -2764,8 +2803,20 @@ pub fn remove(state: &Path, id: &str) -> Res<Value> {
     } else if !valid_id(id) || load_meta(&acp_dir(state).join(id)).is_none() {
         return Err((404, format!("no ACP session {id}")));
     }
+    let owned = lock(sessions())
+        .get(id)
+        .and_then(|s| s.inner().acp_id.clone())
+        .or_else(|| {
+            load_meta(&acp_dir(state).join(id))
+                .and_then(|m| m["acpSessionId"].as_str().map(str::to_string))
+        });
     lock(sessions()).remove(id);
     let _ = std::fs::remove_dir_all(acp_dir(state).join(id));
+    if let (Some(owned), Some(m)) = (owned, lock(&OWNED).as_mut()) {
+        if let Some(set) = m.get_mut(&acp_dir(state)) {
+            set.remove(&owned);
+        }
+    }
     Ok(json!({"ok": true}))
 }
 

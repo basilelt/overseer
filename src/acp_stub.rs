@@ -364,6 +364,17 @@ pub fn run(args: &[String]) -> i32 {
             let _ = std::fs::write("stub-pids", format!("{} {}", std::process::id(), g.id()));
         }
     }
+    if flag("--claude-live") {
+        if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+            let dir = std::path::Path::new(&dir).join("sessions");
+            let _ = std::fs::create_dir_all(&dir);
+            let pid = std::process::id();
+            let _ = std::fs::write(
+                dir.join(format!("{pid}.json")),
+                json!({"pid": pid, "sessionId": "claude-live-session", "cwd": "/tmp", "startedAt": crate::util::now_ms(), "status": "idle", "updatedAt": crate::util::now_ms()}).to_string(),
+            );
+        }
+    }
     let mut authed = !flag("--auth");
     let mut prompt_authed = !(flag("--auth-on-prompt") || flag("--auth-on-prompt-no-methods"));
     let mut sessions = 0;

@@ -122,6 +122,8 @@ desktop)
   for f in "$R"/tests/stubs/*; do
     [ "${f##*/}" = ssh ] || ln -sf "$f" "$D/appbin/${f##*/}"
   done
+  [ -x "$BIN" ] || { echo "no daemon binary at $BIN: run $0 build first" >&2; exit 1; }
+  ln -sf "$BIN" "$D/appbin/overseer"
   app_path=$D/appbin:${daemon_path#"$R/tests/stubs:"}
   [ -f "$MESA_EGL" ] || MESA_EGL=
   setsid env ${MESA_EGL:+__EGL_VENDOR_LIBRARY_FILENAMES="$MESA_EGL"} Xvfb ":$DISPLAY_NUM" -screen 0 1440x900x24 -nolisten tcp >> "$D/xvfb.log" 2>&1 &

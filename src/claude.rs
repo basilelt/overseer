@@ -114,6 +114,7 @@ pub struct Live {
     pub tmux: Option<String>,
     pub alive: Option<Vec<String>>,
     pub launch_id: Option<String>,
+    pub acp: bool,
 }
 
 #[derive(Deserialize)]
@@ -368,8 +369,9 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             _ => None,
         };
         let started_ms = v["startedAt"].as_i64();
+        let mut same = false;
         let flags = probe.info(pid).and_then(|i| {
-            let same = match (&i.start, &proc_start) {
+            same = match (&i.start, &proc_start) {
                 (Some(a), Some(b)) => a == b,
                 _ => same_process(started_ms, i.start_ms),
             };
@@ -381,6 +383,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             })
         });
         let launch_id = flags.as_deref().and_then(launch_session);
+        let acp = same && under_acp_guard(probe, pid);
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
@@ -395,9 +398,36 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             tmux: v["tmux"].as_str().map(str::to_string),
             alive,
             launch_id,
+            acp,
         });
     }
     out
+}
+
+#[cfg(not(target_os = "linux"))]
+fn under_acp_guard(_: &dyn Probe, _: u32) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn under_acp_guard(probe: &dyn Probe, pid: u32) -> bool {
+    let mut at = pid;
+    if probe.info(pid).is_none() {
+        return false;
+    }
+    for _ in 0..16 {
+        let Some(up) = probe.ppid(at).filter(|p| *p > 1) else {
+            return false;
+        };
+        if probe
+            .info(up)
+            .is_some_and(|i| i.argv.get(1).map(String::as_str) == Some("acp-guard"))
+        {
+            return true;
+        }
+        at = up;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -507,6 +537,50 @@ mod tests {
         fn cwd(&self, _: u32) -> Option<String> {
             None
         }
+    }
+
+    struct Tree(Vec<(u32, u32, Vec<String>)>);
+    impl Probe for Tree {
+        fn info(&self, pid: u32) -> Option<crate::procs::ProcInfo> {
+            self.0
+                .iter()
+                .find(|(p, _, _)| *p == pid)
+                .map(|(_, _, a)| crate::procs::ProcInfo {
+                    start: None,
+                    argv: a.clone(),
+                    start_ms: None,
+                })
+        }
+        fn list(&self) -> Vec<(u32, Vec<String>)> {
+            vec![]
+        }
+        fn cwd(&self, _: u32) -> Option<String> {
+            None
+        }
+        fn ppid(&self, pid: u32) -> Option<u32> {
+            self.0
+                .iter()
+                .find(|(p, _, _)| *p == pid)
+                .map(|(_, pp, _)| *pp)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_under_an_acp_guard_is_owned_by_overseer() {
+        let tree = Tree(vec![
+            (10, 1, v(&["overseer", "daemon"])),
+            (20, 10, v(&["overseer", "acp-guard", "npx", "agent"])),
+            (30, 20, v(&["node", "agent.js"])),
+            (40, 30, v(&["claude"])),
+            (50, 10, v(&["bash"])),
+            (60, 50, v(&["claude"])),
+        ]);
+        assert!(under_acp_guard(&tree, 40));
+        assert!(!under_acp_guard(&tree, 60));
+        assert!(!under_acp_guard(&tree, 99));
+        let deep = Tree((1..40).map(|p| (p + 100, p + 101, v(&["sh"]))).collect());
+        assert!(!under_acp_guard(&deep, 101));
     }
 
     #[test]

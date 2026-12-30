@@ -76,6 +76,9 @@ got=$(HOME=$work/mac PLAYWRIGHT_BROWSERS_PATH= PYTHONPATH="$work/pw:$root/script
   python3 -c 'import drive; print(drive.newest_chromium())')
 check "drive.py searches ~/Library/Caches/ms-playwright" "$work/mac/Library/Caches/ms-playwright/chromium_headless_shell-9/chrome-headless-shell-mac-arm64/chrome-headless-shell" "$got"
 
+check "desktop puts the daemon binary on the app PATH" "1" \
+  "$(grep -c 'ln -sf "$BIN" "$D/appbin/overseer"' "$root/scripts/qa/sandbox.sh")"
+
 if command -v node > /dev/null; then
   node "$root/scripts/qa/shim.test.mjs" | tee "$work/shim.out"
   grep -q '^FAIL' "$work/shim.out" && fail=1
