@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRIEF_MS, ECHO_TAIL_MS, EchoGuard, MAX_ALIGN_WORDS, ONSET_MS, stripEcho } from './echo';
+import { BRIEF_MS, ECHO_TAIL_MS, EchoGuard, LEAD_MS, ONSET_MS } from './echo';
 
 const LOGIN = 'I added the regression test in the login test file. It fails on the old code and passes with the fix. Do you want me to open a pull request for this change?';
 const CI = 'Sure. The slowest step is the dependency install, which takes about four minutes because the cache key changes on every commit. I will pin the lock file hash so the cache is reused.';
@@ -51,6 +51,32 @@ describe('a person who answers with the words of the reply', () => {
   it.each(['Yes', 'No.', 'Stop.', 'Wait.', 'Yes please.', 'No, stop.', 'Stop it now.'])('the short answer %j goes through at any moment', (said) => {
     for (const reply of [LOGIN, CI, PR, FIX, DB])
       for (const at of [200, 3000]) for (const ended of [true, false]) expect(hear(reply, said, { at, ended, after: 100 })).toEqual({ text: said, ignored: '' });
+  });
+
+  it.each([
+    [CI, 'Do not pin the lock file hash so the cache is reused'],
+    [CI, 'Pin the lock file hash so the cache is reused'],
+    [LOGIN, 'It fails on the new code and passes with the fix'],
+    ['Je peux lancer les tests et ouvrir une pull request sur la branche principale. Tu veux que je le fasse ?', 'Oui lance les tests et ouvre une pull request sur la branche principale'],
+    ['Ich kann die Tests starten und danach einen Pull Request auf den Hauptzweig öffnen.', 'Nein, die Tests starten und danach einen Pull Request auf den Hauptzweig öffnen'],
+    ['Ich kann die Tests starten und danach einen Pull Request auf den Hauptzweig öffnen.', 'Ja, die Tests starten und danach einen Pull Request auf den Entwicklungszweig öffnen'],
+    [PR, `${PR} That is what you said, now prove it.`],
+  ])('over %j, the long answer %j is sent whole at any moment', (reply, said) => {
+    for (const at of [100, 1000, 5000]) expect(hear(reply, said, { at })).toEqual({ text: said, ignored: '' });
+  });
+
+  it.each(['Go ahead', 'Do it', 'Oui', 'Non', 'Arrête', "D'accord", 'Nein', 'Ja bitte', 'Sí', 'Espera'])('the quick answer %j goes through as the reply starts', (said) => {
+    for (const reply of [LOGIN, CI, PR, FIX, DB]) expect(hear(reply, said, { at: 100, after: 100 }).text).toBe(said);
+  });
+
+  it('takes what began before the voice was heard for the user', () => {
+    const g = new EchoGuard(() => t);
+    t = 1000;
+    g.begin(LOGIN);
+    t = 3000;
+    g.started();
+    expect(g.judge('Use staging', { from: 3000 - LEAD_MS - 1, after: 0 }).text).toBe('Use staging');
+    expect(g.judge('Use staging', { from: 3000, after: 0 }).ignored).toBe('Use staging');
   });
 
   it('loses nothing even when the filter is wrong: it is handed back to be sent', () => {
@@ -136,83 +162,5 @@ describe('the reply heard back through the microphone', () => {
     g.begin(PR);
     expect(g.judge('On.', { from: 5100, after: 0 }).ignored).toBe('On.');
     vi.useRealTimers();
-  });
-});
-
-describe('stripEcho on transcripts captured from the desktop loopback rig', () => {
-  it.each([
-    [LOGIN, 'I added the regression test in the login test file. It fails on the URL code and passes with a fix. Do you want me to open a pull request for this change? I added the regression test in the login test file.'],
-    [CI, 'Sure, the slowest step is the dependency install, which takes about 4 minutes because the cache queue changes on every commit. I will pin the lock file hash so the cache is reused.'],
-    [PR, 'Done, the pull request is open and the checks are running. I will tell you as soon as I finish.'],
-  ])('drops a whole reply heard back through the microphone', (spoken, heard) => {
-    expect(stripEcho(heard, spoken)).toBe('');
-  });
-
-  it('keeps the interjection that precedes the echo', () => {
-    const out = stripEcho('Wait, stop the slope in the wrong file. The install, which takes about 4 minutes because the cache cube changes on every commit. I will pin the lock file hash so the cache is reused.', CI);
-    expect(out).toMatch(/^Wait, stop/);
-    expect(out).not.toMatch(/minutes|commit|hash/);
-  });
-
-  it('keeps a question asked over the reply', () => {
-    const out = stripEcho('Actually, can you also run later? Dependency install which takes about 4 minutes because the cache queue changes on every commit. I will pin the lock file hash so the cache is reused.', CI);
-    expect(out).toBe('Actually, can you also run later?');
-  });
-
-  it('drops a stray word next to a long echo', () => {
-    expect(stripEcho('on, the pull request is open and the checks are running.', PR)).toBe('');
-  });
-
-  it('ignores punctuation, case and accents when comparing', () => {
-    expect(stripEcho('DONE the PULL-request is open, and the checks are RUNNING!', PR)).toBe('');
-    expect(stripEcho('Déjà vu déjà vu déjà vu déjà vu', 'deja vu deja vu deja vu deja vu')).toBe('');
-  });
-
-  it('drops a reply repeated three times', () => {
-    expect(stripEcho('Do you want me to run the tests now, yes or no? '.repeat(3), 'It is ready. Do you want me to run the tests now, yes or no?')).toBe('');
-  });
-});
-
-describe('stripEcho does not rewrite what the user said', () => {
-  const R1 = 'I updated the login handler so that it checks the token before it reads the session. Do you want me to run the tests now, yes or no? I can also stop here and let you review the change in the other file first.';
-
-  it.each([
-    'Hold on, the token is in the session, do not change it.',
-    'Wait, can you check the session file before you run it?',
-    'Yes please.',
-    'run the tests in the other repo and open it please',
-    'Thank you, now run the tests in the login module.',
-    'Let you review the change in the other file? No, do it now.',
-  ])('keeps %j whole', (said) => {
-    expect(stripEcho(said, R1)).toBe(said);
-  });
-
-  it('leaves a transcript alone when nothing was spoken', () => {
-    expect(stripEcho('  fix the bug ', '')).toBe('fix the bug');
-    expect(stripEcho('  ', PR)).toBe('');
-  });
-});
-
-describe('stripEcho on very long transcripts', () => {
-  const words = (n: number, tag = 'w') => Array.from({ length: n }, (_, i) => `${tag}${i}x`).join(' ');
-
-  it('keeps every word of a long utterance that has no echo', () => {
-    const text = words(MAX_ALIGN_WORDS * 3);
-    expect(stripEcho(text, LOGIN)).toBe(text);
-  });
-
-  it('still removes an echo that sits in the aligned head and keeps the tail', () => {
-    const tail = words(MAX_ALIGN_WORDS, 'tail');
-    expect(stripEcho(`${PR} ${tail}`, PR)).toBe(tail);
-  });
-
-  it('removes an echo that sits in the tail of a long utterance and keeps the rest', () => {
-    const head = words(MAX_ALIGN_WORDS * 2, 'head');
-    expect(stripEcho(`${head} ${PR}`, PR)).toBe(head);
-  });
-
-  it('removes echoes at both ends of a long utterance and keeps the middle', () => {
-    const mid = words(MAX_ALIGN_WORDS, 'mid');
-    expect(stripEcho(`${PR} ${mid} ${PR}`, PR)).toBe(mid);
   });
 });

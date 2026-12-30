@@ -1,5 +1,6 @@
 export const FRAME_MS = 20;
 export const WARM_FRAMES = 25;
+export const LOW_FRAMES = 100;
 export const ECHO_LAG = 10;
 export const ECHO_GRACE = 25;
 export const ECHO_JUMP = 2.5;
@@ -49,6 +50,10 @@ export class Vad {
   private age = 0;
   private pre = false;
   private tail = 0;
+  private smooth = 0;
+  private low = Infinity;
+  private lowBefore = Infinity;
+  private lowAge = 0;
 
   constructor(opts: Partial<VadOptions> = {}) {
     this.o = { ...VAD_DEFAULTS, ...opts };
@@ -134,7 +139,26 @@ export class Vad {
     }
   }
 
+  /** Takes the quietest moments of the last seconds for the background, without listening to it again. */
+  relearn() {
+    const low = Math.min(this.low, this.lowBefore);
+    if (low < Infinity) this.floor = Math.max(this.floor, low);
+    this.reset();
+    this.leave();
+  }
+
+  private listen(rms: number) {
+    this.smooth += (rms - this.smooth) * 0.3;
+    if (++this.lowAge > LOW_FRAMES) {
+      this.lowBefore = this.low;
+      this.low = Infinity;
+      this.lowAge = 1;
+    }
+    this.low = Math.min(this.low, this.smooth);
+  }
+
   push(rms: number): VadEvent {
+    this.listen(rms);
     const tailing = this.tail > 0;
     if (tailing && --this.tail === 0) this.leave();
     const k = this.strict ? this.o.strictRatio : 1;

@@ -185,6 +185,18 @@ describe('awaitReply', () => {
     expect((await two)?.text).toBe('two');
   });
 
+  it.each([
+    ['run the tests in the login module', 'run the tests'],
+    ['run the tests', 'run the tests'],
+  ])('tells %j and %j apart, each with its own reply', async (first, second) => {
+    const all = [entry(6, 'user', first), entry(7, 'assistant', 'one'), entry(8, 'user', second), entry(9, 'assistant', 'two')];
+    const p = port({ chat: vi.fn(async () => page(9, all)) });
+    const signal = new AbortController().signal;
+    const waits = [first, second].map((text) => awaitReply(p, { lineId: 'l1', cursor: 5, text, queued: true }, signal));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect((await Promise.all(waits)).map((r) => r?.text)).toEqual(['one', 'two']);
+  });
+
   it('ends empty when aborted, already aborted, gone, or too slow, and stops listening', async () => {
     const off = vi.fn();
     const ctl = new AbortController();
@@ -222,7 +234,7 @@ describe('awaitReply', () => {
     expect((await r)?.text).toBe('hello');
   });
 
-  it('tries a failed fetch again by itself, less and less often', async () => {
+  it('tries a failed fetch again by itself, less and less often, then waits for the session to move', async () => {
     const chat = vi.fn().mockRejectedValue(new Error('offline'));
     const p = port({ chat });
     const ctl = new AbortController();
@@ -230,8 +242,12 @@ describe('awaitReply', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(chat.mock.calls.length).toBeGreaterThan(3);
     expect(chat.mock.calls.length).toBeLessThan(16);
+    const calls = chat.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(chat).toHaveBeenCalledTimes(calls);
     chat.mockResolvedValue(page(7, [entry(7, 'assistant', 'back')]));
-    await vi.advanceTimersByTimeAsync(60_000);
+    p.fire();
+    await vi.advanceTimersByTimeAsync(2000);
     expect((await r)?.text).toBe('back');
     ctl.abort();
   });

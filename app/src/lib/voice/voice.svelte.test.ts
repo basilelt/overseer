@@ -9,7 +9,7 @@ const hoisted = vi.hoisted(() => {
     pres,
     app: {
       selected: { lineId: 'l1' } as { lineId: string } | null,
-      data: { lines: [{ line: { id: 'l1' }, local: { busy: false } }] as { line: { id: string }; local?: { busy?: boolean; needsInput?: boolean } }[] },
+      data: { lines: [{ line: { id: 'l1', agent: 'claude' }, local: { busy: false } }] as { line: { id: string; agent?: string }; local?: { busy?: boolean; needsInput?: boolean } }[] },
       api: { broadcast: vi.fn(async () => ({ id: 'b', results: [{ target: 'l1', result: 'sent' }] })), chat: vi.fn(async () => ({ cursor: 3, entries: [] })) },
       notify: vi.fn(),
       onChange: (fn: () => void) => (ch.add(fn), () => ch.delete(fn)),
@@ -178,6 +178,19 @@ describe('voice controller', () => {
       expect(chatDrafts.get('l1')).toBe('run the tests');
       expect(vstate.error).toBe('send-failed');
       expect(hoisted.app.notify).not.toHaveBeenCalled();
+    });
+
+    it('keeps the words for Retry when the session has no chat to put them in', async () => {
+      hoisted.app.data.lines[0].line.agent = 'opencode';
+      hoisted.app.api.broadcast.mockResolvedValueOnce({ id: 'b', results: [{ target: 'l1', result: 'refused' }] });
+      await say(text('run the tests'));
+      expect(chatDrafts.get('l1')).toBeUndefined();
+      expect(vstate).toMatchObject({ error: 'not-sent', kept: 1 });
+      voice.retry();
+      for (let i = 0; i < 5; i++) await tick();
+      expect(hoisted.app.api.broadcast).toHaveBeenCalledTimes(2);
+      expect(vstate).toMatchObject({ error: null, kept: 0 });
+      hoisted.app.data.lines[0].line.agent = 'claude';
     });
 
     it('keeps the audio when the server is down, even once voice is stopped, and sends it on Retry', async () => {

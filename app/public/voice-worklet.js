@@ -14,6 +14,8 @@ class Meter extends AudioWorkletProcessor {
         this.cap = true;
         const k = Math.min(this.count, this.ring.length);
         for (let i = k; i > 0; i--) this.out.push(this.ring[(this.head - i + this.ring.length * 2) % this.ring.length].slice());
+      } else if (e.data === 'more') {
+        this.cap = true;
       } else if (e.data === 'stop') {
         this.cap = false;
         this.flush(true);

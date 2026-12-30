@@ -11,6 +11,8 @@ export interface Utterance {
 
 export interface SttSession {
   finish(u: Utterance): Promise<string>;
+  /** What was recognised so far, for a recognition that never ends. */
+  heard?(): string;
   cancel(): void;
 }
 
@@ -119,7 +121,7 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
         rec.onerror = (ev) => {
           const code = ev.error;
           if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'language-not-supported') failed = new SttError('stt-unsupported', code);
-          else if (code === 'network') failed = new SttError('stt-offline', code);
+          else if (code === 'network' || code === 'audio-capture') failed = new SttError('stt-offline', code);
         };
         rec.onend = () => {
           // Chrome ends a long recognition by itself while the user is still talking.
@@ -131,6 +133,7 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
             } catch {}
           }
           ended = true;
+          if (!done && !cancelled) failed ??= new SttError('stt-offline', 'recognition keeps ending');
           done?.();
         };
         const begin = () => {
@@ -143,6 +146,7 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
         ended = true;
       }
       return {
+        heard: () => text.trim(),
         cancel() {
           cancelled = true;
           rec?.abort();

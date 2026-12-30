@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply } from './core';
+import { MAX_KEPT_MS, MAX_TURN_MS, MIC_WAIT_MS, MIN_UTTERANCE_MS, NoSession, SEND_TIMEOUT_MS, speakBudgetMs, SPLIT_FROM_MS, SPLIT_MS, STT_TIMEOUT_MS, type Reply } from './core';
 import { QUIET, rig, SPEECH } from './mock-rig';
 import { SttError } from './stt';
 
@@ -240,7 +240,7 @@ describe('VoiceSession', () => {
     await none.say();
     await settle();
     await settle();
-    expect(none.v.state).toMatchObject({ phase: 'listening', error: 'no-session' });
+    expect(none.v.state).toMatchObject({ phase: 'listening', error: 'not-sent', kept: 1 });
     const bad = rig({ send: vi.fn(async () => Promise.reject(new Error('refused'))) });
     await bad.start();
     await bad.say();
@@ -486,7 +486,7 @@ describe('VoiceSession', () => {
       await r.start();
       await r.say();
       await quiet();
-      expect(r.v.state).toMatchObject({ error: 'no-session', kept: 1 });
+      expect(r.v.state).toMatchObject({ error: 'not-sent', kept: 1 });
       (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('l2');
       texts(r, 'for two');
       await r.say();
@@ -514,7 +514,129 @@ describe('VoiceSession', () => {
     });
   });
 
+  describe('one failure does not take the next sentences down', () => {
+    const quiet = () => vi.advanceTimersByTimeAsync(0).then(settle);
+
+    it('gives up on a send that never ends, says so, and sends the next sentence', async () => {
+      const send = vi.fn(async (_t: string, to: string) => ({ lineId: to, cursor: 1 }));
+      send.mockImplementationOnce(() => new Promise(() => {}));
+      const r = rig({ send });
+      await r.start();
+      await r.say();
+      await quiet();
+      r.sess.finish.mockResolvedValue('and the next');
+      await r.say();
+      await quiet();
+      expect(send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(SEND_TIMEOUT_MS);
+      expect(r.deps.draft).toHaveBeenCalledWith('fix the bug', 'l1', false);
+      expect(r.states.some((s) => s.error === 'send-unsure')).toBe(true);
+      expect(send).toHaveBeenLastCalledWith('and the next', 'l1');
+    });
+
+    it('does not take a message for refused when reading its reply fails', async () => {
+      const r = rig();
+      r.speaker.speak.mockImplementationOnce(() => {
+        throw new Error('no voice');
+      });
+      await r.start();
+      await r.say();
+      await quiet();
+      await quiet();
+      expect(r.deps.draft).not.toHaveBeenCalled();
+      expect(r.v.state).toMatchObject({ phase: 'listening', error: null });
+      const lost = rig({ reply: vi.fn(async () => Promise.reject(new Error('down'))) });
+      await lost.start();
+      await lost.say();
+      await quiet();
+      expect(lost.deps.draft).not.toHaveBeenCalled();
+      expect(lost.v.state).toMatchObject({ phase: 'listening', error: null, awaiting: 0 });
+    });
+
+    it('keeps the words when the message box cannot take them, and sends them on Retry', async () => {
+      const send = vi.fn(async (_t: string, to: string) => ({ lineId: to, cursor: 1 }));
+      send.mockImplementationOnce(() => Promise.reject(new Error('refused')));
+      const r = rig({
+        send,
+        draft: vi.fn(() => {
+          throw new Error('full');
+        }),
+      });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(r.v.state).toMatchObject({ phase: 'listening', error: 'not-sent', kept: 1 });
+      r.v.retry();
+      await quiet();
+      expect(send).toHaveBeenLastCalledWith('fix the bug', 'l1');
+      expect(r.v.state).toMatchObject({ error: null, kept: 0 });
+    });
+
+    it('goes on when an effect throws', async () => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const r = rig();
+      (r.mic.startCapture as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+        throw new Error('gone');
+      });
+      await r.start();
+      await r.say();
+      await quiet();
+      expect(log).toHaveBeenCalled();
+      expect(r.deps.send).toHaveBeenCalledWith('fix the bug', 'l1');
+      log.mockRestore();
+    });
+
+    it('saves what the browser had recognised when it never ends', async () => {
+      const r = rig();
+      Object.assign(r.stt, { kind: 'browser' });
+      Object.assign(r.sess, { heard: () => 'rename the login page' });
+      r.sess.finish.mockImplementation(() => new Promise(() => {}));
+      await r.start();
+      await r.say();
+      await vi.advanceTimersByTimeAsync(STT_TIMEOUT_MS + 1010);
+      expect(r.deps.draft).toHaveBeenCalledWith('rename the login page', 'l1', false);
+      expect(r.v.state.error).toBe('stt-partial');
+    });
+
+    it('does not send what was discarded while it was being tried again', async () => {
+      const r = rig();
+      await r.start();
+      r.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+      await r.say();
+      await quiet();
+      let answer!: (t: string) => void;
+      r.sess.finish.mockImplementationOnce(() => new Promise<string>((res) => (answer = res)));
+      r.v.retry();
+      await quiet();
+      r.v.dispatch({ type: 'dismissError' });
+      answer('never mind');
+      await quiet();
+      expect(r.deps.send).not.toHaveBeenCalled();
+      expect(r.v.state).toMatchObject({ phase: 'listening', kept: 0, error: null });
+    });
+
+    it('goes on right where the last part stopped when a long sentence is split', async () => {
+      const r = rig();
+      await r.start();
+      r.frames(SPEECH, SPLIT_MS + 5000);
+      expect((r.mic.startCapture as ReturnType<typeof vi.fn>).mock.calls).toEqual([[undefined], [true]]);
+    });
+  });
+
   describe('replies are read whatever the user does meanwhile', () => {
+    it('reads only the new words of a reply that grew', async () => {
+      let more!: (r: Reply) => void;
+      const r = rig({ reply: vi.fn((_t, _s, m) => ((more = m), new Promise<Reply | null>(() => {}))) });
+      await r.start();
+      await r.say();
+      await settle();
+      await settle();
+      more({ id: 'q', text: 'May I run it?' });
+      more({ id: 'q', text: 'May I run it? It deletes a file.' });
+      r.endSpeech();
+      expect(r.speaker.speak.mock.calls.map((c) => c[0])).toEqual(['May I run it?', 'It deletes a file.']);
+    });
+
     it('reads a question of the agent, then its reply, each once', async () => {
       let more!: (r: Reply) => void;
       let done!: (r: Reply | null) => void;
@@ -634,24 +756,17 @@ describe('VoiceSession', () => {
     async function interrupt(r: ReturnType<typeof rig>, heard: string, ms = 600) {
       r.sess.finish.mockResolvedValue(heard);
       r.frames(QUIET, 2000);
+      vi.setSystemTime(Date.now() + 2000);
       r.frames(0.4, ms);
       r.frames(QUIET, 1200);
       await settle();
       await settle();
     }
 
-    it('does not send its own reply back to the session when the microphone hears it', async () => {
-      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
-      await speaking(r);
-      r.startSpeech();
-      await interrupt(r, 'I added the regression test in the login test file. It fails on the URL code and passes with a fix.');
-      expect(r.deps.send).toHaveBeenCalledTimes(1);
-      expect(r.v.state.phase).toBe('listening');
-    });
-
     it('does not send the garbled start of its own reply', async () => {
       const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
+      r.startSpeech();
       await interrupt(r, 'I edit.', 400);
       expect(r.deps.send).toHaveBeenCalledTimes(1);
       expect(r.v.state.ignored).toEqual({ text: 'I edit.', to: 'l1' });
@@ -664,12 +779,28 @@ describe('VoiceSession', () => {
       expect(r.deps.send).toHaveBeenCalledTimes(1);
     });
 
-    it('delivers what the user said over the reply without the echo', async () => {
+    it.each(['It fails on the new code and passes with the fix.', 'Do not add the regression test in the login test file, it fails on the old code.'])('delivers %j whole when the user says it over the reply', async (said) => {
       const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
       await speaking(r);
-      await interrupt(r, 'Wait, stop that is the wrong approach. It fails on the old code and passes with the fix.');
+      r.startSpeech();
+      await interrupt(r, said, 2500);
       expect(r.speaker.stop).toHaveBeenCalled();
-      expect(r.deps.send).toHaveBeenLastCalledWith(expect.stringMatching(/^Wait, stop that is the wrong approach\.?$/), 'l1');
+      expect(r.deps.send).toHaveBeenLastCalledWith(said, 'l1');
+    });
+
+    it('puts what it took for the reply in the message box when the user goes on or stops voice', async () => {
+      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
+      await speaking(r);
+      await interrupt(r, 'I edit.', 400);
+      r.sess.finish.mockResolvedValue('Use staging');
+      r.frames(QUIET, 3000);
+      vi.setSystemTime(Date.now() + 9000);
+      await r.say();
+      await settle();
+      await settle();
+      expect(r.deps.send).toHaveBeenLastCalledWith('Use staging', 'l1');
+      expect(r.deps.draft).toHaveBeenCalledWith('I edit.', 'l1', true);
+      expect(r.v.state.ignored).toBeNull();
     });
 
     it('delivers the same words once the reply is over, even when they quote it', async () => {
@@ -683,19 +814,6 @@ describe('VoiceSession', () => {
       await settle();
       await settle();
       expect(r.deps.send).toHaveBeenLastCalledWith('Fix the old code so it passes with the fix.', 'l1');
-    });
-
-    it('keeps filtering after the reply was cut short by the interruption itself', async () => {
-      const r = rig({ reply: vi.fn(async () => ({ id: 'r', text: REPLY })) });
-      await speaking(r);
-      r.frames(QUIET, 2000);
-      r.frames(0.4, 600);
-      expect(r.speaker.stop).toHaveBeenCalled();
-      r.sess.finish.mockResolvedValue('It fails on the old code and passes with the fix.');
-      r.frames(QUIET, 1200);
-      await settle();
-      await settle();
-      expect(r.deps.send).toHaveBeenCalledTimes(1);
     });
   });
 

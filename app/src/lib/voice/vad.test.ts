@@ -221,4 +221,26 @@ describe('Vad', () => {
     feed(v, 0.003, 600);
     expect(feed(v, 0.05, 12000)).toEqual([]);
   });
+  it('takes the pauses of a long talk for the background, so the next words are heard at once', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    for (let i = 0; i < 10; i++) {
+      feed(v, 0.1, 600);
+      feed(v, 0.01, 200);
+    }
+    v.relearn();
+    expect(v.speaking).toBe(false);
+    expect(v.noiseFloor).toBeLessThan(0.03);
+    expect(feed(v, 0.1, 140)).toContain('start');
+  });
+
+  it('stops taking a steady noise for speech once it is learnt', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    expect(feed(v, 0.05, 5000)).toContain('start');
+    v.relearn();
+    expect(v.noiseFloor).toBeCloseTo(0.05, 2);
+    expect(feed(v, 0.05, 20_000)).toEqual([]);
+    expect(feed(v, 0.3, 200)).toContain('start');
+  });
 });

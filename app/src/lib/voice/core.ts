@@ -2,7 +2,8 @@ import { EchoGuard, silly } from './echo';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttError, SttSession, Utterance } from './stt';
-import { INITIAL, step, type SttFailure, type Effect, type TurnEvent, type TurnState } from './turn';
+import { INITIAL, step, type Effect, type SttFailure, type TurnEvent, type TurnState, type Unsent } from './turn';
+import { errorText } from '../error-text';
 import type { Speaker } from './tts';
 import { FRAME_MS, Vad } from './vad';
 
@@ -28,6 +29,7 @@ interface Job {
 }
 
 export class NoSession extends Error {}
+class Unsure extends Error {}
 
 export interface VoiceConfig {
   silenceMs: number;
@@ -43,7 +45,7 @@ export interface VoiceDeps {
   target: () => string | null;
   send: (text: string, to: string) => Promise<Ticket>;
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
-  /** Puts the text in the message box of the session; false when that session is gone. */
+  /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
   config: () => VoiceConfig;
   words: () => SpokenWords;
@@ -59,6 +61,7 @@ export const SPLIT_GAP_MS = 200;
 export const MAX_TURN_MS = 600_000;
 export const MAX_KEPT_MS = 300_000;
 export const STT_TIMEOUT_MS = 20_000;
+export const SEND_TIMEOUT_MS = 60_000;
 export const MIC_WAIT_MS = 400;
 
 export const speakBudgetMs = (text: string) => 4000 + text.length * 120;
@@ -101,7 +104,8 @@ export class VoiceSession {
   private chain: Promise<void> = Promise.resolve();
   private outbox: Promise<unknown> = Promise.resolve();
   private kept: Job[] = [];
-  private told = new Set<string>();
+  private drops = 0;
+  private told = new Map<string, string>();
   private queue: TurnEvent[] = [];
   private draining = false;
   private waits = new Set<AbortController>();
@@ -122,7 +126,7 @@ export class VoiceSession {
       for (let ev = this.queue.shift(); ev; ev = this.queue.shift()) {
         const { state, effects } = step(this.state, ev);
         this.state = state;
-        for (const f of effects) this.run(f);
+        for (const f of effects) this.attempt(f);
       }
     } finally {
       this.draining = false;
@@ -157,7 +161,7 @@ export class VoiceSession {
   private long() {
     const ms = this.frames * FRAME_MS;
     if (ms >= MAX_TURN_MS) {
-      this.vad.reset(true);
+      this.vad.relearn();
       return this.dispatch({ type: 'speechEnd' });
     }
     const part = ms - this.split;
@@ -181,6 +185,14 @@ export class VoiceSession {
     this.early = null;
   }
 
+  private attempt(f: Effect) {
+    try {
+      this.run(f);
+    } catch (e) {
+      console.error('voice:', f.kind, errorText(e));
+    }
+  }
+
   private run(f: Effect) {
     switch (f.kind) {
       case 'openMic':
@@ -199,7 +211,7 @@ export class VoiceSession {
         if (!f.more) this.to = this.d.target();
         this.sess = this.early ?? this.stt.start();
         this.early = null;
-        this.mic?.startCapture();
+        this.mic?.startCapture(f.more);
         return;
       }
       case 'finishCapture':
@@ -212,6 +224,7 @@ export class VoiceSession {
         return;
       case 'dropKept':
         this.kept = [];
+        this.drops++;
         return;
       case 'send':
         return void this.send(f.text, f.to);
@@ -232,10 +245,14 @@ export class VoiceSession {
           this.d.speaker.stop();
           end();
         }, speakBudgetMs(words));
-        this.d.speaker.speak(words, c.lang, c.rate, end, () => {
-          this.echo.started();
-          this.vad.anchorEcho();
-        });
+        try {
+          this.d.speaker.speak(words, c.lang, c.rate, end, () => {
+            this.echo.started();
+            this.vad.anchorEcho();
+          });
+        } catch {
+          end();
+        }
         return;
       }
       case 'stopSpeech':
@@ -304,7 +321,7 @@ export class VoiceSession {
         if (this.kept.length) await this.deliverKept(false);
         const { text: own, ignored } = this.echo.judge(text, heard);
         const noise = split && silly(text) && this.state.phase === 'hearing';
-        if (noise) this.vad.reset(true);
+        if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
         if (noise) this.dispatch({ type: 'speechEnd' });
       } catch (e) {
@@ -318,8 +335,9 @@ export class VoiceSession {
     try {
       const text = await timeout<string | null>(sess.finish(sound), STT_TIMEOUT_MS + ms, null);
       if (text !== null) return text;
+      const partial = sess.heard?.();
       sess.cancel();
-      throw new Lost('stt-offline', sound);
+      throw new Lost('stt-offline', sound, partial);
     } catch (e) {
       throw e instanceof Lost ? e : new Lost((e as SttError).code === 'stt-unsupported' ? 'stt-unsupported' : 'stt-offline', sound, (e as SttError).partial);
     }
@@ -342,8 +360,9 @@ export class VoiceSession {
     if (ms > MAX_KEPT_MS) this.dispatch({ type: 'mute' });
   }
 
-  private async deliverKept(asked: boolean): Promise<SttFailure | 'no-session' | null> {
-    let failure: SttFailure | 'no-session' | null = null;
+  private async deliverKept(asked: boolean): Promise<SttFailure | Unsent | null> {
+    let failure: SttFailure | Unsent | null = null;
+    const drops = this.drops;
     const jobs = this.kept;
     this.kept = [];
     const left: Job[] = [];
@@ -356,7 +375,7 @@ export class VoiceSession {
         const to = job.to ?? this.d.target();
         if (job.text !== undefined) {
           if (!to) (left.push(job), (failure = 'no-session'));
-          else this.settleKept(job.text, to, job.draft);
+          else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked });
           continue;
         }
         const stt = this.d.stt();
@@ -365,19 +384,16 @@ export class VoiceSession {
           failure = 'stt-unsupported';
           continue;
         }
-        this.settleKept(await this.transcribe(stt.start(), job.sound!), to, job.draft);
+        const text = await this.transcribe(stt.start(), job.sound!);
+        if (this.drops === drops) this.dispatch({ type: 'recovered', text, to, draft: job.draft });
       } catch (e) {
         left.push(job);
         failure = (e as Lost).code ?? 'stt-offline';
       }
     }
-    this.kept = [...left, ...this.kept];
+    this.kept = [...(this.drops === drops ? left : []), ...this.kept];
     this.dispatch({ type: 'kept', n: this.kept.length });
-    return failure;
-  }
-
-  private settleKept(text: string, to: string | null, draft = false) {
-    this.dispatch({ type: 'recovered', text, to, draft });
+    return this.kept.length ? failure : null;
   }
 
   /** Tries again what could not be transcribed or had no session to go to. */
@@ -390,38 +406,57 @@ export class VoiceSession {
     });
   }
 
+  private put(text: string, to: string, tell: boolean): boolean {
+    try {
+      return this.d.draft(text, to, tell);
+    } catch {
+      return false;
+    }
+  }
+
   private draft(text: string, to: string | null, tell: boolean) {
-    if (to && this.d.draft(text, to, tell)) return;
+    if (to && this.put(text, to, tell)) return;
     this.keep({ to: null, text, draft: true, gone: !!to });
-    this.dispatch({ type: 'noSession' });
+    this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
   }
 
   private async send(text: string, to: string | null) {
     const ctl = new AbortController();
     this.waits.add(ctl);
-    const read = (r: Reply | null, more: boolean) => {
-      if (ctl.signal.aborted) return;
-      const key = r && `${to} ${r.id} ${r.text}`;
-      const fresh = key && !this.told.has(key);
-      if (fresh) this.told.add(key);
-      if (fresh || !more) this.dispatch({ type: 'reply', text: fresh ? r.text : '', more });
-    };
+    const ticket = await this.post(text, to);
+    if (ticket && !ctl.signal.aborted) {
+      const reply = await this.d.reply(ticket, ctl.signal, (r) => this.read(ctl, to, r, true)).catch(() => null);
+      this.read(ctl, to, reply, false);
+    }
+    this.waits.delete(ctl);
+    if (!this.waits.size) this.told.clear();
+  }
+
+  private async post(text: string, to: string | null): Promise<Ticket | null> {
     try {
       if (!to) throw new NoSession('no session selected');
-      const post = () => this.d.send(text, to);
+      const post = async () => {
+        const ticket = await timeout<Ticket | null>(this.d.send(text, to), SEND_TIMEOUT_MS, null);
+        if (!ticket) throw new Unsure('the session did not answer');
+        return ticket;
+      };
       const sent = this.outbox.then(post, post);
       this.outbox = sent;
-      const ticket = await sent;
-      if (ctl.signal.aborted) return;
-      read(await this.d.reply(ticket, ctl.signal, (r) => read(r, true)), false);
+      return await sent;
     } catch (e) {
-      const gone = e instanceof NoSession;
-      const kept = gone || !this.d.draft(text, to!, false);
-      if (kept) this.keep({ to: null, text, gone: !!to });
-      this.dispatch(kept ? { type: 'sendFailed', reason: 'no-session' } : { type: 'sendFailed' });
-    } finally {
-      this.waits.delete(ctl);
-      if (!this.waits.size) this.told.clear();
+      const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
+      if (!drafted) this.keep({ to: null, text, gone: !!to });
+      this.dispatch({ type: 'sendFailed', reason: !drafted ? (to ? 'not-sent' : 'no-session') : e instanceof Unsure ? 'send-unsure' : undefined });
+      return null;
     }
+  }
+
+  private read(ctl: AbortController, to: string | null, r: Reply | null, more: boolean) {
+    if (ctl.signal.aborted) return;
+    const key = `${to} ${r?.id}`;
+    const before = this.told.get(key) ?? '';
+    if (r) this.told.set(key, r.text);
+    const text = !r || r.text === before ? '' : before && r.text.startsWith(before) ? r.text.slice(before.length) : r.text;
+    if (text || !more) this.dispatch({ type: 'reply', text, more });
   }
 }

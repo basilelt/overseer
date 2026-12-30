@@ -1,12 +1,18 @@
 export const ECHO_TAIL_MS = 400;
 export const ONSET_MS = 1500;
 export const BRIEF_MS = 350;
-export const LONG_RUN = 10;
-export const WHOLE_WORDS = 8;
-export const MAX_ALIGN_WORDS = 200;
+export const LEAD_MS = 150;
 export const MAX_SPOKEN_WORDS = 200;
 
-const INTERJECTION = new Set(['yes', 'no', 'stop', 'wait', 'please', 'cancel', 'hold', 'okay', 'ok', 'yeah', 'nope', 'sure', 'thanks', 'now', 'again']);
+const INTERJECTION = new Set(
+  (
+    'yes no stop wait please cancel hold okay ok yeah yep nope sure thanks now again go do continue undo skip right correct exactly ' +
+    'oui non arrete arretez attends attendez ok daccord merci continue encore annule vasy vas stp ' +
+    'ja nein doch halt stopp warte weiter bitte abbrechen genau danke mach los ' +
+    'si para espera cancela vale claro sigue gracias adelante ' +
+    'ferma aspetta annulla certo grazie vai sim nao pare espere obrigado nee wacht tak nie evet hayir'
+  ).split(' '),
+);
 
 const HALLUCINATION = [
   /i hope you enjoyed(?: this video)?/g,
@@ -47,82 +53,24 @@ function close(a: string, b: string): boolean {
   return prev[b.length] <= budget;
 }
 
-function align(t: string[], s: string[]): { hit: boolean[]; at: number[] } {
-  const n = t.length;
-  const m = s.length;
-  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--) dp[i][j] = close(t[i], s[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-  const hit = new Array<boolean>(n).fill(false);
-  const at = new Array<number>(n).fill(-1);
-  for (let i = 0, j = 0; i < n && j < m; ) {
-    if (close(t[i], s[j]) && dp[i][j] === dp[i + 1][j + 1] + 1) {
-      hit[i] = true;
-      at[i] = j;
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-    else j++;
+/** How many of the words of `t` appear in `s`, in the same order. */
+function inOrder(t: string[], s: string[]): number {
+  let row = new Array<number>(s.length + 1).fill(0);
+  for (const w of t) {
+    const next = [0];
+    for (let j = 0; j < s.length; j++) next.push(close(w, s[j]) ? row[j] + 1 : Math.max(row[j + 1], next[j]));
+    row = next;
   }
-  return { hit, at };
+  return row[s.length];
 }
 
 const FUNCTION = new Set('a an and are as at be can could do does for from had has have he i if in into is it its of on or our she should so that the their them then there these they this to want was we were what when which will with would you your'.split(' '));
 
 const content = (keys: string[]) => keys.filter((k) => !INTERJECTION.has(k));
 
-function runs(hit: boolean[], at: number[]): [number, number, number][] {
-  const out: [number, number, number][] = [];
-  for (let i = 0; i < hit.length; i++) {
-    if (!hit[i]) continue;
-    let end = i;
-    let hits = 1;
-    for (let j = i + 1; j < hit.length && j - end <= 2; j++) {
-      if (!hit[j]) continue;
-      if (at[j] - at[end] > 3) break;
-      end = j;
-      hits++;
-    }
-    out.push([i, end, hits]);
-    i = end;
-  }
-  return out;
-}
-
-function cutLongRuns(words: string[], once: string[]): string[] {
-  if (words.length > MAX_ALIGN_WORDS) {
-    const tailAt = Math.max(MAX_ALIGN_WORDS, words.length - MAX_ALIGN_WORDS);
-    return [...cutLongRuns(words.slice(0, MAX_ALIGN_WORDS), once), ...words.slice(MAX_ALIGN_WORDS, tailAt), ...cutLongRuns(words.slice(tailAt), once)];
-  }
-  const keys = words.map(norm);
-  const heard = [...once, ...once, ...once];
-  const { hit, at } = align(keys, heard);
-  const echo = new Array<boolean>(words.length).fill(false);
-  for (const [from, to, hits] of runs(hit, at)) {
-    const len = to - from + 1;
-    const whole = len === words.length && len >= WHOLE_WORDS;
-    if ((len < LONG_RUN && !whole) || hits < len * 0.85) continue;
-    let end = to;
-    for (let j = to + 1; j <= to + 3 && j < keys.length; j++) if (close(keys[j], heard[at[to] + j - to] ?? '')) end = j;
-    echo.fill(true, from, end + 1);
-  }
-  const rest = words.filter((_, i) => !echo[i]);
-  const stray = rest.length <= 1 && rest.length < words.length && rest.every((w) => norm(w).length < 4 && !INTERJECTION.has(norm(w)));
-  return stray ? [] : rest;
-}
-
-/** Removes what can only be the reply heard back: at least ten of its words in a row, or nothing but its words. */
-export function stripEcho(transcript: string, spoken: string): string {
-  const once = split(spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
-  const words = split(transcript);
-  if (!words.length || !once.length) return transcript.trim();
-  const rest = cutLongRuns(words, once);
-  return rest.length === words.length ? transcript.trim() : rest.join(' ');
-}
-
 function opens(keys: string[], reply: string[]): boolean {
   const first = reply.slice(0, keys.length + 2);
-  const hits = align(keys, first).hit.filter(Boolean).length;
+  const hits = inOrder(keys, first);
   return hits >= 2 && hits >= keys.length * 0.6;
 }
 
@@ -161,15 +109,16 @@ export class EchoGuard {
   }
 
   private echoes(text: string, h: Heard): boolean {
+    // The reply stops as soon as a voice is detected, so a sound that goes on is not the reply.
+    if (h.after > BRIEF_MS || h.from + LEAD_MS < this.from) return false;
     const keys = split(text).map(norm);
     const reply = split(this.spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
     if (!keys.length) return false;
     const words = content(keys);
-    if (h.from >= this.until) return h.after <= BRIEF_MS && !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
+    if (h.from >= this.until) return !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
     const elapsed = (h.from - this.from) / 1000;
     const early = elapsed * 1000 < ONSET_MS;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
-    if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
@@ -183,8 +132,7 @@ export class EchoGuard {
   judge(transcript: string, h: Heard): Judged {
     const text = transcript.trim();
     if (!this.spoken || !text || h.from >= this.until + ECHO_TAIL_MS) return { text, ignored: '' };
-    const rest = h.from < this.until ? stripEcho(text, this.spoken) : text;
-    return rest && this.echoes(rest, h) ? { text: '', ignored: rest } : { text: rest, ignored: '' };
+    return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
 }
 

@@ -1,6 +1,10 @@
+import { silly } from './echo';
+
 export type Phase = 'off' | 'listening' | 'hearing' | 'transcribing' | 'waiting' | 'speaking';
+/** Why a text is kept: nowhere to send it, or a session that is gone or has no message box. */
+export type Unsent = 'no-session' | 'not-sent';
 export type SttFailure = 'stt-unsupported' | 'stt-offline' | 'stt-lost' | 'stt-partial';
-export type VoiceError = 'mic-denied' | 'mic-unavailable' | 'mic-lost' | 'mic-blocked' | SttFailure | 'send-failed' | 'no-session';
+export type VoiceError = 'mic-denied' | 'mic-unavailable' | 'mic-lost' | 'mic-blocked' | SttFailure | 'send-failed' | 'send-unsure' | Unsent;
 
 export interface Said {
   text: string;
@@ -17,6 +21,7 @@ export interface TurnState {
   awaiting: number;
   unread: string[];
   kept: number;
+  why: VoiceError | null;
   ignored: Said | null;
 }
 
@@ -36,10 +41,10 @@ export type TurnEvent =
   | { type: 'sendIgnored' }
   | ({ type: 'recovered'; draft?: boolean } & Said)
   | { type: 'retry' }
-  | { type: 'noSession' }
-  | { type: 'sttFailed'; error: SttFailure | 'no-session' }
+  | { type: 'unsent'; error: Unsent }
+  | { type: 'sttFailed'; error: SttFailure | Unsent }
   | { type: 'kept'; n: number }
-  | { type: 'sendFailed'; reason?: 'no-session' }
+  | { type: 'sendFailed'; reason?: 'send-unsure' | Unsent }
   | { type: 'reply'; text: string; more?: boolean }
   | { type: 'speakEnd' }
   | { type: 'micFailed'; error: 'mic-denied' | 'mic-unavailable' | 'mic-lost' | 'mic-blocked' }
@@ -62,7 +67,7 @@ export interface Step {
   effects: Effect[];
 }
 
-export const INITIAL: TurnState = { phase: 'off', muted: false, suspended: false, error: null, carry: null, pending: 0, awaiting: 0, unread: [], kept: 0, ignored: null };
+export const INITIAL: TurnState = { phase: 'off', muted: false, suspended: false, error: null, carry: null, pending: 0, awaiting: 0, unread: [], kept: 0, why: null, ignored: null };
 
 const FILLER_WORD = /^(?:uh+|um+|hm+|mm+|ah+|oh+|eh+|er+)$/i;
 
@@ -93,7 +98,13 @@ function rest(s: TurnState, effects: Effect[] = []): Step {
   return { state: { ...s, phase: s.awaiting > 0 ? 'waiting' : 'listening' }, effects };
 }
 
-const PASSING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-lost', 'stt-partial', 'send-failed', 'no-session'];
+const PASSING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-lost', 'stt-partial', 'send-failed', 'send-unsure', 'no-session', 'not-sent'];
+const KEEPING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-unsupported', 'no-session', 'not-sent'];
+
+const because = (s: TurnState, error: VoiceError): TurnState => ({ ...s, error, why: KEEPING.includes(error) ? error : s.why });
+
+/** Words taken for the reply that nobody sent: they may have been the user's. */
+const spill = (s: TurnState): Effect[] => (s.ignored && !silly(s.ignored.text) ? [{ kind: 'draft', ...s.ignored }] : []);
 
 function said(s: TurnState, e: Said & { draft?: boolean }): Step {
   const text = e.text.trim();
@@ -101,8 +112,8 @@ function said(s: TurnState, e: Said & { draft?: boolean }): Step {
   if (isFiller(text)) return rest(next);
   const same = s.carry && s.carry.to === e.to;
   const whole: Said = { to: e.to, text: same ? `${s.carry!.text} ${text}` : text };
-  const effects: Effect[] = s.carry && !same ? [{ kind: 'send', ...s.carry }] : [];
-  const sent = effects.length;
+  const sent = s.carry && !same ? 1 : 0;
+  const effects: Effect[] = [...spill(s), ...(sent ? [{ kind: 'send', ...s.carry! } as Effect] : [])];
   if (s.phase === 'off' || e.draft) return rest({ ...next, carry: null, awaiting: s.awaiting + sent, ignored: null }, [...effects, { kind: 'draft', ...whole }]);
   return rest({ ...next, carry: whole, awaiting: s.awaiting + sent, ignored: null }, effects);
 }
@@ -116,19 +127,20 @@ function off(s: TurnState, error: VoiceError | null): Step {
     { kind: 'stopWaiting' },
     ...(hearing ? [{ kind: 'finishCapture', draft: true } as Effect] : []),
     ...listening(s, [{ kind: 'closeMic' }]),
+    ...spill(s),
     ...(s.carry && !hearing && !s.pending ? [{ kind: 'draft', ...s.carry } as Effect] : []),
   ];
   const pending = s.pending + (hearing ? 1 : 0);
-  return { state: { ...INITIAL, suspended: s.suspended, error, kept: s.kept, pending, carry: pending ? s.carry : null }, effects };
+  return { state: { ...INITIAL, suspended: s.suspended, error, kept: s.kept, why: s.why, pending, carry: pending ? s.carry : null }, effects };
 }
 
 export function step(s: TurnState, e: TurnEvent): Step {
   switch (e.type) {
     case 'enable':
       if (s.phase !== 'off') return stay(s);
-      return { state: { ...INITIAL, phase: s.pending ? 'transcribing' : 'listening', suspended: s.suspended, pending: s.pending, carry: s.carry, kept: s.kept, error: s.kept ? s.error : null }, effects: s.suspended ? [] : [{ kind: 'openMic' }] };
+      return { state: { ...INITIAL, phase: s.pending ? 'transcribing' : 'listening', suspended: s.suspended, pending: s.pending, carry: s.carry, kept: s.kept, why: s.why, error: s.kept ? s.why : null }, effects: s.suspended ? [] : [{ kind: 'openMic' }] };
     case 'disable':
-      return s.phase === 'off' ? stay(s) : off(s, s.kept ? (s.error ?? 'stt-offline') : null);
+      return s.phase === 'off' ? stay(s) : off(s, s.kept ? s.why : null);
     case 'mute': {
       if (s.phase === 'off' || s.muted) return stay(s);
       const hearing = s.phase === 'hearing';
@@ -166,12 +178,13 @@ export function step(s: TurnState, e: TurnEvent): Step {
     case 'transcript':
       return said(s, e);
     case 'ignored':
-      return rest({ ...s, pending: Math.max(0, s.pending - 1), ignored: s.phase === 'off' ? null : { text: e.text, to: e.to } });
+      if (s.phase === 'off') return rest({ ...s, pending: Math.max(0, s.pending - 1) }, spill({ ...s, ignored: { text: e.text, to: e.to } }));
+      return rest({ ...s, pending: Math.max(0, s.pending - 1), ignored: { text: e.text, to: e.to } }, spill(s));
     case 'sendIgnored':
       if (!s.ignored) return stay(s);
-      return said({ ...s, pending: s.pending + 1 }, s.ignored);
+      return said({ ...s, pending: s.pending + 1, ignored: null }, s.ignored);
     case 'sttFailed': {
-      const next = { ...s, pending: Math.max(0, s.pending - 1), error: e.error };
+      const next = because({ ...s, pending: Math.max(0, s.pending - 1) }, e.error);
       if (e.error === 'stt-unsupported' && s.phase !== 'off') return off(next, e.error);
       return rest(next);
     }
@@ -179,14 +192,14 @@ export function step(s: TurnState, e: TurnEvent): Step {
       return said({ ...s, pending: s.pending + 1 }, e);
     case 'retry':
       return s.kept ? stay({ ...s, error: null, pending: s.pending + 1, phase: s.phase === 'listening' || s.phase === 'waiting' ? 'transcribing' : s.phase }) : stay(s);
-    case 'noSession':
-      return stay({ ...s, error: 'no-session' });
+    case 'unsent':
+      return stay(because(s, e.error));
     case 'kept': {
-      const solved = !e.n && (s.error === 'stt-offline' || s.error === 'stt-unsupported' || s.error === 'no-session');
+      const solved = !e.n && KEEPING.includes(s.error);
       return stay({ ...s, kept: e.n, error: solved ? null : s.error });
     }
     case 'sendFailed':
-      return rest({ ...s, awaiting: Math.max(0, s.awaiting - 1), error: e.reason ?? 'send-failed' });
+      return rest(because({ ...s, awaiting: Math.max(0, s.awaiting - 1) }, e.reason ?? 'send-failed'));
     case 'reply': {
       if (s.phase === 'off') return stay(s);
       const text = e.text.trim();
@@ -198,6 +211,7 @@ export function step(s: TurnState, e: TurnEvent): Step {
       return s.phase === 'off' ? stay(s) : off(s, e.error);
     case 'dismissError':
       if (!s.error && !s.kept && !s.ignored) return stay(s);
-      return { state: { ...s, error: null, kept: 0, ignored: null }, effects: s.kept ? [{ kind: 'dropKept' }] : [] };
+      if (!s.error && !s.kept) return stay({ ...s, ignored: null });
+      return { state: { ...s, error: null, kept: 0 }, effects: s.kept ? [{ kind: 'dropKept' }] : [] };
   }
 }

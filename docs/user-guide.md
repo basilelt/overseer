@@ -2595,8 +2595,10 @@ choice is remembered per tab. Other agents always show the terminal.
   Nothing you say is lost: you can talk for minutes, and what could not be sent stays. If the
   transcription server does not answer, the pill keeps the recording and shows **Retry** (your
   next sentence sends it too); if the agent refuses a message, it is in the message box of the
-  session's chat; with no session open, open one and press **Retry**. The browser's own recognition
-  keeps no recording, so when that service fails only the words it already gave are saved. Voice is off until you start it; while it waits for you it only
+  session's chat; with no session open, or an agent without a chat view, press **Retry** once the
+  right session is open. The browser's own recognition keeps no recording, so when that service
+  fails only the words it already gave are saved. A kept recording lasts until you close or reload
+  Overseer. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
@@ -2608,7 +2610,7 @@ choice is remembered per tab. Other agents always show the terminal.
   if you refused, allow Overseer in System Settings > Privacy & Security > **Microphone** and
   **Speech Recognition**. When **Start voice when Overseer opens** is on and the browser wants a
   click before it listens, the pill says so and voice starts on your first click. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
-  Overseer compares what it hears with the text it is speaking. It only removes a long stretch of the reply or a scrap of sound caught as the reply plays, so you can answer with the reply's own words. A scrap it does not send is shown in the pill with **Send**, in case it was you. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  Overseer compares what it hears with the text it is speaking. It only holds back a scrap of sound shorter than about half a second caught as the reply plays, never part of a sentence, so you can answer with the reply's own words. That scrap is shown in the pill with **Send**, in case it was you, and goes to the message box when you go on talking or stop voice; the cross discards it. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,

@@ -18,7 +18,8 @@ export class MicError extends Error {
 }
 
 export interface Mic {
-  startCapture(): void;
+  /** `more` goes on right where the last capture stopped, instead of a little before now. */
+  startCapture(more?: boolean): void;
   stopCapture(): Promise<Utterance>;
   close(): void;
 }
@@ -114,9 +115,9 @@ export const openMic: MicOpener = async (h) => {
     if (!closed) h.onLost();
   });
   return {
-    startCapture() {
+    startCapture(more) {
       if (!settles.length) chunks = [];
-      node.port.postMessage('start');
+      node.port.postMessage(more ? 'more' : 'start');
     },
     stopCapture() {
       return new Promise<Utterance>((resolve) => {

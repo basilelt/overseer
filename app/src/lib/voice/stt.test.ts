@@ -113,7 +113,7 @@ describe('browserStt', () => {
     expect(await s.finish(utt)).toBe('first part second part');
   });
 
-  it('gives up restarting a recognition that ends at once every time, and settles with what it has', async () => {
+  it('gives up restarting a recognition that ends at once every time, and fails with what it has', async () => {
     const s = browserStt(Fake, '').start();
     const r = Fake.last;
     r.onresult?.({ results: [[{ transcript: 'hi' }]] });
@@ -121,7 +121,15 @@ describe('browserStt', () => {
     r.start = () => void starts++;
     for (let i = 0; i < 10; i++) r.onend?.();
     expect(starts).toBe(2);
-    expect(await s.finish(utt)).toBe('hi');
+    expect(s.heard?.()).toBe('hi');
+    await expect(s.finish(utt)).rejects.toMatchObject({ code: 'stt-offline', partial: 'hi' });
+  });
+
+  it('fails instead of hearing nothing when the browser cannot capture the microphone', async () => {
+    const s = browserStt(Fake, '').start();
+    Fake.last.onerror?.({ error: 'audio-capture' });
+    Fake.last.onend?.();
+    await expect(s.finish(utt)).rejects.toMatchObject({ code: 'stt-offline', partial: '' });
   });
 
   it('does not start again after a cancel or a failure', async () => {

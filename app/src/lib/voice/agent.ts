@@ -16,6 +16,7 @@ export const QUIET_MS = 1500;
 export const REPLY_MAX_MS = 6 * 60 * 60_000;
 export const NO_TRANSCRIPT_MS = 30_000;
 export const RETRY_MS = 5000;
+export const MAX_RETRIES = 6;
 
 export async function sendTo(port: AgentPort, text: string, lineId: string): Promise<Ticket> {
   const st = port.state(lineId);
@@ -39,13 +40,31 @@ interface Turn {
   over: boolean;
 }
 
+const plain = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/** Messages of a session that an answer is already awaited for: the same words can be sent twice. */
+const claims = new Map<string, { waiting: number; taken: Map<symbol, string> }>();
+
+/** The entry of this message, that no other message being waited for has taken. */
+function find(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): number {
+  const text = plain(t.text);
+  if (!text) return -1;
+  const claimed = claims.get(t.lineId)!.taken;
+  const taken = new Set([...claimed].filter(([who]) => who !== me).map(([, id]) => id));
+  const pick = (is: (said: string) => boolean) => {
+    const hits = entries.map((e) => e.kind === 'user' && !taken.has(e.id) && is(plain(e.text)));
+    return whole ? hits.lastIndexOf(true) : hits.indexOf(true);
+  };
+  const exact = pick((said) => said === text);
+  const at = exact >= 0 ? exact : pick((said) => said.includes(text.slice(0, 30)));
+  if (at >= 0) claimed.set(me, entries[at].id);
+  return at;
+}
+
 /** The last thing the agent said to this message, and whether another message followed it. */
-function turnOf(entries: ChatEntry[], t: Ticket, whole: boolean): Turn | null {
-  const head = t.text?.slice(0, 30) ?? '';
-  const says = (e: ChatEntry) => e.kind === 'user' && (e.text ?? '').includes(head);
-  const named = !head ? -1 : whole ? entries.map(says).lastIndexOf(true) : entries.findIndex(says);
-  if (t.queued && head && named < 0) return null;
-  if (whole && head && named < 0) return null;
+function turnOf(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): Turn | null {
+  const named = find(entries, t, whole, me);
+  if (t.text && named < 0 && (t.queued || whole)) return null;
   const mine = named >= 0 ? named : entries.findIndex((e) => e.kind === 'user');
   const next = entries.findIndex((e, i) => i > mine && mine >= 0 && e.kind === 'user');
   const list = entries.slice(mine + 1, next < 0 ? undefined : next);
@@ -57,6 +76,10 @@ function turnOf(entries: ChatEntry[], t: Ticket, whole: boolean): Turn | null {
 export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, interim: (r: Reply) => void = () => {}, quietMs = QUIET_MS, maxMs = REPLY_MAX_MS): Promise<Reply | null> {
   return new Promise((resolve) => {
     const seen = new Map<string, ChatEntry>();
+    const me = Symbol();
+    const line = claims.get(t.lineId) ?? { waiting: 0, taken: new Map<symbol, string>() };
+    line.waiting++;
+    claims.set(t.lineId, line);
     let cursor = t.cursor;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let off = () => {};
@@ -69,6 +92,7 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
     const finish = (r: Reply | null) => {
       if (over) return;
       over = true;
+      if (!--line.waiting) claims.delete(t.lineId);
       clearTimeout(timer);
       clearTimeout(cap);
       off();
@@ -94,12 +118,12 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
         cursor = page.reset ? page.cursor : Math.max(cursor, page.cursor);
         for (const e of page.entries) seen.set(e.id, e);
       } catch (e) {
-        if (!noTranscript(e)) return bump(Math.min(60_000, RETRY_MS * 2 ** fails++));
+        if (!noTranscript(e)) return fails < MAX_RETRIES ? bump(RETRY_MS * 2 ** fails++) : undefined;
         if (worked || Date.now() - since >= NO_TRANSCRIPT_MS) return finish(null);
         return bump(NO_TRANSCRIPT_MS);
       }
       if (over) return;
-      const turn = turnOf([...seen.values()].sort((a, b) => a.seq - b.seq), t, whole);
+      const turn = turnOf([...seen.values()].sort((a, b) => a.seq - b.seq), t, whole, me);
       if (!turn) return;
       if (turn.over) return finish(turn.reply);
       if (!turn.reply) return;

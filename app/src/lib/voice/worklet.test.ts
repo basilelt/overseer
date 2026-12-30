@@ -15,4 +15,29 @@ describe('voice worklet', () => {
     const src = readFileSync('public/voice-worklet.js', 'utf8');
     expect(src).toContain(`registerProcessor('${WORKLET_NAME}'`);
   });
+
+  it('keeps a moment of sound from before a capture, but does not repeat it when a capture goes on', () => {
+    const sent: { pcm?: Float32Array }[] = [];
+    let Meter!: new () => { process(i: Float32Array[][]): boolean; port: { onmessage(e: { data: string }): void } };
+    class Base {
+      port = { postMessage: (d: { pcm?: Float32Array }) => sent.push(d), onmessage: () => {} };
+    }
+    new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', readFileSync('public/voice-worklet.js', 'utf8'))(Base, (_: string, c: typeof Meter) => (Meter = c), 16000);
+    const m = new Meter();
+    let at = 0;
+    const feed = (frames: number) => {
+      for (let i = 0; i < frames; i++) m.process([[Float32Array.from({ length: 320 }, () => at)]]), at++;
+    };
+    const taken = () => sent.splice(0).flatMap((d) => (d.pcm ? [...d.pcm].filter((_, i) => i % 320 === 0) : []));
+    feed(20);
+    sent.length = 0;
+    m.port.onmessage({ data: 'start' });
+    feed(3);
+    m.port.onmessage({ data: 'stop' });
+    expect(taken()).toEqual(Array.from({ length: 19 }, (_, i) => i + 4));
+    m.port.onmessage({ data: 'more' });
+    feed(3);
+    m.port.onmessage({ data: 'stop' });
+    expect(taken()).toEqual([23, 24, 25]);
+  });
 });

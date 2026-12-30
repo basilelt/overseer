@@ -3,6 +3,7 @@ import { app } from '../state.svelte';
 import '../i18n/parts/settings.use';
 import { t } from '../i18n.svelte';
 import { appendDraft } from '../chat/chat-drafts';
+import { chatCapable } from '../chat/viewmode';
 import { isWebBuild } from '../daemon/client';
 import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
@@ -102,7 +103,8 @@ class Voice {
     send: (text, to) => sendTo(port, text, to),
     reply: (ticket, signal, more) => awaitReply(port, ticket, signal, more),
     draft: (text, to, tell) => {
-      if (!port.state(to)) return false;
+      const line = app.data.lines.find((l) => l.line.id === to)?.line;
+      if (!line || !chatCapable({ kind: line.agent, lineId: to })) return false;
       appendDraft(to, text);
       if (tell) app.notify(t('settings.voice.drafted'), 'info');
       return true;

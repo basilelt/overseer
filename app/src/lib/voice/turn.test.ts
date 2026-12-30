@@ -240,6 +240,30 @@ describe('turn state machine', () => {
     expect(on({ type: 'sendIgnored' }).effects[1]).toEqual([]);
   });
 
+  it('never drops what it took for the reply: the next words, a stop or a mute then stop put it in the message box', () => {
+    const base = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'ignored', to: 'l1', text: 'Go left' }).state;
+    const drafted = { kind: 'draft', to: 'l1', text: 'Go left' };
+    expect(run([{ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'transcript', to: 'l1', text: 'now' }], base).effects[2]).toEqual([drafted, { kind: 'send', to: 'l1', text: 'now' }]);
+    expect(run([{ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'ignored', to: 'l1', text: 'other' }], base).effects[2]).toEqual([drafted]);
+    expect(run([{ type: 'disable' }], base).effects[0]).toContainEqual(drafted);
+    expect(run([{ type: 'mute' }, { type: 'disable' }], base).effects[1]).toContainEqual(drafted);
+    expect(run([{ type: 'micFailed', error: 'mic-lost' }], base).effects[0]).toContainEqual(drafted);
+    expect(on({ type: 'speechStart' }, { type: 'disable' }, { type: 'ignored', to: 'l1', text: 'Go left' }).effects[3]).toEqual([drafted]);
+    expect(run([{ type: 'dismissError' }, { type: 'disable' }], base).effects[1]).not.toContainEqual(drafted);
+    expect(on({ type: 'ignored', to: 'l1', text: 'Thank you.' }, { type: 'disable' }).effects[2].map((e) => e.kind)).not.toContain('draft');
+  });
+
+  it('shows the words taken for the reply again once an error is dismissed', () => {
+    const s = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'ignored', to: 'l1', text: 'Go left' }, { type: 'sendFailed' }).state;
+    expect(step(s, { type: 'dismissError' }).state).toMatchObject({ error: null, ignored: { text: 'Go left' } });
+  });
+
+  it('says why words are kept, not what happened to the microphone, once voice is back', () => {
+    const r = on({ type: 'kept', n: 1 }, { type: 'unsent', error: 'not-sent' }, { type: 'micFailed', error: 'mic-lost' });
+    expect(r.state).toMatchObject({ phase: 'off', error: 'mic-lost', kept: 1 });
+    expect(step(r.state, { type: 'enable' }).state).toMatchObject({ phase: 'listening', error: 'not-sent', kept: 1 });
+  });
+
   it('keeps the error and the retry until the kept words are sent or discarded', () => {
     const failed = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'kept', n: 1 }, { type: 'sttFailed', error: 'stt-offline' }).state;
     expect(failed).toMatchObject({ error: 'stt-offline', kept: 1 });
@@ -251,7 +275,7 @@ describe('turn state machine', () => {
     expect(step(failed, { type: 'kept', n: 0 }).state.error).toBeNull();
     expect(step(failed, { type: 'dismissError' })).toMatchObject({ state: { kept: 0, error: null }, effects: [{ kind: 'dropKept' }] });
     expect(on({ type: 'retry' }).state.phase).toBe('listening');
-    expect(on({ type: 'noSession' }).state.error).toBe('no-session');
+    expect(on({ type: 'unsent', error: 'no-session' }).state.error).toBe('no-session');
   });
 
   it('sends both parts when a second turn is spoken while the first is still being transcribed', () => {
