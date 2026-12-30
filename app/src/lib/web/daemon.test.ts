@@ -327,6 +327,7 @@ describe('reconnecting', () => {
     r.sessions.at(-1)!.close();
     await vi.waitFor(() => expect(r.states.at(-1)?.phase).toBe('connected'));
     expect(r.states[0]).toMatchObject({ phase: 'reconnecting', attempt: 1 });
+    expect(r.states.filter((x) => x.phase === 'connecting')).toEqual([]);
     expect(r.sessions.length).toBe(first + 1);
     expect(await r.d.request('GET', '/v1/version')).toMatchObject({ version: '0.40.5' });
     await r.d.disconnect();

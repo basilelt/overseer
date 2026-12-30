@@ -86,6 +86,7 @@ export class WebDaemon implements DaemonClient {
   private prompts = new Map<number, (a: string | null) => void>();
   private promptId = 0;
   private wakeNow: (() => void) | null = null;
+  private retrying = false;
   private stash = new Map<string, { name: string; bytes: Uint8Array }>();
   private stashId = 0;
   private downs = new Set<() => void>();
@@ -164,7 +165,7 @@ export class WebDaemon implements DaemonClient {
   }
 
   private async dial(host: SavedHost, target: HostTarget, gen: number, interactive: boolean, cleanup: (() => void)[]): Promise<Link> {
-    this.emit({ phase: 'connecting', target });
+    if (!this.retrying) this.emit({ phase: 'connecting', target });
     const key = await this.keys.ensure();
     const base = host.relay?.trim();
     if (!base) throw new Fatal('this server has no relay address: edit it and add the wss:// address of an `overseer relay`');
@@ -266,13 +267,16 @@ export class WebDaemon implements DaemonClient {
       await this.d.sleep(attempt ? backoffMs(attempt) : 0, wake);
       this.wakeNow = null;
       if (gen !== this.gen) return;
+      this.retrying = true;
       try {
         const link = await this.establish(host, target, gen, false);
+        this.retrying = false;
         if (gen !== this.gen) return link.mux.close();
         this.adopt(link, host, target, gen);
         this.emit({ phase: 'connected', target });
         return;
       } catch (e) {
+        this.retrying = false;
         const { message, fatal } = describeSshError(host, e);
         if (fatal) {
           this.failed = true;

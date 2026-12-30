@@ -67,7 +67,9 @@ export function formFromHost(h: SavedHost): HostForm {
 export function validRelay(s: string): boolean {
   try {
     const u = new URL(s.trim());
-    return (u.protocol === 'wss:' || u.protocol === 'ws:') && !!u.hostname;
+    if (!u.hostname) return false;
+    if (u.protocol === 'wss:') return true;
+    return u.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
   } catch {
     return false;
   }

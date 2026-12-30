@@ -76,6 +76,7 @@ export function publicKeyLine(stored: StoredKey, comment = ''): string {
 function pemBody(text: string): Uint8Array {
   const m = /-----BEGIN OPENSSH PRIVATE KEY-----([\s\S]*?)-----END OPENSSH PRIVATE KEY-----/.exec(text);
   if (!m) {
+    if (/-----BEGIN OPENSSH PRIVATE KEY-----/.test(text)) throw new KeyImportError('invalid', 'This key is cut short: copy the whole file, END line included');
     if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text)) {
       throw new KeyImportError('unsupported', 'Only OpenSSH ed25519 private keys can be imported (ssh-keygen -t ed25519)');
     }

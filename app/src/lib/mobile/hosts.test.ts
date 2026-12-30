@@ -81,6 +81,8 @@ describe('web hosts', () => {
 
   it('validates relay addresses', () => {
     expect(validRelay('ws://127.0.0.1:8022/ssh')).toBe(true);
+    expect(validRelay('ws://localhost:8022/ssh')).toBe(true);
+    expect(validRelay('ws://example.com/ssh')).toBe(false);
     expect(validRelay('wss://')).toBe(false);
     expect(validRelay('nonsense')).toBe(false);
   });

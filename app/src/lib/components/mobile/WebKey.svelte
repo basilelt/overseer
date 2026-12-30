@@ -55,7 +55,7 @@
 
 <div class="key">
   <p class="intro">{t('web.key.intro')}</p>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error && !importing}<p class="error" role="alert">{error}</p>{/if}
   {#if key}
     <span class="label">{t('mobile.key.fingerprint')}</span>
     <code class="mono">{key.fingerprint}</code>
@@ -80,6 +80,7 @@
   </div>
   {#if importing}
     <p class="note">{t('web.key.importHint')}</p>
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
     <textarea bind:value={pem} rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={t('web.key.import')}></textarea>
     <div class="actions">
       <button class="btn primary" disabled={!pem.trim()} onclick={doImport}>{t('web.key.importDo')}</button>
@@ -128,6 +129,10 @@
   .actions .btn {
     min-height: 44px;
     justify-content: center;
+    height: auto;
+    white-space: normal;
+    text-align: center;
+    padding-block: 8px;
     gap: 8px;
   }
   .btn.link {

@@ -64,6 +64,10 @@ describe('importOpenSshPrivateKey', () => {
     expect(await reason(ENCRYPTED)).toBe('encrypted');
   });
 
+  it('reports a key cut short as invalid', async () => {
+    expect(await reason('-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA')).toBe('invalid');
+  });
+
   it('reports other key types as unsupported', async () => {
     expect(await reason(ECDSA)).toBe('unsupported');
     expect(await reason('-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----')).toBe('unsupported');
