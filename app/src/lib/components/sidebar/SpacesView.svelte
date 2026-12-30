@@ -20,6 +20,7 @@
   import AttentionBanner from './AttentionBanner.svelte';
   import SpaceBlock from './SpaceBlock.svelte';
   import SpaceFolder from './SpaceFolder.svelte';
+  import { groupKey } from '../../session/keys';
 
   let { filter, showArchived }: { filter: string; showArchived: boolean } = $props();
 
@@ -182,9 +183,9 @@
       {@const agg = aggregate(app.groupItems(g.id))}
       <button
         class="group"
-        class:selected={app.workspaceId === `group:${g.id}`}
+        class:selected={app.workspaceId === groupKey(g.id)}
         type="button"
-        onclick={() => app.selectWorkspace(`group:${g.id}`)}
+        onclick={() => app.selectWorkspace(groupKey(g.id))}
         oncontextmenu={(e) => (e.preventDefault(), app.openMenu(e, g.name, groupMenu(g)))}
       >
         <span class="gicon"><Users size={12} /></span>

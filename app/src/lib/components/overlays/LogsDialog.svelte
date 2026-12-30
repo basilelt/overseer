@@ -13,6 +13,7 @@
   import { diag, diagBackend, dt as tx, fetchServerLog } from '../../diag/diag.svelte';
   import { describeExit, filterLines, iso, parseLines, type DiagInfo, type LevelFilter, type ServerLog } from '../../diag/diag';
   import { formatBundle } from '../../diag/diag-bundle';
+  import { errorText } from '../../error-text';
 
   type Tab = 'crash' | 'app' | 'server';
 
@@ -95,7 +96,7 @@
       await app.client?.copyText(bundle());
       app.notify(tx('copied'));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -103,12 +104,12 @@
     try {
       app.notify(tx('saved', { path: await diagBackend.save(bundle()) }));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
   function openFolder() {
-    diagBackend.openDir().catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    diagBackend.openDir().catch((e) => app.notify(errorText(e), 'error'));
   }
 
   const close = () => diag.close();

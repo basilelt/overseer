@@ -1,10 +1,9 @@
 import { api } from '../daemon/api';
-import { DaemonError } from '../daemon/client';
 import { sidebarItems, type SidebarItem } from '../session/grouping';
 import type { HostLink } from './host-link.svelte';
 import { applyEvent, type Snapshot } from '../reduce';
 import type { DaemonEvent, Project } from '../types';
-import { applyWsEvent, EMPTY_WS, itemWorkspaces, type WsData } from '../workspace/workspaces';
+import { applyWsEvent, EMPTY_WS, fetchWs, itemWorkspaces, type WsData } from '../workspace/workspaces';
 
 export function watch(link: HostLink, seed?: { data: Snapshot; ws: WsData; projects: Project[] }) {
   if (link.watching) return;
@@ -46,10 +45,9 @@ export async function load(link: HostLink) {
   const a = api(link.client);
   const ws = async (): Promise<WsData | null> => {
     try {
-      const [workspaces, folders, groups] = await Promise.all([a.workspaces(), a.folders(), a.groups()]);
-      return { workspaces, folders, groups };
-    } catch (e) {
-      return e instanceof DaemonError && e.status === 404 ? EMPTY_WS : null;
+      return (await fetchWs(a)) ?? EMPTY_WS;
+    } catch {
+      return null;
     }
   };
   const [lines, terms, tasks, projects, w] = await Promise.all([a.lines().catch(() => null), a.terms().catch(() => null), a.tasks().catch(() => null), a.projects().catch(() => null), ws()]);

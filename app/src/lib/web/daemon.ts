@@ -1,6 +1,6 @@
 import '../i18n/parts/webssh.use';
 import { eventBatcher } from '../daemon/event-batch';
-import { DaemonError, type ConnectOptions, type DaemonClient, type TermIO } from '../daemon/client';
+import { DaemonError, daemonError, type ConnectOptions, type DaemonClient, type TermIO } from '../daemon/client';
 import { backoffMs } from '../conn';
 import { t } from '../i18n.svelte';
 import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
@@ -17,6 +17,7 @@ import { HostKeys } from './hostkeys';
 import { KeyStore } from './keystore';
 import { idbKV, type KV } from './store';
 import { openWs } from './wsframe';
+import { errorText } from '../error-text';
 
 export interface WebDeps {
   kv: KV;
@@ -83,7 +84,7 @@ export function describeSshError(host: SavedHost, e: unknown): { message: string
     return { message, fatal: FATAL_CODES.includes(code), code };
   }
   const code = errorCode(e);
-  return { message: String((e as Error)?.message ?? e), fatal: e instanceof Fatal || (code !== undefined && FATAL_CODES.includes(code)), code };
+  return { message: errorText(e), fatal: e instanceof Fatal || (code !== undefined && FATAL_CODES.includes(code)), code };
 }
 
 export class WebDaemon implements DaemonClient {
@@ -367,7 +368,7 @@ export class WebDaemon implements DaemonClient {
       res = await request(mux, method, path, headers, body === undefined || body === null ? undefined : JSON.stringify(body));
     } catch (e) {
       if (e instanceof MuxOpenError) this.breakLink?.(link);
-      throw new DaemonError(0, String((e as Error)?.message ?? e));
+      throw new DaemonError(0, errorText(e));
     }
     const raw = text(res.body);
     let parsed: unknown = null;
@@ -378,10 +379,7 @@ export class WebDaemon implements DaemonClient {
         parsed = raw;
       }
     }
-    if (res.status >= 400) {
-      const msg = typeof parsed === 'object' && parsed && 'error' in parsed ? String((parsed as { error: unknown }).error) : `HTTP ${res.status}`;
-      throw new DaemonError(res.status, msg, parsed);
-    }
+    if (res.status >= 400) throw daemonError(res.status, parsed);
     return parsed as T;
   }
 
@@ -393,7 +391,7 @@ export class WebDaemon implements DaemonClient {
       res = await request(mux, 'GET', path);
     } catch (e) {
       if (e instanceof MuxOpenError) this.breakLink?.(link);
-      throw new DaemonError(0, String((e as Error)?.message ?? e));
+      throw new DaemonError(0, errorText(e));
     }
     if (res.status >= 400) {
       const raw = text(res.body);
@@ -494,7 +492,7 @@ export class WebDaemon implements DaemonClient {
         if (!closed) onClose?.();
       },
     }).catch((e: unknown) => {
-      throw new DaemonError(/\b404\b|not found/i.test(String((e as Error)?.message)) ? 404 : 0, String((e as Error)?.message ?? e));
+      throw new DaemonError(/\b404\b|not found/i.test(String((e as Error)?.message)) ? 404 : 0, errorText(e));
     });
     const dropped = () => ws.close();
     this.downs.add(dropped);
@@ -620,7 +618,7 @@ export class WebDaemon implements DaemonClient {
     try {
       res = await request(mux, 'POST', `/v1/uploads?name=${encodeURIComponent(f.name)}`, [['Content-Type', 'application/octet-stream']], f.bytes);
     } catch (e) {
-      throw new DaemonError(0, String((e as Error)?.message ?? e));
+      throw new DaemonError(0, errorText(e));
     }
     const body = text(res.body);
     if (res.status >= 400) {

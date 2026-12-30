@@ -14,6 +14,7 @@
   import { gt } from './strings';
   import type { CommitDetail, Worktree } from './types';
   import { commitUrl } from './view';
+  import { errorText } from '../error-text';
 
   let { project, repo, sha, onclose, onselect, extra }: { project: string; repo?: string; sha: string; onclose: () => void; onselect?: (sha: string) => void; extra?: Snippet } = $props();
 
@@ -27,7 +28,6 @@
 
   const short = $derived(sha.slice(0, 7));
   const url = $derived(commitUrl(repo, sha));
-  const err = (e: unknown) => String((e as Error)?.message ?? e);
   const api = () => gitApi(app.requireClient());
 
   $effect(() => {
@@ -40,7 +40,7 @@
       .then((d) => {
         if (s === sha) detail = d;
       })
-      .catch((e) => (error = err(e)));
+      .catch((e) => (error = errorText(e)));
   });
 
   async function run(fn: () => Promise<string>) {
@@ -49,7 +49,7 @@
       app.notify(await fn());
       mode = 'none';
     } catch (e) {
-      app.notify(err(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = false;
     }
@@ -74,7 +74,7 @@
       const l = await api().worktrees(project);
       targets = l.worktrees.filter((w) => w.state !== 'missing' && w.branch);
     } catch (e) {
-      app.notify(err(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -90,7 +90,7 @@
       await navigator.clipboard.writeText(sha);
       app.notify(gt('copied', { sha: short }));
     } catch (e) {
-      app.notify(err(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

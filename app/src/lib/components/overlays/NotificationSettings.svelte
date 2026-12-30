@@ -9,6 +9,7 @@
   import { mayAsk, MAX_COOLDOWN_S, NOTIFY_KINDS, opensSettings, type Delivery, type Perm } from '../../notify/notify-prefs';
   import { isTargetMuted, mutedList, toggleTargetMute } from '../../notify/os-notify';
   import { openSystemSettings, permission, requestPermission, sendTest } from '../../notify/os-send';
+  import { errorText } from '../../error-text';
 
   let { row = () => true, hit = () => false }: { row?: (id: string) => boolean; hit?: (id: string) => boolean } = $props();
 
@@ -45,7 +46,7 @@
   }
 
   function openSystem() {
-    openSystemSettings().catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    openSystemSettings().catch((e) => app.notify(errorText(e), 'error'));
   }
 
   const setKind = (k: (typeof NOTIFY_KINDS)[number], d: Delivery) => saveSettings({ notifyKinds: { ...settings.notifyKinds, [k]: d } });

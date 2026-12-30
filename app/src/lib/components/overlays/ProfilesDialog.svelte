@@ -15,6 +15,7 @@
   import { chipLabel, costIndex, formatIndex, NONE, PRICES_AS_OF, TASK_TYPES } from '../../profiles/profiles';
   import { profilesChanged, savePayload, slugId, validateProfile } from '../../profiles/profile-edit';
   import type { AgentInfo, Effort, FileEdit, Profile, ProfileAgent, ProfileSupport, SubagentDef, TaskType } from '../../types';
+  import { errorText } from '../../error-text';
 
   let { onclose, scope = null }: { onclose: () => void; scope?: string | null } = $props();
 
@@ -92,14 +93,14 @@
       await app.saveProfiles(savePayload(store, draft));
       app.notify(t('profile.saved'));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = false;
     }
   }
 
   async function setDefault(id: string) {
-    await app.saveProfiles({ default: id }).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    await app.saveProfiles({ default: id }).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function setScope(id: string) {
@@ -107,7 +108,7 @@
     const scopes = { ...store.scopes };
     if (id) scopes[wsPath] = id;
     else delete scopes[wsPath];
-    await app.saveProfiles({ scopes }).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    await app.saveProfiles({ scopes }).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function setType(ty: TaskType, id: string) {
@@ -115,7 +116,7 @@
     const types = { ...store.types };
     if (id) types[ty] = id;
     else delete types[ty];
-    await app.saveProfiles({ types }).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    await app.saveProfiles({ types }).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   const typed = $derived(Object.keys(store?.types ?? {}).length);
@@ -132,7 +133,7 @@
       preview = (await app.api.applyProfileFiles({ profile: current.id, cwd: wsPath ?? undefined, dryRun: true })).files;
       chosen = [];
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -144,7 +145,7 @@
       preview = null;
       await loadSubs();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = false;
     }

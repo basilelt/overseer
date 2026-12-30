@@ -2,14 +2,13 @@
   import type { Snippet } from 'svelte';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import { t } from '../../i18n.svelte';
+  import { errorText } from '../../error-text';
 
   let { name, children, onclose, width }: { name: string; children: Snippet; onclose?: () => void; width?: string } = $props();
 
   function report(error: unknown) {
     console.error(`[${name}] view crashed`, error);
   }
-
-  const message = (error: unknown) => String((error as Error)?.message ?? error);
 </script>
 
 <svelte:boundary onerror={report}>
@@ -18,7 +17,7 @@
     <div class="crash" class:floating={!!onclose} class:fixed={!!width} style:width role="alert">
       <TriangleAlert size={22} strokeWidth={1.5} />
       <p>{t('boundary.failed')}</p>
-      <p class="detail faint mono">{message(error)}</p>
+      <p class="detail faint mono">{errorText(error)}</p>
       <div class="actions">
         <button class="btn primary" onclick={reset}>{t('common.retry')}</button>
         {#if onclose}

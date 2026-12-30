@@ -9,6 +9,7 @@ import { allIdle } from '../workspace/workspaces';
 import { MAX_COOLDOWN_S } from './notify-prefs';
 import { KEY_NOTIFIED, localStore } from '../storage';
 import { isTesting } from '../kanban/task-status';
+import { lineKey, termKey, isLineKey } from '../session/keys';
 
 export type NoticeKind = 'needsInput' | 'taskTesting' | 'finished' | 'failed' | 'allIdle';
 
@@ -87,7 +88,7 @@ export function notificationsFor(prev: Snapshot, next: Snapshot, prefs: Prefs, p
     for (const { item: l, before } of lines) {
       if (!l.local?.needsInput || before?.local?.needsInput || gone(l)) continue;
       const agent = agentName([], l.line.agent);
-      out.push({ kind: 'needsInput', key: `line:${l.line.id}`, title: t('notify.needsInput', { title: agent }), body: describe(l, placeOf(l), next.activity[l.line.id]?.status) });
+      out.push({ kind: 'needsInput', key: lineKey(l.line.id), title: t('notify.needsInput', { title: agent }), body: describe(l, placeOf(l), next.activity[l.line.id]?.status) });
     }
   }
   if (prefs.notifyFinished) {
@@ -96,11 +97,11 @@ export function notificationsFor(prev: Snapshot, next: Snapshot, prefs: Prefs, p
       const agent = agentName([], l.line.agent);
       const place = placeOf(l);
       const title = place ? t('notify.agentFinished', { agent, place }) : t('notify.agentDone', { agent });
-      out.push({ kind: 'finished', key: `line:${l.line.id}`, title, body: lineTitle(l) === place ? '' : lineTitle(l) });
+      out.push({ kind: 'finished', key: lineKey(l.line.id), title, body: lineTitle(l) === place ? '' : lineTitle(l) });
     }
     for (const { item: task, before } of changes(prev.tasks, next.tasks, byOwnId)) {
       if (!isTesting(task.status) || (before ? isTesting(before.status) : false)) continue;
-      const key = task.lineId ? `line:${task.lineId}` : null;
+      const key = task.lineId ? lineKey(task.lineId) : null;
       out.push({ kind: 'taskTesting', key, title: t('notify.taskTesting', { n: task.number }), body: task.title, target: key ?? `task:${task.id}` });
     }
   }
@@ -111,7 +112,7 @@ export function notificationsFor(prev: Snapshot, next: Snapshot, prefs: Prefs, p
     const title = term.titleOverride || term.title || term.cmd.join(' ');
     out.push({
       kind: ok ? 'finished' : 'failed',
-      key: term.lineId ? `line:${term.lineId}` : `term:${term.id}`,
+      key: term.lineId ? lineKey(term.lineId) : termKey(term.id),
       title: t(ok ? 'notify.finished' : 'notify.failed', { title }),
       body: ok ? '' : t('term.exited', { code: term.exitCode ?? '?' }),
     });
@@ -145,8 +146,8 @@ const SETTLE_MS = 1500;
 const COOLDOWN_MS = 20_000;
 
 export function stillDue(s: Snapshot, n: Notice): boolean {
-  if (!n.key?.startsWith('line:') || (n.kind !== 'needsInput' && n.kind !== 'finished')) return true;
-  const l = s.lines.find((x) => `line:${x.line.id}` === n.key);
+  if (!isLineKey(n.key) || (n.kind !== 'needsInput' && n.kind !== 'finished')) return true;
+  const l = s.lines.find((x) => lineKey(x.line.id) === n.key);
   if (!l || gone(l)) return false;
   return n.kind === 'needsInput' ? !!l.local?.needsInput : !l.local?.busy && !l.local?.needsInput;
 }
@@ -199,7 +200,7 @@ export function notifyGate(send: (n: Notice, id: string) => void, due: (n: Notic
 
 export function placeIn(app: typeof App): PlaceOf {
   return (l) => {
-    const id = app.itemWs.get(`line:${l.line.id}`);
+    const id = app.itemWs.get(lineKey(l.line.id));
     return app.ws.workspaces.find((w) => w.id === id)?.name || folderName(l);
   };
 }

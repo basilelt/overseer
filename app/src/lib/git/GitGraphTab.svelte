@@ -25,6 +25,7 @@
   import { gt } from './strings';
   import type { Overlay, RefsFilter, Worktree } from './types';
   import { ROW_H, authors, dimmed, graphWidth, labelsBySha, needsMore, overlaysBySha, scrollToRow, searchMatches, stepMatch, visibleRange } from './view';
+  import { errorText } from '../error-text';
 
   let { projectPath }: { projectPath: string } = $props();
 
@@ -115,7 +116,7 @@
       }
       if (keep && sha) selected = snap.commits.findIndex((c) => c.sha === sha);
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       loading = false;
     }
@@ -126,7 +127,7 @@
     try {
       snap = await loader.more();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

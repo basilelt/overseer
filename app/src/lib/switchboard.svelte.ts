@@ -2,6 +2,7 @@ import { app } from './state.svelte';
 import { hostId } from './hooks';
 import { applySettings, dismissForever, isDismissed, shouldOffer } from './switchboard';
 import type { SwitchboardResult, SwitchboardStatus } from './types';
+import { errorText } from './error-text';
 
 export const switchboard = $state<{ status: SwitchboardStatus | null; host: string | null; offered: string[]; checked: boolean; busy: boolean; error: string; done: SwitchboardResult | null }>({
   status: null,
@@ -58,7 +59,7 @@ export async function runImport(): Promise<boolean> {
     switchboard.done = result;
     return true;
   } catch (e) {
-    switchboard.error = String((e as Error)?.message ?? e);
+    switchboard.error = errorText(e);
     return false;
   } finally {
     switchboard.busy = false;

@@ -1,4 +1,5 @@
 import type { GhErrorCode, ReviewRequest } from './types';
+import { daemonErrorText } from '../error-text';
 
 export interface RepoGroup {
   repo: string;
@@ -38,7 +39,7 @@ export function reviewState(p: Pick<ReviewRequest, 'isDraft' | 'reviewDecision' 
 export function ghError(e: unknown): { code: GhErrorCode; message: string; command: string | null } {
   const body = (e as { body?: { code?: string; error?: string } })?.body;
   const code = (['missing', 'auth', 'timeout', 'bad'].includes(body?.code ?? '') ? body!.code : 'failed') as GhErrorCode;
-  const message = body?.error ?? String((e as Error)?.message ?? e);
+  const message = daemonErrorText(e);
   const command = code === 'auth' ? 'gh auth login' : code === 'missing' ? 'https://cli.github.com' : null;
   return { code, message, command };
 }

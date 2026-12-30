@@ -9,6 +9,7 @@
   import { applyEarlier, applyTail, applyUpdate, EMPTY_CHAT, type ChatState } from '../../chat/store';
   import type { ChatTool } from '../../types';
   import Entry from './Entry.svelte';
+  import { errorText } from '../../error-text';
 
   let { id, tool }: { id: string; tool: ChatTool } = $props();
 
@@ -72,7 +73,7 @@
     try {
       sub = applyEarlier(sub, await app.api.chat(lineOf(), { before: first, limit: 200 }, a.agentId));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 </script>

@@ -17,7 +17,7 @@
   import { DaemonError } from '../../daemon/client';
   import { isTauri } from '../../platform';
   import { settings } from '../../settings/settings.svelte';
-  import { findAgent, taskAgents, isAgentId } from '../../agents';
+  import { findAgent, taskAgents, isAgentId, DEFAULT_PTY } from '../../agents';
   import { openExternal } from '../../ports/ports.svelte';
   import { diagBackend, fetchServerLog } from '../../diag/diag.svelte';
   import { feedback, type Result } from '../../feedback/feedback.svelte';
@@ -27,6 +27,9 @@
   import { APP_LINES, ATTACH_ACCEPT, VIDEO_FREE_MAX, buildBody, clock, buildDiagnostics, buildPrompt, DEFAULT_REPO, findClone, issueTitle, labelsFor, newIssueUrl, pickSender, SERVER_LINES, validate, wantsDiagnostics, type Kind } from '../../feedback/feedback';
   import type { Term } from '../../types';
   import { basename } from '../../paths';
+  import { errorText } from '../../error-text';
+  import { launchDefaults } from '../../settings/launch';
+  import { takeFiles } from '../../upload-pipeline';
 
   const prefill = feedback.prefill;
   const repo = $derived((settings.feedbackRepo ?? '').trim() || DEFAULT_REPO);
@@ -68,8 +71,6 @@
     const d = { kind, title, description };
     if (ownsText(prefill) && !feedback.result) feedbackDrafts.set(DRAFT_ID, d);
   });
-
-  const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
   async function loadDiagnostics() {
     const client = app.client;
@@ -124,7 +125,7 @@
         const up = await client.uploadFile(local);
         attachments = [...attachments, { name: up.name, path: up.path }];
       } catch (e) {
-        app.notify(ft('failed', { error: `${name}: ${msg(e)}` }), 'error');
+        app.notify(ft('failed', { error: `${name}: ${errorText(e)}` }), 'error');
       } finally {
         uploading--;
       }
@@ -142,7 +143,7 @@
         const up = await client.uploadFile(p);
         attachments = [...attachments, { name: up.name, path: up.path }];
       } catch (e) {
-        app.notify(ft('failed', { error: `${basename(p)}: ${msg(e)}` }), 'error');
+        app.notify(ft('failed', { error: `${basename(p)}: ${errorText(e)}` }), 'error');
       } finally {
         uploading--;
       }
@@ -167,7 +168,7 @@
       recordingPath = up.path;
       attachments = [...attachments, { name: up.name, path: up.path }];
     } catch (e) {
-      app.notify(ft('failed', { error: `${name}: ${msg(e)}` }), 'error');
+      app.notify(ft('failed', { error: `${name}: ${errorText(e)}` }), 'error');
     } finally {
       uploading--;
       recUploading = false;
@@ -188,18 +189,14 @@
   }
 
   function onPaste(e: ClipboardEvent) {
-    const files = Array.from(e.clipboardData?.files ?? []);
-    if (!files.length) return;
-    e.preventDefault();
-    void addFiles(files);
+    const files = takeFiles(e, e.clipboardData);
+    if (files.length) void addFiles(files);
   }
 
   function onDomDrop(e: DragEvent) {
-    const files = Array.from(e.dataTransfer?.files ?? []);
     dropping = false;
-    if (!files.length) return;
-    e.preventDefault();
-    void addFiles(files);
+    const files = takeFiles(e, e.dataTransfer);
+    if (files.length) void addFiles(files);
   }
 
   function found(r: Result) {
@@ -215,14 +212,10 @@
     busy = true;
     try {
       const cwd = findClone(app.projects, repo);
-      const same = id === settings.defaultAgent;
       const res = await feedbackApi(client).startFeedback({
-        agent: id,
-        model: same ? settings.defaultModel || undefined : undefined,
-        effort: same && chosen.efforts?.includes(settings.defaultEffort) ? settings.defaultEffort : undefined,
+        ...launchDefaults(id, app.agents),
         cwd,
-        cols: 120,
-        rows: 32,
+        ...DEFAULT_PTY,
         attachments,
         prompt: buildPrompt({ repo, kind, title: fullTitle, attachments: form.attachments, investigate, inClone: !!cwd }),
         body: sentBody,
@@ -234,7 +227,7 @@
       feedback.close();
       app.notify(ft('started', { agent: chosen.name }));
     } catch (e) {
-      app.notify(ft('failed', { error: unsupported(e) ?? msg(e) }), 'error');
+      app.notify(ft('failed', { error: unsupported(e) ?? errorText(e) }), 'error');
     } finally {
       busy = false;
     }
@@ -261,7 +254,7 @@
       feedback.showResult({ url: res.url, comment: false });
       if (res.attachWarning) app.notify(ft('attachPartial', { error: res.attachWarning }), 'error');
     } catch (e) {
-      app.notify(ft('failed', { error: unsupported(e) ?? msg(e) }), 'error');
+      app.notify(ft('failed', { error: unsupported(e) ?? errorText(e) }), 'error');
     } finally {
       busy = false;
     }
@@ -278,7 +271,7 @@
       await app.client?.copyText(body);
       app.notify(ft('copiedForGithub'));
     } catch {}
-    await openExternal(newIssueUrl(repo, fullTitle, body)).catch((e) => app.notify(msg(e), 'error'));
+    await openExternal(newIssueUrl(repo, fullTitle, body)).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function copyLink(url: string) {
@@ -286,7 +279,7 @@
       await app.client?.copyText(url);
       app.notify(ft('linkCopied'));
     } catch (e) {
-      app.notify(msg(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

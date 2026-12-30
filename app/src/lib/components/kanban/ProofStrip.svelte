@@ -14,6 +14,7 @@
   import { armedConfirm } from '../../armed-confirm.svelte';
   import Image from '@lucide/svelte/icons/image';
   import type { Proof, ProofFile } from '../../types';
+  import { errorText } from '../../error-text';
 
   let { taskId }: { taskId: string } = $props();
 
@@ -29,8 +30,6 @@
   let busy = $state(false);
   let epoch = 0;
 
-  const errText = (e: unknown) => String((e as Error)?.message ?? e);
-
   async function load() {
     const mine = ++epoch;
     try {
@@ -41,7 +40,7 @@
       privateRepo = got.privateRepo === true;
       if (open && !got.proofs.some((p) => p.id === open?.id)) open = null;
     } catch (e) {
-      if (mine === epoch && (e as { status?: number })?.status !== 404) app.notify(errText(e), 'error');
+      if (mine === epoch && (e as { status?: number })?.status !== 404) app.notify(errorText(e), 'error');
     }
   }
 
@@ -83,7 +82,7 @@
       await navigator.clipboard.writeText(markdown);
       app.notify(t('proofs.copied'));
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -98,7 +97,7 @@
       open = null;
       await load();
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       busy = false;
     }

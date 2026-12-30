@@ -1,6 +1,7 @@
 import type { DaemonClient } from './daemon/client';
 import type { Snapshot } from './reduce';
 import type { Note } from './types';
+import { errorText } from './error-text';
 
 export const NOTE_MAX = 4000;
 export const NOTES_MAX = 50;
@@ -53,7 +54,7 @@ async function change(app: Host, lineId: string, local: (prev: Note[]) => Note[]
     return true;
   } catch (e) {
     app.data = withNotes(app.data, lineId, prev);
-    app.notify(String((e as Error)?.message ?? e), 'error');
+    app.notify(errorText(e), 'error');
     return false;
   }
 }

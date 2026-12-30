@@ -1,5 +1,6 @@
 import { voiceFetch } from './net';
 import { encodeWav } from './wav';
+import { errorText } from '../error-text';
 
 export const CAPTURE_RATE = 16000;
 
@@ -78,7 +79,7 @@ export function endpointStt(c: SttConfig, fetcher: typeof fetch): Stt {
             res = await fetcher(c.url, { method: 'POST', body: form, signal: ctl.signal, headers: c.key ? { Authorization: `Bearer ${c.key}` } : undefined });
           } catch (e) {
             if (ctl.signal.aborted) return '';
-            throw new SttError('stt-offline', String((e as Error)?.message ?? e));
+            throw new SttError('stt-offline', errorText(e));
           }
           if (!res.ok) throw new SttError('stt-offline', `HTTP ${res.status}`);
           const body = (await res.json().catch(() => null)) as { text?: unknown } | null;
@@ -119,7 +120,7 @@ export function browserStt(Ctor: RecognitionCtor, lang: string): Stt {
         };
         rec.start();
       } catch (e) {
-        failed = new SttError('stt-unsupported', String((e as Error)?.message ?? e));
+        failed = new SttError('stt-unsupported', errorText(e));
         ended = true;
       }
       return {

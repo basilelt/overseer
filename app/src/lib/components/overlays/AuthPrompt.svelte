@@ -5,6 +5,7 @@
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import type { ConnPrompt } from '../../types';
+  import { errorText } from '../../error-text';
 
   let { prompt }: { prompt: ConnPrompt } = $props();
 
@@ -19,7 +20,7 @@
       await app.client?.answerPrompt(id, value);
       if (app.conn.prompt?.id === id) app.conn = { ...app.conn, prompt: undefined };
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       sending = false;
       secret = '';

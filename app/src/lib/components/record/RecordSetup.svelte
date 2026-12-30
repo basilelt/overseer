@@ -6,6 +6,7 @@
   import { feedback } from '../../feedback/feedback.svelte';
   import { canVideo, MAX_MS } from '../../record/record';
   import { recorder, rt } from '../../record/record.svelte';
+  import { errorText } from '../../error-text';
 
   const supported = canVideo();
   const min = MAX_MS / 60_000;
@@ -18,7 +19,7 @@
       .then((withVideo) => {
         if (wantVideo && !withVideo) app.notify(rt('noVideo'));
       })
-      .catch((e) => app.notify(rt('denied', { error: String((e as Error)?.message ?? e) }), 'error'));
+      .catch((e) => app.notify(rt('denied', { error: errorText(e) }), 'error'));
   }
 
   const close = () => recorder.dismiss();

@@ -10,6 +10,7 @@
   import { app } from '../../state.svelte';
   import type { AgentInfo, DaemonEnv } from '../../types';
   import AgentGlyph from './AgentGlyph.svelte';
+  import { errorText } from '../../error-text';
 
   let {
     agents,
@@ -55,7 +56,7 @@
 
   function install(a: AgentInfo) {
     open = false;
-    app.installAgent(a.id).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    app.installAgent(a.id).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   async function rescan() {
@@ -64,7 +65,7 @@
     try {
       app.agents = await app.api.rescanAgents();
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       rescanning = false;
     }

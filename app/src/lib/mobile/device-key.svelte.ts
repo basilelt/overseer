@@ -1,5 +1,6 @@
 import type { DaemonClient } from '../daemon/client';
 import type { DeviceKey, DeviceKeyHost, SavedHost } from '../types';
+import { errorText } from '../error-text';
 
 export const KEY_KINDS = ['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'] as const;
 export const DEFAULT_KIND = 'mldsa44-ed25519';
@@ -35,8 +36,6 @@ function omit<T>(o: Record<string, T>, id: string): Record<string, T> {
   return out;
 }
 
-const message = (e: unknown) => String((e as Error)?.message ?? e);
-
 export class DeviceKeyModel {
   key = $state<DeviceKey | null>(null);
   error = $state<string | null>(null);
@@ -56,7 +55,7 @@ export class DeviceKeyModel {
     try {
       this.key = (await this.client()?.deviceKey()) ?? null;
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
       return;
     }
     await this.loadHosts();
@@ -115,7 +114,7 @@ export class DeviceKeyModel {
     try {
       this.key = await run(c);
     } catch (e) {
-      this.hostErrors = { ...this.hostErrors, [id]: message(e) };
+      this.hostErrors = { ...this.hostErrors, [id]: errorText(e) };
     } finally {
       this.working = omit(this.working, id);
     }
@@ -158,7 +157,7 @@ export class DeviceKeyModel {
       this.hostErrors = {};
       void this.loadHosts();
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
     } finally {
       this.busy = false;
     }
@@ -176,7 +175,7 @@ export class DeviceKeyModel {
       const next = await this.client()?.forgetPreviousDeviceKey();
       if (next) this.key = next;
     } catch (e) {
-      this.error = message(e);
+      this.error = errorText(e);
     }
   }
 }

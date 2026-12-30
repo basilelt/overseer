@@ -8,6 +8,7 @@
   import type { AgentInfo } from '../../types';
   import AgentGlyph from '../ui/AgentGlyph.svelte';
   import { preload } from '../../idle';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: (refocus: boolean) => void } = $props();
 
@@ -26,7 +27,7 @@
     try {
       await (a.installed ? app.newSession(a.id) : app.installAgent(a.id));
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 

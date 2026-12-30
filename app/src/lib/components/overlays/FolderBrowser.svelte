@@ -10,6 +10,7 @@
   import { app } from '../../state.svelte';
   import { t } from '../../i18n.svelte';
   import { crumbs, tildePath, type DirListing } from '../../dirs';
+  import { errorText } from '../../error-text';
 
   let { start, onpick }: { start: string; onpick: (l: DirListing) => void } = $props();
 
@@ -37,7 +38,7 @@
       if (document.activeElement === document.body) list?.focus();
       if (trail) trail.scrollLeft = trail.scrollWidth;
     } catch (e) {
-      if (n === seq) error = String((e as Error)?.message ?? e);
+      if (n === seq) error = errorText(e);
     } finally {
       if (n === seq) loading = false;
     }

@@ -5,6 +5,7 @@ import { EMPTY_VIEW, reduce, type AcpView } from './reduce';
 import { acpTitles } from './titles.svelte';
 import { titleOf } from './titles-load';
 import type { AcpEvent, AcpSession } from './types';
+import { daemonErrorText } from '../error-text';
 
 export { acpTitles, titleOf };
 
@@ -18,11 +19,6 @@ export const IDLE_RETRY_MS = 400;
 
 const IDLE = new Set(['stopped', 'failed', 'auth_required']);
 const META = new Set(['current_mode_update', 'available_commands_update', 'session_info_update']);
-
-export const message = (e: unknown): string => {
-  const body = (e as DaemonError | undefined)?.body as { error?: string } | undefined;
-  return body?.error ?? String((e as Error)?.message ?? e);
-};
 
 export function needsSession(page: { state: string; needsInput: boolean; events: AcpEvent[] }, have: AcpSession | null): boolean {
   if (!have || have.state !== page.state || !!have.needsInput !== page.needsInput) return true;
@@ -133,7 +129,7 @@ export class AcpFeed {
           return;
         }
         this.offline = true;
-        this.failure = message(e);
+        this.failure = daemonErrorText(e);
         const delay = BACKOFF_MS[Math.min(this.failures++, BACKOFF_MS.length - 1)];
         await this.sleep(delay);
         continue;

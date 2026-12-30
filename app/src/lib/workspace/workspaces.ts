@@ -1,9 +1,12 @@
+import type { Api } from '../daemon/api';
+import { DaemonError } from '../daemon/client';
 import { indexBy } from '../index-by';
 import { isOff, newestFirst, type GroupId, type SidebarItem } from '../session/grouping';
 import { isKnown } from '../tabs/known-tabs';
 import type { Snapshot } from '../reduce';
 import type { DaemonEvent, Folder, Group, LocalLine, Project, Task, Term, Workspace } from '../types';
 import { isAgentItem } from '../agents';
+import { isLineKey, isTermKey, termIdOf } from '../session/keys';
 
 export interface WsData {
   workspaces: Workspace[];
@@ -12,6 +15,17 @@ export interface WsData {
 }
 
 export const EMPTY_WS: WsData = { workspaces: [], folders: [], groups: [] };
+
+/** Null when the daemon has no workspaces API (404); throws on any other error. */
+export async function fetchWs(a: Api): Promise<WsData | null> {
+  try {
+    const [workspaces, folders, groups] = await Promise.all([a.workspaces(), a.folders(), a.groups()]);
+    return { workspaces, folders, groups };
+  } catch (e) {
+    if (e instanceof DaemonError && e.status === 404) return null;
+    throw e;
+  }
+}
 
 export type WsState = 'needs_input' | 'running' | 'needs_testing' | 'ready' | 'paused' | 'stopped';
 export const WS_STATE_ORDER: WsState[] = ['needs_input', 'running', 'needs_testing', 'ready', 'paused', 'stopped'];
@@ -323,9 +337,9 @@ export function workspaceTabs(saved: string[], members: SidebarItem[], items: Si
 }
 
 export function resolveTab(key: string, items: SidebarItem[]): string | null {
-  if (!key.startsWith('line:') && !key.startsWith('term:')) return key;
+  if (!isLineKey(key) && !isTermKey(key)) return key;
   if (indexBy(items, 'key', (i) => i.key).has(key)) return key;
-  if (key.startsWith('term:')) return indexBy(items, 'termId', (i) => i.termId).get(key.slice(5))?.key ?? null;
+  if (isTermKey(key)) return indexBy(items, 'termId', (i) => i.termId).get(termIdOf(key))?.key ?? null;
   return null;
 }
 

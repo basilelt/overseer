@@ -13,6 +13,7 @@
   import { insertText } from '../../uploads';
   import { attachImages } from '../../mobile/compose-attach';
   import { isSubmitChord } from '../../chord';
+  import { errorText } from '../../error-text';
 
   let { targetKey, onclose }: { targetKey: string | null; onclose: () => void } = $props();
 
@@ -41,7 +42,7 @@
       text = '';
       onclose();
     } catch (e) {
-      app.notify(t('mobile.compose.failed', { reason: String((e as Error)?.message ?? e) }), 'error');
+      app.notify(t('mobile.compose.failed', { reason: errorText(e) }), 'error');
     } finally {
       sending = false;
     }
@@ -60,7 +61,7 @@
       if (paths.length) text = text.slice(0, from) + insertText(paths) + text.slice(to);
       else if (!files.length) app.notify(t('mobile.term.pasteFailed'));
     } catch (err) {
-      app.notify(t('upload.pasteFailed', { name: t('mobile.term.clipboard'), error: String((err as Error)?.message ?? err) }), 'error');
+      app.notify(t('upload.pasteFailed', { name: t('mobile.term.clipboard'), error: errorText(err) }), 'error');
     } finally {
       sending = false;
     }

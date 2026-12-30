@@ -2,10 +2,9 @@
   import Copy from '@lucide/svelte/icons/copy';
   import Check from '@lucide/svelte/icons/check';
   import { t } from '../../i18n.svelte';
-  import { app } from '../../state.svelte';
-  import { COPIED_FLASH_MS } from '../../timing';
   import { cachedHighlight, highlightCode } from '../../review/highlight';
   import { watchNear } from '../../review/window';
+  import { copyFlash } from '../../chat/copy-flash';
 
   let { code, lang = '' }: { code: string; lang?: string } = $props();
 
@@ -32,15 +31,7 @@
     };
   });
 
-  async function copy() {
-    try {
-      await app.client?.copyText(code);
-      copied = true;
-      setTimeout(() => (copied = false), COPIED_FLASH_MS);
-    } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
-    }
-  }
+  const copy = () => copyFlash(code, (v) => (copied = v));
 </script>
 
 <div class="code" bind:this={el}>

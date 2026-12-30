@@ -155,3 +155,19 @@ describe('mockSelected and isMockClient', () => {
     expect(isMockClient(undefined)).toBe(false);
   });
 });
+
+describe('daemonError', () => {
+  it("carries the daemon's error text and body", async () => {
+    const { daemonError, DaemonError } = await import('./client');
+    const e = daemonError(409, { error: 'busy', hint: 1 });
+    expect(e).toBeInstanceOf(DaemonError);
+    expect([e.status, e.message, e.body]).toEqual([409, 'busy', { error: 'busy', hint: 1 }]);
+  });
+
+  it('falls back to the status without an error field', async () => {
+    const { daemonError } = await import('./client');
+    expect(daemonError(500, null).message).toBe('HTTP 500');
+    expect(daemonError(502, 'bad gateway').message).toBe('HTTP 502');
+    expect(daemonError(404, {}).message).toBe('HTTP 404');
+  });
+});

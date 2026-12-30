@@ -1,6 +1,7 @@
 import type { DaemonClient } from '../daemon/client';
 import { MAX_UPLOAD } from '../uploads';
 import { basename } from '../paths';
+import { errorText } from '../error-text';
 
 export interface Attachment {
   name: string;
@@ -22,8 +23,6 @@ export async function savePasted(client: Pick<DaemonClient, 'savePaste'>, name: 
 
 const remotePath = (up: { path?: string } | null | undefined) => requirePath(up?.path);
 
-const msg = (e: unknown) => String((e as Error)?.message ?? e);
-
 export async function uploadBlobs(client: Uploader, files: Blob[], fail: (f: Failure) => void): Promise<Attachment[]> {
   const out: Attachment[] = [];
   for (const f of files) {
@@ -37,7 +36,7 @@ export async function uploadBlobs(client: Uploader, files: Blob[], fail: (f: Fai
       const up = await client.uploadFile(local);
       out.push({ name, path: remotePath(up) });
     } catch (e) {
-      fail({ name, error: msg(e) });
+      fail({ name, error: errorText(e) });
     }
   }
   return out;
@@ -51,7 +50,7 @@ export async function uploadPaths(client: Uploader, paths: string[], fail: (f: F
       const up = await client.uploadFile(p);
       out.push({ name, path: remotePath(up) });
     } catch (e) {
-      fail({ name, error: msg(e) });
+      fail({ name, error: errorText(e) });
     }
   }
   return out;
