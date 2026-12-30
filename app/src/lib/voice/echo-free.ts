@@ -5,7 +5,13 @@ import { isTauri } from '../platform';
 export const APPEAR_MS = 1500;
 const LOOK_MS = 100;
 
-const ask = (on: boolean) => invoke<string | null>(voiceEchoFree, { on }).catch(() => null);
+let last: Promise<unknown> = Promise.resolve();
+/** One at a time: a stop that overtakes the next start would end it. */
+const ask = (on: boolean) => {
+  const answer = last.then(() => invoke<string | null>(voiceEchoFree, { on })).catch(() => null);
+  last = answer;
+  return answer;
+};
 
 let absent = false;
 

@@ -37,6 +37,19 @@ describe('echoFreeMic', () => {
     expect(invoke.mock.calls).toEqual([['voice_echo_free', { on: true }]]);
   });
 
+  it('starts again only once the last stop is done', async () => {
+    let stopped = (_: null) => {};
+    await echoFreeMic(devices([clean]));
+    invoke.mockImplementationOnce(() => new Promise((r) => (stopped = r)));
+    stopEchoFree();
+    const again = echoFreeMic(devices([clean]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    stopped(null);
+    expect(await again).toBe(stream);
+    expect(invoke.mock.calls.map(([, a]) => a.on)).toEqual([true, false, true]);
+  });
+
   it('asks nothing in a browser', async () => {
     vi.stubGlobal('window', {});
     expect(await echoFreeMic(devices([clean]))).toBeNull();
