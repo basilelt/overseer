@@ -1159,6 +1159,10 @@ In the app:
   ```
 
   (bash and fish do this by default or ignore it; Overseer never edits your dotfiles.)
+- **Pasted text** keeps its lines and tabs; escape and other control characters are left out. When
+  the program asks for bracketed paste (agent CLIs, bash, zsh, fish), a paste always arrives as one
+  block, and so does text of several lines that a phone keyboard inserts at once (a clipboard
+  suggestion, dictation): nothing runs until you press Enter.
 - **Images and files**: paste an image (Cmd+V, or Ctrl+Shift+V on Linux and Windows, with a screenshot
   on the clipboard; right-click a terminal for Copy and Paste; the desktop app shows no other
   webview menu with Back, Forward or Reload, only the native menu in text fields and an app Copy
@@ -1168,6 +1172,7 @@ In the app:
   it. Other files are typed short, `~/.overseer/u/a1b2c3.pdf`; images keep their absolute path
   so Claude Code recognises them and shows `[Image #1]` instead of the path. Nothing is submitted:
   press Enter yourself. Dropping a file on a local terminal types its own path without copying it.
+  The app's own copy of a pasted file stays in its cache folder, readable only by you, for 10 days.
   A toast shows the upload (with progress for large files). Folders cannot be uploaded. The
   daemon's answer carries both forms: `{"path": "/home/me/.overseer/u/a1b2c3.png", "short":
   "~/.overseer/u/a1b2c3.png", "name", "size"}`.

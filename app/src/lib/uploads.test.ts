@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bracketed, insertText, MAX_UPLOAD, planDrop, planPaste, shellQuote, uploadedPath } from './uploads';
+import { insertText, MAX_UPLOAD, planDrop, planPaste, shellQuote, uploadedPath } from './uploads';
 
 const png = (name = 'image.png', size = 1000) => ({ name, type: 'image/png', size });
 
@@ -86,12 +86,5 @@ describe('uploaded paths', () => {
     expect(uploadedPath(r('a1b2c3.JPEG'))).toBe('/home/u/.overseer/u/a1b2c3.JPEG');
     expect(uploadedPath(r('a1b2c3.pdf'))).toBe('~/.overseer/u/a1b2c3.pdf');
     expect(uploadedPath({ path: '/srv/old.txt' })).toBe('/srv/old.txt');
-  });
-
-  it('wraps the text in a bracketed paste only when the program asked for it', () => {
-    expect(bracketed('/a.png ', true)).toBe('\x1b[200~/a.png \x1b[201~');
-    expect(bracketed('/a.png ', false)).toBe('/a.png ');
-    expect(bracketed('', true)).toBe('');
-    expect(bracketed('x\x1b[201~rm -rf ~\r', true)).toBe('\x1b[200~xrm -rf ~\r\x1b[201~');
   });
 });

@@ -1,3 +1,5 @@
+import { typedText } from './paste';
+
 export interface InputLike {
   inputType: string;
   data: string | null;
@@ -5,11 +7,11 @@ export interface InputLike {
   replaced?: number;
 }
 
-export function imeBytes(e: InputLike): string | null {
+export function imeBytes(e: InputLike, bracket = false): string | null {
   if (e.isComposing) return null;
   switch (e.inputType) {
     case 'insertText':
-      return e.data || null;
+      return e.data ? typedText(e.data, bracket) || null : null;
     case 'insertLineBreak':
     case 'insertParagraph':
       return '\r';
@@ -20,7 +22,7 @@ export function imeBytes(e: InputLike): string | null {
     case 'deleteWordBackward':
       return '\x17';
     case 'insertReplacementText':
-      return e.data ? '\x7f'.repeat(e.replaced ?? 0) + e.data : null;
+      return e.data ? '\x7f'.repeat(e.replaced ?? 0) + typedText(e.data, bracket) : null;
     default:
       return null;
   }
@@ -58,7 +60,7 @@ function clear(target: EventTarget | null) {
   for (let i = node.childNodes.length - 1; i >= 0; i--) if (node.childNodes[i].nodeType === 3) node.removeChild(node.childNodes[i]);
 }
 
-export function attachIme(root: EventTarget, send: (data: string) => void): () => void {
+export function attachIme(root: EventTarget, send: (data: string) => void, bracket: () => boolean = () => false): () => void {
   let lastKey: Event | null = null;
   const keydown = (e: Event) => {
     lastKey = e;
@@ -78,7 +80,7 @@ export function attachIme(root: EventTarget, send: (data: string) => void): () =
     lastKey = null;
     if (handledByKeydown) return;
     const data = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? null;
-    const out = imeBytes({ inputType: ev.inputType ?? '', data, isComposing: ev.isComposing, replaced: replacedLength(ev) });
+    const out = imeBytes({ inputType: ev.inputType ?? '', data, isComposing: ev.isComposing, replaced: replacedLength(ev) }, bracket());
     if (out === null) return;
     e.preventDefault();
     send(out);
