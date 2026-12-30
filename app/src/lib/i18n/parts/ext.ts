@@ -22,7 +22,7 @@ export const extEn = {
   'ext.cap.net': 'use the network (sandbox opened)',
   'ext.runtime.native': 'Runs as a program with your user rights',
   'ext.runtime.wasi': 'Runs sandboxed in wasmtime',
-  'ext.provides': 'Adds {commands} commands, {panels} panels and {tools} agent tools',
+  'ext.provides': 'Commands: {commands}, panels: {panels}, agent tools: {tools}',
   'ext.log': 'Log',
   'ext.hideLog': 'Hide log',
   'ext.logEmpty': 'Nothing logged yet.',
