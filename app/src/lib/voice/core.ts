@@ -32,6 +32,8 @@ export interface Job {
   draft?: boolean;
   /** The reply that played when it was recorded. */
   over?: Over;
+  /** The computer its session runs on. */
+  host?: string;
   /** Sounded like the reply: the user decides whether to send it. */
   echo?: boolean;
   /** The session it was for, which could not take it: only the user can send it again. */
@@ -57,6 +59,8 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
+  /** The computer whose sessions are on screen. */
+  host?: () => string;
   /** Whether the session is open. */
   takes?: (to: string) => boolean;
   saved?: KeptStore;
@@ -157,6 +161,9 @@ export class VoiceSession {
     if (this.state !== before) this.d.onState(this.state);
   }
 
+  /** Where each session spoken to runs: the user can look at another computer by the time its words are sent. */
+  private hosts = new Map<string, string>();
+
   /** Saves how the speakers were heard once a reply is over. */
   private listened<T>(f: () => T): T {
     const over = this.vad.guarded;
@@ -241,6 +248,7 @@ export class VoiceSession {
         if (!this.early) this.stt = this.d.stt();
         if (!this.stt) return this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
         if (!f.more) this.to = this.d.target();
+        if (this.to && this.d.host) this.hosts.set(this.to, this.d.host());
         this.sess = this.early ?? this.stt.start();
         this.early = null;
         this.mic?.startCapture(f.more ? 0 : this.back);
@@ -355,7 +363,10 @@ export class VoiceSession {
         const { text } = await got;
         if (this.kept.length) await this.deliverKept(false);
         const { text: own, ignored } = EchoGuard.judge(over, text);
-        if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
+        if (own && (heard.after > OPENING_MS || cutsIn(own))) {
+          this.vad.wasUser();
+          this.d.heardBack?.save(this.vad.heardBack);
+        }
         const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
@@ -391,6 +402,8 @@ export class VoiceSession {
   }
 
   private keep(job: Job) {
+    const to = job.to ?? job.gone;
+    if (to) job.host = this.hosts.get(to);
     this.d.saved?.save(job);
     this.kept.push(job);
     this.dispatch({ type: 'kept', n: this.kept.length });
@@ -405,6 +418,11 @@ export class VoiceSession {
     this.kept = [];
     const left: Job[] = [];
     for (const job of jobs) {
+      if (job.host && this.d.host && job.host !== this.d.host()) {
+        left.push(job);
+        failure = 'other-host';
+        continue;
+      }
       if (job.gone && !asked) {
         left.push(job);
         continue;

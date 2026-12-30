@@ -16,6 +16,7 @@ import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
 import type { HeardBack } from './vad';
 import { KEY_VOICE_ECHO, readJson, writeJson } from '../storage';
+import { hostKey } from '../window';
 import { vstate } from './voice-state.svelte';
 
 export const port: AgentPort = {
@@ -114,6 +115,7 @@ class Voice {
       if (tell) app.notify(t('settings.voice.drafted'), 'info');
       return true;
     },
+    host: () => hostKey(app.conn.target),
     takes: (id) => app.data.lines.some((l) => l.line.id === id && l.line.state !== 'held' && l.line.state !== 'hung-up'),
     saved,
     heardBack: {

@@ -499,6 +499,40 @@ describe('VoiceSession', () => {
       expect(m.data.size).toBe(0);
     });
 
+    it.each(['the recording', 'the words'])('keeps %s said to a session of another computer until that one is on screen again', async (what) => {
+      let host = 'a';
+      const send = vi.fn(async (_t: string, to: string) => {
+        if (host === 'b' || what === 'the words') throw new NoSession('refused');
+        return { lineId: to, cursor: 1 };
+      });
+      const m = mockIdb();
+      const deps = { send, draft: () => false, host: () => host, takes: () => host === 'a', saved: keptStore(m.idb, m.locks) };
+      const before = rig(deps);
+      await before.start();
+      if (what === 'the recording') before.sess.finish.mockRejectedValueOnce(new SttError('stt-offline', 'down'));
+      await before.say();
+      await quiet();
+      const saved = keptStore(m.idb, m.locks);
+      const r = rig({ ...deps, saved });
+      r.v.restore(await saved.load());
+      host = 'b';
+      (r.deps.target as ReturnType<typeof vi.fn>).mockReturnValue('b1');
+      send.mockClear();
+      for (let i = 0; i < 2; i++) {
+        r.v.retry();
+        await quiet();
+      }
+      expect(send).not.toHaveBeenCalled();
+      expect(r.v.state).toMatchObject({ kept: 1, error: 'other-host' });
+      host = 'a';
+      send.mockImplementation(async (_t, to) => ({ lineId: to, cursor: 1 }));
+      r.v.retry();
+      await quiet();
+      await quiet();
+      expect(send.mock.calls.map((c) => c[1])).toEqual(['l1']);
+      expect(r.v.state.kept).toBe(0);
+    });
+
     it('sends the words to the session they were for when it can take them again', async () => {
       let there = false;
       const send = vi.fn(async (_t: string, to: string) => {
