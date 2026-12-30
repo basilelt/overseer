@@ -1,4 +1,5 @@
 use crate::actions::{self, find_line, hold_input, log_action, Launch};
+use crate::complain;
 use crate::git::{git, valid_branch, Git};
 use crate::hold::{evaluate, input_empty};
 use crate::registry::Registry;
@@ -366,7 +367,7 @@ pub fn pick(ctx: &Ctx, key: &str) -> Result<Line, String> {
         match crate::remote::lines(ctx, &u, None) {
             Ok(r) => all.extend(r.into_iter().map(|(l, _)| l)),
             Err(e) => {
-                eprintln!("overseer: api unreachable, looking on this station only: {e}")
+                complain!("overseer: api unreachable, looking on this station only: {e}")
             }
         }
     }

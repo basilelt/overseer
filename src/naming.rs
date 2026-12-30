@@ -1,10 +1,59 @@
+use std::collections::{HashMap, VecDeque};
+
 pub const TITLE_MAX: usize = 60;
+
+#[cfg(test)]
+thread_local! {
+    static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Remembers the last hit, so the calls for growing positions read the text once in total.
+struct Next<'a> {
+    text: &'a str,
+    pattern: &'static str,
+    hit: Option<Option<usize>>,
+}
+
+impl<'a> Next<'a> {
+    fn new(text: &'a str, pattern: &'static str) -> Next<'a> {
+        Next {
+            text,
+            pattern,
+            hit: None,
+        }
+    }
+
+    fn from(&mut self, pos: usize) -> Option<usize> {
+        if self.hit.is_none_or(|h| h.is_some_and(|i| i < pos)) {
+            let found = self.text[pos..].find(self.pattern).map(|i| pos + i);
+            #[cfg(test)]
+            SEARCHED.set(SEARCHED.get() + found.unwrap_or(self.text.len()) - pos);
+            self.hit = Some(found);
+        }
+        self.hit.flatten()
+    }
+}
+
+fn name_len(s: &str) -> usize {
+    s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .unwrap_or(s.len())
+}
+
+fn closing_tags(s: &str) -> HashMap<&str, VecDeque<usize>> {
+    let mut out: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, _) in s.match_indices("</") {
+        let rest = &s[i + 2..];
+        let end = name_len(rest);
+        if rest[end..].starts_with('>') {
+            out.entry(&rest[..end]).or_default().push_back(i);
+        }
+    }
+    out
+}
 
 fn tag_name(s: &str) -> Option<&str> {
     let rest = s.strip_prefix('<')?;
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-        .unwrap_or(rest.len());
+    let end = name_len(rest);
     let name = &rest[..end];
     if is_html_tag(name) {
         return None;
@@ -17,49 +66,57 @@ fn tag_name(s: &str) -> Option<&str> {
 
 fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('<') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let Some(name) = tag_name(rest) else {
-            out.push('<');
-            rest = &rest[1..];
-            continue;
-        };
-        let close = format!("</{name}>");
-        if let Some(j) = rest.find(&close) {
-            rest = &rest[j + close.len()..];
-            out.push('\n');
-        } else if let Some(j) = rest.find('>').filter(|j| rest[..*j].ends_with('/')) {
-            rest = &rest[j + 1..];
-        } else {
-            out.push('<');
-            rest = &rest[1..];
+    let mut closing = closing_tags(s);
+    let mut gt = Next::new(s, ">");
+    let mut at = 0;
+    while let Some(i) = s[at..].find('<').map(|i| at + i) {
+        out.push_str(&s[at..i]);
+        at = i;
+        if let Some(name) = tag_name(&s[at..]) {
+            let ends = closing.get_mut(name).and_then(|q| {
+                while q.front().is_some_and(|j| *j < at) {
+                    q.pop_front();
+                }
+                q.front().copied()
+            });
+            if let Some(j) = ends {
+                at = j + name.len() + 3;
+                out.push('\n');
+                continue;
+            }
+            if let Some(j) = gt.from(at).filter(|j| s[..*j].ends_with('/')) {
+                at = j + 1;
+                continue;
+            }
         }
+        out.push('<');
+        at += 1;
     }
-    out.push_str(rest);
+    out.push_str(&s[at..]);
     out
 }
 
 fn strip_placeholders(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('[') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let end = rest.find(']').filter(|j| !rest[..*j].contains('\n'));
-        let inner = end.map(|j| &rest[1..j]).unwrap_or("");
-        if ["Pasted text", "Image", "Pasted image", "File"]
+    let (mut close, mut newline) = (Next::new(s, "]"), Next::new(s, "\n"));
+    let mut at = 0;
+    while let Some(i) = s[at..].find('[').map(|i| at + i) {
+        out.push_str(&s[at..i]);
+        let named = ["Pasted text", "Image", "Pasted image", "File"]
             .iter()
-            .any(|p| inner.starts_with(p))
-        {
-            rest = &rest[end.unwrap_or(0) + 1..];
-        } else {
-            out.push('[');
-            rest = &rest[1..];
+            .any(|p| s[i + 1..].starts_with(p));
+        let end = close
+            .from(i)
+            .filter(|j| named && newline.from(i).is_none_or(|n| n > *j));
+        match end {
+            Some(j) => at = j + 1,
+            None => {
+                out.push('[');
+                at = i + 1;
+            }
         }
     }
-    out.push_str(rest);
+    out.push_str(&s[at..]);
     out
 }
 
@@ -181,26 +238,24 @@ fn is_html_tag(name: &str) -> bool {
 
 fn strip_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('<') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let body = rest.strip_prefix("</").unwrap_or(&rest[1..]);
+    let mut gt = Next::new(s, ">");
+    let mut at = 0;
+    while let Some(i) = s[at..].find('<').map(|i| at + i) {
+        out.push_str(&s[at..i]);
+        let body = &s[i + 1..];
+        let body = body.strip_prefix('/').unwrap_or(body);
         let name_end = body
             .find(|c: char| !c.is_ascii_alphanumeric())
             .unwrap_or(body.len());
-        let end = rest.find('>');
-        match end {
-            Some(e) if is_html_tag(&body[..name_end]) => {
-                rest = &rest[e + 1..];
-            }
+        match gt.from(i) {
+            Some(e) if is_html_tag(&body[..name_end]) => at = e + 1,
             _ => {
                 out.push('<');
-                rest = &rest[1..];
+                at = i + 1;
             }
         }
     }
-    out.push_str(rest);
+    out.push_str(&s[at..]);
     out
 }
 
@@ -221,6 +276,8 @@ fn code_span(rest: &str) -> Option<(usize, usize)> {
     let mut at = n;
     while let Some(i) = rest[at..].find('`') {
         let start = at + i;
+        #[cfg(test)]
+        SEARCHED.set(SEARCHED.get() + start - at);
         let run = backtick_run(&rest[start..]);
         if run == n {
             return Some((n, start));
@@ -232,43 +289,63 @@ fn code_span(rest: &str) -> Option<(usize, usize)> {
 
 fn unmark(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('[') {
-        let (head, tail) = rest.split_at(i);
-        let link = tail.find("](").and_then(|m| {
-            let end = tail[m..].find(')')? + m;
-            (!tail[1..m].contains('\n')).then_some((m, end))
-        });
+    let (mut mid, mut close, mut newline) =
+        (Next::new(s, "]("), Next::new(s, ")"), Next::new(s, "\n"));
+    let mut at = 0;
+    while let Some(i) = s[at..].find('[').map(|i| at + i) {
+        let head = &s[at..i];
+        let link = mid
+            .from(i)
+            .filter(|m| newline.from(i).is_none_or(|n| n > *m))
+            .and_then(|m| Some((m, close.from(m)?)));
         match link {
             Some((m, end)) => {
                 out.push_str(head.strip_suffix('!').unwrap_or(head));
-                out.push_str(&tail[1..m]);
-                rest = &tail[end + 1..];
+                out.push_str(&s[i + 1..m]);
+                at = end + 1;
             }
             None => {
                 out.push_str(head);
                 out.push('[');
-                rest = &tail[1..];
+                at = i + 1;
             }
         }
     }
-    out.push_str(rest);
+    out.push_str(&s[at..]);
     out.replace("**", "").replace("__", "")
+}
+
+fn last_runs(s: &str) -> HashMap<usize, usize> {
+    let mut out = HashMap::new();
+    let mut at = 0;
+    while let Some(i) = s[at..].find('`') {
+        let run = backtick_run(&s[at + i..]);
+        out.insert(run, at + i);
+        at += i + run;
+    }
+    out
 }
 
 pub fn plain(s: &str) -> String {
     let s = s.lines().map(strip_heading).collect::<Vec<_>>().join("\n");
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
+    let last = last_runs(&s);
     while let Some(i) = rest.find('`') {
         out.push_str(&unmark(&strip_html(&rest[..i])));
         rest = &rest[i..];
-        match code_span(rest) {
+        let run = backtick_run(rest);
+        let span = (last[&run] > s.len() - rest.len())
+            .then(|| code_span(rest))
+            .flatten();
+        match span {
             Some((n, end)) => {
                 out.push_str(&rest[n..end]);
                 rest = &rest[end + n..];
             }
-            None => rest = &rest[backtick_run(rest)..],
+            None => {
+                rest = &rest[run..];
+            }
         }
     }
     out.push_str(&unmark(&strip_html(rest)));
@@ -301,6 +378,57 @@ pub fn title_from_prompt(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaning_a_prompt_reads_it_a_fixed_number_of_times() {
+        let steps = |s: &str| {
+            SEARCHED.set(0);
+            plain(s);
+            clean_prompt(s);
+            SEARCHED.get()
+        };
+        let backticks = |n: usize| {
+            let mut out = String::new();
+            let mut len = 1;
+            while out.len() < n {
+                out.push_str(&"`".repeat(len));
+                out.push('x');
+                len += 1;
+            }
+            out
+        };
+        let far = |unit: &str, n: usize, end: &str| unit.repeat(n / unit.len()) + end;
+        for n in [4_000, 40_000] {
+            for s in [
+                far("<ab ", n, ">"),
+                far("<ab ", n, ""),
+                far("<b ", n, ""),
+                far("[", n, "\n](x)"),
+                far("[Image ", n, "\n]"),
+                far("[a](", n, ""),
+                far("```", n, "x"),
+            ] {
+                let done = steps(&s);
+                assert!(done <= 12 * s.len(), "{:?}: {done}", &s[..8]);
+            }
+            let s = backticks(n);
+            assert!(steps(&s) <= 12 * s.len(), "backticks: {}", steps(&s));
+        }
+        let distinct: String = (0..20_000).map(|i| format!("<t{i}>")).collect();
+        assert_eq!(clean_prompt(&distinct).as_deref(), Some(distinct.as_str()));
+    }
+
+    #[test]
+    fn tags_and_placeholders_are_stripped_where_they_close() {
+        assert_eq!(strip_tags("<a-b>x</a-b>y<c-d/>z<e-f>w"), "\nyz<e-f>w");
+        assert_eq!(strip_tags("</x-y><x-y>1</x-y>2</x-y>"), "</x-y>\n2</x-y>");
+        assert_eq!(strip_tags("a < b <x-y k=\"1\" /> c"), "a < b  c");
+        assert_eq!(
+            strip_placeholders("[Image #1] a [b] [File\n] [Pasted text #2 +3 lines]é["),
+            " a [b] [File\n] é["
+        );
+        assert_eq!(unmark("[a](b) ![c](d) [e\n](f) [g]"), "a c [e\n](f) [g]");
+    }
 
     #[test]
     fn plain_drops_markdown_links_emphasis_and_code() {
