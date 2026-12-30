@@ -239,7 +239,27 @@ pub fn when_started(t: &Term, text: &str, startup: StartupPrompt) {
             return;
         }
     }
+    if awaits_prompt(t) && !empty_prompt(t, PROMPT_WAIT, PROMPT_POLL) {
+        if !t.exited() {
+            crate::dlog::line(
+                "warn",
+                "startup prompt not sent: the agent never showed an empty input box",
+            );
+        }
+        return;
+    }
     submit(t, text, READY_WAIT, CONFIRM_POLL, CONFIRM_AFTER);
+}
+
+const PROMPT_WAIT: Duration = Duration::from_secs(600);
+const PROMPT_POLL: Duration = Duration::from_millis(250);
+
+fn awaits_prompt(t: &Term) -> bool {
+    t.info()
+        .agent
+        .as_deref()
+        .and_then(agents::get)
+        .is_some_and(|a| a.await_prompt)
 }
 
 const READY_WAIT: Duration = Duration::from_secs(5);

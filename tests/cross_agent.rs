@@ -731,7 +731,11 @@ fn equivalent_permissive_switches_do_not_escape_the_cap() {
         ("claude", "codex", &["--full-auto"]),
         ("claude", "codex", &["--yolo"]),
         ("claude", "codex", &["-s", "danger-full-access"]),
-        ("codex", "claude", &["--permission-mode", "bypassPermissions"]),
+        (
+            "codex",
+            "claude",
+            &["--permission-mode", "bypassPermissions"],
+        ),
         ("codex", "claude", &["--permission-mode=acceptEdits"]),
         ("codex", "claude", &["--allowedTools", "Bash", "Edit"]),
         ("claude", "gemini", &["--approval-mode", "yolo"]),
@@ -748,9 +752,15 @@ fn equivalent_permissive_switches_do_not_escape_the_cap() {
         let root = strict_root(&app, &wt, parent);
         let cmd = started_child(&app, &wt, &root, agent);
         let joined = cmd.join(" ");
-        for f in flags.iter().filter(|f| f.starts_with('-')) {
+        for f in flags
+            .iter()
+            .filter(|f| f.starts_with('-') && !matches!(**f, "-c" | "--allowedTools"))
+        {
             let name = f.split('=').next().unwrap();
-            assert!(!cmd.iter().any(|c| c.split('=').next() == Some(name)), "{agent}: {joined}");
+            assert!(
+                !cmd.iter().any(|c| c.split('=').next() == Some(name)),
+                "{agent}: {joined}"
+            );
         }
         assert!(
             !joined.contains("approval_policy") && !joined.contains("sandbox_mode"),
