@@ -315,6 +315,17 @@ mod tests {
 
     const HOSTKEY: &str = "The authenticity of host '[127.0.0.1]:2222 ([127.0.0.1]:2222)' can't be established.\nED25519 key fingerprint is SHA256:AbCdEf0123+/xyz.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
 
+    /// The shared endpoint lives in the runtime of the test that starts it, so only one may.
+    fn enroll(handler: Handler) -> Registration {
+        let token = random_token();
+        let entry = (handler, watch::Sender::new(()));
+        reg().handlers.insert(token.clone(), entry);
+        Registration {
+            token,
+            endpoint: String::new(),
+        }
+    }
+
     #[test]
     fn classifies_prompts() {
         let (kind, fp, host) = classify(HOSTKEY, "");
@@ -337,12 +348,7 @@ mod tests {
             asked.lock().unwrap().take().unwrap().send(p.id).unwrap();
             Box::pin(std::future::pending())
         });
-        let open = Registration {
-            token: random_token(),
-            endpoint: String::new(),
-        };
-        let entry = (handler, watch::Sender::new(()));
-        reg().handlers.insert(open.token.clone(), entry);
+        let open = enroll(handler);
         let (client, mut server) = tokio::io::duplex(1024);
         let request = format!("{}\n\npassword: ", open.token).into_bytes();
         let asking = tokio::spawn(handle(client, request));
@@ -401,9 +407,7 @@ mod tests {
 
     #[tokio::test]
     async fn silent_clients_and_accept_errors_do_not_block_the_helper() {
-        let reg = register(Arc::new(|_| Box::pin(async { Some("pw".to_string()) })))
-            .await
-            .unwrap();
+        let reg = enroll(Arc::new(|_| Box::pin(async { Some("pw".to_string()) })));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let rx = Arc::new(tokio::sync::Mutex::new(rx));
         let server = tokio::spawn(accept_loop(

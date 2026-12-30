@@ -216,7 +216,15 @@ async fn login(
     ask: Asker,
 ) -> Result<(), String> {
     let host = phone.store.hosts().get(id).unwrap();
-    let s = make_session(&phone.store, &host, current, previous, ask, None);
+    let s = make_session(
+        &phone.store,
+        &host,
+        current,
+        previous,
+        ask,
+        None,
+        Arc::default(),
+    );
     let conn = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         client::open(&host, &s, &Login::Any),
@@ -400,6 +408,7 @@ async fn four_identities_without_an_installed_key(image: &str) {
     assert!(!logs.contains("Too many authentication failures"), "{logs}");
     super::PasswordCache {
         remember: false,
+        unsaved: Default::default(),
         secrets: phone.store.secrets(),
     }
     .rejected(&format!("alice@127.0.0.1:{}", sshd.port));

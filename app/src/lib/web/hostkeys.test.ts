@@ -59,6 +59,7 @@ describe('HostKeys', () => {
         throw new Error('quota exceeded');
       },
       del: async () => undefined,
+      keys: async () => [],
     };
     const h = new HostKeys(broken);
     await expect(h.get('box:22')).rejects.toThrow('IndexedDB unavailable');

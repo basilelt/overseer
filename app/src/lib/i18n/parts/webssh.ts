@@ -41,5 +41,8 @@ export const websshEn = {
   'webssh.err.noKeyPush': 'Add the key to authorized_keys on the server yourself',
   'webssh.err.noKeyRemove': 'Remove the old key from authorized_keys on the server yourself',
   'webssh.err.pickFile': 'Pick the file in the browser: paths on this device are not readable',
+  'webssh.host.otherRelay':
+    'This is not the key that {host} presented through {relay} ({was}). Trust it only if you expect another server behind this relay, or if the server was reinstalled.',
+  'webssh.host.earlierRelay': 'an earlier relay',
   'webssh.host.prompt': "The authenticity of host '{host}' can't be established.\nKey fingerprint is {fingerprint}.\nTrust it and connect?",
 };

@@ -320,6 +320,7 @@ fn session(key: &PrivateKey, known: &KnownHosts, ask: Asker) -> Session {
         ask,
         passwords: Arc::new(Memory::default()),
         server: None,
+        kex_timeout: client::KEX_TIMEOUT,
     }
 }
 
@@ -404,6 +405,52 @@ async fn falls_back_to_the_rsa_key_when_the_server_refuses_the_mldsa_one() {
     s.keys = vec![Arc::new(mldsa)];
     let err = connect(&h, &s).await.err().unwrap();
     assert!(err.contains("did not accept this device's key"), "{err}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn gives_up_on_a_silent_server_but_not_on_a_slow_answer() {
+    let device = key_of("ed25519");
+    let d = dir("kex");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (ask, _) = asker(&[]);
+    let mut s = session(&device, &known, ask);
+    s.kex_timeout = Duration::from_millis(200);
+    let h = host(silent.local_addr().unwrap().port(), HostAuth::Key);
+    let err = connect(&h, &s).await.err().unwrap();
+    assert!(err.contains("timed out during the key exchange"), "{err}");
+    assert!(!crate::ssh::permanent(&err));
+
+    let srv = serve(device.public_key().clone(), None, true).await;
+    let slow: Asker = Arc::new(|_| {
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            Some("yes".to_string())
+        })
+    });
+    let mut s = session(&device, &known, slow);
+    s.kex_timeout = Duration::from_secs(2);
+    connect(&host(srv.port, HostAuth::Key), &s).await.unwrap();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn keeps_only_the_end_of_a_long_answer() {
+    let device = key_of("ed25519");
+    let srv = serve(device.public_key().clone(), None, true).await;
+    let d = dir("long");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    let (ask, _) = asker(&["yes"]);
+    let s = session(&device, &known, ask);
+    *srv.script.lock().unwrap() = (3, format!("{}why it failed", "x".repeat(300_000)));
+    let conn = client::open(&host(srv.port, HostAuth::Key), &s, &client::Login::Any)
+        .await
+        .unwrap();
+    let out = client::exec(&conn.main, "sh -c true").await.unwrap();
+    assert_eq!(out.status, Some(3));
+    assert_eq!(out.output.len(), 16 * 1024);
+    assert!(out.output.ends_with("why it failed"));
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -921,6 +968,7 @@ async fn signs_in_with_the_session_password_then_checks_the_new_key_alone() {
     let who = format!("alice@127.0.0.1:{}", srv.port);
     let cache = super::PasswordCache {
         remember: false,
+        unsaved: Default::default(),
         secrets: r.store.secrets(),
     };
     cache.accepted(&who, &pw);

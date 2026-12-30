@@ -18,6 +18,7 @@ use secrets::Secrets;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
@@ -194,12 +195,39 @@ impl Store {
         keys::describe(&current, &previous, self.host_states())
     }
 
-    pub fn delete_host(&self, id: &str) -> Result<Vec<SavedHost>, String> {
-        if let Some(h) = self.hosts().get(id) {
-            self.secrets()
-                .delete(&password_name(&hosts::describe(&h.endpoint())));
+    pub fn save_host(&self, host: SavedHost) -> Result<Vec<SavedHost>, String> {
+        let old = self.hosts().get(&host.id);
+        let all = self.hosts().save(host)?;
+        if let Some(old) = old {
+            self.drop_passwords(&old, &all);
         }
+        Ok(all)
+    }
+
+    /// Erases the saved passwords of `old` that no host of `left` still uses.
+    fn drop_passwords(&self, old: &SavedHost, left: &[SavedHost]) {
+        let secrets = self.secrets();
+        for who in old.logins() {
+            let kept = |h: &SavedHost| h.remember_password && h.logins().contains(&who);
+            if !left.iter().any(kept) {
+                secrets.delete(&password_name(&who));
+            }
+        }
+    }
+
+    pub fn delete_host(&self, id: &str) -> Result<Vec<SavedHost>, String> {
+        let old = self.hosts().get(id);
         let left = self.hosts().delete(id)?;
+        if let Some(old) = old {
+            self.drop_passwords(&old, &left);
+            if let Some(typed) = TYPED.lock().unwrap().as_mut() {
+                for who in old.logins() {
+                    if !left.iter().any(|h| h.logins().contains(&who)) {
+                        typed.remove(&who);
+                    }
+                }
+            }
+        }
         let _guard = state_guard();
         let mut all = self.read_states();
         let before = all.len();
@@ -222,6 +250,7 @@ pub fn password_name(who: &str) -> String {
 
 struct PasswordCache {
     remember: bool,
+    unsaved: Arc<AtomicBool>,
     secrets: Secrets,
 }
 
@@ -250,7 +279,10 @@ impl Passwords for PasswordCache {
             .get_or_insert_with(HashMap::new)
             .insert(who.to_string(), password.to_string());
         if self.remember {
-            let _ = self.secrets.set(&password_name(who), password);
+            if let Err(e) = self.secrets.set(&password_name(who), password) {
+                crate::diag::warn("direct", format!("password of {who} not saved: {e}"));
+                self.unsaved.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -300,6 +332,7 @@ fn make_session(
     previous: Vec<PrivateKey>,
     ask: Asker,
     server: Option<Arc<crate::ssh::Fetch>>,
+    unsaved: Arc<AtomicBool>,
 ) -> Session {
     Session {
         keys: arcs(current),
@@ -308,9 +341,11 @@ fn make_session(
         ask,
         passwords: Arc::new(PasswordCache {
             remember: host.remember_password,
+            unsaved,
             secrets: store.secrets(),
         }),
         server,
+        kex_timeout: client::KEX_TIMEOUT,
     }
 }
 
@@ -334,19 +369,28 @@ pub async fn connect(
         .hosts()
         .get(id)
         .ok_or_else(|| format!("no saved host {id}"))?;
-    let (current, previous) = load_keys(dir).await?;
+    let (current, previous) = match load_keys(dir).await {
+        Err(e) if host.auth == hosts::Auth::Password => {
+            crate::diag::warn("direct", format!("no device key: {e}"));
+            Default::default()
+        }
+        keys => keys?,
+    };
+    let unsaved = Arc::new(AtomicBool::new(false));
     let session = make_session(
         &store,
         &host,
         current,
         previous,
-        asker(rep),
+        asker(rep.clone()),
         cache.map(|c| crate::server_fetch::source(c.to_path_buf())),
+        unsaved.clone(),
     );
     let described = host.describe();
     let t = client::connect(&host, &session, replace, on_step)
         .await
         .map_err(|e| format!("{e}\n({described})"))?;
+    rep.remember_unsaved_password(unsaved.load(Ordering::Relaxed));
     Ok((t, described))
 }
 
@@ -404,6 +448,7 @@ async fn prepare(dir: &Path, id: &str) -> Result<(Prepared, Vec<PrivateKey>), St
         previous.clone(),
         refusal.asker(),
         None,
+        Arc::default(),
     );
     Ok((
         Prepared {
@@ -599,7 +644,7 @@ pub fn direct_hosts(app: AppHandle) -> Result<Vec<SavedHost>, String> {
 
 #[tauri::command]
 pub fn direct_host_save(app: AppHandle, host: SavedHost) -> Result<Vec<SavedHost>, String> {
-    store(&app)?.hosts().save(host)
+    store(&app)?.save_host(host)
 }
 
 #[tauri::command]
@@ -666,6 +711,75 @@ mod tests {
         );
         assert!(s.delete_host(&hosts[0].id).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn remembering(host: &str, jump: Option<&str>) -> SavedHost {
+        let jump = jump.map(|j| hosts::Endpoint {
+            host: j.into(),
+            port: 22,
+            user: "u".into(),
+        });
+        SavedHost {
+            host: host.into(),
+            user: "u".into(),
+            port: 22,
+            auth: hosts::Auth::Password,
+            remember_password: true,
+            jump,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_saved_password_goes_with_the_last_host_that_uses_it() {
+        let dir = tmp("logins");
+        let s = Store::new(&dir);
+        let has = |who: &str| s.secrets().get(&password_name(who)).unwrap().is_some();
+        s.save_host(remembering("a", Some("gate"))).unwrap();
+        let all = s.save_host(remembering("b", Some("gate"))).unwrap();
+        for who in ["u@a:22", "u@b:22", "u@gate:22"] {
+            s.secrets().set(&password_name(who), "pw").unwrap();
+        }
+        s.save_host(SavedHost {
+            label: "renamed".into(),
+            ..all[0].clone()
+        })
+        .unwrap();
+        assert!(has("u@a:22") && has("u@gate:22"));
+        s.delete_host(&all[0].id).unwrap();
+        assert!(!has("u@a:22"));
+        assert!(has("u@b:22") && has("u@gate:22"));
+        s.save_host(SavedHost {
+            jump: None,
+            ..all[1].clone()
+        })
+        .unwrap();
+        assert!(has("u@b:22") && !has("u@gate:22"));
+        s.save_host(SavedHost {
+            remember_password: false,
+            jump: None,
+            ..all[1].clone()
+        })
+        .unwrap();
+        assert!(!has("u@b:22"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_password_the_keystore_refuses_is_reported() {
+        let store = Arc::new(secrets::tests::Fake::default());
+        let unsaved = Arc::new(AtomicBool::new(false));
+        let cache = PasswordCache {
+            remember: true,
+            unsaved: unsaved.clone(),
+            secrets: Secrets::with_keystore(tmp("refused"), store.clone()),
+        };
+        cache.accepted("u@fine:22", "pw");
+        assert!(!unsaved.load(Ordering::Relaxed));
+        store.fail(true);
+        cache.accepted("u@refused:22", "pw");
+        assert!(unsaved.load(Ordering::Relaxed));
+        assert_eq!(cache.known("u@refused:22").as_deref(), Some("pw"));
     }
 
     #[test]
@@ -877,6 +991,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let c = PasswordCache {
             remember: false,
+            unsaved: Default::default(),
             secrets: Secrets::new(&dir),
         };
         assert_eq!(c.known("t@x:22"), None);
@@ -887,6 +1002,7 @@ mod tests {
         assert_eq!(c.known("t@x:22"), None);
         let r = PasswordCache {
             remember: true,
+            unsaved: Default::default(),
             secrets: Secrets::new(&dir),
         };
         r.accepted("r@x:22", "pw2");

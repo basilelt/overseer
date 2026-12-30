@@ -10,9 +10,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::BufReader;
+use tokio::sync::watch;
 
 pub const KEEPALIVE: Duration = Duration::from_secs(15);
 const TCP_TIMEOUT: Duration = Duration::from_secs(20);
+pub const KEX_TIMEOUT: Duration = Duration::from_secs(30);
+/// What a script says last explains why it failed.
+const EXEC_KEEP: usize = 16 * 1024;
 
 pub enum Ask {
     HostKey { host: String, fingerprint: String },
@@ -35,9 +39,11 @@ pub struct Session {
     pub ask: Asker,
     pub passwords: Arc<dyn Passwords>,
     pub server: Option<Arc<Fetch>>,
+    pub kex_timeout: Duration,
 }
 
 pub struct Checker {
+    asking: Arc<watch::Sender<bool>>,
     host: String,
     port: u16,
     known: Arc<KnownHosts>,
@@ -69,10 +75,10 @@ impl client::Handler for Checker {
             Verdict::Unknown => {
                 let fingerprint = super::keys::fingerprint(&pk);
                 let host = super::known::pattern(&self.host, self.port);
-                match (self.ask)(Ask::HostKey { host, fingerprint })
-                    .await
-                    .as_deref()
-                {
+                self.asking.send_replace(true);
+                let answer = (self.ask)(Ask::HostKey { host, fingerprint }).await;
+                self.asking.send_replace(false);
+                match answer.as_deref() {
                     Some("yes") => self
                         .known
                         .trust(&self.host, self.port, &pk)
@@ -122,6 +128,24 @@ fn with_large_dh_groups(defaults: &[kex::Name]) -> Vec<kex::Name> {
     names
 }
 
+/// None when `f` takes longer than `limit`, not counting the time a question is on screen.
+async fn within<F: Future>(
+    f: F,
+    limit: Duration,
+    asking: &watch::Sender<bool>,
+) -> Option<F::Output> {
+    let mut asked = asking.subscribe();
+    tokio::pin!(f);
+    loop {
+        let waiting = *asked.borrow_and_update();
+        tokio::select! {
+            r = &mut f => return Some(r),
+            _ = tokio::time::sleep(limit), if !waiting => return None,
+            _ = asked.changed() => {}
+        }
+    }
+}
+
 async fn handshake<S>(
     e: &Endpoint,
     s: &Session,
@@ -131,15 +155,24 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let rejection = Arc::new(Mutex::new(None));
+    let asking = Arc::new(watch::channel(false).0);
     let checker = Checker {
+        asking: asking.clone(),
         host: e.host.clone(),
         port: e.port,
         known: s.known.clone(),
         ask: s.ask.clone(),
         rejection: rejection.clone(),
     };
-    let res = match stream {
-        Some(st) => client::connect_stream(config(), st, checker).await,
+    let kex = match stream {
+        Some(st) => {
+            within(
+                client::connect_stream(config(), st, checker),
+                s.kex_timeout,
+                &asking,
+            )
+            .await
+        }
         None => {
             let tcp = match tokio::time::timeout(
                 TCP_TIMEOUT,
@@ -162,8 +195,19 @@ where
                 }
             };
             let _ = tcp.set_nodelay(true);
-            client::connect_stream(config(), tcp, checker).await
+            within(
+                client::connect_stream(config(), tcp, checker),
+                s.kex_timeout,
+                &asking,
+            )
+            .await
         }
+    };
+    let Some(res) = kex else {
+        return Err(format!(
+            "ssh: {}:{}: Connection timed out during the key exchange",
+            e.host, e.port
+        ));
     };
     res.map_err(|err| {
         rejection
@@ -340,7 +384,9 @@ pub async fn exec(handle: &Handle<Checker>, command: &str) -> Result<Exec, Strin
         while let Some(msg) = ch.wait().await {
             match msg {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    output.extend_from_slice(&data)
+                    output.extend_from_slice(&data);
+                    let extra = output.len().saturating_sub(EXEC_KEEP);
+                    output.drain(..extra);
                 }
                 ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
                 ChannelMsg::Close => break,

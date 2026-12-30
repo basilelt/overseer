@@ -52,6 +52,14 @@ impl SavedHost {
         }
     }
 
+    /// The logins a password can be saved for, as `describe` writes them.
+    pub fn logins(&self) -> Vec<String> {
+        std::iter::once(&self.endpoint())
+            .chain(self.jump.as_ref())
+            .map(describe)
+            .collect()
+    }
+
     pub fn describe(&self) -> String {
         let main = describe(&self.endpoint());
         match &self.jump {

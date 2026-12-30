@@ -84,6 +84,40 @@ describe('connect', () => {
     expect(seen.at(-1)).toMatchObject({ phase: 'error', errorCode: 'hostKeyChanged' });
   });
 
+  it('keeps trusting the same key behind another relay without asking', async () => {
+    const r = rig(base);
+    await r.connect();
+    await r.d.disconnect();
+    r.states.length = 0;
+    await r.connect({ ...HOST, relay: 'wss://new.example.com/ssh' });
+    expect(r.states.some((s) => s.prompt)).toBe(false);
+    await r.d.disconnect();
+    r.states.length = 0;
+    await r.connect();
+    expect(r.states.some((s) => s.prompt)).toBe(false);
+    await r.d.disconnect();
+  });
+
+  it('warns when the same address presents another key behind another relay, and lets the user decide', async () => {
+    const r = rig(base);
+    await r.connect();
+    await r.d.disconnect();
+    const d = new WebDaemon({ ...r.deps, ssh: fakeSsh({ handler: base, hostKey: { ...FAKE_HOST_KEY, fingerprint: 'SHA256:other' } }) });
+    await d.saveHost({ ...HOST, relay: 'wss://new.example.com/ssh' });
+    const warnings: (string | undefined)[] = [];
+    await d.connect(T, (s) => {
+      if (!s.prompt) return;
+      warnings.push(s.prompt.warning);
+      void d.answerPrompt(s.prompt.id, 'yes');
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('relay.example.com');
+    expect(warnings[0]).toContain(FAKE_HOST_KEY.fingerprint);
+    await d.disconnect();
+    await d.saveHost(HOST);
+    await expect(d.connect(T, () => {})).rejects.toThrow('HOST IDENTIFICATION HAS CHANGED');
+  });
+
   it('forgets a host key so the next connection asks again', async () => {
     const r = rig(base);
     await r.connect();

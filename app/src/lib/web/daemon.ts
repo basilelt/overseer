@@ -214,9 +214,16 @@ export class WebDaemon implements DaemonClient {
     const seen = await this.known.get(id);
     if (seen?.fingerprint === info.fingerprint) return true;
     if (seen) throw new WebError('hostKeyChanged', { host: `${host.host}:${host.port}`, now: info.fingerprint, was: seen.fingerprint });
+    const others = await this.known.elsewhere(id);
+    if (others.some((o) => o.fingerprint === info.fingerprint)) {
+      await this.known.put(id, { algorithm: info.algorithm, fingerprint: info.fingerprint });
+      return true;
+    }
     if (!interactive) return false;
+    const other = others.at(0);
     const answer = await this.ask({
       kind: 'hostkey',
+      warning: other && t('webssh.host.otherRelay', { host: `${host.host}:${host.port}`, relay: other.relay || t('webssh.host.earlierRelay'), was: other.fingerprint }),
       text: t('webssh.host.prompt', { host: `${host.host}:${host.port}`, fingerprint: info.fingerprint }),
       fingerprint: info.fingerprint,
       host: `${host.host}:${host.port}`,
@@ -226,7 +233,7 @@ export class WebDaemon implements DaemonClient {
     return true;
   }
 
-  private ask(p: { kind: 'hostkey'; text: string; fingerprint: string; host: string }, target: HostTarget): Promise<string | null> {
+  private ask(p: { kind: 'hostkey'; warning?: string; text: string; fingerprint: string; host: string }, target: HostTarget): Promise<string | null> {
     const id = ++this.promptId;
     return new Promise((resolve) => {
       this.prompts.set(id, (a) => {
