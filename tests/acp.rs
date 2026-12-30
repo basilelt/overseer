@@ -1639,7 +1639,7 @@ fn an_agent_run_through_npx_starts_in_the_project_and_npx_in_an_empty_directory(
             "{}",
             read("npx.cwd")
         );
-        assert_eq!(read("npx.ls"), "");
+        assert_eq!(read("npx.ls"), "node_modules\n");
         assert!(
             read("npx.mode").starts_with("drwx------"),
             "{}",

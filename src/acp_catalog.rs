@@ -712,12 +712,13 @@ pub fn resolve(e: &Entry) -> Option<Launch> {
 pub const SESSION_DIR: &str = "OVERSEER_SESSION_DIR";
 
 // npx hands its own -c and --package down as npm_config_* variables, which break any npx the agent runs.
+// Without NoDefaultCurrentDirectoryInExePath, cmd.exe prefers a program of the session folder over the one npx picked.
 fn in_session_dir(bin: &str, args: &[&str], windows: bool) -> String {
     let words = std::iter::once(bin).chain(args.iter().copied());
     if windows {
         let run: Vec<String> = words.map(|w| format!("\"{w}\"")).collect();
         format!(
-            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & {})",
+            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & {})",
             run.join(" ")
         )
     } else {
@@ -915,7 +916,7 @@ mod tests {
         );
         assert_eq!(
             in_session_dir("droid", &["exec", "acp daemon"], true),
-            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & \"droid\" \"exec\" \"acp daemon\")"
+            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & \"droid\" \"exec\" \"acp daemon\")"
         );
         for e in CATALOG.iter().filter(|e| !e.npx.is_empty()) {
             for w in e.npx.split(' ').chain(e.args.iter().copied()) {
