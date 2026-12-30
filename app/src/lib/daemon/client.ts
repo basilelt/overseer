@@ -94,7 +94,7 @@ async function demoClient(): Promise<DaemonClient> {
 export async function getClient(): Promise<DaemonClient> {
   if (current) return current;
   if (isDemo()) return (current = await demoClient());
-  if (isWebBuild() && !mockSelected()) return (current = new (await import('../web/daemon')).WebDaemon());
+  if (import.meta.env.VITE_WEB === '1' && !mockSelected()) return (current = new (await import('../web/daemon')).WebDaemon());
   current = mockSelected() ? new (await import('./mock')).MockDaemon() : new (await import('./tauri-client')).TauriDaemon();
   return current;
 }

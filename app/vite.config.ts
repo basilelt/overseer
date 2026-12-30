@@ -98,7 +98,7 @@ function ghosttyPatches(): Plugin {
     plugins: [svelte(), ghosttyPatches(), ...(web ? [webCsp()] : [])],
     clearScreen: false,
     optimizeDeps: { exclude: ['ghostty-web'] },
-    define: { __SELF_UPDATE__: JSON.stringify(web ? false : selfUpdate()), ...(web ? { 'import.meta.env.VITE_WEB': JSON.stringify('1') } : {}) },
+    define: { __SELF_UPDATE__: JSON.stringify(web ? false : selfUpdate()), 'import.meta.env.VITE_WEB': JSON.stringify(web ? '1' : '') },
     server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
     build: {
       outDir: web ? 'dist-web' : 'dist',

@@ -47,6 +47,7 @@ describe('patchGhostty', () => {
     expect(web.build.outDir).toBe('dist-web');
     expect(web.define.__SELF_UPDATE__).toBe('false');
     expect(web.define['import.meta.env.VITE_WEB']).toBe('"1"');
+    expect(resolve({ mode: 'production' }).define['import.meta.env.VITE_WEB']).toBe('""');
     expect(web.plugins.some((p) => p.name === 'web-csp')).toBe(true);
     const app = resolve({ mode: 'production' });
     expect(app.base).toBe('/');
