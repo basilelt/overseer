@@ -30,8 +30,6 @@ export const acpEn = {
   'acp.stopAgent': 'Stop the agent',
   'acp.mode': 'Mode',
   'acp.thinking': 'Thinking',
-  'acp.plan': 'Plan',
-  'acp.plan.progress': '{done} of {n} done',
   'acp.perm.title': 'Permission needed',
   'acp.perm.cancel': 'Cancel',
   'acp.perm.allowed': 'Allowed: {name}',

@@ -197,6 +197,12 @@ export class MockAcp {
           update({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'total 0\nREADME.md\nsrc' } }] }),
           say('tool ran'),
         ]);
+      case 'task':
+        return this.step(s, turn, gen, [
+          update({ sessionUpdate: 'plan', entries: [{ content: 'explore', priority: 'high', status: 'completed' }, { content: 'write', priority: 'low', status: 'in_progress' }] }),
+          update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Task', kind: 'other', status: 'in_progress', rawInput: { subagent_type: 'Explore', description: 'Map it', model: 'haiku' } }),
+          ...(text.includes('hold') ? [] : [update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' }), say('delegated')]),
+        ]);
       case 'plan':
         return this.step(s, turn, gen, [
           update({ sessionUpdate: 'plan', entries: [{ content: 'step one', priority: 'high', status: 'completed' }, { content: 'step two', priority: 'medium', status: 'in_progress' }, { content: 'step three', priority: 'low', status: 'pending' }] }),

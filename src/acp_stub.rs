@@ -66,6 +66,20 @@ impl Stub {
         }
     }
 
+    fn hold(&mut self) -> bool {
+        for _ in 0..100 {
+            if self.cancelled {
+                break;
+            }
+            if let Some(m) = self.pump(Duration::from_millis(100)) {
+                if m["method"] == "session/cancel" {
+                    self.cancelled = true;
+                }
+            }
+        }
+        self.cancelled
+    }
+
     fn prompt(&mut self, id: Value, text: &str) {
         self.cancelled = false;
         let mut parts = text.splitn(3, ' ');
@@ -78,6 +92,20 @@ impl Stub {
                 self.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run ls", "kind": "execute", "status": "pending"}));
                 self.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]}));
                 self.say("tool ran");
+            }
+            "task" => {
+                self.update(json!({"sessionUpdate": "plan", "entries": [
+                    {"content": "explore", "priority": "high", "status": "completed"},
+                    {"content": "write", "priority": "low", "status": "in_progress"}]}));
+                self.update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Task", "kind": "other", "status": "in_progress", "rawInput": {"subagent_type": "Explore", "description": "Map it", "model": "haiku"}, "locations": [{"path": "src/a.rs", "line": 3}]}));
+                if a == "hold" {
+                    if self.hold() {
+                        stop = "cancelled";
+                    }
+                } else {
+                    self.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}));
+                    self.say("delegated");
+                }
             }
             "plan" => {
                 self.update(json!({"sessionUpdate": "plan", "entries": [{"content": "step one", "priority": "high", "status": "in_progress"}]}));
@@ -178,17 +206,7 @@ impl Stub {
                 self.say("survived");
             }
             "slow" => {
-                for _ in 0..100 {
-                    if self.cancelled {
-                        break;
-                    }
-                    if let Some(m) = self.pump(Duration::from_millis(100)) {
-                        if m["method"] == "session/cancel" {
-                            self.cancelled = true;
-                        }
-                    }
-                }
-                if self.cancelled {
+                if self.hold() {
                     stop = "cancelled";
                 }
             }

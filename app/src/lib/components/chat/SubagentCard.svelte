@@ -59,7 +59,7 @@
   }
 
   async function reveal() {
-    open = true;
+    if (canOpen) open = true;
     await tick();
     await load();
     await tick();

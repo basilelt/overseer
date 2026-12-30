@@ -4,7 +4,7 @@ export type Block =
   | { id: string; seq: number; kind: 'user'; text: string; at?: number }
   | { id: string; seq: number; kind: 'agent'; text: string }
   | { id: string; seq: number; kind: 'thought'; text: string }
-  | { id: string; seq: number; kind: 'tool'; call: AcpToolCall }
+  | { id: string; seq: number; kind: 'tool'; call: AcpToolCall; at?: number; endAt?: number }
   | { id: string; seq: number; kind: 'permission'; reqId: string; toolCall?: AcpToolCall; options: PermissionOption[]; outcome?: Outcome }
   | { id: string; seq: number; kind: 'notice'; text: string }
   | { id: string; seq: number; kind: 'error'; text: string }
@@ -58,6 +58,22 @@ const text = (c: unknown): string => {
   return o && o.type === 'text' && typeof o.text === 'string' ? o.text : '';
 };
 
+const closed = (c: AcpToolCall): boolean => c.status === 'completed' || c.status === 'failed';
+
+const STATUS = new Set(['pending', 'in_progress', 'completed']);
+
+function todosPlan(todos: unknown[]): AcpPlanEntry[] {
+  const out: AcpPlanEntry[] = [];
+  for (const t of todos) {
+    const o = t as { content?: unknown; status?: unknown; priority?: unknown } | null;
+    if (!o || typeof o.content !== 'string') continue;
+    const e: AcpPlanEntry = { content: o.content, status: STATUS.has(o.status as string) ? (o.status as AcpPlanEntry['status']) : 'pending' };
+    if (o.priority === 'high' || o.priority === 'medium' || o.priority === 'low') e.priority = o.priority;
+    out.push(e);
+  }
+  return out;
+}
+
 function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { toolCallId: string }): AcpToolCall {
   const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
   for (const k of ['title', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
@@ -65,6 +81,20 @@ function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { to
     if (v !== undefined && v !== null) (out as unknown as Record<string, unknown>)[k] = v;
   }
   return out;
+}
+
+function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined, status = 'failed') {
+  for (let i = v.blocks.length - 1; i >= 0; i--) {
+    const b = v.blocks[i];
+    if (b.kind === 'user') return;
+    if (b.kind !== 'tool' || closed(b.call)) continue;
+    edit(i, (x) => {
+      const t = x as Extract<Block, { kind: 'tool' }>;
+      t.call = { ...t.call, status };
+      t.endAt = at;
+      return x;
+    });
+  }
 }
 
 export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpView {
@@ -108,6 +138,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
       case 'turn_end': {
         v.busy = false;
         v.prompted = false;
+        abandon(v, edit, e.at, e.stopReason === 'end_turn' && !e.error ? 'completed' : 'failed');
         if (typeof e.turn === 'number') v.turn = e.turn;
         if (e.stopReason && (e.stopReason !== 'end_turn' || e.error)) push({ id: `end-${e.seq}`, seq: e.seq, kind: 'end', stopReason: e.stopReason, error: e.error });
         break;
@@ -119,9 +150,15 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         push({ id: `error-${e.seq}`, seq: e.seq, kind: 'error', text: e.message ?? '' });
         break;
       case 'state':
+        if (e.state === 'ready' && v.busy) {
+          v.busy = false;
+          v.prompted = false;
+          abandon(v, edit, e.at);
+        }
         if (e.state === 'stopped' || e.state === 'failed') {
           v.busy = false;
           v.prompted = false;
+          abandon(v, edit, e.at);
         }
         break;
       case 'permission': {
@@ -188,14 +225,21 @@ function applyUpdate(
     case 'tool_call_update': {
       const id = u.toolCallId as string | undefined;
       if (!id) return;
-      const at = v.tools.get(id);
+      const todos = (u.rawInput as { todos?: unknown } | null | undefined)?.todos;
+      const known = v.tools.get(id);
+      const prior = known === undefined ? undefined : v.blocks[known];
+      const title = typeof u.title === 'string' ? u.title : prior?.kind === 'tool' ? prior.call.title : '';
+      if (Array.isArray(todos) && /^todo[ _-]?write$/i.test(title ?? '')) v.plan = todosPlan(todos);
+      const at = known;
       if (at === undefined) {
-        push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call: mergeCall(undefined, u as unknown as AcpToolCall) });
+        const call = mergeCall(undefined, u as unknown as AcpToolCall);
+        push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call, at: e.at, endAt: closed(call) ? e.at : undefined });
         v.tools.set(id, v.blocks.length - 1);
       } else {
         edit(at, (b) => {
           const t = b as Extract<Block, { kind: 'tool' }>;
           t.call = mergeCall(t.call, u as unknown as AcpToolCall);
+          if (closed(t.call) && t.endAt === undefined) t.endAt = e.at;
           return b;
         });
       }

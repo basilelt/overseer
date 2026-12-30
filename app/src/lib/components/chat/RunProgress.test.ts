@@ -53,4 +53,19 @@ describe('RunProgress', () => {
     expect(h).toContain('Working');
     expect(h).not.toContain('class="seg ');
   });
+
+  it('names the harness and model and flags priorities only where they differ', () => {
+    const base = deriveProgress([]);
+    const mk = (priorities: ('high' | 'low' | undefined)[], extra = {}) => ({ ...base, ...extra, steps: priorities.map((priority, i) => ({ text: `s${i}`, state: 'pending' as const, priority })) });
+    const show = (p: ReturnType<typeof mk>) => {
+      setProgressOpen('ln', true);
+      return render(RunProgress, { props: { progress: p, lineId: 'ln', onreveal: () => {} } }).body;
+    };
+    const h = show(mk(['high', 'low', undefined], { harness: 'OpenCode', model: 'GPT' }));
+    expect(h).toContain('OpenCode · GPT');
+    expect(h).toContain('prio high');
+    const same = show(mk(['high', 'high']));
+    expect(same).not.toContain('class="prio');
+    expect(same).not.toContain('class="who');
+  });
 });

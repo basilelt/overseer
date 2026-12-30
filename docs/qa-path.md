@@ -268,10 +268,10 @@ Each step is **Do → Expect**. Check every screenshot for overlaps, clipped tex
 
 ### O. ACP sessions
 
-The sandbox puts the stub ACP agent on the daemon's `PATH` as `goose` (it runs `overseer acp-stub`). Prompts it understands: `tool`, `plan`, `perm`, `read <abs path>`, `write <abs path> <text>`, `term <cmd>`, `slow`, `garbage`, `crash`, `bigout`, `error`; anything else is echoed.
+The sandbox puts the stub ACP agent on the daemon's `PATH` as `goose` (it runs `overseer acp-stub`). Prompts it understands: `tool`, `plan`, `perm`, `read <abs path>`, `write <abs path> <text>`, `term <cmd>`, `slow`, `task` (a plan and a running `Explore` sub-agent; `task hold` keeps it running until cancelled), `garbage`, `crash`, `bigout`, `error`; anything else is echoed.
 
 - **O1** Palette > **New ACP agent session** → the list shows installed agents first (Goose among them) and, for an agent that is not installed, its install command. Pick Goose, keep the folder, type `hello` as the first message, **Start session** → a tab opens, shows Starting then Ready, and the reply `echo: hello` appears with your message above it.
-- **O2** Type `tool` Enter → a tool row `Run ls` ends done and expands to its output; type `plan` → a Plan block with progress, the mode switch shows Plan and the tab title becomes `Stub title`.
+- **O2** Type `tool` Enter → a tool row `Run ls` ends done and expands to its output; type `plan` → the plan is kept (it shows in the run strip while a turn runs, see O9b), the mode switch shows Plan and the tab title becomes `Stub title`.
 - **O3** Type `perm` Enter → a Permission needed card docks above the box and the header says Waiting for you; **Allow** → the card turns into an Allowed line and the reply `perm:allow` follows. Repeat and click **Deny** (reply `perm:deny`) and **Cancel** (reply `perm:cancelled`). With the window unfocused, a request also appears in the notification center.
 - **O4** Type `slow`, then click the **Stop** button (and once with Esc) → the turn ends with Cancelled and the box takes a new message.
 - **O5** Stop the agent from the header, then **Resume** → the tab goes Starting, Ready, and the history is still there; a message sent to a stopped session resumes it too.
@@ -279,6 +279,7 @@ The sandbox puts the stub ACP agent on the daemon's `PATH` as `goose` (it runs `
 - **O7** Palette > **Open ACP session** → the session is listed with its state and folder; click the bin twice on another one → it disappears and its tab says the session no longer exists.
 - **O8** Type `crash` → the tab shows Failed with the error; type `error` on a fresh session → the turn ends with The turn failed. With the daemon killed, the tab shows that it is unreachable and recovers by itself after `start`.
 - **O9** Phone modes (`android`, `iphone`): the same flow from More > New ACP agent session; the composer stays above the keyboard, the permission buttons are at least 44 px tall and nothing is pushed off the screen.
+- **O9b** Run strip in an ACP tab: type `task hold` → the same strip as C3b appears above the box with "Step 2/2" and the step text, two segments, "1 agent running"; click it → the plan lists both steps with a `high`/`low` tag (only because priorities differ), the harness and model line (when the agent reports them) and the `Explore` sub-agent; click the sub-agent → its card in the conversation opens. Stop the turn → the strip disappears. A plan whose steps all share a priority shows no tags. Light and dark; phone modes: no overflow, rows tappable. With a real agent (`opencode`, `claude-agent-acp`) the plan and the running tool appear as it works.
 - **O10** Idle: with the tab open on a Ready session and nothing happening for 70 s, the only requests are one `events?...&wait=25000` long poll at a time; with the window hidden or the session stopped, none.
 
 ### N. Demo mode
