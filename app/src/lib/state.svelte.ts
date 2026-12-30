@@ -158,6 +158,7 @@ class AppState {
 
   private refreshAttempt = 0;
   private refreshRetry: ReturnType<typeof setTimeout> | undefined;
+  private refreshWait: (() => void) | null = null;
 
   /** Call it before a request: it then tells whether the answer is still about the open host. */
   here(): () => boolean {
@@ -419,19 +420,25 @@ class AppState {
   }
 
   private retryRefresh() {
-    clearTimeout(this.refreshRetry);
+    this.cancelRefreshRetry();
     const here = this.here();
     const run = () => {
       if (here() && this.connected && this.conn.phase === 'connected') void this.refresh();
     };
     this.refreshRetry = setTimeout(() => {
       if (presence().visible) return run();
-      const off = onPresence((p) => {
+      this.refreshWait = onPresence((p) => {
         if (!p.visible) return;
-        off();
+        this.cancelRefreshRetry();
         run();
       });
     }, REFRESH_RETRY_MS[Math.min(this.refreshAttempt++, REFRESH_RETRY_MS.length - 1)]);
+  }
+
+  private cancelRefreshRetry() {
+    clearTimeout(this.refreshRetry);
+    this.refreshWait?.();
+    this.refreshWait = null;
   }
 
   private uploading = false;
@@ -447,7 +454,7 @@ class AppState {
     const here = this.here();
     for (const p of legacy) {
       const created = await a.createProject(p.path).catch((e) => {
-        if (e instanceof DaemonError && e.status >= 400 && e.status < 500) done.add(p.path);
+        if (e instanceof DaemonError && e.status === 400) done.add(p.path);
         return null;
       });
       if (!created) continue;
@@ -507,7 +514,7 @@ class AppState {
   /** @internal */
   cancelWsRetry() {
     clearTimeout(this.wsRetry);
-    clearTimeout(this.refreshRetry);
+    this.cancelRefreshRetry();
     this.wsRetry = undefined;
   }
 

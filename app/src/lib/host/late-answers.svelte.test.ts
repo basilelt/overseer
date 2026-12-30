@@ -300,6 +300,11 @@ describe('a refresh with a request that failed', () => {
     second.calls = [];
     await vi.advanceTimersByTimeAsync(600_000);
     expect(second.calls).toEqual([]);
+    for (let i = 0; i < 3; i++) {
+      await app.refresh();
+      await vi.advanceTimersByTimeAsync(600_000);
+    }
+    second.calls = [];
     setPresence({ visible: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(second.calls.filter((c) => c === 'GET /v1/lines')).toHaveLength(1);
