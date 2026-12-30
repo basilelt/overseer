@@ -2243,7 +2243,8 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   files are listed under that entry too; a submodule left on a detached commit or the default
   branch only shows the entry, and one with only uncommitted changes is skipped. File tree, unified or split diff, syntax highlighting, unchanged lines folded
   (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
-  million characters in one file the rest is shown without colours. Characters that do not show, or
+  million characters in one file the rest is shown without colours. A comment or string that spans tens of
+  thousands of characters may lose its colour part way. Characters that do not show, or
   that reorder the text around them, appear as their code (`\u202e`) with a red outline, in the code
   and in file names. J and K walk
   the files after a click anywhere in the review pane, its toolbar included, except on a text field. The view

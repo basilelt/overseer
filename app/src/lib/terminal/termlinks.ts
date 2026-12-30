@@ -24,12 +24,15 @@ export function pathRanges(line: CellLine): PathRange[] {
 }
 
 const OPENS = new Set(['http:', 'https:', 'mailto:']);
+const HELD_MS = 1500;
 
-function scheme(url: string): string {
+/** `/?` is the app opening another window of its own. */
+function opens(url: string): boolean {
+  if (!url || url.startsWith('/?')) return true;
   try {
-    return new URL(url, 'https://app.invalid').protocol;
+    return OPENS.has(new URL(url).protocol);
   } catch {
-    return '';
+    return false;
   }
 }
 
@@ -42,15 +45,19 @@ export function routeTermUrls(w: Opener, route: (url: string, termId: string, sh
     const id = (e.target as Element | null)?.closest?.('[data-term-id]')?.getAttribute('data-term-id');
     from = id ? { termId: id, at: now(), shift: !!(e as MouseEvent).shiftKey } : null;
   };
+  const up = () => {
+    if (from) from.at = now();
+  };
   w.addEventListener('pointerdown', down, true);
+  w.addEventListener('pointerup', up, true);
   w.open = (url?: string | URL, target?: string, features?: string) => {
     const u = String(url ?? '');
     const src = from;
-    if (src && now() - src.at < 1500 && /^https?:\/\//i.test(u) && route(u, src.termId, src.shift)) {
+    if (src && now() - src.at < HELD_MS && /^https?:\/\//i.test(u) && route(u, src.termId, src.shift)) {
       from = null;
       return null;
     }
-    if (src && now() - src.at < 1500 && !OPENS.has(scheme(u))) {
+    if (src && now() - src.at < HELD_MS && !opens(u)) {
       from = null;
       refused(u);
       return null;
@@ -59,6 +66,7 @@ export function routeTermUrls(w: Opener, route: (url: string, termId: string, sh
   };
   return () => {
     w.removeEventListener('pointerdown', down, true);
+    w.removeEventListener('pointerup', up, true);
     w.open = open;
   };
 }

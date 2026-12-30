@@ -8,12 +8,18 @@ describe('characters that do not show', () => {
     ['is\u200dAdmin', 'is\\u200dAdmin'],
     ['\u2066x\u2069', '\\u2066x\\u2069'],
     ['a\rb', 'a\\u000db'],
+    ['\u200dabc', '\\u200dabc'],
+    ['a\u200d\u200db', 'a\\u200d\\u200db'],
+    ['é\u200dx', 'é\\u200dx'],
+    ['a\u180eb\u034fc', 'a\\u180eb\\u034fc'],
+    ['a\ufe0fb', 'a\\ufe0fb'],
+    ['a\u{e0061}', 'a\\ue0061'],
   ])('spells out %j', (s, out) => {
     expect(visible(s)).toBe(out);
     expect(hidden(s)).toBe(true);
   });
 
-  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️', 'می‌خواهم'])('leaves %j alone', (s) => {
+  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️ ❤️‍🔥 1️⃣ 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'می‌خواهم'])('leaves %j alone', (s) => {
     expect(visible(s)).toBe(s);
     expect(hidden(s)).toBe(false);
   });

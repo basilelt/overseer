@@ -310,7 +310,7 @@
     <span class="spacer"></span>
     {#if store.live && !store.readOnly}<button class="live" class:paused={!store.autoRefresh} title={t(store.autoRefresh ? 'review.live' : 'review.livePaused')} aria-pressed={store.autoRefresh} onclick={() => { const on = !store.autoRefresh; store.setAutoRefresh(on); linked.setAutoRefresh(on); }}><span class="dot"></span>{store.autoRefresh ? 'Live' : t('review.liveOff')}</button>{/if}
     {#if upNext}
-      <button class="upnext" onclick={() => walk(1)} title={`${t('review.nextHot')}: ${upNext.region.name}/${visible(upNext.file.path)} · ${t('review.nextHotKeys')}`}><Flame size={12} /><span class="mono">{upNext.file.path.split('/').pop()}</span><span class="faint">{walkable.indexOf(upNext) + 1}/{walkable.length}</span><ChevronRight size={12} /></button>
+      <button class="upnext" onclick={() => walk(1)} title={`${t('review.nextHot')}: ${upNext.region.name}/${visible(upNext.file.path)} · ${t('review.nextHotKeys')}`}><Flame size={12} /><span class="mono">{visible(upNext.file.path.split('/').pop() ?? '')}</span><span class="faint">{walkable.indexOf(upNext) + 1}/{walkable.length}</span><ChevronRight size={12} /></button>
     {/if}
     {#if anyFiles}
       <span class="vseg" data-tour="review-map"><Segmented

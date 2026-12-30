@@ -125,7 +125,7 @@
     if (r.kind !== 'move') return t(`review.fold.${r.kind}` as Key);
     const kinds = new Set(file.hunks[r.hunk].lines.filter((l) => l.kind !== 'ctx').map((l) => l.kind));
     if (!r.ref) return t('review.fold.move');
-    return t(kinds.size === 1 && kinds.has('add') ? 'review.fold.moveFrom' : kinds.size === 1 ? 'review.fold.moveTo' : 'review.fold.move', { path: r.ref.path });
+    return t(kinds.size === 1 && kinds.has('add') ? 'review.fold.moveFrom' : kinds.size === 1 ? 'review.fold.moveTo' : 'review.fold.move', { path: visible(r.ref.path) });
   }
 
   const tint = (tag: TagKind | undefined, sig: boolean | undefined) => (sig ? 'var(--accent)' : tag && tag !== 'logic' ? TAG_COLOR[tag] : undefined);
@@ -195,7 +195,7 @@
                         <UnfoldVertical size={13} />{r.count ? t('review.expand', { n: r.count }) : t('review.expandRest')}
                       </button>
                     {/if}
-                    <span class="hh">{r.header}</span>
+                    <span class="hh">{visible(r.header)}</span>
                   </div>
                 {/if}
               {:else if r.type === 'fold'}
@@ -209,7 +209,7 @@
                 {@const no = side === 'old' ? r.old! : r.new!}
                 <div class="ln {r.kind}" class:sel={covered(side, no)} class:tagged={!!tint(r.tag, r.sig)} style:--tag={tint(r.tag, r.sig)} role="row" tabindex="-1" onpointerenter={() => enter(side, no)}>
                   {#if phone}
-                    <button class="nos" aria-label={t('mobile.review.commentOn', { path: file.path, line: no })} onclick={() => tapLine(side, no)}>
+                    <button class="nos" aria-label={t('mobile.review.commentOn', { path: visible(file.path), line: no })} onclick={() => tapLine(side, no)}>
                       <span class="no">{r.old ?? ''}</span><span class="no">{r.new ?? ''}</span>
                     </button>
                   {:else}
@@ -260,9 +260,9 @@
 {/if}
 
 {#if phone && draft && !draft.selecting}
-  <Modal title={t('mobile.review.commentOn', { path: file.path.split('/').pop() ?? file.path, line: draft.start })} onclose={() => (store.draft = null)} width={560}>
+  <Modal title={t('mobile.review.commentOn', { path: visible(file.path).split('/').pop() ?? file.path, line: draft.start })} onclose={() => (store.draft = null)} width={560}>
     <div class="sheet">
-      {#if selLines.length}<pre class="ctx mono">{selLines.join('\n')}</pre>{/if}
+      {#if selLines.length}<pre class="ctx mono">{visible(selLines.join('\n'))}</pre>{/if}
       <CommentBox bind:value={() => store.draft?.body ?? '', (v) => store.draft && (store.draft = D.setBody(store.draft, v))} label={t('review.addComment')} lines={selLines} rows={4} onsubmit={() => store.addDraft()} oncancel={() => (store.draft = null)} />
     </div>
   </Modal>

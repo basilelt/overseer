@@ -1,10 +1,21 @@
-const UNSEEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]|\r(?!\n|$|<\/span>)|[\u200c\u200d]/gu;
+const UNSEEN =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0]|\r(?!\n|$|<\/span>)|[\u200c\u200d]|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]|(?<!\u{1f3f4}[\u{e0020}-\u{e007e}]{0,6})[\u{e0000}-\u{e007f}]/gu;
 
 const code = (c: string) => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`;
 
-/** Joiners belong inside emoji and some scripts; only next to plain ASCII are they out of place. */
-const swap = (s: string, as: (c: string) => string): string =>
-  s.replace(UNSEEN, (c, at: number) => ((c === '\u200c' || c === '\u200d') && !(s.charCodeAt(at - 1) < 128) ? c : as(c)));
+const JOINER = /[\u200c\u200d]/;
+const VARIANT = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
+/** Joiners and variants belong inside emoji and some scripts: they follow a character that is not ASCII and not another of them, and a joiner is not followed by a plain letter. */
+function expected(s: string, c: string, at: number): boolean {
+  const before = s.charCodeAt(at - 1);
+  const after = s[at + c.length] ?? '';
+  if (JOINER.test(c)) return before > 127 && !JOINER.test(s[at - 1]) && !/\w/.test(after);
+  if (VARIANT.test(c)) return (before > 127 && !VARIANT.test(s[at - 1]) && !JOINER.test(s[at - 1])) || after === '\u20e3';
+  return false;
+}
+
+const swap = (s: string, as: (c: string) => string): string => s.replace(UNSEEN, (c, at: number) => (expected(s, c, at) ? c : as(c)));
 
 /** Spells out the characters that would not show, or would reorder the text around them. */
 export const visible = (s: string): string => swap(s, code);

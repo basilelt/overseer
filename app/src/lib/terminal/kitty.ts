@@ -10,7 +10,9 @@ const CAN = 0x18;
 const SUB = 0x1a;
 const MAX_DIM = 16384;
 const MAX_ROWS = 255;
-const REPLAY_CELLS = 4;
+const REPLAY_CELLS = 8;
+const REPLAY_WINDOW = 1000;
+const TOO_MANY = 'too many images at once';
 
 export interface KittyLimits {
   payload: number;
@@ -163,6 +165,7 @@ export class KittyGraphics {
   private queued = 0;
   private pen = new Pen();
   private drawn = 0;
+  private since = 0;
 
   constructor(
     private host: KittyHost,
@@ -201,11 +204,15 @@ export class KittyGraphics {
     this.placements.clear();
     this.total = 0;
     this.nextKey = 0;
+    this.drawn = 0;
     this.pen.reset();
   }
 
   feed(bytes: Uint8Array, out: (chunk: Uint8Array) => void): void {
-    if (!this.host.replaying()) this.drawn = 0;
+    if (!this.host.replaying() || Date.now() - this.since > REPLAY_WINDOW) {
+      this.drawn = 0;
+      this.since = Date.now();
+    }
     if (this.state === S.Normal && !hasApc(bytes)) {
       this.pen.feed(bytes);
       return out(bytes);
@@ -433,6 +440,7 @@ export class KittyGraphics {
     this.evict(image);
     const epoch = this.epoch;
     const muted = this.host.replaying();
+    let fits = true;
     const live = () => epoch === this.epoch && this.images.get(id) === image;
     if (this.queued + data.length > this.limits.waiting) {
       this.discard(image);
@@ -448,7 +456,8 @@ export class KittyGraphics {
         if (!live()) return bitmap.close();
         image.bitmap = bitmap;
         this.host.changed();
-        this.answer(keys, given, 'OK', true, muted, send);
+        if (fits) this.answer(keys, given, 'OK', true, muted, send);
+        else this.fail(keys, 'ENOMEM', TOO_MANY, given, muted, send);
       } catch {
         if (!live()) return;
         this.discard(image);
@@ -458,7 +467,7 @@ export class KittyGraphics {
         settle?.();
       }
     });
-    if (display) this.place(keys, image);
+    fits = !display || this.place(keys, image);
   }
 
   private async decode(keys: Keys, data: string, r: { width: number; height: number; format: number; depth: number }): Promise<ImageBitmap> {
@@ -501,7 +510,7 @@ export class KittyGraphics {
     const image = this.images.get(id);
     if (!image) return this.fail(keys, 'ENOENT', 'image not found');
     if (this.place(keys, image)) this.answer(keys, id, 'OK', true);
-    else this.fail(keys, 'ENOMEM', 'too many images at once');
+    else this.fail(keys, 'ENOMEM', TOO_MANY);
   }
 
   private remove(keys: Keys): void {
@@ -520,7 +529,7 @@ export class KittyGraphics {
     this.host.changed();
   }
 
-  /** False when the images drawn since the last feed, or in the whole replayed history, cover too many cells. */
+  /** False when the images of this feed, or of this second of a replay, already cover too many cells. */
   private place(keys: Keys, image: KittyImage): boolean {
     const cell = this.host.cell();
     const termCols = this.host.cols();
@@ -547,8 +556,8 @@ export class KittyGraphics {
     dh *= fit;
     const cols = Math.max(1, Math.min(avail, Math.ceil(dw / cell.width - 1e-6)));
     const rows = Math.max(1, Math.min(MAX_ROWS, Math.ceil(dh / cell.height - 1e-6)));
+    if (this.drawn + cols * rows > this.limits.cells * (this.host.replaying() ? REPLAY_CELLS : 1)) return false;
     this.drawn += cols * rows;
-    if (this.drawn > this.limits.cells * (this.host.replaying() ? REPLAY_CELLS : 1)) return false;
     const key = (this.nextKey % 0xffffff) + 1;
     this.nextKey = key;
     this.placements.delete(key);

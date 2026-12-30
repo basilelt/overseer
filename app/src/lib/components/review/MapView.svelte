@@ -34,7 +34,7 @@
   const near = $derived(new Set(focus ? (data?.links ?? []).flatMap((l) => (endId(l.from) === focus ? [endId(l.to)] : endId(l.to) === focus ? [endId(l.from)] : [])) : []));
   const hov = $derived(hover ? byId.get(hover) : undefined);
 
-  const label = (s: Scored) => s.file.path.split('/').pop() ?? s.file.path;
+  const label = (s: Scored) => visible(s.file.path.split('/').pop() ?? s.file.path);
   const pct = (v: number) => Math.round(v * 100);
   const regionName = (w: number) => {
     const r = data?.regions[w];
@@ -157,9 +157,9 @@
                   onpointerleave={() => (hover = null)}
                   onclick={() => (current = c.id)}
                   ondblclick={() => open(s)}
-                >{#if c.w > 46 && c.h > 15}<em>{c.label}</em>{/if}</button>
+                >{#if c.w > 46 && c.h > 15}<em>{visible(c.label)}</em>{/if}</button>
               {:else}
-                <div class="cell" class:block={c.block} style:left="{c.x}px" style:top="{c.y}px" style:width="{c.w}px" style:height="{c.h}px" title={c.block ? t('map.block', { n: c.count, path: c.path }) : c.path}>{#if c.block && c.w > 60 && c.h > 15}<em>{c.label}</em>{/if}</div>
+                <div class="cell" class:block={c.block} style:left="{c.x}px" style:top="{c.y}px" style:width="{c.w}px" style:height="{c.h}px" title={c.block ? t('map.block', { n: c.count, path: visible(c.path) }) : visible(c.path)}>{#if c.block && c.w > 60 && c.h > 15}<em>{visible(c.label)}</em>{/if}</div>
               {/if}
             {/each}
             <svg class="links" width={width} height={height} aria-hidden="true">
