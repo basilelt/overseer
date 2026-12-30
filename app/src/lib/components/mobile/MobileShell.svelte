@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/mobile.use';
   import Menu from '@lucide/svelte/icons/menu';
   import X from '@lucide/svelte/icons/x';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';

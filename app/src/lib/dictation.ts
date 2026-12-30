@@ -1,3 +1,4 @@
+import './i18n/parts/dialogs.use';
 import * as CMD from './daemon/tauri-commands';
 export type DictationMode = 'native' | 'hint' | null;
 

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
+  import '../../i18n/parts/mobile.use';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import Search from '@lucide/svelte/icons/search';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';

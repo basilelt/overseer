@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import { onMount, untrack } from 'svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import ArrowRight from '@lucide/svelte/icons/arrow-right';

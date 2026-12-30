@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/dialogs.use';
   import { t } from '../../i18n.svelte';
   import type { AgentInfo } from '../../types';
 

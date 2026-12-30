@@ -1,3 +1,5 @@
+import '../i18n/parts/dialogs.use';
+import '../i18n/parts/review.use';
 import AppWindow from '@lucide/svelte/icons/app-window';
 import Columns2 from '@lucide/svelte/icons/columns-2';
 import FolderPlus from '@lucide/svelte/icons/folder-plus';
@@ -42,7 +44,8 @@ import { phoneOrMobile } from '../mobile/phone.svelte';
 import { allCommands, connected, register, type CommandDef, type CommandIcon, type CoreId } from './commands';
 import { diag, dt } from '../diag/diag.svelte';
 import { xt } from '../extensions/strings';
-import { feedback, ft } from '../feedback/feedback.svelte';
+import { feedback } from '../feedback/feedback.svelte';
+import { ft } from '../feedback/strings';
 import { toggleLiveReview } from '../git/live-actions';
 import { openPrReviews } from '../github/open.svelte';
 import { gt } from '../github/strings';

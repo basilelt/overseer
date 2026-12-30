@@ -4,7 +4,8 @@
   import Save from '@lucide/svelte/icons/save';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import Bug from '@lucide/svelte/icons/bug';
-  import { feedback, ft } from '../../feedback/feedback.svelte';
+  import { feedback } from '../../feedback/feedback.svelte';
+  import { ft } from '../../feedback/strings';
   import Modal from '../ui/Modal.svelte';
   import { app } from '../../state.svelte';
   import { isTauri } from '../../platform';

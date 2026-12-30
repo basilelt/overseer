@@ -1,3 +1,4 @@
+import './i18n/parts/dialogs.use';
 import { isTauri } from './platform';
 import { t } from './i18n.svelte';
 import { app } from './state.svelte';
