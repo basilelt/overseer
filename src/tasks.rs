@@ -671,7 +671,8 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
     let parent = match &b["parentId"] {
         Value::Null => None,
         Value::String(p) => {
-            let parent = get(&reg, p).map_err(|_| bad(format!("parentId {p} is not a task")))?;
+            let parent = crate::delegation::owner(ctx, &reg, p)
+                .map_err(|_| bad(format!("parentId {p} is not a task")))?;
             if crate::task_agents::is_organizer(&parent) {
                 return Err(bad("the organizer may not create tasks"));
             }

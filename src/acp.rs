@@ -1357,15 +1357,54 @@ impl Session {
         if !self.mcp {
             return json!([]);
         }
-        match std::env::current_exe() {
-            Ok(exe) => json!([{
-                "name": "overseer",
-                "command": exe.to_string_lossy(),
-                "args": ["mcp"],
-                "env": []
-            }]),
-            Err(_) => json!([]),
-        }
+        let Ok(exe) = std::env::current_exe() else {
+            return json!([]);
+        };
+        let state = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        json!([{
+            "name": "overseer",
+            "command": exe.to_string_lossy(),
+            "args": ["mcp"],
+            "env": [
+                {"name": "OVERSEER_STATE_DIR", "value": state},
+                {"name": "OVERSEER_TASK_ID", "value": self.id}
+            ]
+        }])
+    }
+
+    fn new_session(
+        &self,
+        conn: &Arc<Conn>,
+        base: Value,
+        t: Option<Duration>,
+    ) -> Result<(String, Value), CallError> {
+        let plain = base["mcpServers"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+            .then(|| {
+                let mut p = base.clone();
+                p["mcpServers"] = json!([]);
+                p
+            });
+        let r = match (conn.call("session/new", base, t), plain) {
+            (Err(CallError::Rpc(c, _, _)), Some(p)) if c != AUTH_REQUIRED => {
+                crate::dlog::line(
+                    "warn",
+                    &format!(
+                        "acp {}: session/new refused the MCP server, retrying without",
+                        self.id
+                    ),
+                );
+                conn.call("session/new", p, t)
+            }
+            (r, _) => r,
+        };
+        r.map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
     }
 
     fn fail(&self, msg: String) {
@@ -1487,8 +1526,7 @@ impl Session {
             g.replay = false;
             g.seed = transcript(&g.events);
         }
-        conn.call("session/new", base, t)
-            .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v))
+        self.new_session(conn, base, t)
     }
 
     fn open(self: &Arc<Self>, conn: &Arc<Conn>, epoch: u64) {
@@ -1572,9 +1610,7 @@ impl Session {
                 );
                 self.fresh(conn, base, t, epoch)
             }
-            None => conn
-                .call("session/new", base, t)
-                .map(|v| (v["sessionId"].as_str().unwrap_or_default().to_string(), v)),
+            None => self.new_session(conn, base, t),
         };
         match res {
             Ok((id, v)) => {
@@ -1961,6 +1997,14 @@ impl Session {
         self.parent.as_deref()
     }
 
+    pub fn agent_id(&self) -> &'static str {
+        self.entry.id
+    }
+
+    pub fn agent_name(&self) -> &'static str {
+        self.entry.name
+    }
+
     pub fn cwd_str(&self) -> String {
         self.cwd.to_string_lossy().into_owned()
     }
@@ -2275,7 +2319,7 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
         cwd,
         dir,
         created_ms: meta["createdAt"].as_i64().unwrap_or_else(now_ms),
-        mcp: meta["mcp"].as_bool().unwrap_or(false),
+        mcp: meta["mcp"].as_bool().unwrap_or(true),
         parent: meta["parent"].as_str().map(String::from),
         read_only: meta["readOnly"].as_bool().unwrap_or(false).into(),
         ro_applied: Default::default(),
@@ -2302,6 +2346,10 @@ fn ended_cleanly(s: &Session) -> bool {
         None => true,
         Some(e) => e["t"] == "state" && matches!(e["state"].as_str(), Some("stopped" | "failed")),
     }
+}
+
+pub fn live_parent_of(id: &str) -> Option<Option<String>> {
+    lock(sessions()).get(id).map(|s| s.parent.clone())
 }
 
 pub fn delegated() -> Vec<Arc<Session>> {
@@ -2389,7 +2437,7 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
                 Start {
                     agent,
                     cwd,
-                    mcp: body["mcp"].as_bool().unwrap_or(false),
+                    mcp: body["mcp"].as_bool().unwrap_or(true),
                     parent: None,
                 },
             )
