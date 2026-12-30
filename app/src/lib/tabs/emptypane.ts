@@ -1,5 +1,6 @@
 import type { AgentInfo, Workspace } from '../types';
 import { isAgentId } from '../agents';
+import { isGroupKey } from '../session/keys';
 
 export interface EmptyPaneInput {
   sidebarMode: string;
@@ -24,7 +25,7 @@ export function pickAgent(agents: AgentInfo[], preferred: string): AgentInfo | n
 }
 
 export function emptyPane(o: EmptyPaneInput): EmptyPaneView {
-  const scoped = o.sidebarMode === 'workspaces' && !o.workspaceId.startsWith('group:') && !!o.workspace && o.workspace.id === o.workspaceId;
+  const scoped = o.sidebarMode === 'workspaces' && !isGroupKey(o.workspaceId) && !!o.workspace && o.workspace.id === o.workspaceId;
   const ws = scoped ? o.workspace! : null;
   const missing = !!ws?.missing;
   return {

@@ -5,6 +5,7 @@
   import { saveSettings, settings } from '../../settings/settings.svelte';
   import { t } from '../../i18n.svelte';
   import { PROJECT_SWATCHES } from './project-colors';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -24,7 +25,7 @@
       app.addProject(p);
       onclose();
     } catch (e) {
-      error = String((e as Error)?.message ?? e);
+      error = errorText(e);
     } finally {
       busy = false;
     }

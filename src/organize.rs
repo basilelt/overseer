@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::http::{err, q, Request};
+use crate::http::{err, res, Request, Res};
 use crate::registry::{self, sql, Registry};
 use crate::task_agents::CONFIGURATOR;
 use crate::tasks::{self, Task};
@@ -10,8 +10,6 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub const VERSION: u64 = 1;
 pub const MAX_ACTIONS: usize = 500;
@@ -479,10 +477,10 @@ pub fn deterministic(i: &Input) -> Value {
     let open =
         |t: &Task| !crate::status::is_done(&t.status) && !crate::task_agents::is_organizer(t);
     for t in i.tasks.iter().filter(|t| open(t)) {
-        let running = t.status == "in_progress" && !t.from_session();
+        let running = t.status == crate::status::IN_PROGRESS && !t.from_session();
         if !running && t.branch.is_some() && (i.landed)(t) == Some(true) {
             p.add(
-                json!({"kind": "set_task_status", "taskId": t.id, "status": "merged"}),
+                json!({"kind": "set_task_status", "taskId": t.id, "status": crate::status::MERGED}),
                 format!(
                     "branch {} is merged into the default branch",
                     t.branch.as_deref().unwrap_or("")
@@ -1111,7 +1109,7 @@ fn start(ctx: &Ctx, b: &Value) -> Res<Value> {
         title: "Organize sessions".into(),
         description: configurator_prompt(),
         project: dir.to_string_lossy().into_owned(),
-        status: "pending".into(),
+        status: crate::status::PENDING.into(),
         agent: agent.id.into(),
         model: s("model"),
         effort: Some(s("effort"))
@@ -1162,13 +1160,13 @@ pub fn trim_session(l: &Line, ix: &workspaces::Index) -> Value {
 }
 
 fn sessions(ctx: &Ctx, r: &Request) -> Res<Value> {
-    let dec = |k: &str| q(r, k).map(crate::util::percent_decode);
-    let limit = dec("limit")
+    let limit = r
+        .param("limit")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(100)
         .min(MAX_SESSIONS);
-    let since = dec("sinceDays").and_then(|v| v.parse::<i64>().ok());
-    let project = dec("project").filter(|p| !p.is_empty());
+    let since = r.param("sinceDays").and_then(|v| v.parse::<i64>().ok());
+    let project = r.param("project").filter(|p| !p.is_empty());
     let mut lines = crate::daemon::lines(ctx);
     lines.retain(|l| {
         since.is_none_or(|d| l.alive() || ctx.now_ms - l.last_activity_ms <= d * DAY_MS)
@@ -1197,13 +1195,6 @@ fn layout(ctx: &Ctx) -> Res<Value> {
     }))
 }
 
-fn out(code: u16, r: Res<Value>) -> (u16, Value) {
-    match r {
-        Ok(v) => (code, v),
-        Err((c, e)) => err(c, e),
-    }
-}
-
 pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u16, Value)> {
     if segs.get(1) != Some(&"organize") {
         return None;
@@ -1213,24 +1204,24 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
         ("POST", ["v1", "organize", "deterministic"]) => both(build(ctx)),
         ("POST", ["v1", "organize", "proposals"]) => both(record(ctx, body)),
         ("GET", ["v1", "organize", "proposals"]) => {
-            out(200, db(ctx).and_then(|g| list(&g)).map(Value::from))
+            res(200, db(ctx).and_then(|g| list(&g)).map(Value::from))
         }
-        ("GET", ["v1", "organize", "proposals", id]) => out(200, db(ctx).and_then(|g| get(&g, id))),
-        ("DELETE", ["v1", "organize", "proposals", id]) => out(
+        ("GET", ["v1", "organize", "proposals", id]) => res(200, db(ctx).and_then(|g| get(&g, id))),
+        ("DELETE", ["v1", "organize", "proposals", id]) => res(
             200,
             db(ctx).and_then(|g| {
                 get(&g, id)?;
                 set_status(&g, id, "dismissed", None)
             }),
         ),
-        ("POST", ["v1", "organize", "proposals", id, "apply"]) => out(200, apply(ctx, id, body)),
-        ("POST", ["v1", "organize", "start"]) => out(201, start(ctx, body)),
-        ("GET", ["v1", "organize", "sessions"]) => out(200, sessions(ctx, r)),
-        ("GET", ["v1", "organize", "projects"]) => out(
+        ("POST", ["v1", "organize", "proposals", id, "apply"]) => res(200, apply(ctx, id, body)),
+        ("POST", ["v1", "organize", "start"]) => res(201, start(ctx, body)),
+        ("GET", ["v1", "organize", "sessions"]) => res(200, sessions(ctx, r)),
+        ("GET", ["v1", "organize", "projects"]) => res(
             200,
             tasks::projects(ctx, &crate::daemon::lines(ctx)).map(Value::from),
         ),
-        ("GET", ["v1", "organize", "layout"]) => out(200, layout(ctx)),
+        ("GET", ["v1", "organize", "layout"]) => res(200, layout(ctx)),
         _ => err(404, "not found"),
     })
 }

@@ -1,5 +1,5 @@
 use crate::actions::{self, find_line, hold_input, log_action, Launch};
-use crate::git::{git, Git};
+use crate::git::{git, valid_branch, Git};
 use crate::hold::{evaluate, input_empty};
 use crate::registry::Registry;
 use crate::sync::safe_id;
@@ -18,22 +18,6 @@ const READY_CHECKS: [&str; 4] = ["alive", "inTmux", "atPrompt", "inputEmpty"];
 
 fn refused(e: impl Into<String>) -> Outcome {
     (crate::wire::STATUS_REFUSED, Some(e.into()))
-}
-
-pub fn uuid() -> Result<String, String> {
-    let mut b = [0u8; 16];
-    crate::sys::random(&mut b).map_err(|e| format!("random: {e}"))?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    ))
 }
 
 fn ready_timeout() -> Duration {
@@ -142,7 +126,7 @@ fn plan(ctx: &Ctx, line_id: &str, args: &Value) -> Result<Plan, String> {
         ("", None) => return Err("start needs a branch or a ticketKey".into()),
         (b, _) => b.to_string(),
     };
-    valid_branch(&clone, &branch)?;
+    valid_branch(&clone.to_string_lossy(), &branch)?;
     let path = crate::layout::feedback_checkout_dir(&ctx.config.worktree_dir, &clone, &branch);
     if path.exists() {
         return Err(format!("worktree path {} already exists", path.display()));
@@ -233,7 +217,7 @@ fn launch(ctx: &Ctx, reg: &Registry, line_id: &str, args: &Value, p: &Plan) -> R
         git(&c, &["worktree", "add", "-b", &p.branch, &wt])
     };
     added.ok_or_else(|| format!("git worktree add {wt} failed"))?;
-    let sid = uuid()?;
+    let sid = crate::sys::uuid()?;
     let s = |k: &str| args[k].as_str().unwrap_or_default().to_string();
     let wt_top = p.path.canonicalize().unwrap_or(p.path.clone());
     let line = Line {
@@ -415,14 +399,6 @@ fn remote_titles(ctx: &Ctx, l: &Line) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn valid_branch(clone: &Path, branch: &str) -> Result<(), String> {
-    let c = clone.to_string_lossy();
-    if branch.starts_with('-') || git(&c, &["check-ref-format", "--branch", branch]).is_none() {
-        return Err(format!("'{branch}' is not a valid branch name"));
-    }
-    Ok(())
-}
-
 fn add_worktree(clone: &Path, dir: &Path, branch: &str) -> Result<(), String> {
     let c = clone.to_string_lossy();
     let d = dir.to_string_lossy();
@@ -450,7 +426,7 @@ pub fn patch_local(ctx: &Ctx, l: &Line, print: bool) -> Result<String, String> {
             l.repo
         )
     })?;
-    valid_branch(&clone, &l.branch)?;
+    valid_branch(&clone.to_string_lossy(), &l.branch)?;
     let dir = patch_dir(ctx, l);
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
@@ -483,7 +459,7 @@ pub fn patch_local(ctx: &Ctx, l: &Line, print: bool) -> Result<String, String> {
         ctx.config.station_id,
         crate::util::ulid(ctx.now_ms)
     );
-    let sid = uuid()?;
+    let sid = crate::sys::uuid()?;
     let top = dir.canonicalize().unwrap_or(dir.clone());
     let line = Line {
         id: id.clone(),

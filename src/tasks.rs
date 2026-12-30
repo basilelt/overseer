@@ -1,6 +1,7 @@
 use crate::board::publish;
 use crate::git::git_out;
 use crate::git::Git;
+use crate::http::{bad, Res};
 use crate::registry::{col_at, columns, db, insert_row, sql, update_row, Registry};
 use crate::status::{self, COMPLETED, IN_PROGRESS, MERGED, PENDING};
 use crate::task_transition::{self, Origin};
@@ -12,8 +13,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
-pub(crate) type Res<T> = Result<T, (u16, String)>;
 
 columns!(
     COLUMNS,
@@ -369,15 +368,8 @@ fn track_cost(ctx: &Ctx, reg: &Registry, lines: &[Line]) {
         }
         let mut t = t;
         t.cost = Some(cost);
-        publish(
-            "task.updated",
-            json!({"task": t.to_json(&ctx.config.station_id)}),
-        );
+        published(&t, &ctx.config.station_id);
     }
-}
-
-pub(crate) fn bad(msg: impl Into<String>) -> (u16, String) {
-    (400, msg.into())
 }
 
 pub fn all(reg: &Registry) -> Res<Vec<Task>> {
@@ -398,6 +390,10 @@ pub fn get(reg: &Registry, id: &str) -> Res<Task> {
         )
         .optional())?
     .ok_or_else(|| (404, format!("no task {id}")))
+}
+
+pub(crate) fn published(t: &Task, station: &str) {
+    publish("task.updated", json!({"task": t.to_json(station)}));
 }
 
 pub(crate) fn save(ctx: &Ctx, reg: &Registry, t: &mut Task) -> Res<()> {
@@ -448,7 +444,7 @@ pub(crate) fn store(reg: &Registry, t: &mut Task, station: &str) -> Res<()> {
         task_type = t.task_type,
         cap = t.cap,
     ))?;
-    publish("task.updated", json!({"task": t.to_json(station)}));
+    published(t, station);
     Ok(())
 }
 
@@ -896,7 +892,7 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                 let next = pick(b, k, &status::TASK_PATCH_SETTABLE, "")?;
                 if next == status::AUTO
                     && t.status != status::AUTO
-                    && t.origin.as_deref() == Some("agent")
+                    && t.origin.as_deref() == Some(crate::delegation::ORIGIN)
                 {
                     _spawn = Some(crate::delegation::spawn_lock());
                     if let Some(p) = t
@@ -985,10 +981,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
     purge_files(ctx, id);
     publish("task.deleted", json!({"id": id}));
     for d in dependents {
-        publish(
-            "task.updated",
-            json!({"task": d.to_json(&ctx.config.station_id)}),
-        );
+        published(&d, &ctx.config.station_id);
     }
     Ok(json!({"deleted": id}))
 }
@@ -1062,8 +1055,7 @@ fn worktree(ctx: &Ctx, reg: &Registry, t: &mut Task) -> Res<String> {
 }
 
 fn in_place(t: &mut Task) -> String {
-    t.branch = crate::git::git(&t.project, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .filter(|b| !b.is_empty());
+    t.branch = crate::git::current_branch(&t.project);
     t.worktree_path = Some(t.project.clone());
     t.project.clone()
 }
@@ -1229,7 +1221,7 @@ fn launch(
         reuse.filter(|u| agent.session.is_some() && u.line_id.is_some() && u.line_id == t.line_id);
     let session = match reused {
         Some(u) => u.session.clone(),
-        None => crate::runner::uuid().map_err(|e| (500, e))?,
+        None => crate::sys::uuid().map_err(|e| (500, e))?,
     };
     t.line_id = match (agent.session, reused) {
         (Some(_), Some(_)) => t.line_id.clone(),
@@ -1725,10 +1717,7 @@ pub fn add_project(ctx: &Ctx, b: &Value) -> Res<(bool, Value)> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| bad("path required"))?;
-    let path = match path.strip_prefix("~/") {
-        Some(rest) => crate::home().join(rest).to_string_lossy().into_owned(),
-        None => path.to_string(),
-    };
+    let path = crate::expand(path).to_string_lossy().into_owned();
     if !Path::new(&path).is_absolute() {
         return Err(bad("path must be absolute"));
     }
@@ -1747,6 +1736,23 @@ pub fn add_project(ctx: &Ctx, b: &Value) -> Res<(bool, Value)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn published_sends_the_task_as_task_updated() {
+        let (rx, _) = crate::board::subscribe(None);
+        let t = Task {
+            id: "published-probe".into(),
+            ..Default::default()
+        };
+        published(&t, "st");
+        let frame = std::iter::from_fn(|| rx.try_recv().ok())
+            .find(|f| f.contains("published-probe"))
+            .unwrap();
+        assert!(frame.contains("event: task.updated\n"));
+        let data = frame.split("data: ").nth(1).unwrap();
+        let env: Value = serde_json::from_str(data.trim()).unwrap();
+        assert!(env.to_string().contains(&t.to_json("st").to_string()));
+    }
 
     #[test]
     fn a_task_that_moved_on_since_the_restart_is_not_started_again() {

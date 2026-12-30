@@ -15,6 +15,7 @@ import { inFlight, single } from '../daemon/inflight';
 import { onPresence, presence } from '../presence';
 import type { Delivery, Related, ReviewDiff, ReviewTarget, SubmitKind, Thread } from './types';
 import { readItem, writeItem, KEY_DRAFTS_REVIEW, KEY_REVIEW_AUTO_REFRESH, KEY_REVIEW_MODE } from '../storage';
+import { errorText } from '../error-text';
 
 const MODE_KEY = KEY_REVIEW_MODE;
 const AUTO_KEY = KEY_REVIEW_AUTO_REFRESH;
@@ -125,7 +126,7 @@ export class ReviewStore {
 
   private fail(e: unknown) {
     this.missing = e instanceof DaemonError && e.status === 410;
-    this.error = String((e as Error)?.message ?? e);
+    this.error = errorText(e);
     this.live = false;
   }
 
@@ -309,7 +310,7 @@ export class ReviewStore {
       const f = await this.api.file(wt, path, this.target.branch ? (this.diff?.head ?? undefined) : undefined);
       this.fileLines = { ...this.fileLines, [path]: f.lines };
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -335,7 +336,7 @@ export class ReviewStore {
     } catch (e) {
       const cur = this.diff;
       if (cur) this.diff = { ...cur, files: cur.files.map((x) => (x.path === path ? { ...x, viewed: !viewed } : x)) };
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -348,7 +349,7 @@ export class ReviewStore {
     try {
       return await p;
     } catch (e) {
-      app.notify(String((e as Error)?.message ?? e), 'error');
+      app.notify(errorText(e), 'error');
       return null;
     }
   }

@@ -7,6 +7,7 @@ import { sidebarItems } from '../session/grouping';
 import type { ConnState, Folder, HostTarget, LocalLine, Project, Task, Term, Workspace } from '../types';
 import {
   aggregate,
+  fetchWs,
   summaryParts,
   summaryText,
   allIdle,
@@ -566,5 +567,22 @@ describe('Terminal pane action', () => {
 
   it('offers no pane action for an item without line', () => {
     expect(paneAction(item('term:x', 'running', { termId: 'x' }), undefined)).toBeNull();
+  });
+});
+
+describe('fetchWs', () => {
+  const api = (fail?: unknown) =>
+    ({ workspaces: () => (fail ? Promise.reject(fail) : Promise.resolve([])), folders: async () => [], groups: async () => [] }) as unknown as Parameters<typeof fetchWs>[0];
+
+  it('loads the three lists', async () => {
+    await expect(fetchWs(api())).resolves.toEqual({ workspaces: [], folders: [], groups: [] });
+  });
+
+  it('returns null from a daemon without the workspaces API', async () => {
+    await expect(fetchWs(api(new DaemonError(404, 'HTTP 404')))).resolves.toBeNull();
+  });
+
+  it('throws any other error', async () => {
+    await expect(fetchWs(api(new DaemonError(500, 'locked')))).rejects.toThrow('locked');
   });
 });

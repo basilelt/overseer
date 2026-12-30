@@ -1,6 +1,7 @@
 import type { GitApi } from './api';
 import { gt } from './strings';
 import type { CleanupPlan } from './types';
+import { errorText } from '../error-text';
 
 export interface PlanLine {
   kind: 'remove' | 'keep' | 'refused';
@@ -36,7 +37,7 @@ export async function planAll(api: Pick<GitApi, 'cleanup'>, targets: { id: strin
       try {
         out[i] = await api.cleanup(id, true, project);
       } catch (e) {
-        out[i] = { dryRun: true, id, refused: String((e as Error)?.message ?? e), remove: [], keep: [], failed: true };
+        out[i] = { dryRun: true, id, refused: errorText(e), remove: [], keep: [], failed: true };
       }
     }
   };
@@ -51,7 +52,7 @@ export async function runCleanup(api: GitApi, ids: string[], projectOf: (id: str
     try {
       done.push(await api.cleanup(id, false, projectOf(id)));
     } catch (e) {
-      failed.push({ id, error: String((e as Error)?.message ?? e) });
+      failed.push({ id, error: errorText(e) });
     }
   }
   return { done, failed };

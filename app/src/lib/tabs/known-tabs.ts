@@ -1,6 +1,7 @@
 import type { SidebarItem } from '../session/grouping';
 import type { Layout } from '../workspace/workspace.svelte';
 import { readJson, writeJson, KEY_KNOWN_TABS } from '../storage';
+import { termKey, isLineKey } from '../session/keys';
 
 export interface KnownTabs {
   known: string[];
@@ -33,7 +34,7 @@ export function saveKnown(host: string, layout: string, rec: KnownTabs) {
 }
 
 export function isKnown(m: SidebarItem, known: Set<string>): boolean {
-  return known.has(m.key) || (!!m.termId && known.has(`term:${m.termId}`));
+  return known.has(m.key) || (!!m.termId && known.has(termKey(m.termId)));
 }
 
 export function startKnown(rec: KnownTabs | null, saved: string[], members: SidebarItem[]): Set<string> | undefined {
@@ -44,7 +45,7 @@ export function startKnown(rec: KnownTabs | null, saved: string[], members: Side
 export const MAX_KEYS = 200;
 
 export function mergeKnown(known: Set<string>, members: SidebarItem[], items: SidebarItem[]): Set<string> {
-  const alive = new Set(items.flatMap((i) => (i.termId ? [i.key, `term:${i.termId}`] : [i.key])));
-  const kept = [...known].filter((k) => alive.has(k) || k.startsWith('line:'));
+  const alive = new Set(items.flatMap((i) => (i.termId ? [i.key, termKey(i.termId)] : [i.key])));
+  const kept = [...known].filter((k) => alive.has(k) || isLineKey(k));
   return new Set([...new Set([...kept, ...members.map((m) => m.key)])].slice(-MAX_KEYS));
 }

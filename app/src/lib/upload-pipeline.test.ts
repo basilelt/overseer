@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { UploadResult } from './types';
-import { savePasteAll, uploadFailures, uploadList } from './upload-pipeline';
+import { savePasteAll, uploadFailures, uploadList, takeFiles } from './upload-pipeline';
 import { clipboardFiles, fileInfos, PROGRESS_FROM, refusalMessage } from './uploads';
 
 const file = (name: string, body = 'x') => new File([body], name, { type: 'image/png' });
@@ -131,5 +131,22 @@ describe('uploadFailures', () => {
     const done = await uploadList(upload, ['/x', '/ok', '/y'], { progress: vi.fn(), fail: failures.fail });
     expect(done).toHaveLength(1);
     expect(failures.summary()).toBe("Couldn't upload 2 files, last error: daemon down");
+  });
+});
+
+describe('takeFiles', () => {
+  const event = () => new Event('paste', { cancelable: true });
+
+  it('takes the files and keeps the browser from handling them', () => {
+    const file = new File(['x'], 'a.png');
+    const e = event();
+    expect(takeFiles(e, { files: [file] } as unknown as DataTransfer)).toEqual([file]);
+    expect(e.defaultPrevented).toBe(true);
+  });
+
+  it('leaves an event without files alone', () => {
+    const e = event();
+    expect(takeFiles(e, null)).toEqual([]);
+    expect(e.defaultPrevented).toBe(false);
   });
 });

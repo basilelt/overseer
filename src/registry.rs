@@ -472,6 +472,19 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
+    pub fn clear_stopped(&self, id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE lines SET held_by_user = 0, closed_at = NULL WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|n| match n {
+                0 => Err(format!("no line {id}")),
+                _ => Ok(()),
+            })
+    }
+
     pub fn set_mark(&self, id: &str, col: &str, value: Option<&str>) -> Result<(), String> {
         let sql = match col {
             "ticket_override" => "UPDATE lines SET ticket_override = ?2 WHERE id = ?1",
@@ -627,6 +640,38 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_stopped_unholds_and_reopens_only_that_line() {
+        let dir = std::env::temp_dir().join(format!("sb-reg-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        for id in ["a", "b"] {
+            reg.conn
+                .execute(
+                    "INSERT INTO lines (id, agent, session_id, owner, station_id, repo, branch, worktree_path, cwd,
+                       state, last_activity_at, first_seen_at, updated_at, held_by_user, closed_at)
+                     VALUES (?1, 'claude', ?1, 'o', 's', 'r', 'b', '/w', '/w', 'idle', 't', 't', 't', 7, 't')",
+                    params![id],
+                )
+                .unwrap();
+        }
+        reg.clear_stopped("a").unwrap();
+        assert_eq!(reg.clear_stopped("gone"), Err("no line gone".to_string()));
+        let marks = |id: &str| -> (i64, Option<String>) {
+            reg.conn
+                .query_row(
+                    "SELECT held_by_user, closed_at FROM lines WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(marks("a"), (0, None));
+        assert_eq!(marks("b"), (7, Some("t".to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tasks_closed_on_a_merged_branch_upgrade_to_merged() {

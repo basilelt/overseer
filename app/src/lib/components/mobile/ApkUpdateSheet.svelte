@@ -3,6 +3,7 @@
   import ReleaseNotes from '../ui/ReleaseNotes.svelte';
   import { app } from '../../state.svelte';
   import { apk, at, errorText, formatSize, sheetAction } from '../../mobile/apk-update.svelte';
+  import { errorText as thrownText } from '../../error-text';
 
   const action = $derived(sheetAction(apk));
   const info = $derived(apk.info);
@@ -11,7 +12,7 @@
   const pct = $derived(apk.progress === null ? null : Math.round(apk.progress * 100));
 
   function open(url: string) {
-    apk.backend?.openUrl(url).catch((e) => app.notify(String(e?.message ?? e), 'error'));
+    apk.backend?.openUrl(url).catch((e) => app.notify(thrownText(e), 'error'));
   }
 
   function close() {

@@ -11,6 +11,7 @@
   import { batchAll, submitAll } from '../../review/linked.svelte';
   import type { Delivery, SubmitKind } from '../../review/types';
   import { app } from '../../state.svelte';
+  import { isTermKey, termIdOf } from '../../session/keys';
 
   let { store, linked = [], approve = true, onsubmitted }: { store: ReviewStore; linked?: ReviewStore[]; approve?: boolean; onsubmitted?: (kind: SubmitKind) => void } = $props();
 
@@ -21,8 +22,8 @@
 
   function targetName(d: Delivery): string {
     const tg = d.target ?? '';
-    if (tg.startsWith('term:')) {
-      const term = app.data.terms.find((x) => x.id === tg.slice(5));
+    if (isTermKey(tg)) {
+      const term = app.data.terms.find((x) => x.id === termIdOf(tg));
       if (term) return `${agentName(app.agents, term.agent ?? 'shell')} · ${term.title}`;
     }
     if (tg.startsWith('tmux:')) return `tmux ${tg.slice(5)}`;

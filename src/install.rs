@@ -975,13 +975,8 @@ pub fn routes(method: &str, segs: &[&str], body: &Value, state_dir: &Path) -> Op
     Some((200, json!({ "dryRun": !apply, "results": results })))
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
-    let c = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    c(a) == c(b)
-}
-
 pub fn owns_globals(state_dir: &Path) -> bool {
-    same_dir(state_dir, &crate::platform_state_dir())
+    crate::util::same_path(state_dir, &crate::platform_state_dir())
 }
 
 pub fn points_elsewhere(t: &Target, state_dir: &Path) -> bool {

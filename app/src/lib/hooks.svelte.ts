@@ -5,6 +5,7 @@ import { t } from './i18n.svelte';
 import { saveSettings, settings } from './settings/settings.svelte';
 import { app } from './state.svelte';
 import type { HooksStatus } from './types';
+import { errorText } from './error-text';
 
 export const hooks = $state<{ status: HooksStatus | null; host: string | null; later: string[]; busy: boolean }>({ status: null, host: null, later: [], busy: false });
 
@@ -32,7 +33,7 @@ export async function setHooks(agents: string[], on: boolean) {
     else if (o.codexTrust) app.notify(t('hooks.codexTrust'));
     else if (o.done.length) app.notify(t(on ? 'hooks.installed' : 'hooks.removed', { agents: o.done.join(', ') }));
   } catch (e) {
-    app.notify(t('hooks.failed', { error: String((e as Error)?.message ?? e) }), 'error');
+    app.notify(t('hooks.failed', { error: errorText(e) }), 'error');
   } finally {
     hooks.busy = false;
     await loadHooks(true);

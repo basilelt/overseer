@@ -26,6 +26,7 @@
   import { panelKey } from '../../extensions/panel-key';
   import { extensions } from '../../extensions/extensions.svelte';
   import { runExtCommand } from '../../extensions/run';
+  import { errorText } from '../../error-text';
 
   registerMore();
 
@@ -70,7 +71,7 @@
           .map((a): Cmd => ({ id: `new-${a.id}`, label: t('palette.newSession', { name: a.name }), agent: a.id, section: 'actions', run: () => app.newSession(a.id) })),
         ...app.agents
           .filter(canInstall)
-          .map((a): Cmd => ({ id: `install-${a.id}`, label: t('palette.installAgent', { name: a.name }), agent: a.id, section: 'actions', run: () => app.installAgent(a.id).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error')) })),
+          .map((a): Cmd => ({ id: `install-${a.id}`, label: t('palette.installAgent', { name: a.name }), agent: a.id, section: 'actions', run: () => app.installAgent(a.id).catch((e) => app.notify(errorText(e), 'error')) })),
       ]
     : [];
 
@@ -154,7 +155,7 @@
   function run(c: Cmd | undefined) {
     if (!c) return;
     onclose();
-    Promise.resolve(c.run()).catch((e) => app.notify(String(e?.message ?? e), 'error'));
+    Promise.resolve(c.run()).catch((e) => app.notify(errorText(e), 'error'));
   }
 
   function onkeydown(e: KeyboardEvent) {

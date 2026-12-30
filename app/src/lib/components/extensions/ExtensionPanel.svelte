@@ -9,6 +9,7 @@
   import type { UiNode } from '../../extensions/types';
   import { xt } from '../../extensions/strings';
   import { app } from '../../state.svelte';
+  import { errorText } from '../../error-text';
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -21,8 +22,6 @@
   let error = $state('');
   let busy = $state(false);
   let loaded = $state(false);
-
-  const msg = (e: unknown) => String((e as Error)?.message ?? e);
 
   function show(next: UiNode | null | undefined, fresh: boolean) {
     const tree = clean(next);
@@ -39,7 +38,7 @@
       const r = await call();
       if (r.ui) show(r.ui, fresh);
     } catch (e) {
-      error = msg(e);
+      error = errorText(e);
     } finally {
       busy = false;
       loaded = true;

@@ -6,6 +6,7 @@
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { DISCOURAGED_KIND, DeviceKeyModel, KEY_KINDS, RECOMMENDED_KIND, COLLAPSE_OVER, isMldsa, kindLabel, shortKey } from '../../mobile/device-key.svelte';
+  import { errorText } from '../../error-text';
 
   let { model }: { model?: DeviceKeyModel } = $props();
   const m = untrack(() => model) ?? new DeviceKeyModel(() => app.client);
@@ -17,7 +18,7 @@
       await app.client?.copyText(text);
       app.notify(t('mobile.key.copied'));
     } catch (e) {
-      app.notify(t('mobile.key.copyFailed', { error: String((e as Error)?.message ?? e) }), 'error');
+      app.notify(t('mobile.key.copyFailed', { error: errorText(e) }), 'error');
     }
   }
 </script>

@@ -5,6 +5,7 @@ import { REVIEW_PREFIX } from '../review/keys';
 import { isShellItem } from '../agents';
 import { TEXT_FIELD } from '../review/walk-key';
 import { indexBy } from '../index-by';
+import { isLineKey, isTermKey, termIdOf } from '../session/keys';
 
 export type TabKind = 'agent' | 'chat' | 'shell' | 'browser' | 'review' | 'graph' | 'worktrees' | 'system' | 'usage' | 'prs' | 'acp';
 
@@ -20,6 +21,7 @@ export type TabComponent = Component<{ tabKey: string; tab: TabInfo; focused: bo
 export interface TabKindDef {
   prefix: string;
   load?: () => Promise<TabComponent | null>;
+  sidePanel?: false;
 }
 
 export const TAB_KINDS: Partial<Record<TabKind, TabKindDef>> = {
@@ -37,11 +39,13 @@ registerTabKind('review', {
 
 registerTabKind('graph', {
   prefix: 'graph:',
+  sidePanel: false,
   load: () => import('../git/GraphTabKind.svelte').then((m) => m.default as TabComponent),
 });
 
 registerTabKind('worktrees', {
   prefix: 'worktrees:',
+  sidePanel: false,
   load: () => import('../git/WorktreesTabKind.svelte').then((m) => m.default as TabComponent),
 });
 
@@ -65,6 +69,8 @@ registerTabKind('acp', {
   load: () => import('../acp/AcpTab.svelte').then((m) => m.default as TabComponent),
 });
 
+export const hidesSidePanel = (key: string): boolean => Object.values(TAB_KINDS).some((def) => def.sidePanel === false && key.startsWith(def.prefix));
+
 export function tabInfo(key: string, items: SidebarItem[], mode?: (item: SidebarItem) => 'chat' | 'terminal'): TabInfo | null {
   for (const [kind, def] of Object.entries(TAB_KINDS) as [TabKind, TabKindDef][]) {
     if (key.startsWith(def.prefix)) return { key, kind, arg: key.slice(def.prefix.length) };
@@ -81,7 +87,7 @@ export function rememberTerms(termOf: Map<string, string>, items: SidebarItem[],
 }
 
 export function followTerm(key: string, items: SidebarItem[], termOf: Map<string, string>): string | null {
-  const id = key.startsWith('line:') ? termOf.get(key) : undefined;
+  const id = isLineKey(key) ? termOf.get(key) : undefined;
   if (!id) return null;
   const shell = indexBy(items, 'shellTerm', (i) => (i.lineId ? null : i.termId)).get(id);
   if (shell) return shell.key;
@@ -117,15 +123,15 @@ export function stripScroll(view: { left: number; width: number; scroll: number 
 }
 
 export function exitedTerm(key: string, terms: { id: string; exited: boolean }[]): string | null {
-  if (!key.startsWith('term:')) return null;
-  const id = key.slice(5);
+  if (!isTermKey(key)) return null;
+  const id = termIdOf(key);
   return terms.some((t) => t.id === id && t.exited) ? id : null;
 }
 
 export function endTarget(key: string, items: SidebarItem[]): { line: string } | { term: string } | null {
   const it = items.find((i) => i.key === key);
   if (it?.lineId) return { line: it.lineId };
-  if (it?.termId && key.startsWith('term:')) return { term: it.termId };
+  if (it?.termId && isTermKey(key)) return { term: it.termId };
   return null;
 }
 

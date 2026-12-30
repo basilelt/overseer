@@ -12,13 +12,15 @@
   import { shortPath } from '../../dirs';
   import { hint } from '../../commands/keyboard';
   import AgentGlyph from '../ui/AgentGlyph.svelte';
+  import { errorText } from '../../error-text';
+  import { isGroupKey } from '../../session/keys';
 
   const view = $derived(
     emptyPane({
       sidebarMode: app.sidebarMode,
       workspaceId: app.workspaceId,
       workspace: app.currentWorkspace,
-      members: app.sidebarMode === 'workspaces' && !app.workspaceId.startsWith('group:') ? app.membersOf(app.workspaceId).length : 0,
+      members: app.sidebarMode === 'workspaces' && !isGroupKey(app.workspaceId) ? app.membersOf(app.workspaceId).length : 0,
       agents: app.agents,
       defaultAgent: settings.defaultAgent,
       connected: app.connected,
@@ -27,7 +29,7 @@
   const ws = $derived(view.workspace);
 
   function start(id: string) {
-    app.newSession(id).catch((e) => app.notify(String((e as Error)?.message ?? e), 'error'));
+    app.newSession(id).catch((e) => app.notify(errorText(e), 'error'));
   }
 </script>
 

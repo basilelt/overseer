@@ -1,4 +1,4 @@
-import { findAgent, pickAgent } from '../agents';
+import { findAgent, pickAgent, DEFAULT_PTY } from '../agents';
 import { app } from '../state.svelte';
 import { settings } from '../settings/settings.svelte';
 import { newTabKey } from '../tabs/tabs';
@@ -11,6 +11,8 @@ import { githubApi } from './api';
 import type { ReviewRequest, StartedReview } from './types';
 import type { Term } from '../types';
 import { hostKey } from '../window';
+import { termKey } from '../session/keys';
+import { launchDefaults } from '../settings/launch';
 
 export const PR_REVIEWS_KEY = newTabKey('prs', 'github');
 
@@ -32,7 +34,7 @@ export function beside(l: Layout, review: string, term: string, phone: boolean):
 function show(term: Term, worktree: string, base: string) {
   saveBase(worktree, `origin/${base}`);
   if (!app.data.terms.some((t) => t.id === term.id)) app.data = { ...app.data, terms: [...app.data.terms, term] };
-  const key = `term:${term.id}`;
+  const key = termKey(term.id);
   app.view = 'agents';
   update((l) => beside(l, reviewKey({ worktree }), key, isPhone()));
   app.selectedKey = key;
@@ -71,15 +73,11 @@ export async function startReview(pr: ReviewRequest): Promise<StartedReview | nu
   const client = app.requireClient();
   const agentId = pickAgent(app.agents, settings.defaultAgent);
   const agent = findAgent(app.agents, agentId);
-  const same = agentId === settings.defaultAgent;
   const [owner, name] = pr.repo.split('/');
   const known = new Set(app.data.terms.map((t) => t.id));
   const res = await githubApi(client).startReview(owner, name, pr.number, {
-    agent: agentId,
-    model: same ? settings.defaultModel || undefined : undefined,
-    effort: same && agent?.efforts?.includes(settings.defaultEffort) ? settings.defaultEffort : undefined,
-    cols: 120,
-    rows: 32,
+    ...launchDefaults(agentId, app.agents),
+    ...DEFAULT_PTY,
   });
   const started = gt('started', { agent: agent?.name ?? agentId, n: pr.number });
   if ('pending' in res) {

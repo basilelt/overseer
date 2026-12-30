@@ -1,7 +1,8 @@
+use crate::http::{bad, Res};
 use crate::registry::db;
 use crate::registry::Registry;
 use crate::status;
-use crate::tasks::{self, bad, Res, Task};
+use crate::tasks::{self, Task};
 use crate::util::ulid;
 use crate::Ctx;
 use serde_json::{json, Value};
@@ -237,9 +238,7 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         + 1;
     stop_reviewers(ctx, &reg, &w.id);
     let voters = reviewers.len() + 1;
-    let base = crate::git::git(&w.project, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "the base branch".into());
+    let base = crate::git::current_branch(&w.project).unwrap_or_else(|| "the base branch".into());
     let now = crate::util::now_ms();
     let mut fresh: Vec<Task> = reviewers
         .iter()

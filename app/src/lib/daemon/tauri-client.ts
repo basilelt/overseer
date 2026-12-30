@@ -1,7 +1,7 @@
 import { eventBatcher } from './event-batch';
 import * as CMD from './tauri-commands';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { DaemonError, type ConnectOptions, type DaemonClient, type TermIO } from './client';
+import { DaemonError, daemonError, type ConnectOptions, type DaemonClient, type TermIO } from './client';
 import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
 
 const native = Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array };
@@ -48,10 +48,7 @@ export class TauriDaemon implements DaemonClient {
 
   async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const res = await invoke<RawResponse>(CMD.daemonRequest, this.s({ method, path, body: body ?? null }));
-    if (res.status >= 400) {
-      const msg = typeof res.body === 'object' && res.body && 'error' in res.body ? String(res.body.error) : `HTTP ${res.status}`;
-      throw new DaemonError(res.status, msg, res.body);
-    }
+    if (res.status >= 400) throw daemonError(res.status, res.body);
     return res.body as T;
   }
 

@@ -166,7 +166,7 @@ fn region(
     let mut r = Region {
         worktree: wt.to_string(),
         name: name_of(wt),
-        branch: crate::git::git(wt, &["symbolic-ref", "--short", "-q", "HEAD"]),
+        branch: crate::git::current_branch(wt),
         parent,
         tree: tree(wt),
         ..Default::default()

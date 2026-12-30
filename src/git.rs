@@ -111,6 +111,17 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+pub fn current_branch(dir: &str) -> Option<String> {
+    git(dir, &["symbolic-ref", "-q", "--short", "HEAD"]).filter(|b| !b.is_empty())
+}
+
+pub fn valid_branch(dir: &str, b: &str) -> Result<(), String> {
+    if b.starts_with('-') || git(dir, &["check-ref-format", "--branch", b]).is_none() {
+        return Err(format!("'{b}' is not a valid branch name"));
+    }
+    Ok(())
+}
+
 pub fn git(dir: &str, args: &[&str]) -> Option<String> {
     let out = match run_in("git", dir, args, limit_for(args)) {
         Ok(o) => o,
@@ -254,8 +265,7 @@ impl Git {
                 let main = common.strip_suffix("/.git").unwrap_or(&common);
                 format!("local:{main}")
             });
-        let branch =
-            git(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|b| !b.is_empty());
+        let branch = current_branch(&top);
         let email = git(&top, &["config", "user.email"]).filter(|e| !e.is_empty());
         (
             Some(WtInfo {
@@ -389,20 +399,47 @@ fn list_worktrees(dir: &str) -> Vec<Worktree> {
     let Some(out) = git(dir, &["worktree", "list", "--porcelain"]) else {
         return vec![];
     };
-    let mut res: Vec<Worktree> = vec![];
+    parse_worktrees(&out)
+        .into_iter()
+        .map(|e| Worktree {
+            path: e.path,
+            branch: e.branch,
+            prunable: e.prunable,
+        })
+        .collect()
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Entry {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub locked: bool,
+    pub prunable: bool,
+    pub bare: bool,
+}
+
+pub fn parse_worktrees(out: &str) -> Vec<Entry> {
+    let mut res: Vec<Entry> = vec![];
     for line in out.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
-            res.push(Worktree {
+            res.push(Entry {
                 path: p.to_string(),
-                branch: None,
-                prunable: false,
+                ..Default::default()
             });
-        } else if let Some(w) = res.last_mut() {
-            if let Some(b) = line.strip_prefix("branch ") {
-                w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
-            } else if line.starts_with("prunable") {
-                w.prunable = true;
-            }
+            continue;
+        }
+        let Some(w) = res.last_mut() else { continue };
+        if let Some(h) = line.strip_prefix("HEAD ") {
+            w.head = Some(h.to_string());
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        } else if line == "locked" || line.starts_with("locked ") {
+            w.locked = true;
+        } else if line == "prunable" || line.starts_with("prunable ") {
+            w.prunable = true;
+        } else if line == "bare" {
+            w.bare = true;
         }
     }
     res
@@ -453,6 +490,44 @@ pub mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_branch_and_valid_branch_answer_for_a_checkout() {
+        let d = tmp("branch");
+        fixture::run(&d, &["init", "-q"]);
+        fixture::run(&d, &["commit", "-q", "--allow-empty", "-m", "i"]);
+        let dir = d.to_str().unwrap();
+        assert_eq!(current_branch(dir).as_deref(), Some("main"));
+        fixture::run(&d, &["checkout", "-q", "--detach"]);
+        assert_eq!(current_branch(dir), None);
+        assert_eq!(valid_branch(dir, "feat/x"), Ok(()));
+        for bad in ["-x", "a b", "a..b"] {
+            assert_eq!(
+                valid_branch(dir, bad),
+                Err(format!("'{bad}' is not a valid branch name"))
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn worktree_porcelain_reads_every_attribute() {
+        let w = parse_worktrees(
+            "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /b\nbare\n\nworktree /l\nHEAD def\ndetached\nlocked why\nprunable gone\n",
+        );
+        assert_eq!(w.len(), 3);
+        assert_eq!(
+            (
+                w[0].path.as_str(),
+                w[0].head.as_deref(),
+                w[0].branch.as_deref()
+            ),
+            ("/r", Some("abc"), Some("main"))
+        );
+        assert!(!w[0].locked && !w[0].prunable && !w[0].bare);
+        assert!(w[1].bare);
+        assert!(w[2].locked && w[2].prunable && w[2].branch.is_none());
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sb-git-{tag}-{}", std::process::id()));

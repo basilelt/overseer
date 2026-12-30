@@ -235,8 +235,7 @@ pub fn serve(r: &Request, s: &mut dyn Write) -> bool {
 
 fn stream(s: &mut dyn Write) {
     let (rx, first) = hub().subscribe();
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n";
-    if s.write_all(head.as_bytes()).is_err() {
+    if s.write_all(crate::http::SSE_HEAD.as_bytes()).is_err() {
         return;
     }
     if let Some(f) = first {

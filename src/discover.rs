@@ -1,13 +1,11 @@
 use crate::git::Git;
-use crate::registry::Registry;
+use crate::http::Res;
 use crate::Ctx;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-type Res<T> = Result<T, (u16, String)>;
 
 const DEPTH: usize = 3;
 const SKIP: &[&str] = &["node_modules", "target", ".venv"];
@@ -63,7 +61,7 @@ pub fn run(ctx: &Ctx) -> Res<Value> {
         DEPTH,
         std::slice::from_ref(&ctx.config.worktree_dir),
     );
-    let reg = Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    let reg = crate::registry::db(ctx)?;
     let sql = |e: rusqlite::Error| -> (u16, String) { (500, e.to_string()) };
     let known: HashSet<String> = {
         let mut st = reg.conn.prepare("SELECT path FROM projects").map_err(sql)?;

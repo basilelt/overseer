@@ -35,6 +35,9 @@
   import { tick, untrack } from 'svelte';
   import { isDone, isQueued, isRunning, isTesting } from '../../kanban/task-status';
   import { fallbackProjectColor } from './project-colors';
+  import { errorText } from '../../error-text';
+  import { lineKey, termKey } from '../../session/keys';
+  import { patchOptimistic, replaceTask } from '../../kanban/task-store';
 
   let search = $state('');
   let project = $state(app.sidebarMode === 'workspaces' && app.currentWorkspace ? (app.currentWorkspace.path ?? '') : '');
@@ -169,11 +172,6 @@
   }
 
   const colLabel = (s: TaskStatus) => t(`kanban.col.${s}` as Key);
-  const errText = (e: unknown) => String((e as Error)?.message ?? e);
-
-  function replace(task: Task) {
-    app.data = { ...app.data, tasks: app.data.tasks.map((x) => (x.id === task.id ? task : x)) };
-  }
 
   function links(task: Task, on: boolean) {
     chain = on && (task.dependsOn?.length || linked.has(task.id)) ? chainOf(task.id, app.data.tasks) : null;
@@ -197,11 +195,11 @@
       else if (action === 'reject') next = await app.api.reviewTask(task.id, 'reject');
       if (next && reranked && next.rank !== rank) next = await app.api.patchTask(task.id, { rank });
       else if (!next) next = await app.api.patchTask(task.id, action === 'patch' || action === 'complete' ? { status, ...(reranked ? { rank } : {}) } : { rank });
-      replace(next);
+      replaceTask(next);
       if (action === 'complete') holdSession(task);
     } catch (e) {
       app.data = { ...app.data, tasks: revertTask(app.data.tasks, prev) };
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -209,14 +207,8 @@
     const flags = quadrantFlags(q);
     if (task.urgent === flags.urgent && task.important === flags.important) return;
     const prev = app.data.tasks.find((x) => x.id === task.id) ?? task;
-    replace({ ...prev, ...flags });
     live = t('kanban.matrixMoved', { n: task.number, q: t(`kanban.q.${q}` as Key) });
-    try {
-      replace(await app.api.patchTask(task.id, flags));
-    } catch (e) {
-      replace(prev);
-      app.notify(errText(e), 'error');
-    }
+    await patchOptimistic(prev, flags);
   }
 
   async function organize() {
@@ -228,7 +220,7 @@
       app.notify(t('kanban.organizeStarted'));
     } catch (e) {
       if ((e as { status?: number })?.status === 409) app.notify(t('kanban.organizeNothing'));
-      else app.notify(errText(e), 'error');
+      else app.notify(errorText(e), 'error');
     } finally {
       organizeBusy = false;
     }
@@ -260,13 +252,7 @@
 
   async function rename(task: Task, title: string) {
     const prev = app.data.tasks.find((x) => x.id === task.id) ?? task;
-    replace({ ...prev, title });
-    try {
-      replace(await app.api.patchTask(task.id, { title }));
-    } catch (e) {
-      replace(prev);
-      app.notify(errText(e), 'error');
-    }
+    await patchOptimistic(prev, { title });
   }
 
   async function start(task: Task, inPlace = false, force = false) {
@@ -276,9 +262,9 @@
     }
     if (inFlight(`start:${task.id}`)) return;
     try {
-      replace(await single(`start:${task.id}`, () => app.api.startTask(task.id, { inPlace })));
+      replaceTask(await single(`start:${task.id}`, () => app.api.startTask(task.id, { inPlace })));
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -289,7 +275,7 @@
       await app.api.deleteTask(task.id);
     } catch (e) {
       app.data = { ...app.data, tasks: before };
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     }
   }
 
@@ -302,15 +288,15 @@
   }
 
   function holdSession(task: Task) {
-    const key = `line:${task.lineId}`;
+    const key = lineKey(task.lineId!);
     if (task.lineId && app.items.some((i) => i.key === key && !isOff(i))) holdAll({ kind: 'items', keys: [key] }, 'hold');
   }
 
   function open(task: Task) {
     if (suppressClick) return;
     if (isTesting(task.status)) app.open('review', task.id);
-    else if (isSession(task) && task.lineId) app.select(`line:${task.lineId}`);
-    else if (isRunning(task.status) && (task.lineId || task.termId)) app.select(task.lineId ? `line:${task.lineId}` : `term:${task.termId}`);
+    else if (isSession(task) && task.lineId) app.select(lineKey(task.lineId));
+    else if (isRunning(task.status) && (task.lineId || task.termId)) app.select(task.lineId ? lineKey(task.lineId!) : termKey(task.termId!));
   }
 
   async function refresh() {
@@ -318,7 +304,7 @@
     try {
       await app.refresh();
     } catch (e) {
-      app.notify(errText(e), 'error');
+      app.notify(errorText(e), 'error');
     } finally {
       refreshing = false;
     }

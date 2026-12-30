@@ -3,14 +3,13 @@ import { t } from '../i18n.svelte';
 import { requirePath, savePasted } from '../kanban/task-attachments';
 import { savePasteAll, uploadFailures, uploadList } from '../upload-pipeline';
 import { fileInfos, planPaste, refusalMessage, uploadedPath } from '../uploads';
+import { errorText } from '../error-text';
 
 export interface ComposeAttachDeps {
   client: Pick<DaemonClient, 'savePaste' | 'uploadFile'>;
   clipboardImage: () => Promise<string | null>;
   notify: (text: string, kind?: 'info' | 'error', action?: undefined, entry?: 'upload') => void;
 }
-
-const message = (e: unknown) => String((e as Error)?.message ?? e);
 
 export async function attachImages(files: File[], deps: ComposeAttachDeps): Promise<string[]> {
   const { client, notify } = deps;
@@ -21,7 +20,7 @@ export async function attachImages(files: File[], deps: ComposeAttachDeps): Prom
       notify(refusalMessage(plan), 'error');
       return [];
     }
-    const saved = await savePasteAll(files, (name, bytes) => savePasted(client, name, bytes), (name, e) => notify(t('upload.pasteFailed', { name, error: message(e) }), 'error'));
+    const saved = await savePasteAll(files, (name, bytes) => savePasted(client, name, bytes), (name, e) => notify(t('upload.pasteFailed', { name, error: errorText(e) }), 'error'));
     if (!saved) return [];
     paths = saved;
   } else {

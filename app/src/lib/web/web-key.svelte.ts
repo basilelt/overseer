@@ -1,8 +1,7 @@
 import type { DaemonClient } from '../daemon/client';
 import type { DeviceKey } from '../types';
 import { keyImportReason } from './key-errors';
-
-const message = (e: unknown) => String((e as Error)?.message ?? e);
+import { errorText } from '../error-text';
 
 export type KeyErrorText = (reason: 'encrypted' | 'unsupported' | 'invalid') => string;
 
@@ -25,7 +24,7 @@ export class WebKeyModel {
       this.key = (await go()) ?? this.key;
     } catch (e) {
       const reason = keyImportReason(e);
-      this.error = reason ? this.reasonText(reason) : message(e);
+      this.error = reason ? this.reasonText(reason) : errorText(e);
     }
   }
 

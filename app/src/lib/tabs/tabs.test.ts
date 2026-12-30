@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SidebarItem } from '../session/grouping';
 import type { Term } from '../types';
-import { applyShortcut, coarsePointer, focusSession, followTerm, newTabKey, refocusReview, rememberTerms, registerTabKind, stripScroll, TAB_KINDS, tabInfo, tabTitle, type TabKindDef } from './tabs';
+import { applyShortcut, coarsePointer, focusSession, followTerm, newTabKey, refocusReview, rememberTerms, registerTabKind, stripScroll, TAB_KINDS, tabInfo, hidesSidePanel, tabTitle, type TabKindDef } from './tabs';
 import { addTabs, layoutFromTabs, renameTab, reorderTab, split, switchLayout, workspace } from '../workspace/workspace.svelte';
 
 describe('tab shortcuts', () => {
@@ -255,5 +255,12 @@ describe('coarsePointer', () => {
   it('is false without matchMedia', () => {
     vi.stubGlobal('matchMedia', undefined);
     expect(coarsePointer()).toBe(false);
+  });
+});
+
+describe('hidesSidePanel', () => {
+  it('is true for the full-width graph and worktree tabs only', () => {
+    const keys = ['graph:/repo', 'worktrees:/repo', 'line:1', 'term:1', 'review:line:1', 'system:', ''];
+    expect(keys.filter(hidesSidePanel)).toEqual(['graph:/repo', 'worktrees:/repo']);
   });
 });

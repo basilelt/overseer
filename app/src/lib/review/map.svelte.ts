@@ -4,6 +4,7 @@ import type { MapFile, MapLink, MapRegion, ReviewMap, ReviewTarget } from './typ
 import { readItem, writeItem, KEY_REVIEW_VIEW } from '../storage';
 import { OneShot } from '../timer';
 import type { Arrow } from './review-keys';
+import { errorText } from '../error-text';
 
 export const SIGNALS = ['logic', 'reach', 'contract', 'struggle', 'untested', 'unseen'] as const;
 export type Signal = (typeof SIGNALS)[number];
@@ -357,7 +358,7 @@ export class ReviewMapStore {
       this.error = '';
     } catch (e) {
       if (n !== this.seq) return;
-      this.error = String((e as Error)?.message ?? e);
+      this.error = errorText(e);
       this.want = '';
     } finally {
       if (n === this.seq) this.loading = false;

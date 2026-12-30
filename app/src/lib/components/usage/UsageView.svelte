@@ -14,6 +14,7 @@
   import { toggleUsageAgentHidden, usageAgentCards, visibleUsageGroups } from '../../usage/filter';
   import { creditsNote, ust } from '../../usage/strings';
   import type { UsageBy, UsageGroup, UsageRange } from '../../usage/types';
+  import { lineKey } from '../../session/keys';
 
   let { compact = false }: { compact?: boolean } = $props();
 
@@ -67,7 +68,7 @@
 
   function openSession(g: UsageGroup) {
     if (!g.lineId) return;
-    const key = `line:${g.lineId}`;
+    const key = lineKey(g.lineId);
     if (!app.items.some((i) => i.key === key)) return;
     app.open(null);
     app.select(key);

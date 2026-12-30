@@ -11,6 +11,7 @@
   import { level, type Level } from '../../severity';
   import type { SysProc } from '../../system/types';
   import Spark from './Spark.svelte';
+  import { lineKey, termKey } from '../../session/keys';
 
   let { compact = false }: { compact?: boolean } = $props();
 
@@ -57,7 +58,7 @@
   }
 
   function openAgent(termId: string, lineId: string | null) {
-    const key = [lineId ? `line:${lineId}` : null, `term:${termId}`].find((k) => k && app.items.some((i) => i.key === k));
+    const key = [lineId ? lineKey(lineId) : null, termKey(termId)].find((k) => k && app.items.some((i) => i.key === k));
     if (key) {
       app.open(null);
       app.select(key);

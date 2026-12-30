@@ -1,11 +1,9 @@
-use crate::http::{err, respond_raw, Request};
+use crate::http::{err, respond_raw, Request, Res};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::PathBuf;
 
 pub const CAP: usize = 2000;
-
-type Res<T> = Result<T, (u16, String)>;
 
 pub fn serve(r: &Request, s: &mut dyn Write) -> bool {
     if r.method != "GET" || r.path.trim_matches('/') != "v1/fs/dirs" {

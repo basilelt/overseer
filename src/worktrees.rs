@@ -1,7 +1,8 @@
 use crate::board::publish;
 use crate::git::git_out;
-use crate::git::{git, Git};
-use crate::http::res;
+pub use crate::git::Entry;
+use crate::git::{git, parse_worktrees, Git};
+use crate::http::{bad, conflict, res, Res};
 use crate::util::percent_decode;
 use crate::util::{format_rfc3339, ticket};
 use crate::{Ctx, Line};
@@ -12,21 +13,11 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-pub type Res<T> = Result<T, (u16, String)>;
-
 static CREATE: Mutex<()> = Mutex::new(());
 type Sizes = HashMap<String, (Instant, Option<u64>, bool)>;
 static SIZES: Mutex<Option<Sizes>> = Mutex::new(None);
 const SIZE_TTL: Duration = Duration::from_secs(600);
 const DAY_MS: i64 = 86_400_000;
-
-fn bad(m: impl Into<String>) -> (u16, String) {
-    (400, m.into())
-}
-
-fn conflict(m: impl Into<String>) -> (u16, String) {
-    (409, m.into())
-}
 
 pub fn project(path: &str) -> Res<(String, String)> {
     crate::tasks::main_root(&mut Git::default(), path)
@@ -122,9 +113,7 @@ pub fn default_branch(root: &str) -> String {
             return b.into();
         }
     }
-    git(root, &["symbolic-ref", "-q", "--short", "HEAD"])
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "HEAD".into())
+    crate::git::current_branch(root).unwrap_or_else(|| "HEAD".into())
 }
 
 type Landed = HashMap<(String, String), (Instant, bool)>;
@@ -362,13 +351,6 @@ pub fn start_point(root: &str, name: &str) -> String {
     }
 }
 
-fn valid_branch(root: &str, b: &str) -> Res<()> {
-    if b.starts_with('-') || git(root, &["check-ref-format", "--branch", b]).is_none() {
-        return Err(bad(format!("'{b}' is not a valid branch name")));
-    }
-    Ok(())
-}
-
 fn short_time(ms: i64) -> String {
     let t = format_rfc3339(ms);
     format!("{}{}-{}{}", &t[5..7], &t[8..10], &t[11..13], &t[14..16])
@@ -407,7 +389,7 @@ pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
     let explicit = n.branch.map(str::trim).filter(|b| !b.is_empty());
     let branch = match explicit {
         Some(b) => {
-            valid_branch(&root, b)?;
+            crate::git::valid_branch(&root, b).map_err(bad)?;
             b.to_string()
         }
         None => {
@@ -432,7 +414,7 @@ pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
                     return Err(conflict("no free branch name"));
                 }
             }
-            valid_branch(&root, &b)?;
+            crate::git::valid_branch(&root, &b).map_err(bad)?;
             b
         }
     };
@@ -487,43 +469,10 @@ pub fn announce(root: String, path: String) {
     });
 }
 
-#[derive(Default, Clone, Debug)]
-pub struct Entry {
-    pub path: String,
-    pub head: Option<String>,
-    pub branch: Option<String>,
-    pub locked: bool,
-    pub prunable: bool,
-    pub bare: bool,
-}
-
 pub fn entries(root: &str) -> Vec<Entry> {
-    let Some(out) = git(root, &["worktree", "list", "--porcelain"]) else {
-        return vec![];
-    };
-    let mut res: Vec<Entry> = vec![];
-    for line in out.lines() {
-        if let Some(p) = line.strip_prefix("worktree ") {
-            res.push(Entry {
-                path: p.to_string(),
-                ..Default::default()
-            });
-            continue;
-        }
-        let Some(w) = res.last_mut() else { continue };
-        if let Some(h) = line.strip_prefix("HEAD ") {
-            w.head = Some(h.to_string());
-        } else if let Some(b) = line.strip_prefix("branch ") {
-            w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
-        } else if line == "locked" || line.starts_with("locked ") {
-            w.locked = true;
-        } else if line == "prunable" || line.starts_with("prunable ") {
-            w.prunable = true;
-        } else if line == "bare" {
-            w.bare = true;
-        }
-    }
-    res
+    git(root, &["worktree", "list", "--porcelain"])
+        .map(|out| parse_worktrees(&out))
+        .unwrap_or_default()
 }
 
 use crate::layout::inside;

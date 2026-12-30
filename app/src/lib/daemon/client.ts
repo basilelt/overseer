@@ -68,6 +68,11 @@ export class DaemonError extends Error {
   }
 }
 
+export function daemonError(status: number, body: unknown): DaemonError {
+  const message = typeof body === 'object' && body && 'error' in body ? String(body.error) : `HTTP ${status}`;
+  return new DaemonError(status, message, body);
+}
+
 export const isWebBuild = (): boolean => import.meta.env.VITE_WEB === '1';
 
 export function mockSelected(): boolean {

@@ -1090,8 +1090,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         return attach(&tmux, plan, launch);
     }
     let reg = Registry::open(&ctx.state_dir)?;
-    reg.set_mark(&l.id, "held_by_user", None)?;
-    reg.set_mark(&l.id, "closed_at", None)?;
+    reg.clear_stopped(&l.id)?;
     log_action(
         ctx,
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
@@ -1203,7 +1202,7 @@ pub fn notes<T>(
 ) -> Result<(Line, T, Vec<serde_json::Value>), crate::notes::Err> {
     let lines = scan(ctx).map_err(|e| (500, e))?;
     let mut l = find_line(&lines, q).map_err(|e| (404, e))?.clone();
-    let mut reg = Registry::open(&ctx.state_dir).map_err(|e| (500, e))?;
+    let mut reg = crate::registry::db(ctx)?;
     let (out, notes) = crate::notes::update(&mut reg, &l.id, f)?;
     l.notes = notes.clone();
     Ok((l, out, notes))
@@ -1236,8 +1235,7 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
     let l = find_line(&lines, &id)?;
     let plan = resume_plan(ctx, &lines, l, Launch::Terminal)?;
     let reg = Registry::open(&ctx.state_dir)?;
-    reg.set_mark(&l.id, "held_by_user", None)?;
-    reg.set_mark(&l.id, "closed_at", None)?;
+    reg.clear_stopped(&l.id)?;
     if let (Some(t), Ok(p)) = (ctx.tmux.as_ref(), std::env::var("TMUX_PANE")) {
         let _ = t.set_pane_option(&p, "@sb_held", None);
     }

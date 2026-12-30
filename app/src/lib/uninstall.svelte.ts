@@ -3,13 +3,14 @@ import { isTauri } from './platform';
 import { t } from './i18n.svelte';
 import { app } from './state.svelte';
 import type { UninstallReport } from './types';
+import { errorText } from './error-text';
 
 export type UninstallPhase = 'idle' | 'planning' | 'confirm' | 'applying' | 'done' | 'error';
 
 export const uninstall = $state<{ phase: UninstallPhase; report: UninstallReport | null; error: string }>({ phase: 'idle', report: null, error: '' });
 
 function fail(e: unknown) {
-  uninstall.error = String((e as Error)?.message ?? e) || t('uninstall.failed');
+  uninstall.error = errorText(e) || t('uninstall.failed');
   uninstall.phase = 'error';
 }
 

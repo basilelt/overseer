@@ -7,6 +7,7 @@
   import { settings } from '../../settings/settings.svelte';
   import { findAgent, pickAgent, isAgentId } from '../../agents';
   import { organizer } from '../../workspace/organize.svelte';
+  import { launchDefaults } from '../../settings/launch';
 
   const agentId = $derived(pickAgent(app.agents, settings.defaultAgent));
   const agent = $derived(findAgent(app.agents, agentId));
@@ -14,12 +15,7 @@
 
   function withAgent() {
     if (!agent) return;
-    const same = agentId === settings.defaultAgent;
-    void organizer.withAgent({
-      agent: agentId,
-      model: same ? settings.defaultModel || undefined : undefined,
-      effort: same && agent.efforts?.includes(settings.defaultEffort) ? settings.defaultEffort : undefined,
-    });
+    void organizer.withAgent(launchDefaults(agentId, app.agents));
   }
 </script>
 
