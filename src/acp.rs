@@ -53,7 +53,7 @@ fn load_timeout() -> Duration {
         std::env::var("OVERSEER_ACP_LOAD_TIMEOUT_MS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(60_000),
+            .unwrap_or(120_000),
     )
 }
 
@@ -410,6 +410,7 @@ struct Inner {
     seed: Option<String>,
     idle_gen: u64,
     boot: u64,
+    abandoned: Option<String>,
     reqs: usize,
     log_lines: usize,
     meta: Meta,
@@ -700,9 +701,15 @@ impl Session {
     }
 
     fn write_meta(&self, v: &Value) {
-        let tmp = self.dir.join("meta.json.tmp");
-        if std::fs::write(&tmp, v.to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, self.meta_file());
+        static N: AtomicU64 = AtomicU64::new(0);
+        let tmp = self.dir.join(format!(
+            "meta.json.{}.tmp",
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        if std::fs::write(&tmp, v.to_string()).is_ok()
+            && std::fs::rename(&tmp, self.meta_file()).is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 
@@ -743,6 +750,9 @@ impl Session {
             if mine != theirs {
                 return;
             }
+        }
+        if g.abandoned.is_some() && g.abandoned.as_deref() == params["sessionId"].as_str() {
+            return;
         }
         let u = &params["update"];
         if !u.is_object() {
@@ -1325,6 +1335,7 @@ impl Session {
             return;
         }
         g.busy = false;
+        g.gen += 1;
         self.set_proc(&mut g, Proc::Failed, Some(msg));
     }
 
@@ -1422,7 +1433,7 @@ impl Session {
     ) -> Result<(String, Value), CallError> {
         {
             let mut g = self.inner();
-            g.acp_id = None;
+            g.abandoned = g.acp_id.take();
             g.seed = transcript(&g.events);
         }
         conn.call("session/new", base, t)
@@ -1510,6 +1521,7 @@ impl Session {
                         return;
                     }
                     g.acp_id = Some(id);
+                    g.abandoned = None;
                     if v["modes"].is_object() {
                         g.meta.modes = v["modes"].clone();
                     }
@@ -1753,12 +1765,12 @@ impl Session {
             for (_, t) in g.terms.drain() {
                 t.kill();
             }
-            if let Some(c) = &conn {
-                c.kill();
-            }
             if g.proc != Proc::Stopped {
                 self.set_proc(&mut g, Proc::Stopped, None);
             }
+        }
+        if let Some(c) = conn {
+            c.kill();
         }
         self.save();
     }
@@ -1926,6 +1938,7 @@ fn new_inner(
         seed: None,
         idle_gen: 0,
         boot: 0,
+        abandoned: None,
         reqs: 0,
         log_lines: 0,
         meta: Meta {
@@ -2890,6 +2903,33 @@ mod tests {
         s.fail_at(second, "real failure".into());
         assert_eq!(s.inner().proc, Proc::Failed);
         assert!(!s.inner().permit);
+    }
+
+    #[test]
+    fn a_failed_boot_ignores_the_exit_of_its_own_killed_process() {
+        let (s, _c) = fake("fail-gen", "sleep 5");
+        s.inner().proc = Proc::Stopped;
+        let epoch = s.claim().unwrap().unwrap();
+        let gen = s.inner().gen;
+        s.fail_at(epoch, "bad version".into());
+        s.claim().unwrap();
+        s.on_exit(gen, "killed by a signal".into());
+        assert_eq!(s.inner().proc, Proc::Starting);
+        assert_eq!(s.inner().error, None);
+    }
+
+    #[test]
+    fn updates_for_an_abandoned_session_are_not_logged() {
+        let (s, _c) = fake("abandoned", "sleep 5");
+        s.inner().acp_id = Some("old".into());
+        {
+            let mut g = s.inner();
+            g.abandoned = g.acp_id.take();
+        }
+        s.on_update(&json!({"sessionId": "old", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late"}}}));
+        assert!(s.inner().events.is_empty());
+        s.on_update(&json!({"sessionId": "new", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}));
+        assert_eq!(s.inner().events.len(), 1);
     }
 
     #[test]
