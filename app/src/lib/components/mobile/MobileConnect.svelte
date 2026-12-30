@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/webssh.use';
   import { onMount } from 'svelte';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import X from '@lucide/svelte/icons/x';
@@ -180,9 +181,9 @@
 
   <div class="body">
     {#if screen === 'list'}
-      <p class="intro">{t(web ? 'web.connect.intro' : 'mobile.connect.intro')}</p>
+      <p class="intro">{t(web ? 'webssh.connect.intro' : 'mobile.connect.intro')}</p>
       {#if !hosts.length}
-        <p class="empty">{t(web ? 'web.connect.empty' : 'mobile.connect.empty')}</p>
+        <p class="empty">{t(web ? 'webssh.connect.empty' : 'mobile.connect.empty')}</p>
       {/if}
       <ul class="hosts">
         {#each hosts as h (h.id)}
@@ -252,9 +253,9 @@
         </label>
         {#if web}
           <label>
-            <span>{t('web.connect.relay')}</span>
+            <span>{t('webssh.connect.relay')}</span>
             <input bind:value={form.relay} placeholder="wss://relay.example.com/ssh" autocapitalize="off" autocomplete="off" spellcheck="false" inputmode="url" aria-invalid={formError === 'relay'} />
-            <small class:err={formError === 'relay'}>{fieldError('relay') ?? t('web.connect.relayHint')}</small>
+            <small class:err={formError === 'relay'}>{fieldError('relay') ?? t('webssh.connect.relayHint')}</small>
           </label>
         {:else}
         <fieldset>
@@ -302,7 +303,7 @@
       {#if app.conn.phase === 'error'}
         <div class="failure" role="alert">
           <strong>{t('conn.error')}</strong>
-          {#if hint}<p class="hint">{t((web ? `web.connect.hint.${hint}` : `mobile.connect.hint.${hint}`) as Key)}</p>{/if}
+          {#if hint}<p class="hint">{t((web ? `webssh.connect.hint.${hint}` : `mobile.connect.hint.${hint}`) as Key)}</p>{/if}
           <pre>{app.conn.error}</pre>
         </div>
         <div class="stack">

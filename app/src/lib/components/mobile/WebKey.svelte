@@ -1,4 +1,5 @@
 <script lang="ts">
+  import '../../i18n/parts/webssh.use';
   import { onMount } from 'svelte';
   import Copy from '@lucide/svelte/icons/copy';
   import { t, type Key } from '../../i18n.svelte';
@@ -22,7 +23,7 @@
       key = (await run()) ?? key;
     } catch (e) {
       const reason = keyImportReason(e);
-      error = reason ? t(`web.key.err.${reason}` as Key) : String((e as Error)?.message ?? e);
+      error = reason ? t(`webssh.key.err.${reason}` as Key) : String((e as Error)?.message ?? e);
     }
   }
 
@@ -54,7 +55,7 @@
 </script>
 
 <div class="key">
-  <p class="intro">{t('web.key.intro')}</p>
+  <p class="intro">{t('webssh.key.intro')}</p>
   {#if error && !importing}<p class="error" role="alert">{error}</p>{/if}
   {#if key}
     <span class="label">{t('mobile.key.fingerprint')}</span>
@@ -67,7 +68,7 @@
     </div>
     <h3>{t('mobile.key.howTitle')}</h3>
     <ol>
-      <li>{t('web.key.how1')}</li>
+      <li>{t('webssh.key.how1')}</li>
       <li>{t('mobile.key.how2')}</li>
     </ol>
   {:else if !error}
@@ -75,15 +76,15 @@
   {/if}
   <h3>{t('mobile.key.newTitle')}</h3>
   <div class="actions">
-    <button class="btn" onclick={renew}>{armed ? t('web.key.newConfirm') : t('web.key.new')}</button>
-    <button class="btn" onclick={() => (importing = !importing)} aria-expanded={importing}>{t('web.key.import')}</button>
+    <button class="btn" onclick={renew}>{armed ? t('webssh.key.newConfirm') : t('webssh.key.new')}</button>
+    <button class="btn" onclick={() => (importing = !importing)} aria-expanded={importing}>{t('webssh.key.import')}</button>
   </div>
   {#if importing}
-    <p class="note">{t('web.key.importHint')}</p>
+    <p class="note">{t('webssh.key.importHint')}</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
-    <textarea bind:value={pem} rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={t('web.key.import')}></textarea>
+    <textarea bind:value={pem} rows="6" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label={t('webssh.key.import')}></textarea>
     <div class="actions">
-      <button class="btn primary" disabled={!pem.trim()} onclick={doImport}>{t('web.key.importDo')}</button>
+      <button class="btn primary" disabled={!pem.trim()} onclick={doImport}>{t('webssh.key.importDo')}</button>
     </div>
   {/if}
 </div>
