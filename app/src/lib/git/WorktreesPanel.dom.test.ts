@@ -42,8 +42,10 @@ it('offers the bulk cleanup for a merged worktree known to be clean', async () =
 });
 
 it('shows a worktree git gave no answer about as unknown, never as clean or unused', async () => {
-  await show({ dirty: null, changes: null, ahead: null, behind: null, unpushed: null });
+  await show({ dirty: null, changes: null, ahead: null, behind: null, unpushed: null, merged: false });
   expect(document.querySelector('.dirty')?.textContent).toBe('?');
   expect(document.body.textContent).toContain('↑?');
+  expect(document.body.textContent).toContain('↓?');
+  expect(document.body.textContent).toContain(gt('unpushed', { n: '?' }));
   expect(document.body.textContent).toContain(gt('cleanupUnused', { n: 0 }));
 });

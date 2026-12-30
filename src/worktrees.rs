@@ -1,6 +1,6 @@
 use crate::board::publish;
 pub use crate::git::Entry;
-use crate::git::{all_or_nothing, git_out, Attempt};
+use crate::git::{all_or_nothing, git_out};
 use crate::git::{git, parse_worktrees, Git};
 use crate::http::{bad, conflict, res, Res};
 use crate::util::percent_decode;
@@ -611,6 +611,10 @@ fn facts(root: &str, e: &Entry, base: &str, main: bool) -> Facts {
     let Some(tip) = e.head.as_deref() else {
         return f;
     };
+    if tip.bytes().all(|b| b == b'0') {
+        f.unpushed = Some(0);
+        return f;
+    }
     if let Some(lr) = git(
         root,
         &[
@@ -1061,6 +1065,7 @@ fn usable(ctx: &Ctx, id: &str) -> Res<(String, Value)> {
     if w["state"] == "missing" {
         return Err(conflict("the worktree directory is missing"));
     }
+    crate::git::no_operation(w["path"].as_str().unwrap_or(id)).map_err(conflict)?;
     if w["changes"].is_null() {
         return Err(conflict(
             "could not check for uncommitted changes: git gave no answer",
@@ -1079,12 +1084,7 @@ pub fn merge_base(ctx: &Ctx, id: &str) -> Res<Value> {
     let (root, w) = usable(ctx, id)?;
     let path = w["path"].as_str().unwrap_or(id).to_string();
     let base = start_point(&root, &default_branch(&root));
-    let attempt = Attempt {
-        name: "merge",
-        operation: "merge",
-        from: &base,
-    };
-    all_or_nothing(&path, &["merge", "--no-edit", &base], &attempt).map_err(conflict)?;
+    all_or_nothing(&path, &["merge", "--no-edit", &base], "merge").map_err(conflict)?;
     publish("worktree.updated", json!({"project": root}));
     describe(ctx, &root, &path)
 }
@@ -1112,12 +1112,7 @@ pub fn cherry_pick(ctx: &Ctx, id: &str, sha: &str) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    let attempt = Attempt {
-        name: "cherry-pick",
-        operation: "cherry-pick",
-        from: &full,
-    };
-    all_or_nothing(&path, &args, &attempt).map_err(conflict)?;
+    all_or_nothing(&path, &args, "cherry-pick").map_err(conflict)?;
     let commit = git(&path, &["rev-parse", "HEAD"]).unwrap_or_default();
     publish("worktree.updated", json!({"project": root}));
     Ok(json!({"commit": commit, "worktree": describe(ctx, &root, &path)?}))

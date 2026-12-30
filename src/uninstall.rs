@@ -1,3 +1,4 @@
+use crate::git::git_out;
 use crate::registry::Registry;
 use crate::{autostart, install, power, statusline, worktrees, Ctx};
 use serde_json::{json, Value};
@@ -377,8 +378,15 @@ fn keep_root(kept: &mut Option<Vec<PathBuf>>, worktree: &str) {
     }
 }
 
-fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Option<Vec<PathBuf>> {
+#[derive(Default)]
+struct Cleaned {
+    worktrees: Vec<PathBuf>,
+    branches: Vec<(PathBuf, String)>,
+}
+
+fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> (Option<Vec<PathBuf>>, Cleaned) {
     let mut kept_roots = Some(vec![]);
+    let mut cleaned = Cleaned::default();
     for store in stores(ctx) {
         for project in subdirs(&store) {
             for wt in subdirs(&project) {
@@ -386,6 +394,7 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Option<Vec<PathBuf
                     continue;
                 }
                 let id = wt.to_string_lossy().into_owned();
+                let root = worktrees::project(&id).map(|(r, _)| PathBuf::from(r));
                 match worktrees::cleanup_where(ctx, &id, !apply, Some(&id), &owned_branch) {
                     Err((_, why)) => {
                         rep.kept("worktree", &wt, why);
@@ -400,9 +409,16 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Option<Vec<PathBuf
                         for r in p["remove"].as_array().into_iter().flatten() {
                             match r["kind"].as_str() {
                                 Some("branch") => {
-                                    rep.removed("branch", r["name"].as_str().unwrap_or_default())
+                                    let name = r["name"].as_str().unwrap_or_default();
+                                    rep.removed("branch", name);
+                                    if let Ok(root) = &root {
+                                        cleaned.branches.push((root.clone(), name.into()));
+                                    }
                                 }
-                                _ => rep.removed("worktree", &wt),
+                                _ => {
+                                    rep.removed("worktree", &wt);
+                                    cleaned.worktrees.push(wt.clone());
+                                }
                             }
                         }
                         for k in p["keep"].as_array().into_iter().flatten() {
@@ -417,20 +433,84 @@ fn worktree_dirs(ctx: &Ctx, rep: &mut Report, apply: bool) -> Option<Vec<PathBuf
             }
         }
     }
-    kept_roots
+    (kept_roots, cleaned)
 }
 
 fn keeps_reviews(kept_roots: Option<&[PathBuf]>, reviews: &Path) -> bool {
     kept_roots.is_none_or(|k| k.iter().any(|r| r.starts_with(reviews)))
 }
 
-fn home_dirs(rep: &mut Report, kept_roots: Option<&[PathBuf]>, apply: bool) {
+fn same(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
+    let unknown = Some("could not be checked for work of yours");
+    let dir = clone.to_string_lossy();
+    match git_out(&dir, &["status", "--porcelain"]) {
+        Ok(s) if s.trim().is_empty() => {}
+        Ok(_) => return Some("holds uncommitted changes"),
+        Err(_) => return unknown,
+    }
+    let trees = worktrees::entries(&dir);
+    if !trees.iter().any(|e| same(Path::new(&e.path), clone)) {
+        return unknown;
+    }
+    let left: Vec<_> = trees
+        .iter()
+        .filter(|e| {
+            !cleaned
+                .worktrees
+                .iter()
+                .any(|w| same(w, Path::new(&e.path)))
+        })
+        .collect();
+    if left
+        .iter()
+        .any(|e| !same(Path::new(&e.path), clone) && Path::new(&e.path).exists())
+    {
+        return Some("is the repository of another worktree");
+    }
+    let mut args: Vec<String> = ["rev-list", "--count", "--exclude=refs/tags/*"]
+        .map(String::from)
+        .to_vec();
+    let gone = cleaned.branches.iter().filter(|(r, _)| same(r, clone));
+    args.extend(gone.map(|(_, b)| format!("--exclude=refs/heads/{b}")));
+    args.push("--all".into());
+    let heads = left.iter().filter_map(|e| e.head.clone());
+    args.extend(heads.filter(|h| h.bytes().any(|b| b != b'0')));
+    args.extend(["--not".into(), "--remotes".into()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match git_out(&dir, &args).map(|n| n.trim().parse::<u64>()) {
+        Ok(Ok(0)) => None,
+        Ok(Ok(_)) => Some("holds commits or a stash that are on no remote"),
+        _ => unknown,
+    }
+}
+
+fn clone_with_work(reviews: &Path, cleaned: &Cleaned) -> Option<(PathBuf, &'static str)> {
+    subdirs(reviews)
+        .iter()
+        .flat_map(|owner| subdirs(owner))
+        .filter(|c| c.join(".git").exists() && c.extension().is_none_or(|e| e != "partial"))
+        .find_map(|c| holds_work(&c, cleaned).map(|why| (c, why)))
+}
+
+fn home_dirs(rep: &mut Report, kept_roots: Option<&[PathBuf]>, cleaned: &Cleaned, apply: bool) {
     let base = crate::paths::overseer_home();
     for d in crate::paths::HOME_DIRS {
         let p = base.join(d);
         if d == crate::paths::REVIEWS_DIR && keeps_reviews(kept_roots, &p) {
             rep.kept("dir", &p, "holds the repository of a kept worktree");
             continue;
+        }
+        if d == crate::paths::REVIEWS_DIR {
+            if let Some((clone, why)) = clone_with_work(&p, cleaned) {
+                rep.kept("dir", &p, format!("{} {why}", clone.display()));
+                continue;
+            }
         }
         remove_tree(rep, "dir", &p, apply);
     }
@@ -540,8 +620,8 @@ pub fn run(ctx: &Ctx, apply: bool) -> Report {
     statusline_hook(&mut rep, state_dir, apply);
     config_backups(ctx, &mut rep, apply);
     owned_dirs(&mut rep, apply);
-    let kept_roots = worktree_dirs(ctx, &mut rep, apply);
-    home_dirs(&mut rep, kept_roots.as_deref(), apply);
+    let (kept_roots, cleaned) = worktree_dirs(ctx, &mut rep, apply);
+    home_dirs(&mut rep, kept_roots.as_deref(), &cleaned, apply);
     empty_stores(ctx, &mut rep, apply);
     app_data(&mut rep, apply);
     if exists(state_dir) {

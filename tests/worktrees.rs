@@ -1104,3 +1104,20 @@ fn a_missing_worktree_keeps_commits_that_no_branch_holds() {
     assert!(e.0 == 409 && e.1.contains("1 commit(s)"), "{e:?}");
     assert!(run(&fx.root, &["worktree", "list"]).contains("loose"));
 }
+
+#[test]
+fn an_empty_unborn_worktree_can_be_cleaned_up() {
+    let fx = Fx::new("unborn");
+    let (path, _) = fx.create(&New {
+        slug: Some("probe"),
+        ..Default::default()
+    });
+    let p = Path::new(&path).parent().unwrap().join("orphan");
+    let p = p.to_str().unwrap();
+    run(
+        &fx.root,
+        &["worktree", "add", "-q", "--orphan", "-b", "sb/orphan", p],
+    );
+    let r = fx.cleanup(p, true).unwrap();
+    assert!(r["refused"].is_null(), "{r}");
+}

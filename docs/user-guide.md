@@ -2771,7 +2771,8 @@ Removing it takes one step, in two equivalent forms:
 - In the app: **Settings, Connection, Remove Overseer from this computer**. For a remote server
   the row reads **Remove Overseer from {host}** and acts on that server. The app first runs a dry
   run and lists what will be removed and what is kept with the reason (a worktree with uncommitted
-  changes is always kept). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
+  changes is always kept, and `reviews/` stays when a clone in it holds edits, a stash or commits
+  that are on no remote). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
   the app says you can delete it, and on the desktop offers **Quit Overseer**.
 - On the command line: `overseer uninstall` prints the same list (a dry run), `overseer uninstall
   --apply` does it. It works with the daemon stopped; when a daemon is running it asks the daemon

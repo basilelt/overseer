@@ -366,3 +366,40 @@ fn a_foreign_state_dir_is_refused_and_left_alone() {
     assert!(!out.status.success());
     assert!(foreign.join("thesis.txt").exists());
 }
+
+#[test]
+fn uninstall_keeps_a_review_clone_that_holds_the_users_work() {
+    let fx = Fx::new("un-clone-work", 0);
+    populate(&fx);
+    let clone = home(&fx).join(".overseer/reviews/acme/api");
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &fx.base,
+        &[
+            "clone",
+            "-q",
+            fx.wt.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(&clone, &["config", "user.email", "dev@example.com"]);
+    git(&clone, &["config", "user.name", "Dev"]);
+    let kept = |what: &str| {
+        let plan = common::out(&fx.sb(&["uninstall"]));
+        assert!(plan.contains(what), "{plan}");
+        common::out(&fx.sb(&["uninstall", "--apply"]));
+        assert!(clone.join(".git").exists(), "{what}: the clone was deleted");
+    };
+    put(&clone.join("edit.txt"), "uncommitted work");
+    kept("holds uncommitted changes");
+    git(&clone, &["stash", "push", "-q", "-u"]);
+    kept("holds commits or a stash that are on no remote");
+    git(&clone, &["stash", "drop", "-q"]);
+    let head = clone.join(".git/HEAD");
+    let text = std::fs::read(&head).unwrap();
+    put(&head, "");
+    kept("could not be checked for work of yours");
+    std::fs::write(&head, text).unwrap();
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists(), "a clone without work goes away");
+}

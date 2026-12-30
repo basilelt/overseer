@@ -59,6 +59,7 @@ pub fn limit_for(args: &[&str]) -> Duration {
                 SLOW_TIMEOUT
             }
         }
+        "submodule" if args.contains(&"update") => SLOW_TIMEOUT,
         _ => TIMEOUT,
     }
 }
@@ -223,41 +224,63 @@ pub fn conflicted(dir: &str) -> String {
         .unwrap_or_default()
 }
 
-pub struct Attempt<'a> {
-    pub name: &'a str,
-    pub operation: &'a str,
-    pub from: &'a str,
+fn left_behind(dir: &str, operation: &str) -> Option<String> {
+    match crate::git::operation(dir) {
+        Ok(Some(op)) => Some(format!(
+            "a {op} is now unfinished in this worktree: finish or abort it"
+        )),
+        Ok(None) if operation == "merge" => None,
+        Ok(None) => {
+            let staged = git_out(dir, &["diff", "--cached", "--name-only"]);
+            let staged = staged.is_ok_and(|s| !s.trim().is_empty());
+            staged.then(|| format!("the changes of the {operation} are still staged"))
+        }
+        Err(e) => Some(format!("could not check what is left in the worktree: {e}")),
+    }
 }
 
-pub fn all_or_nothing(dir: &str, args: &[&str], a: &Attempt) -> Result<(), String> {
+pub fn all_or_nothing(dir: &str, args: &[&str], name: &str) -> Result<(), String> {
     no_operation(dir)?;
-    let Err(e) = git_out(dir, args) else {
-        return Ok(());
+    let operation = args[0];
+    let out = output_within(
+        git_env(
+            command("git", dir, args)
+                .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
+                .args(args),
+        ),
+        limit_for(args),
+    );
+    let (e, stopped) = match out {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => (
+            format!(
+                "git {operation}: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            o.status.code() == Some(1),
+        ),
+        Err(e) => (format!("git {operation}: {e}"), false),
     };
-    let head = match a.operation {
-        "merge" => "MERGE_HEAD",
-        "cherry-pick" => "CHERRY_PICK_HEAD",
-        _ => "REVERT_HEAD",
-    };
-    let commit = |r: &str| {
-        let spec = format!("{r}^{{commit}}");
-        git(dir, &["rev-parse", "-q", "--verify", &spec])
-    };
-    let ours = commit(head).is_some_and(|h| commit(a.from).as_deref() == Some(&h));
-    if !ours {
-        return Err(e);
-    }
     let files = conflicted(dir);
-    let why = match (files.is_empty(), a.operation) {
+    let why = match (files.is_empty(), operation) {
         (true, _) => e,
         (false, "merge") => format!("merge conflicts in {files}"),
         (false, _) => format!("conflicts in {files}"),
     };
-    Err(match git_out(dir, &[a.operation, "--abort"]) {
-        Ok(_) => format!("{why}; the {} was aborted", a.name),
+    let undo: &[&str] = match crate::git::operation(dir) {
+        Ok(Some(op)) if stopped && op == operation => &[operation, "--abort"],
+        Ok(None) if stopped && operation == "merge" && !files.is_empty() => &["reset", "--merge"],
+        _ => {
+            return Err(match left_behind(dir, operation) {
+                Some(left) => format!("{why}; {left}"),
+                None => why,
+            })
+        }
+    };
+    Err(match git_out(dir, undo) {
+        Ok(_) => format!("{why}; the {name} was aborted"),
         Err(left) => format!(
-            "{why}; the {} could not be aborted, so the {} is still unfinished: {left}",
-            a.name, a.operation
+            "{why}; the {name} could not be aborted, so the {operation} is still unfinished: {left}"
         ),
     })
 }

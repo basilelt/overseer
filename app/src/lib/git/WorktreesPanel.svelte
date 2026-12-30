@@ -129,9 +129,9 @@
     <span class="sync mono">
       {#if w.state !== 'missing' && (w.kind !== 'main' || w.ahead || w.behind)}
         <span class:faint={!w.ahead}>↑{w.ahead === null ? '?' : (w.ahead ?? 0)}</span>
-        <span class:faint={!w.behind}>↓{w.behind ?? 0}</span>
+        <span class:faint={!w.behind}>↓{w.behind === null ? '?' : (w.behind ?? 0)}</span>
       {/if}
-      {#if w.merged}<span class="merged">{gt('merged')}</span>{:else if w.unpushed}<span class="warn">{gt('unpushed', { n: w.unpushed })}</span>{/if}
+      {#if w.merged}<span class="merged">{gt('merged')}</span>{:else if w.unpushed || (w.unpushed === null && w.state !== 'missing')}<span class="warn">{gt('unpushed', { n: w.unpushed ?? '?' })}</span>{/if}
     </span>
     <span class="dirty" class:is={w.dirty}>{w.dirty ? gt('dirty', { n: w.changes ?? 0 }) : w.state === 'missing' ? '—' : w.dirty === null ? '?' : gt('clean')}</span>
     <span class="num mono faint">{formatSize(w.sizeBytes)}</span>

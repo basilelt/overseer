@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::git::{all_or_nothing, git, git_out, Attempt};
+use crate::git::{all_or_nothing, git, git_out};
 use crate::http::{bad, conflict, res, Request, Res};
 use crate::worktrees::{self, valid_sha};
 use crate::Ctx;
@@ -234,12 +234,27 @@ fn unborn(wt: &str) -> Res<bool> {
         .map_err(|e| conflict(format!("git rev-parse: {e}")))?;
     match out.status.code() {
         Some(0) => Ok(false),
-        Some(1) => Ok(true),
+        Some(1) => no_branch_yet(wt),
         _ => Err(conflict(format!(
             "git rev-parse: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ))),
     }
+}
+
+fn no_branch_yet(wt: &str) -> Res<bool> {
+    let name = run(wt, &["symbolic-ref", "HEAD"])?;
+    let args = ["for-each-ref", name.trim()];
+    let out = crate::git::run_in("git", wt, &args, crate::git::limit_for(&args))
+        .map_err(|e| conflict(format!("git for-each-ref: {e}")))?;
+    if out.status.success() && out.stdout.is_empty() && out.stderr.is_empty() {
+        return Ok(true);
+    }
+    Err(conflict(format!(
+        "git cannot read {}: {}",
+        name.trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
 }
 
 fn no_operation(wt: &str) -> Res<()> {
@@ -554,12 +569,23 @@ pub fn pull(wt: &str) -> Res<Value> {
     if upstream(wt).is_none() {
         return Err(conflict(format!("{b} has no upstream branch")));
     }
-    let attempt = Attempt {
-        name: "pull",
-        operation: "merge",
-        from: "FETCH_HEAD",
-    };
-    all_or_nothing(wt, &["pull", "--no-rebase", "--no-edit", "-q"], &attempt).map_err(conflict)?;
+    no_operation(wt)?;
+    run(wt, &["fetch", "-q"])?;
+    let config = |args: &[&str]| git(wt, &[&["config"], args].concat());
+    let mut args = vec!["merge", "--no-edit", "-q"];
+    match config(&["--get", "pull.ff"]).as_deref() {
+        Some("only") => args.push("--ff-only"),
+        Some("false") => args.push("--no-ff"),
+        _ => {}
+    }
+    args.push("FETCH_HEAD");
+    all_or_nothing(wt, &args, "pull").map_err(conflict)?;
+    if config(&["--type=bool", "--get", "submodule.recurse"]).as_deref() == Some("true") {
+        run(
+            wt,
+            &["submodule", "update", "--recursive", "--checkout", "-q"],
+        )?;
+    }
     reply(wt, None)
 }
 
@@ -592,13 +618,9 @@ pub fn merge(wt: &str, b: &Value) -> Res<Value> {
     if resolves(wt, rev).is_none() {
         return Err((404, format!("unknown revision {rev}")));
     }
+    no_operation(wt)?;
     clean_tree(wt)?;
-    let attempt = Attempt {
-        name: "merge",
-        operation: "merge",
-        from: rev,
-    };
-    all_or_nothing(wt, &["merge", "--no-edit", rev], &attempt).map_err(conflict)?;
+    all_or_nothing(wt, &["merge", "--no-edit", rev], "merge").map_err(conflict)?;
     reply(wt, None)
 }
 
@@ -628,6 +650,7 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         return Err(bad("sha must be 4-64 hex digits"));
     }
     let full = resolves(wt, sha).ok_or_else(|| (404, format!("unknown commit {sha}")))?;
+    no_operation(wt)?;
     clean_tree(wt)?;
     let parents = git(wt, &["rev-list", "--parents", "-n", "1", &full])
         .map(|s| s.split_whitespace().count().saturating_sub(1))
@@ -637,12 +660,7 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    let attempt = Attempt {
-        name: "revert",
-        operation: "revert",
-        from: &full,
-    };
-    all_or_nothing(wt, &args, &attempt).map_err(conflict)?;
+    all_or_nothing(wt, &args, "revert").map_err(conflict)?;
     reply(wt, head(wt))
 }
 
