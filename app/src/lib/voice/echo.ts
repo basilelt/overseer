@@ -5,15 +5,18 @@ export const OPENING_MS = 600;
 export const LEAD_MS = 150;
 export const MAX_SPOKEN_WORDS = 200;
 
-const INTERJECTION = new Set(
-  (
-    'yes no stop wait please cancel hold okay ok yeah yep nope sure thanks now again go do continue undo skip right correct exactly ' +
-    'oui non arrete arretez attends attendez ok daccord merci continue encore annule vasy vas stp ' +
-    'ja nein doch halt stopp warte weiter bitte abbrechen genau danke mach los ' +
-    'si para espera cancela vale claro sigue gracias adelante ' +
-    'ferma aspetta annulla certo grazie vai sim nao pare espere obrigado nee wacht tak nie evet hayir'
+const REFUSAL = 'no dont never stop wait cancel hold undo skip non pas arrete arretez attends attendez annule nein nicht halt stopp warte abbrechen para espera cancela ferma aspetta annulla nao pare espere nee wacht nie hayir'.split(' ');
+
+const INTERJECTION = new Set([
+  ...REFUSAL,
+  ...(
+    'yes please okay ok yeah yep nope sure thanks now again go do continue right correct exactly ' +
+    'oui daccord merci continue encore vasy vas stp ' +
+    'ja doch weiter bitte genau danke mach los ' +
+    'si vale claro sigue gracias adelante ' +
+    'certo grazie vai sim obrigado tak evet'
   ).split(' '),
-);
+]);
 
 const HALLUCINATION = [
   /i hope you enjoyed(?: this video)?/g,
@@ -122,11 +125,12 @@ export class EchoGuard {
     if (h.from >= this.until) return h.after <= BRIEF_MS && !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
     const elapsed = (h.from - this.from) / 1000;
     const early = elapsed * 1000 < ONSET_MS;
+    if (REFUSAL.some((w) => keys.includes(w) && !reply.includes(w))) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
     if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
-    if (keys.length > 2 && !this.spoken.includes('?') && near(keys.slice(-1), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
+    if (keys.length > 2 && !this.spoken.includes('?') && followed(keys.slice(-3), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
     if (!words.length || words.length < keys.length || keys.length > 4) return false;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
     const echoed = keys.filter((k) => near([k], around));
@@ -141,5 +145,7 @@ export class EchoGuard {
     return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
 }
+
+const followed = (keys: string[], reply: string[]) => reply.some((_, i) => keys.every((k, j) => i + j < reply.length && close(k, reply[i + j])));
 
 const near = (keys: string[], reply: string[]) => keys.every((k) => reply.some((r) => close(k, r)));

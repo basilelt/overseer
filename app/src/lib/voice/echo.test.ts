@@ -140,6 +140,21 @@ describe('the reply heard back through the microphone', () => {
     expect(hear(CI, 'dependency install which takes staging', { at: 3000, after: 200 }).text).toBe('dependency install which takes staging');
   });
 
+  const BUILD = 'The build is green. I moved every fixture into the shared folder and updated the login tests.';
+  const MERGE = 'I will merge the branch into main and then run the tests on the login module before the release.';
+  it.each([
+    [BUILD, 'build is stop', 1000],
+    [BUILD, 'is green wait', 1100],
+    [BUILD, 'green I no', 1200],
+    [BUILD, 'build is no revert it', 900],
+    [BUILD, 'fixture into skip the tests', 3000],
+    [BUILD, 'moved every fixture into the skip the tests', 3000],
+    [BUILD, 'moved every fixture into the drop the folder', 3000],
+    [MERGE, "don't merge the branch", 3000],
+  ])('sends a command caught together with the words of %j: %j', (reply, heard, at) => {
+    for (const after of [100, 300]) expect(hear(reply, heard, { at, after }).text).toBe(heard);
+  });
+
   it('does not send the last words that ring on when the reply ends', () => {
     expect(hear(PR, 'soon as they finish.', { ended: true, after: 100 })).toEqual({ text: '', ignored: 'soon as they finish.' });
   });

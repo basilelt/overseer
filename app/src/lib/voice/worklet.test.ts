@@ -44,5 +44,13 @@ describe('voice worklet', () => {
     m.port.onmessage({ data: 500 });
     m.port.onmessage({ data: 'stop' });
     expect(taken()).toHaveLength(50);
+    m.port.onmessage({ data: 0 });
+    feed(5);
+    m.port.onmessage({ data: 'stop' });
+    feed(2);
+    taken();
+    m.port.onmessage({ data: 50 });
+    m.port.onmessage({ data: 'stop' });
+    expect(taken()).toEqual([91, 92]);
   });
 });
