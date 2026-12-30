@@ -46,8 +46,8 @@ export const NO_PROGRESS: RunProgress = {
   startedAt: null,
 };
 
-export function deriveProgress(entries: ChatEntry[]): RunProgress {
-  let plan: Todo[] | undefined;
+export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null): RunProgress {
+  let plan: Todo[] | undefined = loadedPlan ?? undefined;
   let activity: string | null = null;
   const agents: ProgressAgent[] = [];
   let running = 0;

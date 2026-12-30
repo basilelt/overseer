@@ -1968,6 +1968,30 @@ fn transcript_growth_emits_line_activity() {
     });
     assert_eq!(shell["tool"]["label"], "! git status");
     assert_eq!(shell["tool"]["output"], "On branch main");
+    let plan = json!({"type": "assistant", "sessionId": sid, "timestamp": ts, "message": {"content": [
+        {"type": "tool_use", "id": "toolu_plan", "name": "TodoWrite", "input": {"todos": [
+            {"content": "Wire it", "status": "in_progress"}, {"content": "Test it", "status": "pending"}]}}]}});
+    writeln!(f, "{plan}").unwrap();
+    for i in 0..3 {
+        let e = json!({"type": "user", "uuid": format!("later{i}"), "sessionId": sid, "timestamp": ts, "message": {"content": format!("later {i}")}});
+        writeln!(f, "{e}").unwrap();
+    }
+    let paged = wait_for(|| {
+        let c = app.ok("GET", &format!("/v1/lines/{line}/chat?limit=2"), Value::Null);
+        c["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "later2")
+            .then_some(c)
+    });
+    assert!(!paged["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "todos"));
+    assert_eq!(paged["plan"][0]["text"], "Wire it");
+    assert_eq!(paged["plan"][1]["state"], "pending");
     assert_eq!(added["tool"]["kind"], "edit");
     assert_eq!(added["tool"]["state"], "running");
     let (code, _) = app.req(

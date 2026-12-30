@@ -6,9 +6,15 @@
   import { t } from '../../i18n.svelte';
   import { formatElapsed, formatTokens } from '../../chat/agents';
   import { clock, tickWhile } from '../../chat/clock.svelte';
+  import { progressOpen, setProgressOpen } from '../../chat/progress-open';
   import { agentElapsed, runElapsed, segments, type RunProgress } from '../../chat/progress';
 
-  let { progress, agent, model, onreveal, open = $bindable(false) }: { progress: RunProgress; agent: string; model: string | null; onreveal: (id: string) => void; open?: boolean } = $props();
+  let { progress, lineId, onreveal }: { progress: RunProgress; lineId: string; onreveal: (id: string) => void } = $props();
+  let open = $state(progressOpen(lineId));
+  function toggle() {
+    open = !open;
+    setProgressOpen(lineId, open);
+  }
   const seg = $derived(segments(progress.steps));
   const step = $derived(progress.steps[progress.current]);
   const live = $derived(progress.running > 0);
@@ -19,7 +25,7 @@
 </script>
 
 <section class="run" class:open aria-label={t('chat.progress.label')} data-tour="run-progress">
-  <button class="head" aria-expanded={open} onclick={() => (open = !open)}>
+  <button class="head" aria-expanded={open} onclick={toggle}>
     <span class="dot" class:on={live || !!step}></span>
     <span class="what">
       {#if progress.steps.length}<b>{t(step ? 'chat.progress.step' : 'chat.progress.done', { done: step ? progress.current + 1 : progress.done, total: progress.steps.length })}</b>
@@ -39,7 +45,6 @@
   {#if progress.activity}<div class="act mono faint">{progress.activity}</div>{/if}
   {#if open}
     <div class="tree">
-      <div class="node root"><b>{agent}</b>{#if model}<span class="faint">{model}</span>{/if}</div>
       {#if progress.steps.length}
         <ul class="plan" aria-label={t('chat.progress.plan')}>
           {#each progress.steps as s, i (i)}
@@ -152,10 +157,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--fs-xs);
-  }
-  .root {
-    display: flex;
-    gap: 6px;
   }
   .tree {
     display: flex;

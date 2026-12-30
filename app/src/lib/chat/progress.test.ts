@@ -32,6 +32,18 @@ describe('deriveProgress', () => {
     expect(deriveProgress([])).toEqual(NO_PROGRESS);
   });
 
+  it('keeps the plan the daemon sends when its entry is outside the loaded window', () => {
+    const plan = [{ text: 'a', state: 'completed' as const }, { text: 'b', state: 'in_progress' as const }];
+    const p = deriveProgress([tool('x')], plan);
+    expect(p.steps.map((s) => s.text)).toEqual(['a', 'b']);
+    expect(p.current).toBe(1);
+  });
+
+  it('prefers a newer plan entry over the daemon plan', () => {
+    const p = deriveProgress([todos('pending')], [{ text: 'old', state: 'pending' }, { text: 'old2', state: 'pending' }]);
+    expect(p.steps).toHaveLength(1);
+  });
+
   it('takes the latest plan and counts done and current steps', () => {
     const p = deriveProgress([todos('pending'), todos('completed', 'completed', 'in_progress', 'pending')]);
     expect(p.steps).toHaveLength(4);

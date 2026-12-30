@@ -868,6 +868,7 @@ export interface ChatPage {
   reset: boolean;
   more: boolean;
   model: string | null;
+  plan?: Todo[] | null;
   entries: ChatEntry[];
 }
 

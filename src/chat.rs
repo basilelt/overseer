@@ -138,6 +138,7 @@ struct Chat {
     base_rev: u64,
     rev: u64,
     model: Option<String>,
+    plan: Option<Value>,
     used_ms: i64,
     last_msg: Option<(String, String)>,
     live: Option<bool>,
@@ -178,6 +179,7 @@ impl Chat {
             base_rev: base,
             rev: base,
             model: None,
+            plan: None,
             used_ms: now_ms(),
             last_msg: None,
             live: None,
@@ -298,6 +300,7 @@ impl Chat {
             "reset": reset,
             "more": more,
             "model": self.model,
+            "plan": self.plan,
             "entries": entries,
         })
     }
@@ -596,6 +599,7 @@ impl Chat {
 
     fn push_todos(&mut self, id: &str, at: Option<i64>, list: Value) {
         self.last_msg = None;
+        self.plan = Some(list.clone());
         self.upsert(
             id,
             json!({"kind": "todos", "at": at_json(at), "todos": list}),
@@ -2028,6 +2032,25 @@ mod tests {
         assert!(e[0].get("imagesAt").is_none());
         assert_eq!(e[1]["imagesAt"], a.len());
         assert_eq!(image(&p, a.len() as u64, 0).unwrap().1, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn page_keeps_latest_plan_outside_the_window() {
+        let d = tmp("plan");
+        let p = copy("chat/claude.jsonl", &d);
+        let q = Query { limit: 2, ..tail() };
+        let v = page("claude", &p, q).unwrap();
+        assert!(!kinds(&v).contains(&"todos"));
+        assert_eq!(v["more"], true);
+        assert_eq!(v["plan"][0]["text"], "Fix login");
+        assert_eq!(v["plan"][1]["state"], "pending");
+        append(
+            &p,
+            &(json!({"type": "assistant", "uuid": "a9", "timestamp": "2026-10-29T10:00:09.000Z", "message": {"id": "m9", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_99", "name": "TodoWrite", "input": {"todos": [{"content": "Ship", "status": "completed"}]}}]}}).to_string() + "\n"),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"].as_array().unwrap().len(), 1);
+        assert_eq!(v["plan"][0]["text"], "Ship");
     }
 
     #[test]

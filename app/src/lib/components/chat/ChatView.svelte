@@ -65,7 +65,7 @@
   const visibleEntries = $derived(chat.entries.slice(Math.max(0, chat.entries.length - shown)));
   const hiddenLocal = $derived(chat.entries.length - visibleEntries.length);
   const model = $derived(chat.model);
-  const progress = $derived(deriveProgress(chat.entries));
+  const progress = $derived(deriveProgress(chat.entries, chat.plan));
   const showProgress = $derived(progressVisible(progress, !!local?.busy));
 
   setContext('chat-line', () => lineId);
@@ -392,7 +392,7 @@
     {:else if !following}
       <button class="jump round" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>
     {/if}
-    {#if showProgress}<RunProgress {progress} {agent} model={model} onreveal={reveal} />{/if}
+    {#if showProgress}<RunProgress {progress} {lineId} onreveal={reveal} />{/if}
     <PromptCard {lineId} {agent} {waiting} {probe} onterminal={toTerminal} />
     {#if alive}
       <Composer {lineId} {agent} {local} {phone} history={sentHistory(chat.entries)} onsent={(text) => { if (isPickerCommand(text)) probe++; }} />
