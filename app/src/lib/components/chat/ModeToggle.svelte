@@ -25,13 +25,13 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    min-height: 22px;
+    min-height: 24px;
     padding: 0 7px;
     border: 0;
     border-radius: var(--radius-sm);
     background: none;
     color: var(--text-3);
-    font: 11.5px var(--font);
+    font: var(--fs-sm) var(--font);
     cursor: pointer;
   }
   button:hover {

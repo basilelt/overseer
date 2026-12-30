@@ -52,7 +52,7 @@
     gap: 8px;
     padding: 3px 6px;
     border-radius: var(--radius);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
     color: var(--text-2);
     text-align: left;
     transition: background var(--ease);

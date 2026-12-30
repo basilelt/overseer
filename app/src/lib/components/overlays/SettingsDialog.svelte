@@ -1052,7 +1052,7 @@
   }
   .hint {
     margin: 0 0 4px;
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   h3.with-action {
     display: flex;
@@ -1103,7 +1103,7 @@
   }
   small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   code {
     font-family: var(--mono);

@@ -1015,7 +1015,7 @@ export const core = {
   'uninstall.kind.branch': 'Branch',
   'uninstall.kind.appData': 'App data',
   'uninstall.kind.stateDir': 'State',
-  'lifecycle.offer': 'Keep the server on {host} running 24/7? It starts at boot, even before anyone logs in',
+  'lifecycle.offer': 'Keep {host} running 24/7? It starts at boot.',
   'lifecycle.offerHint': 'Installs a user service that runs ~/.overseer/bin/overseer daemon at boot. After a reboot, terminals reopen in their folders and running agent sessions are resumed (change it in Settings).',
   'lifecycle.keep': 'Keep running',
   'lifecycle.notNow': 'Not now',
