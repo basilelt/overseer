@@ -384,6 +384,32 @@ async fn trusts_the_host_once_then_runs_the_installed_server_over_the_mux() {
 }
 
 #[tokio::test]
+async fn falls_back_to_the_rsa_key_when_the_server_refuses_the_mldsa_one() {
+    let mldsa = key_of("mldsa44-ed25519");
+    let rsa = key_of("rsa-3072");
+    let srv = serve(rsa.public_key().clone(), None, true).await;
+    let d = dir("fallback");
+    let known = KnownHosts::new(d.join("known_hosts"));
+    known
+        .trust("127.0.0.1", srv.port, &srv.host_key)
+        .unwrap();
+    let (ask, asked) = asker(&[]);
+    let mut s = session(&mldsa, &known, ask);
+    s.keys = vec![Arc::new(mldsa.clone()), Arc::new(rsa.clone())];
+    let h = host(srv.port, HostAuth::Key);
+
+    let t = connect(&h, &s).await.unwrap();
+    assert!(!t.mux.is_dead());
+    assert!(asked.lock().unwrap().is_empty());
+    drop(t);
+
+    s.keys = vec![Arc::new(mldsa)];
+    let err = connect(&h, &s).await.err().unwrap();
+    assert!(err.contains("did not accept this device's key"), "{err}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
 async fn refuses_an_untrusted_or_changed_host_key() {
     let device = keys::generate("ed25519", "overseer-test").unwrap();
     let srv = serve(device.public_key().clone(), None, true).await;
