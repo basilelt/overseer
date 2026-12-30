@@ -76,9 +76,9 @@ describe('TerminalPane kitty graphics option', () => {
 
 describe('TerminalPane terminal reports', () => {
   it.each([
-    ['0.40.5', undefined, true],
+    ['0.40.4', undefined, true],
     ['1.0.0', undefined, false],
-    ['1.0.0', { running: '0.40.5' }, true],
+    ['1.0.0', { running: '0.40.4' }, true],
   ])('with app server %s and running server %j the terminal answers a status query: %s', async (version, server, answers) => {
     Object.assign(conn, { version, server });
     await open();

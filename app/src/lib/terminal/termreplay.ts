@@ -1,9 +1,11 @@
+import { version as own } from '../../../package.json';
+
 const CURSOR = /\x1b\[\d+;\d+R/g;
 const DAEMON_ANSWERED = /\x1b\[(?:0n|[?>][\d;]*c)/g;
 const DAEMON_ANSWERED_BEFORE_1_0 = /\x1b\[\?[\d;]*c/g;
 
 export function answersEveryReport(daemon: string | undefined): boolean {
-  return !/^v?0\./.test(daemon ?? '');
+  return daemon === own || !/^v?0\./.test(daemon ?? '');
 }
 
 export interface ReplayGuard {
