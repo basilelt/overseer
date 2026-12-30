@@ -2603,9 +2603,10 @@ fn tasks_take_any_agent_and_deliver_the_prompt_by_flag() {
     );
     assert!(log.contains("--ask-for-approval never"), "{log}");
     assert!(
-        log.contains("-c mcp_servers.overseer.default_tools_approval_mode=\"approve\""),
+        log.contains("list_tasks={approval_mode=\"approve\"}"),
         "{log}"
     );
+    assert!(!log.contains("default_tools_approval_mode"), "{log}");
     assert!(log.contains("-c model_reasoning_effort=low"), "{log}");
     for t in [s["termId"].as_str().unwrap(), &tid] {
         app.ok(
