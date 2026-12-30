@@ -1,0 +1,11 @@
+[package]
+name = "overseer-ext"
+version = "1.0.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/basilelt/overseer"
+description = "SDK for writing Overseer extensions in Rust"
+publish = false
+
+[dependencies]
+serde_json = "1"

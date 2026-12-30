@@ -128,7 +128,7 @@ function ghosttyPatches(): Plugin {
         include: ['src/lib/**/*.ts'],
         exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
         reporter: ['text-summary', 'json-summary'],
-        thresholds: { lines: 96.26, functions: 92.2, branches: 91.45, statements: 95.13 },
+        thresholds: { lines: 96.26, functions: 92.31, branches: 91.48, statements: 95.18 },
       },
     },
 };

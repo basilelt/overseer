@@ -1,0 +1,24 @@
+{
+  "id": "hello",
+  "name": "Hello",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "Example extension: a command, a panel, an agent tool and an event counter.",
+  "runtime": "native",
+  "entry": "hello",
+  "capabilities": ["notify", "lines.read"],
+  "commands": [{ "id": "greet", "title": "Say hello" }],
+  "panels": [{ "id": "main", "title": "Hello panel" }],
+  "tools": [
+    {
+      "name": "echo",
+      "description": "Return the given text, upper-cased.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string", "description": "Text to echo" } },
+        "required": ["text"]
+      }
+    }
+  ],
+  "events": ["workspace.*"]
+}

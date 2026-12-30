@@ -29,6 +29,7 @@ const USAGE: &str = "usage:
                                                         (WebSocket to TCP relay for the web app)
   overseer uninstall [--apply]                          (remove everything Overseer added; dry run by default)
   overseer hooks install|uninstall [AGENT...] [--apply]
+  overseer ext list|new|check|install|enable|disable|remove|log   (extensions)
   overseer hook <agent> <Event> [agent-pid]            (called by the agents' hooks)
   overseer statusline-tap install|uninstall [--apply]   (Claude plan limits from its status line)
   overseer stub <line>                                  (runs in a held pane)
@@ -368,6 +369,7 @@ fn main() -> ExitCode {
         "mcp" => return overseer::mcp::run(),
         "vote" => return overseer::mcp::cli_vote(rest),
         "tool" => return overseer::mcp::cli_tool(rest),
+        "ext" => return overseer::ext_cli::run(rest),
         "proxy" => return overseer::proxy::run(),
         "relay" => return overseer::relay::run(rest),
         "statusline-tap" => return overseer::statusline::tap(rest),

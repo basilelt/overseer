@@ -125,11 +125,13 @@ describe('entry kinds and Android channels', () => {
     expect(kindOf('update')).toBe('updates');
     expect(kindOf('upload')).toBe('uploads');
     expect(kindOf('error')).toBe('errors');
+    expect(kindOf('extension')).toBe('extensions');
   });
 
   it('picks one of the four channels, or the silent one without sound', () => {
     expect(channelFor('needsInput', true)).toBe('agents');
     expect(channelFor('allIdle', true)).toBe('agents');
+    expect(channelFor('extensions', true)).toBe('updates');
     expect(channelFor('failed', true)).toBe('agents');
     expect(channelFor('ports', true)).toBe('ports');
     expect(channelFor('updates', true)).toBe('updates');
