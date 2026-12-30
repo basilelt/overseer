@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ mount: vi.fn(() => ({ id: 'pill' })), unmount: vi.fn(), fail: false, notify: vi.fn() }));
 
@@ -11,9 +11,11 @@ vi.mock('../components/voice/VoicePill.svelte', () => ({
 }));
 vi.mock('../state.svelte', () => ({ app: { notify: h.notify, selected: null, data: { lines: [] }, api: {}, onChange: () => () => {}, onChat: () => () => {} } }));
 vi.mock('../presence', () => ({ presence: () => ({ visible: true, focused: true }), onPresence: () => () => {} }));
-vi.mock('./mic', () => ({ openMic: vi.fn(async () => ({ startCapture() {}, stopCapture() {}, discardCapture() {}, close() {} })) }));
+vi.mock('./mic', () => ({ openMic: vi.fn(async () => ({ startCapture() {}, stopCapture() {}, close() {} })) }));
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
+
+beforeEach(() => vi.stubGlobal('webkitSpeechRecognition', class {}));
 
 afterEach(async () => {
   h.fail = false;
@@ -75,7 +77,7 @@ describe('voice pill mounting', () => {
     const order: string[] = [];
     h.mount.mockImplementationOnce((() => (order.push('mount'), { id: 'pill' })) as never);
     const { openMic } = await import('./mic');
-    (openMic as ReturnType<typeof vi.fn>).mockImplementationOnce((async () => (order.push('open'), { startCapture() {}, stopCapture() {}, discardCapture() {}, close() {} })) as never);
+    (openMic as ReturnType<typeof vi.fn>).mockImplementationOnce((async () => (order.push('open'), { startCapture() {}, stopCapture() {}, close() {} })) as never);
     const { voice } = await import('./voice.svelte');
     voice.start();
     await tick();

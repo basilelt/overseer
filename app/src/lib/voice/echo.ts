@@ -1,14 +1,22 @@
 export const ECHO_TAIL_MS = 400;
-export const MIN_RUN = 3;
-export const FRAGMENT_WORDS = 3;
-export const LONG_WORD = 4;
-export const LONG_ECHO = 6;
-export const SHORT_TRANSCRIPT = 6;
 export const ONSET_MS = 1500;
-export const MAX_ALIGN_WORDS = 200;
+export const BRIEF_MS = 450;
+export const OPENING_MS = 600;
+export const LEAD_MS = 150;
 export const MAX_SPOKEN_WORDS = 200;
 
-const INTERJECTION = new Set(['yes', 'no', 'stop', 'wait', 'please', 'cancel', 'hold', 'okay', 'ok', 'yeah', 'nope', 'sure', 'thanks', 'now', 'again']);
+const REFUSAL = 'no dont never stop wait cancel hold undo skip non pas arrete arretez attends attendez annule nein nicht halt stopp warte abbrechen para espera cancela ferma aspetta annulla nao pare espere nee wacht nie hayir'.split(' ');
+
+const INTERJECTION = new Set([
+  ...REFUSAL,
+  ...(
+    'yes please okay ok yeah yep nope sure thanks now again go do continue right correct exactly ' +
+    'oui daccord merci continue encore vasy vas stp ' +
+    'ja doch weiter bitte genau danke mach los ' +
+    'si vale claro sigue gracias adelante ' +
+    'certo grazie vai sim obrigado tak evet'
+  ).split(' '),
+]);
 
 const HALLUCINATION = [
   /i hope you enjoyed(?: this video)?/g,
@@ -20,7 +28,7 @@ const HALLUCINATION = [
   /the end/g,
   /\byou\b/g,
 ];
-const silly = (text: string) => HALLUCINATION.reduce((t, re) => t.replace(re, ' '), text.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ')).trim() === '';
+export const silly = (text: string) => HALLUCINATION.reduce((t, re) => t.replace(re, ' '), text.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ')).trim() === '';
 
 const norm = (w: string) =>
   w
@@ -49,78 +57,41 @@ function close(a: string, b: string): boolean {
   return prev[b.length] <= budget;
 }
 
-function align(t: string[], s: string[]): { hit: boolean[]; at: number[] } {
-  const n = t.length;
-  const m = s.length;
-  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--)
-    for (let j = m - 1; j >= 0; j--) dp[i][j] = close(t[i], s[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-  const hit = new Array<boolean>(n).fill(false);
-  const at = new Array<number>(n).fill(-1);
-  for (let i = 0, j = 0; i < n && j < m; ) {
-    if (close(t[i], s[j]) && dp[i][j] === dp[i + 1][j + 1] + 1) {
-      hit[i] = true;
-      at[i] = j;
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-    else j++;
+/** How many of the words of `t` appear in `s`, in the same order. */
+function inOrder(t: string[], s: string[]): number {
+  let row = new Array<number>(s.length + 1).fill(0);
+  for (const w of t) {
+    const next = [0];
+    for (let j = 0; j < s.length; j++) next.push(close(w, s[j]) ? row[j] + 1 : Math.max(row[j + 1], next[j]));
+    row = next;
   }
-  return { hit, at };
+  return row[s.length];
 }
 
-export function stripEcho(transcript: string, spoken: string): string {
-  const words = split(transcript);
-  if (words.length > MAX_ALIGN_WORDS) {
-    const tailAt = Math.max(MAX_ALIGN_WORDS, words.length - MAX_ALIGN_WORDS);
-    const head = stripEcho(words.slice(0, MAX_ALIGN_WORDS).join(' '), spoken);
-    const tail = stripEcho(words.slice(tailAt).join(' '), spoken);
-    return [head, ...words.slice(MAX_ALIGN_WORDS, tailAt), tail].filter(Boolean).join(' ');
-  }
-  const once = split(spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
-  const ref = [...once, ...once, ...once];
-  if (!words.length || !once.length) return transcript.trim();
-  const keys = words.map(norm);
-  if (silly(transcript)) return '';
-  const aligned = align(keys, ref);
-  const raw = aligned.hit;
-  const step = (i: number) => raw[i] && raw[i + 1] && aligned.at[i + 1] - aligned.at[i] >= 1 && aligned.at[i + 1] - aligned.at[i] <= 3;
-  const hit = raw.map((h, i) => h && (step(i) || (i > 0 && step(i - 1))));
-  const hits = raw.filter((h, i) => h && !INTERJECTION.has(keys[i])).length;
-  if (words.length <= FRAGMENT_WORDS && hits * 2 >= words.length && hits > 0) return '';
-  const islands: [number, number][] = [];
-  for (let i = 0; i < hit.length; i++) {
-    if (!hit[i]) continue;
-    let j = i;
-    while (j + 1 < hit.length && hit[j + 1]) j++;
-    islands.push([i, j]);
-    i = j;
-  }
-  const longs = (a: [number, number]) => keys.slice(a[0], a[1] + 1).filter((k) => k.length >= LONG_WORD).length;
-  const solid = (a: [number, number]) => a[1] - a[0] + 1 >= MIN_RUN && (words.length <= SHORT_TRANSCRIPT || a[1] - a[0] + 1 >= 5 || longs(a) >= 2);
-  const weighty = (a: [number, number]) => a[1] > a[0] && keys.slice(a[0], a[1] + 1).some((k) => k.length >= LONG_WORD);
-  const kept = islands.map(solid);
-  for (let moved = true; moved; ) {
-    moved = false;
-    islands.forEach((cur, n) => {
-      if (kept[n] || !weighty(cur)) return;
-      const near = (m: number) => kept[m] && (m < n ? cur[0] - islands[m][1] <= 2 : islands[m][0] - cur[1] <= 2);
-      if (near(n - 1) || near(n + 1)) moved = kept[n] = true;
-    });
-  }
-  const echo = new Array<boolean>(words.length).fill(false);
-  islands.forEach((a, n) => {
-    if (!kept[n]) return;
-    for (let k = a[0]; k <= a[1]; k++) echo[k] = true;
-    const next = islands[n + 1];
-    if (next && kept[n + 1] && next[0] - a[1] <= 2) for (let k = a[1]; k < next[0]; k++) echo[k] = true;
-  });
-  for (let i = 1; i < echo.length; i++) if (!echo[i] && echo[i - 1] && (i === echo.length - 1 || echo[i + 1])) echo[i] = true;
-  let tail = echo.length;
-  while (tail > 0 && !echo[tail - 1]) tail--;
-  if (tail > 0 && echo.length - tail <= 2 && hit.slice(tail).some(Boolean)) echo.fill(true, tail);
-  const rest = words.filter((_, i) => !echo[i]);
-  return rest.length <= 2 && words.length - rest.length >= LONG_ECHO ? '' : rest.join(' ');
+const FUNCTION = new Set('a an and are as at be can could do does for from had has have he i if in into is it its of on or our she should so that the their them then there these they this to want was we were what when which will with would you your'.split(' '));
+
+const content = (keys: string[]) => keys.filter((k) => !INTERJECTION.has(k));
+
+function opens(keys: string[], reply: string[]): boolean {
+  const first = reply.slice(0, keys.length + 2);
+  const hits = inOrder(keys, first);
+  return hits >= 2 && hits >= keys.length * 0.6;
+}
+
+/** Whether it starts with a word people use to cut in or answer. */
+export const cutsIn = (text: string) => INTERJECTION.has(norm(split(text)[0] ?? ''));
+
+export interface Heard {
+  /** When the sound started, not when the recording did. */
+  from: number;
+  /** How long the sound went on after it was detected, which is when the reply was cut off. */
+  after: number;
+}
+
+export interface Judged {
+  text: string;
+  /** Not sent because it sounds like the reply; the user can still send it. */
+  ignored: string;
 }
 
 export class EchoGuard {
@@ -136,17 +107,104 @@ export class EchoGuard {
     this.until = Infinity;
   }
 
+  started() {
+    if (this.until === Infinity) this.from = this.now();
+  }
+
   end() {
-    if (this.until === Infinity) this.until = this.now() + ECHO_TAIL_MS;
+    if (this.until === Infinity) this.until = this.now();
   }
 
-  overlaps(from: number, to: number): boolean {
-    return !!this.spoken && from <= this.until && to >= this.from;
+  private echoes(text: string, h: Heard): boolean {
+    // The reply stops as soon as a voice is detected, so a sound that goes on is not the reply.
+    if (h.after > OPENING_MS || h.from + LEAD_MS < this.from) return false;
+    const keys = split(text).map(norm);
+    const reply = split(this.spoken).slice(0, MAX_SPOKEN_WORDS).map(norm);
+    if (!keys.length) return false;
+    const words = content(keys);
+    if (h.from >= this.until) return h.after <= BRIEF_MS && !this.spoken.includes('?') && words.length >= 2 && near(keys, reply.slice(-keys.length - 1));
+    const elapsed = (h.from - this.from) / 1000;
+    const early = elapsed * 1000 < ONSET_MS;
+    const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
+    if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => r === w || (soundsAs(w, r) && !keys.includes(r))))) return false;
+    if (answers(keys, reply)) return false;
+    if (early && keys.length <= 6 && opens(keys, reply)) return true;
+    if (h.after > BRIEF_MS) return false;
+    if (silly(text)) return true;
+    if (early) return !INTERJECTION.has(keys[0]) || keys[0] === reply[0];
+    if (keys.length > 4 && !this.spoken.includes('?') && followed(keys.slice(-3), reply) && inOrder(keys, reply) >= keys.length * 0.75) return true;
+    if (!words.length || words.length < keys.length || keys.length > 4) return false;
+    const echoed = keys.filter((k) => near([k], around));
+    // An answer to a question may be a word of it: only a scrap without one is its echo.
+    if (this.spoken.includes('?') && echoed.some((k) => !FUNCTION.has(k))) return false;
+    return echoed.length * 2 >= keys.length;
   }
 
-  filter(transcript: string, from: number, to: number): string {
-    if (!this.overlaps(from, to)) return transcript;
-    const rest = stripEcho(transcript, this.spoken);
-    return from - this.from < ONSET_MS && split(rest).length <= FRAGMENT_WORDS ? '' : rest;
+  /** Judges what was heard against the reply of now, even once another one plays. */
+  hold(h: Heard): (transcript: string) => Judged {
+    const then = new EchoGuard(this.now);
+    Object.assign(then, { spoken: this.spoken, from: this.from, until: this.until });
+    return (transcript) => then.judge(transcript, h);
+  }
+
+  judge(transcript: string, h: Heard): Judged {
+    const text = transcript.trim();
+    if (!this.spoken || !text || h.from >= this.until + ECHO_TAIL_MS) return { text, ignored: '' };
+    return this.echoes(text, h) ? { text: '', ignored: text } : { text, ignored: '' };
   }
 }
+
+const POLITE = 'please thanks stp merci bitte danke gracias grazie obrigado tak'.split(' ');
+const COMMAND = new Set(
+  (
+    'merge approve accept reject ignore revert undo redo rename remove delete drop close reopen open ship push commit deploy release publish ' +
+    'run rerun retry try test check review fix change update add put use keep leave make start restart rebase squash explain show send save do ' +
+    'fusionne valide accepte refuse ignore annule renomme supprime enleve ferme ouvre pousse deploie publie lance relance teste corrige garde montre envoie fais'
+  ).split(' '),
+);
+const POINTER = 'it this that them ca cela'.split(' ');
+
+const first = (w: string) => w.replace(/^wr/, 'r')[0];
+
+const MAX_ANSWER_WORDS = 40;
+
+/** Whether an answer or an order ("merge it") comes right after words of the reply. Any other new word may be the reply misheard. */
+function answers(keys: string[], reply: string[]): boolean {
+  if (keys.length > MAX_ANSWER_WORDS) return false;
+  let best = 0;
+  let found = false;
+  for (let i = 0; i < reply.length; i++) {
+    let at = i;
+    let hits = 0;
+    let solid = false;
+    let after = false;
+    let own = false;
+    for (let n = 0; n < keys.length; n++) {
+      const k = keys[n];
+      const next = reply.slice(at, hits ? at + 3 : at + 1);
+      const j = next.findIndex((r) => close(k, r));
+      if (j >= 0) {
+        at += j + 1;
+        hits++;
+        // "Yes", "okay" and small words are heard in anything.
+        solid ||= !INTERJECTION.has(k) && !FUNCTION.has(k);
+        after = true;
+        continue;
+      }
+      if (!solid) continue;
+      if (INTERJECTION.has(k)) own ||= after && k !== keys[n - 1] && !FUNCTION.has(k) && !REFUSAL.includes(k) && !POLITE.includes(k) && !(next[0] && first(k) === first(next[0]));
+      else if (n === keys.length - 2 && COMMAND.has(k) && POINTER.includes(keys[n + 1]) && !reply.slice(at, at + 6).includes(keys[n + 1])) own = true;
+      after = false;
+    }
+    if (hits > best || (hits === best && !own)) found = own;
+    best = Math.max(best, hits);
+  }
+  return found;
+}
+
+/** Whether a cut or misheard `r` can come out as `w`, as "stopped" does as "stop". */
+const soundsAs = (w: string, r: string) => r.startsWith(w) || (r.length > 3 && w.startsWith(r)) || (w === 'no' && r === 'know') || (w === 'dont' && r === 'not');
+
+const followed = (keys: string[], reply: string[]) => reply.some((_, i) => keys.every((k, j) => i + j < reply.length && close(k, reply[i + j])));
+
+const near = (keys: string[], reply: string[]) => keys.every((k) => reply.some((r) => close(k, r)));
