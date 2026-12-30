@@ -89,24 +89,18 @@ describe('tour store', () => {
     ui.layout = 'desktop';
   });
 
-  it('shows a phone the device key step of 0.40 and the terminal images step of 0.41, not the desktop only ones of 0.39', async () => {
+  it('shows a phone the device key step of 0.40 and run progress of 0.41, not the desktop only ones of 0.39', async () => {
     const layout = ui.layout;
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'kittyGraphics']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'kittyGraphics']);
     ui.layout = layout;
   });
 
-  it('leaves the phone only device key step out of the new steps on a desktop', async () => {
+  it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['kittyGraphics']);
-  });
-
-  it('marks the release seen without opening a tour when no new step has a target on screen', async () => {
-    saveSettings({ tourSeen: '0.40' });
-    await tour.start('whatsNew', (n) => n === 'host');
+    await tour.start('whatsNew', (n) => n !== 'run-progress' && n !== 'view' && n !== 'settings' && n !== 'palette');
     expect(tour.phase).toBeNull();
     expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
