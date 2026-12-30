@@ -171,7 +171,7 @@
     max-width: 100%;
     height: auto;
     min-height: 28px;
-    max-height: 8lh;
+    max-height: 5lh;
     padding-block: 4px;
     overflow-y: auto;
     white-space: normal;

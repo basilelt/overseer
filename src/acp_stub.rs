@@ -133,11 +133,16 @@ impl Stub {
                 } else {
                     json!({"toolCallId": "c2", "title": "Edit file"})
                 };
+                let mut options = vec![
+                    json!({"optionId": "allow", "name": "Allow", "kind": "allow_once"}),
+                    json!({"optionId": "deny", "name": "Deny", "kind": "reject_once"}),
+                ];
+                if a == "full" {
+                    options.insert(1, json!({"optionId": "always", "name": "Always allow rm -rf build/output/package-0 build/output/package-1 build/output/package-2 in /srv/project", "kind": "allow_always"}));
+                }
                 let r = self.ask(
                     "session/request_permission",
-                    json!({"sessionId": self.sid, "toolCall": call, "options": [
-                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
-                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}),
+                    json!({"sessionId": self.sid, "toolCall": call, "options": options}),
                 );
                 let o = &r["result"]["outcome"];
                 let t = match o["outcome"].as_str() {
