@@ -222,39 +222,20 @@
       app.notify(errorText(e), 'error');
     }
   }
-  async function setProofImages(el: HTMLInputElement) {
-    const on = el.checked;
+  async function setOnHost(key: 'autoOrganize' | 'agentTasks' | 'proofImagesInPr', on: boolean, ask: () => Promise<boolean>) {
     const here = app.here();
+    saveSettings({ [key]: on });
     try {
-      const r = await app.api.setProofImagesInPr(on);
-      if (here()) saveSettings({ proofImagesInPr: r.value });
+      const now = await ask();
+      if (here()) saveSettings({ [key]: now });
     } catch (e) {
-      if (here()) el.checked = !on;
+      if (here()) saveSettings({ [key]: !on });
       app.notify(errorText(e), 'error');
     }
   }
-  async function setAgentTasks(el: HTMLInputElement) {
-    const on = el.checked;
-    const here = app.here();
-    try {
-      const r = await app.api.setAgentTasks(on);
-      if (here()) saveSettings({ agentTasks: r.enabled });
-    } catch (e) {
-      if (here()) el.checked = !on;
-      app.notify(errorText(e), 'error');
-    }
-  }
-  async function setAutoOrganize(el: HTMLInputElement) {
-    const on = el.checked;
-    const here = app.here();
-    try {
-      const r = await app.api.setAutoOrganize(on);
-      if (here()) saveSettings({ autoOrganize: r.enabled });
-    } catch (e) {
-      if (here()) el.checked = !on;
-      app.notify(errorText(e), 'error');
-    }
-  }
+  const setProofImages = (on: boolean) => setOnHost('proofImagesInPr', on, async () => (await app.api.setProofImagesInPr(on)).value);
+  const setAgentTasks = (on: boolean) => setOnHost('agentTasks', on, async () => (await app.api.setAgentTasks(on)).enabled);
+  const setAutoOrganize = (on: boolean) => setOnHost('autoOrganize', on, async () => (await app.api.setAutoOrganize(on)).enabled);
 
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') {
@@ -636,19 +617,19 @@
           {#if row('defaults', 'autoOrganize')}
             <label class="row" class:hit={hit('defaults', 'autoOrganize')}>
               <span>{t('settings.autoOrganize')}<small>{t('settings.autoOrganizeHint')}</small></span>
-              <input type="checkbox" class="switch" checked={settings.autoOrganize} onchange={(e) => setAutoOrganize(e.currentTarget)} />
+              <input type="checkbox" class="switch" checked={settings.autoOrganize} onchange={(e) => setAutoOrganize(e.currentTarget.checked)} />
             </label>
           {/if}
           {#if row('defaults', 'agentTasks')}
             <label class="row" class:hit={hit('defaults', 'agentTasks')}>
               <span>{t('settings.agentTasks')}<small>{t('settings.agentTasksHint')}</small></span>
-              <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget)} />
+              <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget.checked)} />
             </label>
           {/if}
           {#if row('defaults', 'proofImages')}
             <label class="row" class:hit={hit('defaults', 'proofImages')}>
               <span>{t('settings.proofImages')}<small>{t('settings.proofImagesHint')}</small></span>
-              <input type="checkbox" class="switch" data-tour="proof-images" checked={settings.proofImagesInPr} onchange={(e) => setProofImages(e.currentTarget)} />
+              <input type="checkbox" class="switch" data-tour="proof-images" checked={settings.proofImagesInPr} onchange={(e) => setProofImages(e.currentTarget.checked)} />
             </label>
           {/if}
         </section>
