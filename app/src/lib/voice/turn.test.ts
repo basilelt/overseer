@@ -242,7 +242,7 @@ describe('turn state machine', () => {
 
   it('never drops what it took for the reply: the next words, a stop or a mute then stop put it in the message box', () => {
     const base = on({ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'ignored', to: 'l1', text: 'Go left' }).state;
-    const drafted = { kind: 'draft', to: 'l1', text: 'Go left' };
+    const drafted = { kind: 'draft', to: 'l1', text: 'Go left', echo: true };
     expect(run([{ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'transcript', to: 'l1', text: 'now' }], base).effects[2]).toEqual([drafted, { kind: 'send', to: 'l1', text: 'now' }]);
     expect(run([{ type: 'speechStart' }, { type: 'speechEnd' }, { type: 'ignored', to: 'l1', text: 'other' }], base).effects[2]).toEqual([drafted]);
     expect(run([{ type: 'disable' }], base).effects[0]).toContainEqual(drafted);
