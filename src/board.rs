@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,6 +30,23 @@ struct Bus {
 }
 
 static BUS: Mutex<Option<Bus>> = Mutex::new(None);
+static CLIENTS: AtomicUsize = AtomicUsize::new(0);
+
+struct Client;
+
+impl Client {
+    fn enter() -> Client {
+        CLIENTS.fetch_add(1, Ordering::SeqCst);
+        Client
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        CLIENTS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 type Prev = (
     HashMap<String, Seen>,
     HashMap<String, bool>,
@@ -73,11 +91,8 @@ pub fn publish(kind: &str, data: Value) {
     }
 }
 
-pub fn subscribers() -> usize {
-    BUS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map_or(0, |b| b.subs.len())
+pub fn clients() -> usize {
+    CLIENTS.load(Ordering::SeqCst)
 }
 
 struct Station {
@@ -541,6 +556,7 @@ fn sse(r: &Request, s: &mut dyn Write) {
         .iter()
         .find(|(k, _)| k == "last-event-id")
         .and_then(|(_, v)| v.parse().ok());
+    let _client = Client::enter();
     let (rx, backlog) = subscribe(after);
     if s.write_all(crate::http::SSE_HEAD.as_bytes()).is_err() {
         return;

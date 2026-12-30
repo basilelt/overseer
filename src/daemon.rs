@@ -1465,7 +1465,7 @@ fn watch_transcripts(claude_dir: PathBuf, codex_dir: PathBuf, gemini_dir: PathBu
     loop {
         std::thread::sleep(Duration::from_millis(if quiet { 1000 } else { 250 }));
         let lines = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let watched = crate::board::subscribers() > 0;
+        let watched = crate::board::clients() > 0;
         quiet = lines.is_empty() || !watched;
         if watched && crate::usage::tap_changed(&state_dir, &mut tap_seen) {
             crate::usage::poke(false);

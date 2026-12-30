@@ -408,13 +408,13 @@ mod unix {
     }
 
     fn go(p: Plan) {
+        crate::extensions::stop_all(Duration::from_secs(3));
         if !crate::term::freeze(Duration::from_secs(2)) {
             crate::dlog::line(
                 "warn",
                 "overseer daemon: some terminal readers did not pause before the upgrade",
             );
         }
-        crate::extensions::stop_all(Duration::from_secs(3));
         let st = snapshot(p.epoch);
         let fds = fds(&st);
         for &fd in &fds {

@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const API: u32 = 1;
@@ -39,6 +39,7 @@ const WASM_TABLES: u32 = 16;
 const WASM_TABLE_ELEMENTS: u32 = 1_000_000;
 const DATA_MIB: u64 = 1024;
 const DATA_FILES: usize = 100_000;
+const STEADY: Duration = Duration::from_secs(10);
 const DATA_CHECK: Duration = Duration::from_secs(30);
 const UI_TYPES: [&str; 12] = [
     "stack", "row", "heading", "text", "code", "badge", "list", "table", "button", "input",
@@ -526,6 +527,9 @@ struct Proc {
     last: Mutex<Instant>,
     dead: AtomicBool,
     strikes: Mutex<u32>,
+    born: Instant,
+    served: AtomicBool,
+    crashed_after: OnceLock<Duration>,
     child: Mutex<Child>,
     stdin_open: Arc<AtomicBool>,
     stop: Condvar,
@@ -574,6 +578,24 @@ struct Slot {
     cadence: Arc<Mutex<Cadence>>,
     buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
     told: AtomicBool,
+}
+
+impl Slot {
+    fn failed(&self, why: &str, wait: bool) {
+        let mut fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        fails.0 += 1;
+        fails.1 = wait.then(|| Instant::now() + Duration::from_secs(1u64 << fails.0.min(6)));
+        fails.2 = why.to_string();
+    }
+
+    fn ended(&self, crashed_early: bool) {
+        if crashed_early {
+            let again = self.failures.lock().unwrap_or_else(|e| e.into_inner()).0 > 0;
+            self.failed("it stopped right after it started", again);
+        } else {
+            *self.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+        }
+    }
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
@@ -902,7 +924,7 @@ fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
         let _ = std::fs::create_dir_all(p);
     }
     let big = std::fs::metadata(&path)
-        .map(|m| m.len() > LOG_CAP)
+        .map(|m| m.len() >= LOG_CAP)
         .unwrap_or(false);
     let mut o = std::fs::OpenOptions::new();
     o.create(true).write(true);
@@ -988,6 +1010,9 @@ impl Proc {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         match out {
             Ok(Ok(v)) => {
+                if method != "initialize" {
+                    self.served.store(true, Ordering::SeqCst);
+                }
                 *self.strikes.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                 Ok(v)
             }
@@ -1018,8 +1043,26 @@ impl Proc {
     }
 
     fn notify(&self, method: &str, params: Value) {
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let _ = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let sent = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.is_ok() {
+            *last = Instant::now();
+        } else if last.elapsed() >= call_timeout() && !self.dead.load(Ordering::SeqCst) {
+            drop(last);
+            crate::dlog::line(
+                "warn",
+                &format!("extension {} takes no more events; stopping it", self.id),
+            );
+            self.shutdown();
+        }
+    }
+
+    fn crashed_early(&self) -> bool {
+        !self.served.load(Ordering::SeqCst)
+            && self
+                .crashed_after
+                .get()
+                .is_some_and(|lived| *lived < STEADY)
     }
 
     fn fail_pending(&self, why: &str) {
@@ -1172,6 +1215,9 @@ fn reader(p: Arc<Proc>, out: impl Read) {
             }
             _ => {}
         }
+    }
+    if !p.dead.load(Ordering::SeqCst) {
+        let _ = p.crashed_after.set(p.born.elapsed());
     }
     p.dead.store(true, Ordering::SeqCst);
     p.stdin_open.store(false, Ordering::SeqCst);
@@ -1336,6 +1382,9 @@ fn start(
         last: Mutex::new(Instant::now()),
         dead: AtomicBool::new(false),
         strikes: Mutex::new(0),
+        born: Instant::now(),
+        served: AtomicBool::new(false),
+        crashed_after: OnceLock::new(),
         child: Mutex::new(child),
         stdin_open: Arc::new(AtomicBool::new(true)),
         stop: Condvar::new(),
@@ -1404,6 +1453,9 @@ fn with_proc(
         match g.as_ref().filter(|p| !p.dead.load(Ordering::SeqCst)) {
             Some(p) => p.clone(),
             None => {
+                if let Some(old) = g.take() {
+                    s.ended(old.crashed_early());
+                }
                 {
                     let fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
                     if fails.1.is_some_and(|t| Instant::now() < t) {
@@ -1418,7 +1470,6 @@ fn with_proc(
                 }
                 match start(state, &m, &dir, &s) {
                     Ok(p) => {
-                        *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
                         if STOPPING.load(Ordering::SeqCst) {
                             drop(g);
                             p.shutdown();
@@ -1430,11 +1481,7 @@ fn with_proc(
                     }
                     Err(e) if e.0 == 507 => return Err(e),
                     Err(e) => {
-                        let mut fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
-                        fails.0 += 1;
-                        let wait = 1u64 << fails.0.min(6);
-                        fails.1 = Some(Instant::now() + Duration::from_secs(wait));
-                        fails.2 = e.1.clone();
+                        s.failed(&e.1, true);
                         return Err(e);
                     }
                 }
@@ -1451,6 +1498,7 @@ pub fn stop(id: &str) {
     };
     if let Some(s) = s {
         s.told.store(false, Ordering::SeqCst);
+        s.ended(false);
         let p = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(p) = p {
             p.shutdown();
@@ -1931,15 +1979,6 @@ fn tail(path: &Path, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
-    let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = g.as_mut() {
-        if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
-            m.remove(id);
-        }
-    }
-}
-
 fn stop_worker(id: &str) {
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = g.as_mut().and_then(|m| m.remove(id)) {
@@ -1975,7 +2014,6 @@ fn ensure_worker(state: &Path, m: &Manifest) {
     let spawned = std::thread::Builder::new()
         .name(format!("ext-events-{id}"))
         .spawn(move || {
-            let flag = stop.clone();
             let mut full_until: Option<Instant> = None;
             while let Ok(frame) = rx.recv() {
                 if stop.load(Ordering::SeqCst) {
@@ -2004,10 +2042,6 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                 });
                 full_until = None;
                 match r {
-                    Err((409 | 404, _)) => {
-                        release_worker(&id, &flag);
-                        return;
-                    }
                     Err((507, why)) => {
                         tell_over(&id, &name, &why);
                         full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
@@ -2015,7 +2049,6 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                     _ => {}
                 }
             }
-            release_worker(&id, &flag);
         });
     if spawned.is_err() {
         stop_worker(&m.id);
@@ -2268,6 +2301,9 @@ mod tests {
             last: Mutex::new(Instant::now()),
             dead: AtomicBool::new(false),
             strikes: Mutex::new(0),
+            born: Instant::now(),
+            served: AtomicBool::new(false),
+            crashed_after: OnceLock::new(),
             child: Mutex::new(Command::new("true").spawn().unwrap()),
             stdin_open: Arc::new(AtomicBool::new(true)),
             stop: Condvar::new(),

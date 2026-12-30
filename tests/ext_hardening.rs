@@ -439,3 +439,124 @@ fn extensions_work_again_after_an_upgrade_that_could_not_exec() {
             == 200
     });
 }
+
+fn poke_workspace(app: &App, name: &str) {
+    let dir = app.fx.base.join("w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = app.ok("POST", "/v1/workspaces", json!({"name": name, "path": dir}));
+    let id = w["id"].as_str().unwrap().to_string();
+    app.ok("DELETE", &format!("/v1/workspaces/{id}"), Value::Null);
+}
+
+const INIT: &str = "echo s >> \"$OVERSEER_EXT_DATA/starts\"\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\n";
+
+#[test]
+fn an_extension_that_dies_on_every_event_is_not_started_for_each_of_them() {
+    let app = App::new("ext-diesonevent", json!({"autoConcurrency": 0}));
+    named_ext(
+        &app,
+        "frail",
+        &format!("{INIT}read l\nexit 1\n"),
+        json!(["workspace.deleted"]),
+    );
+    for i in 0..20 {
+        poke_workspace(&app, &format!("w{i}"));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let starts = lines(&app, "frail", "starts");
+    assert!((1..=4).contains(&starts), "{starts} starts for 20 events");
+    app.ok("POST", "/v1/extensions/frail/disable", Value::Null);
+    app.ok("POST", "/v1/extensions/frail/enable", Value::Null);
+    poke_workspace(&app, "again");
+    wait(|| lines(&app, "frail", "starts") > starts);
+}
+
+#[test]
+fn an_extension_that_takes_no_events_is_stopped_once_its_queue_is_full() {
+    let app = App::with_env(
+        "ext-stuck",
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_EXT_CALL_MS", "1000")],
+    );
+    named_ext(
+        &app,
+        "stuck",
+        &format!("{INIT}exec sleep 600\n"),
+        json!(["workspace.*"]),
+    );
+    let name = "n".repeat(3000);
+    for _ in 0..180 {
+        poke_workspace(&app, &name);
+    }
+    let pid = app.daemon_pid();
+    let kids = children(pid);
+    assert_eq!(kids.len(), 1, "{kids:?}");
+    std::thread::sleep(Duration::from_millis(1100));
+    poke_workspace(&app, "last");
+    wait(|| !alive(kids[0]));
+}
+
+#[test]
+fn events_reach_an_extension_again_after_its_manifest_was_unreadable_for_a_moment() {
+    let app = App::new("ext-badmanifest", json!({"autoConcurrency": 0}));
+    named_ext(
+        &app,
+        "steady",
+        &format!("{INIT}while read l; do echo e >> \"$OVERSEER_EXT_DATA/events\"; done\n"),
+        json!(["workspace.deleted"]),
+    );
+    poke_workspace(&app, "one");
+    wait(|| lines(&app, "steady", "events") == 1);
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/steady/overseer-extension.json");
+    let good = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, &good[..good.len() / 2]).unwrap();
+    poke_workspace(&app, "two");
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(&path, &good).unwrap();
+    poke_workspace(&app, "three");
+    wait(|| lines(&app, "steady", "events") == 2);
+}
+
+#[test]
+fn a_full_log_starts_over_with_the_next_process() {
+    let app = App::new("ext-fulllog", json!({"autoConcurrency": 0}));
+    named_ext(
+        &app,
+        "chatty",
+        &format!("{INIT}echo fresh >&2\nread l\necho '{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}'\nread l\n"),
+        json!([]),
+    );
+    let log = app.fx.state.join("extension-logs/chatty.log");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, vec![b'x'; 256 * 1024]).unwrap();
+    app.ok("POST", "/v1/extensions/chatty/commands/go", json!({}));
+    wait(|| std::fs::read_to_string(&log).is_ok_and(|t| t == "fresh\n"));
+}
+
+#[test]
+fn terminals_keep_printing_while_an_upgrade_waits_for_a_stubborn_extension() {
+    let app = App::new("ext-upgrade-term", json!({"autoConcurrency": 0}));
+    named_ext(&app, "stub", STUBBORN_NAMED, json!([]));
+    app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
+    let stub = children(app.daemon_pid())[0];
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let script = "read go; echo mark-$go; sleep 30";
+    let t = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh", "-c", script], "cols": 80, "rows": 24}),
+    );
+    let tid = t["id"].as_str().unwrap().to_string();
+    let mut ws = app.ws(&tid);
+    do_upgrade(&app);
+    std::thread::sleep(Duration::from_millis(500));
+    common::send(&mut ws, "now\r");
+    common::read_until(&mut ws, "mark-now");
+    assert!(
+        alive(stub),
+        "the output came only after the extension was stopped"
+    );
+}
