@@ -549,9 +549,13 @@ pub fn review(ctx: &Ctx, t: &Target, base: Option<&str>) -> Res<Value> {
     Ok(v)
 }
 
+fn git_file(root: &Path) -> std::io::Result<String> {
+    crate::util::read_small(&root.join(".git"), 64 << 10)
+}
+
 fn repo_root(p: &Path) -> Option<&Path> {
     let mut r = p.ancestors().skip(1).find(|d| d.join(".git").exists())?;
-    while std::fs::read_to_string(r.join(".git")).is_ok_and(|g| g.contains("/.git/modules/")) {
+    while git_file(r).is_ok_and(|g| g.contains("/.git/modules/")) {
         r = r.ancestors().skip(1).find(|d| d.join(".git").exists())?;
     }
     Some(r)
@@ -572,8 +576,7 @@ pub fn edited_roots(wt: &str, files: &[String]) -> Vec<String> {
 }
 
 fn is_linked_worktree(root: &str) -> bool {
-    std::fs::read_to_string(Path::new(root).join(".git"))
-        .is_ok_and(|g| g.contains("/.git/worktrees/"))
+    git_file(Path::new(root)).is_ok_and(|g| g.contains("/.git/worktrees/"))
 }
 
 fn line_links(ctx: &Ctx, l: &Line, wt: &str) -> Vec<String> {
@@ -1527,6 +1530,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.canonicalize().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_entry_that_is_a_pipe_does_not_hold_up_a_review() {
+        let d = tmp("pipe");
+        std::fs::create_dir_all(&d).unwrap();
+        crate::util::make_fifo(&d.join(".git"));
+        let file = d.join("a.rs").to_string_lossy().into_owned();
+        let root = d.to_string_lossy().into_owned();
+        assert_eq!(edited_roots("/w", &[file]), std::slice::from_ref(&root));
+        assert!(!is_linked_worktree(&root));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::extensions::{self, MANIFEST};
 use crate::http::Request;
+use crate::util::{coloured_text, printable, printable_text};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::ExitCode;
@@ -94,7 +95,11 @@ fn access(e: &Value) -> String {
     if !events.is_empty() {
         out.push_str(&format!("; receives events: {}", events.join(", ")));
     }
-    out
+    printable(&out)
+}
+
+fn cell(e: &Value, key: &str, none: &str) -> String {
+    printable(e[key].as_str().unwrap_or(none))
 }
 
 fn table(list: &Value) -> String {
@@ -120,15 +125,11 @@ fn table(list: &Value) -> String {
         }
         out.push_str(&format!(
             "{:<20} {:<10} {:<8} {:<15} {}\n",
-            e["id"].as_str().unwrap_or(""),
-            e["version"].as_str().unwrap_or("-"),
-            e["runtime"].as_str().unwrap_or("-"),
+            cell(e, "id", ""),
+            cell(e, "version", "-"),
+            cell(e, "runtime", "-"),
             state,
-            if let Some(err) = e["error"].as_str() {
-                err
-            } else {
-                &caps
-            }
+            printable(e["error"].as_str().unwrap_or(&caps))
         ));
     }
     out
@@ -136,7 +137,7 @@ fn table(list: &Value) -> String {
 
 pub fn run(args: &[String]) -> ExitCode {
     let fail = |e: String| {
-        eprintln!("overseer ext: {e}");
+        eprintln!("overseer ext: {}", printable_text(&e));
         ExitCode::FAILURE
     };
     let usage = || {
@@ -171,7 +172,8 @@ pub fn run(args: &[String]) -> ExitCode {
             let dir = abs(r.first().copied().unwrap_or("."));
             match extensions::read_manifest(&dir) {
                 Ok(m) => {
-                    println!("{} {} is valid (API {})", m.id, m.version, m.api);
+                    let version = printable(&m.version);
+                    println!("{} {version} is valid (API {})", m.id, m.api);
                     println!(
                         "it asks for: {}",
                         access(&json!({"capabilities": m.capabilities, "events": m.events}))
@@ -190,9 +192,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 Ok(v) => {
                     println!(
                         "installed {} {}; it stays off until `overseer ext enable {}`\nit asks for: {}",
-                        v["id"].as_str().unwrap_or(""),
-                        v["version"].as_str().unwrap_or(""),
-                        v["id"].as_str().unwrap_or(""),
+                        cell(&v, "id", ""),
+                        cell(&v, "version", ""),
+                        cell(&v, "id", ""),
                         access(&v),
                     );
                     ExitCode::SUCCESS
@@ -222,7 +224,7 @@ pub fn run(args: &[String]) -> ExitCode {
         },
         (Some("log"), [id]) => match ask("GET", &format!("/v1/extensions/{id}/log"), None) {
             Ok(v) => {
-                println!("{}", v["log"].as_str().unwrap_or(""));
+                println!("{}", coloured_text(v["log"].as_str().unwrap_or("")));
                 ExitCode::SUCCESS
             }
             Err(e) => fail(e),
@@ -292,6 +294,20 @@ mod tests {
         assert!(t.contains("running") && t.contains("notify"));
         assert!(t.contains("invalid") && t.contains("invalid manifest"));
         assert!(t.contains("needs approval") && t.contains("(new: events.read)"));
+    }
+
+    #[test]
+    fn text_of_an_extension_stays_on_its_row() {
+        let t = table(&json!([
+            {"id": "a", "version": "1\n\u{1b}[2J", "enabled": false, "capabilities": ["x\ry"]},
+            {"id": "b", "enabled": false, "error": "é\u{9b}\n"},
+        ]));
+        assert_eq!(t.lines().count(), 2);
+        assert!(!t.contains(['\u{1b}', '\u{9b}', '\r']) && t.contains('é'));
+        assert_eq!(
+            access(&json!({"events": ["a\u{1b}"]})),
+            "no capabilities; receives events: a\u{fffd}"
+        );
     }
 
     #[test]
