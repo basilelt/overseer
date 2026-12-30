@@ -89,19 +89,20 @@ describe('tour store', () => {
     ui.layout = 'desktop';
   });
 
-  it('shows a phone the device key step of 0.40 and the visual proof one, not the desktop only ones of 0.39', async () => {
+  it('shows a phone the device key step of 0.40 and run progress of 0.41, not the desktop only ones of 0.39', async () => {
     const layout = ui.layout;
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'visualProof']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'runProgress', 'visualProof']);
     ui.layout = layout;
   });
 
-  it('leaves the phone only steps out of the tour a desktop user is offered', async () => {
+  it('marks the release seen without opening a tour when no new step is visible and the user is on a desktop', async () => {
     saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['visualProof']);
+    await tour.start('whatsNew', (n) => n !== 'run-progress' && n !== 'view' && n !== 'visual-proof' && n !== 'kanban');
+    expect(tour.phase).toBeNull();
+    expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
 
   it('does not offer the new steps while an overlay is open, then offers them once it closes', async () => {
