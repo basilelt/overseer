@@ -168,6 +168,17 @@ describe('the reply heard back through the microphone', () => {
   });
 
   it.each([
+    ['The node server restarts after every change.', 'the node server no', 800],
+    ['I updated node and restarted the server.', 'I updated node no', 700],
+    ['Now the build is green on every platform.', 'now the build no', 700],
+    ['I stopped the server and cleaned the cache.', 'I stopped the stop', 700],
+    ['The page waits for the daemon to answer.', 'the page waits wait', 800],
+    ["It is not merged yet, I can merge it.", "is not merged don't", 800],
+  ])('sends a refusal after words of %j that sound like it: %j', (reply, heard, at) => {
+    expect(hear(reply, heard, { at, after: 100 }).text).toBe(heard);
+  });
+
+  it.each([
     ['only the login module', 1600],
     ['before the release', 1600],
     ['merge the branch', 6000],

@@ -126,7 +126,7 @@ export class EchoGuard {
     const elapsed = (h.from - this.from) / 1000;
     const early = elapsed * 1000 < ONSET_MS;
     const around = reply.slice(Math.max(0, Math.floor(elapsed * 1.5) - 2), Math.ceil(elapsed * 4) + 3);
-    if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => soundsAs(w, r)))) return false;
+    if (REFUSAL.some((w) => keys.includes(w) && !around.some((r) => r === w || (soundsAs(w, r) && !keys.includes(r))))) return false;
     if (early && keys.length <= 6 && opens(keys, reply)) return true;
     if (h.after > BRIEF_MS) return false;
     if (silly(text)) return true;
