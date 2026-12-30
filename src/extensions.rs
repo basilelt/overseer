@@ -2041,12 +2041,9 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                     Ok(Value::Null)
                 });
                 full_until = None;
-                match r {
-                    Err((507, why)) => {
-                        tell_over(&id, &name, &why);
-                        full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
-                    }
-                    _ => {}
+                if let Err((507, why)) = r {
+                    tell_over(&id, &name, &why);
+                    full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
                 }
             }
         });
