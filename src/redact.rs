@@ -112,7 +112,13 @@ fn rest_end(b: &[u8], key: usize, value: usize) -> usize {
         .rfind(|c| !c.is_ascii_alphabetic() && **c != b'-')
         .copied()
         .filter(|c| is_quote(*c));
-    run(b, value, |c| c != b'\n' && c != b'\r' && Some(c) != quote)
+    let mut end = run(b, value, |c| c != b'\n' && c != b'\r' && Some(c) != quote);
+    if quote.is_some() && b.get(end) == quote.as_ref() {
+        while end > value && b[end - 1] == b'\\' {
+            end -= 1;
+        }
+    }
+    end
 }
 
 /// Text quoted inside a quoted text has its quotes behind `depth` backslashes.
@@ -202,6 +208,22 @@ fn header_end(b: &[u8], key: usize, value: usize) -> usize {
     end
 }
 
+/// `Token token="x"` holds named values, `Basic eA==` only padding.
+fn has_params(b: &[u8], value: usize) -> bool {
+    let end = value_end(b, value);
+    let named = b[value..end].iter().position(|c| *c == b'=');
+    named.is_some_and(|n| {
+        b[value + n..end].iter().any(|c| *c != b'=') || b.get(end).is_some_and(|c| is_quote(*c))
+    })
+}
+
+fn has_pairs(b: &[u8], value: usize) -> bool {
+    b[value..b.len().min(value + 1024)]
+        .iter()
+        .take_while(|c| **c != b'\n' && **c != b'\r')
+        .any(|c| *c == b'=')
+}
+
 fn keyed(b: &[u8], i: usize) -> Option<Hit> {
     let k = KEYS.iter().find(|k| starts(b, i, k))?;
     let e = i + k.len();
@@ -213,7 +235,14 @@ fn keyed(b: &[u8], i: usize) -> Option<Hit> {
     };
     let sep = run(b, named, is_blank);
     let assigned = b.get(sep).is_some_and(|c| *c == b'=' || *c == b':');
-    let value = run(b, if assigned { sep + 1 } else { sep }, is_blank);
+    let arrow = b
+        .get(sep..sep + 2)
+        .is_some_and(|w| w == b"=>" || w == b":=");
+    let value = run(
+        b,
+        sep + usize::from(assigned) + usize::from(arrow),
+        is_blank,
+    );
     let flag = || {
         let from = i.saturating_sub(40);
         let name = b[from..i]
@@ -228,15 +257,16 @@ fn keyed(b: &[u8], i: usize) -> Option<Hit> {
             next: e,
         });
     }
-    let slashes = run(b, value, |c| c == b'\\');
-    if let Some(q) = b.get(slashes).copied().filter(|c| is_quote(*c)) {
-        let start = slashes + 1;
-        return masked(start, quoted_end(b, start, q, slashes - value));
-    }
     let start = after_scheme(b, value);
+    let slashes = run(b, start, |c| c == b'\\');
+    if let Some(q) = b.get(slashes).copied().filter(|c| is_quote(*c)) {
+        let text = slashes + 1;
+        return masked(text, quoted_end(b, text, q, slashes - start));
+    }
     let end = match *k {
         "authorization" if start == value => header_end(b, i, value),
-        "cookie" if b[value..value_end(b, value)].contains(&b'=') => rest_end(b, i, value),
+        "authorization" if has_params(b, start) => rest_end(b, i, start),
+        "cookie" if has_pairs(b, value) => rest_end(b, i, value),
         _ => value_end(b, start),
     };
     masked(start, end).map(|h| Hit {

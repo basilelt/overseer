@@ -21,6 +21,7 @@ function restEnd(s: string, key: number, value: number): number {
   const quote = /(["'])[A-Za-z-]*$/.exec(s.slice(Math.max(0, key - 40), key))?.[1];
   let j = value;
   while (j < s.length && s[j] !== '\n' && s[j] !== '\r' && s[j] !== quote) j++;
+  if (quote && s[j] === quote) while (j > value && s[j - 1] === '\\') j--;
   return j;
 }
 
@@ -52,18 +53,26 @@ function headerEnd(s: string, key: number, value: number): number {
   return end(PARAMS, s, value) > value || s.slice(next, last).includes('=') ? restEnd(s, key, value) : last;
 }
 
+// `Token token="x"` holds named values, `Basic eA==` only padding.
+function hasParams(s: string, value: number, last: number): boolean {
+  const named = s.slice(value, last).indexOf('=');
+  return named >= 0 && (/[^=]/.test(s.slice(value + named, last)) || s[last] === '"' || s[last] === "'");
+}
+
 function keyed(s: string, i: number, key: string): Span | null {
   const e = i + key.length;
   const sep = end(BLANKS, s, end(/\\*["']/y, s, e));
   const assigned = s[sep] === '=' || s[sep] === ':';
-  const value = end(BLANKS, s, assigned ? sep + 1 : sep);
+  const pair = s.slice(sep, sep + 2);
+  const value = end(BLANKS, s, sep + (assigned ? 1 : 0) + (pair === '=>' || pair === ':=' ? 1 : 0));
   if (!assigned && !(sep > e && value < s.length && s[value] !== '-' && /(?:^|[^\w-])--[\w-]*$/.test(s.slice(Math.max(0, i - 40), i)))) return null;
-  const slashes = end(/\\*/y, s, value);
-  if (s[slashes] === '"' || s[slashes] === "'") return [slashes + 1, quotedEnd(s, slashes + 1, s[slashes], slashes - value)];
   const start = end(SCHEME, s, value);
+  const slashes = end(/\\*/y, s, start);
+  if (s[slashes] === '"' || s[slashes] === "'") return [slashes + 1, quotedEnd(s, slashes + 1, s[slashes], slashes - start)];
   if (/^authorization$/i.test(key) && start === value) return [start, headerEnd(s, i, value)];
   const last = end(VALUE, s, start);
-  return [start, /^cookie$/i.test(key) && s.slice(value, last).includes('=') ? restEnd(s, i, value) : last];
+  if (/^authorization$/i.test(key) && hasParams(s, start, last)) return [start, restEnd(s, i, start)];
+  return [start, /^cookie$/i.test(key) && /^[^\n\r=]*=/.test(s.slice(value, value + 1024)) ? restEnd(s, i, value) : last];
 }
 
 function prefixed(s: string, i: number, prefix: string): Span | null {

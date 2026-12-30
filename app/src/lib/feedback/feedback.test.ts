@@ -96,6 +96,8 @@ describe('machine names', () => {
     expect(hideMachines('/home/bob/data/home/.overseer/state and C:\\\\Users\\\\eve\\\\x')).toBe('/home/user-2/data/home/.overseer/state and C:\\\\Users\\\\user-1\\\\x');
     expect(hideMachines('INFO conn: ws resolved: ws → 2001:db8::1:22 as carol\nssh: connect to host 2001:db8::1 port 22: refused\nfrom fe80::2%eth0 at 16:28:57')).toBe('INFO conn: host-1 resolved: host-1 → address-1:22 as user-1\nssh: connect to host address-1 port 22: refused\nfrom address-2 at 16:28:57');
     expect(hideMachines('--- App log\nthe server is up', [ssh('app'), ssh('server')])).toBe('--- App log\nthe server is up');
+    const code = 'use a::b::c, dead::beef and src/a.ts → b.ts:12';
+    expect(hideMachines(code)).toBe(code);
     expect(hideMachines('C:\\Users\\Alice Smith\\x')).toBe('C:\\Users\\user-1\\x');
     expect(hideMachines('peer 192.168.1.20:4000 and [fe80::1%eth0]:22')).toBe('peer address-1:4000 and [address-2]:22');
     const plain = 'listening on 127.0.0.1:4870, [::1]:80, localhost, Local, server 0.40.5, v1.2.3.4x';

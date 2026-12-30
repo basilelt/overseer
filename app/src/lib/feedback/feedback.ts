@@ -75,6 +75,7 @@ const LOOPBACK = /^(?:127\.|0\.0\.0\.0$|::1?$)/;
 
 const ENDPOINT = /(\[[^\]\s]{1,64}\]|[^\s()[\]]+):\d+(?: as ([^\s,)]+))?/y;
 const BARE_IPV6 = /(?<![\w:.])(?=[0-9a-f:]{0,39}::|(?:[0-9a-f]{1,4}:){7})[0-9a-f:]{2,39}(?:%\w{1,16})?(?![\w:])/gi;
+const isIpv6 = (s: string): boolean => /\d/.test(s) && s.split('::').length < 3;
 
 function wordBefore(s: string, end: number, word: RegExp): string {
   let i = end;
@@ -111,7 +112,11 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
     add('address', m[1]);
     add('user', m[2]);
   };
-  for (const m of known.matchAll(/ → /g)) endpoint(wordBefore(known, m.index, /[^\s()]/), m.index + 3);
+  for (const m of known.matchAll(/ → /g)) {
+    ENDPOINT.lastIndex = m.index + 3;
+    const named = ENDPOINT.exec(known);
+    if (named && (named[2] || known.startsWith(' via Proxy', ENDPOINT.lastIndex))) endpoint(wordBefore(known, m.index, /[^\s()]/), m.index + 3);
+  }
   for (const m of known.matchAll(/ via ProxyJump ([^,\n]+)/g)) {
     let at = m.index + ' via ProxyJump '.length;
     for (const hop of m[1].split(' → ')) {
@@ -132,7 +137,7 @@ export function hideMachines(text: string, targets: Pick<HostTarget, 'kind' | 'h
   for (const m of known.matchAll(/(?:\/home|[\\/]Users)[\\/]+([^.\\/\s:"'][^\\/\s:"']*)/g)) add('user', m[1]);
   for (const m of known.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.]*\w)/g)) add('address', m[0]);
   for (const m of known.matchAll(/\[([0-9a-f]*:[0-9a-f:.]+(?:%\w+)?)\]/gi)) add('address', m[1]);
-  for (const m of known.matchAll(BARE_IPV6)) if (!labels.has(m[0].replace(/:\d+$/, '').toLowerCase())) add('address', m[0]);
+  for (const m of known.matchAll(BARE_IPV6)) if (isIpv6(m[0]) && !labels.has(m[0].replace(/:\d+$/, '').toLowerCase())) add('address', m[0]);
   if (!labels.size) return clean;
   const names = [...labels.keys()].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return clean.replace(new RegExp(`(?<![A-Za-z0-9_-])(?:${names.join('|')})(?![A-Za-z0-9_-])`, 'gi'), (m) => labels.get(m.toLowerCase()) ?? m);
