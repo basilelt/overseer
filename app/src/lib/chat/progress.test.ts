@@ -39,9 +39,13 @@ describe('deriveProgress', () => {
     expect(p.current).toBe(1);
   });
 
-  it('prefers a newer plan entry over the daemon plan', () => {
-    const p = deriveProgress([todos('pending')], [{ text: 'old', state: 'pending' }, { text: 'old2', state: 'pending' }]);
-    expect(p.steps).toHaveLength(1);
+  it('prefers the daemon plan over a plan entry, it is the latest one', () => {
+    const p = deriveProgress([todos('pending')], [{ text: 'new', state: 'pending' }, { text: 'new2', state: 'pending' }]);
+    expect(p.steps.map((s) => s.text)).toEqual(['new', 'new2']);
+  });
+
+  it('falls back to the plan entries when the daemon sends none', () => {
+    expect(deriveProgress([todos('pending')], null).steps).toHaveLength(1);
   });
 
   it('takes the latest plan and counts done and current steps', () => {

@@ -139,6 +139,8 @@ struct Chat {
     rev: u64,
     model: Option<String>,
     plan: Option<Value>,
+    items: Vec<(String, String, String)>,
+    created: u64,
     used_ms: i64,
     last_msg: Option<(String, String)>,
     live: Option<bool>,
@@ -180,6 +182,8 @@ impl Chat {
             rev: base,
             model: None,
             plan: None,
+            items: vec![],
+            created: 0,
             used_ms: now_ms(),
             last_msg: None,
             live: None,
@@ -597,6 +601,48 @@ impl Chat {
         self.upsert(id, json!({"kind": "tool", "at": at_json(at), "tool": t}));
     }
 
+    fn task_plan(&mut self, name: &str, input: &Value) {
+        let status = |v: &Value| match v.as_str() {
+            Some(s @ ("pending" | "in_progress" | "completed" | "deleted")) => s.to_string(),
+            _ => "pending".to_string(),
+        };
+        if name == "TaskCreate" {
+            let Some(text) = input["subject"].as_str() else {
+                return;
+            };
+            self.created += 1;
+            self.items.push((
+                self.created.to_string(),
+                text.to_string(),
+                "pending".to_string(),
+            ));
+        } else {
+            let id = input["taskId"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| input["taskId"].as_u64().map(|n| n.to_string()));
+            let Some(i) = id.and_then(|id| self.items.iter().position(|x| x.0 == id)) else {
+                return;
+            };
+            if input["status"] == "deleted" {
+                self.items.remove(i);
+            } else {
+                if !input["status"].is_null() {
+                    self.items[i].2 = status(&input["status"]);
+                }
+                if let Some(t) = input["subject"].as_str() {
+                    self.items[i].1 = t.to_string();
+                }
+            }
+        }
+        self.plan = Some(Value::Array(
+            self.items
+                .iter()
+                .map(|(_, t, st)| json!({"text": t, "state": st}))
+                .collect(),
+        ));
+    }
+
     fn push_todos(&mut self, id: &str, at: Option<i64>, list: Value) {
         self.last_msg = None;
         self.plan = Some(list.clone());
@@ -920,6 +966,7 @@ impl Chat {
                                 _ => {
                                     self.push_tool(&id, at, claude_tool(name, input));
                                     match name {
+                                        "TaskCreate" | "TaskUpdate" => self.task_plan(name, input),
                                         "Task" | "Agent" => self.start_sub(&id, at, input),
                                         "SendMessage" => self.resume_sub(input["to"].as_str()),
                                         "TaskStop" => {
@@ -2051,6 +2098,35 @@ mod tests {
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(v["plan"].as_array().unwrap().len(), 1);
         assert_eq!(v["plan"][0]["text"], "Ship");
+    }
+
+    #[test]
+    fn task_tools_build_the_plan() {
+        let d = tmp("taskplan");
+        let p = copy("chat/claude.jsonl", &d);
+        let line = |id: &str, name: &str, input: Value| {
+            json!({"type": "assistant", "uuid": format!("u-{id}"), "timestamp": "2026-10-29T10:01:00.000Z", "message": {"id": format!("m-{id}"), "role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string() + "\n"
+        };
+        let mut s = String::new();
+        s += &line("c1", "TaskCreate", json!({"subject": "Explore", "description": "d"}));
+        s += &line("c2", "TaskCreate", json!({"subject": "Wrap up"}));
+        s += &line("c3", "TaskCreate", json!({"subject": "Drop me"}));
+        s += &line("u1", "TaskUpdate", json!({"taskId": "1", "status": "in_progress"}));
+        s += &line("u2", "TaskUpdate", json!({"taskId": "3", "status": "deleted"}));
+        s += &line("u3", "TaskUpdate", json!({"taskId": "9", "status": "completed"}));
+        append(&p, &s);
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(
+            v["plan"],
+            json!([
+                {"text": "Explore", "state": "in_progress"},
+                {"text": "Wrap up", "state": "pending"}
+            ])
+        );
+        append(&p, &line("u4", "TaskUpdate", json!({"taskId": 1, "status": "completed"})));
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(v["plan"][0]["state"], "completed");
+        assert_eq!(v["plan"].as_array().unwrap().len(), 2);
     }
 
     #[test]

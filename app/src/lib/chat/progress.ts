@@ -47,7 +47,7 @@ export const NO_PROGRESS: RunProgress = {
 };
 
 export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null): RunProgress {
-  let plan: Todo[] | undefined = loadedPlan ?? undefined;
+  let plan: Todo[] | undefined;
   let activity: string | null = null;
   const agents: ProgressAgent[] = [];
   let running = 0;
@@ -82,7 +82,7 @@ export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null)
       } else if (a.state === 'failed') failed++;
     } else if (tool.state === 'running') activity = tool.label;
   }
-  const steps = (plan ?? []).map((s) => ({ text: s.text, state: s.state }));
+  const steps = (loadedPlan ?? plan ?? []).map((s) => ({ text: s.text, state: s.state }));
   let done = 0;
   let current = -1;
   for (let i = 0; i < steps.length; i++) {
