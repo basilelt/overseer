@@ -149,6 +149,12 @@ impl Inner {
         (f.source == "auto" && !self.detected.contains_key(&f.remote_port))
             .then_some("the port is no longer open")
     }
+
+    fn serves(&self, port: u16) -> bool {
+        self.forwards
+            .get(&port)
+            .is_some_and(|a| a.info.error.is_none())
+    }
 }
 
 impl Ports {
@@ -219,23 +225,42 @@ impl Ports {
             rebind
         };
         if rebind {
-            let olds: Vec<(u16, u16, &'static str)> = {
+            let (olds, generation): (Vec<u16>, u64) = {
                 let g = self.inner.lock().unwrap();
-                g.forwards
-                    .values()
-                    .map(|a| (a.info.remote_port, a.info.local_port, a.info.source))
-                    .collect()
+                (g.forwards.keys().copied().collect(), g.generation)
             };
-            for (remote, local, source) in olds {
-                let old = self.inner.lock().unwrap().forwards.remove(&remote);
-                let Some(old) = old else { continue };
-                old.task.abort();
-                let _ = old.task.await;
-                let _ = self.forward(remote, Some(local), source).await;
+            for remote in olds {
+                let old = {
+                    let mut g = self.inner.lock().unwrap();
+                    if g.generation != generation {
+                        break;
+                    }
+                    g.forwards.remove(&remote)
+                };
+                let Some(Active { info, task }) = old else {
+                    continue;
+                };
+                task.abort();
+                let _ = task.await;
+                let local = Some(info.local_port);
+                if let Err(e) = self.listen(remote, local, info.source, generation).await {
+                    self.keep_failed(info, generation, e);
+                }
             }
         }
         let added = self.sync_auto().await;
         self.notify(added);
+    }
+
+    /// Leaves a forward that lost its listener in the list, with the reason.
+    fn keep_failed(&self, mut info: Forward, generation: u64, error: String) {
+        let mut g = self.inner.lock().unwrap();
+        if g.outdated(&info, generation).is_some() || g.forwards.contains_key(&info.remote_port) {
+            return;
+        }
+        info.error = Some(error);
+        let task = tokio::spawn(async {});
+        g.forwards.insert(info.remote_port, Active { info, task });
     }
 
     pub fn stop(&self) {
@@ -368,11 +393,7 @@ impl Ports {
             g.detected
                 .keys()
                 .copied()
-                .filter(|p| {
-                    wants_auto(&g.settings, *p)
-                        && !g.forwards.contains_key(p)
-                        && !g.stopped.contains(p)
-                })
+                .filter(|p| wants_auto(&g.settings, *p) && !g.serves(*p) && !g.stopped.contains(p))
                 .take(room)
                 .collect()
         };
@@ -391,25 +412,52 @@ impl Ports {
         local_port: Option<u16>,
         source: &'static str,
     ) -> Result<Forward, String> {
-        let (addr, detected, remote, generation) = {
+        let generation = {
             let mut g = self.inner.lock().unwrap();
-            if let Some(a) = g.forwards.get(&remote_port) {
-                if source == "manual" {
+            if source == "manual" {
+                if let Some(a) = g
+                    .forwards
+                    .get(&remote_port)
+                    .filter(|a| a.info.error.is_none())
+                {
                     return Err(format!(
                         "port {remote_port} is already forwarded to {}:{}",
                         a.info.local_addr, a.info.local_port
                     ));
                 }
-                return Ok(a.info.clone());
-            }
-            if source == "manual" {
                 g.stopped.remove(&remote_port);
+            }
+            g.generation
+        };
+        let info = self
+            .listen(remote_port, local_port, source, generation)
+            .await?;
+        if source == "manual" {
+            self.notify(vec![]);
+        }
+        Ok(info)
+    }
+
+    async fn listen(
+        self: &Arc<Self>,
+        remote_port: u16,
+        local_port: Option<u16>,
+        source: &'static str,
+        generation: u64,
+    ) -> Result<Forward, String> {
+        let (addr, detected, remote) = {
+            let g = self.inner.lock().unwrap();
+            if let Some(a) = g
+                .forwards
+                .get(&remote_port)
+                .filter(|a| a.info.error.is_none())
+            {
+                return Ok(a.info.clone());
             }
             (
                 bind_addr(&g.settings),
                 g.detected.get(&remote_port).cloned(),
                 g.remote,
-                g.generation,
             )
         };
         if !remote {
@@ -451,10 +499,7 @@ impl Ports {
             placed
         };
         if !placed {
-            return Box::pin(self.forward(remote_port, local_port, source)).await;
-        }
-        if source == "manual" {
-            self.notify(vec![]);
+            return Box::pin(self.listen(remote_port, local_port, source, generation)).await;
         }
         Ok(info)
     }
@@ -590,6 +635,54 @@ mod tests {
             ("0.0.0.0", f.local_port)
         );
         p.reset();
+    }
+
+    #[tokio::test]
+    async fn a_host_switch_during_a_new_listen_address_brings_nothing_back() {
+        let p = remote_ports();
+        p.forward(free_port().await, None, "manual").await.unwrap();
+        let all = PortSettings {
+            localhost_only: false,
+            ..Default::default()
+        };
+        let switch = async {
+            p.reset();
+            p.inner.lock().unwrap().remote = true;
+        };
+        tokio::join!(p.configure(all), switch);
+        assert_eq!(p.snapshot().forwards, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_forward_stopped_during_a_new_listen_address_stays_stopped() {
+        let p = remote_ports();
+        let f = p.forward(free_port().await, None, "manual").await.unwrap();
+        let all = PortSettings {
+            localhost_only: false,
+            ..Default::default()
+        };
+        tokio::join!(p.configure(all), async { p.unforward(f.remote_port) });
+        assert_eq!(p.snapshot().forwards, vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_forward_that_lost_its_listener_says_why_and_can_be_made_again() {
+        let p = remote_ports();
+        let f = p.forward(free_port().await, None, "manual").await.unwrap();
+        let generation = p.inner.lock().unwrap().generation;
+        p.drop_forward(f.remote_port);
+        p.keep_failed(f.clone(), generation + 1, "no".into());
+        assert_eq!(p.snapshot().forwards, vec![]);
+        p.keep_failed(f.clone(), generation, "too many open files".into());
+        assert_eq!(
+            p.snapshot().forwards[0].error.as_deref(),
+            Some("too many open files")
+        );
+        let again = p.forward(f.remote_port, None, "manual").await.unwrap();
+        assert_eq!(p.snapshot().forwards, vec![again]);
+        p.unforward(f.remote_port);
+        p.keep_failed(f, generation, "too many open files".into());
+        assert_eq!(p.snapshot().forwards, vec![]);
     }
 
     #[tokio::test]
