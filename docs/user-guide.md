@@ -1712,6 +1712,8 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
 is detected). The choice is remembered.
