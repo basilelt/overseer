@@ -1,4 +1,4 @@
-import { parsePanelKey } from './extensions/ext-ui';
+import { parsePanelKey } from './extensions/panel-key';
 export type MainOverlay =
   | 'palette'
   | 'mobileConnect'

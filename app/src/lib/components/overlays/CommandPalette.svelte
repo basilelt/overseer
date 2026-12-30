@@ -23,7 +23,7 @@
   import { registerMore } from '../../commands/commands-more';
   import { hint } from '../../commands/keyboard';
   import { hostName } from '../../host/hosts';
-  import { panelKey } from '../../extensions/ext-ui';
+  import { panelKey } from '../../extensions/panel-key';
   import { extensions } from '../../extensions/extensions.svelte';
   import { runExtCommand } from '../../extensions/run';
 

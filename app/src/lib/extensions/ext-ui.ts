@@ -42,11 +42,4 @@ export function progressOf(v: unknown): number {
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
 }
 
-export function panelKey(ext: string, panel: string): string {
-  return `${ext}/${panel}`;
-}
-
-export function parsePanelKey(arg: string | null): { ext: string; panel: string } | null {
-  const [ext, panel, ...rest] = (arg ?? '').split('/');
-  return ext && panel && !rest.length ? { ext, panel } : null;
-}
+export { panelKey, parsePanelKey } from './panel-key';
