@@ -1849,12 +1849,12 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
 
     #[test]
     fn figures_from_long_before_the_monitor_stopped_are_not_shown_as_current() {
-        let (hub, _, slow) = timed_hub(5, 1, Duration::ZERO);
+        let (hub, _, slow) = timed_hub(100, 1, Duration::ZERO);
         let ask = |ms| hub.snapshot(None, true, Duration::from_millis(ms));
         assert!(ask(5000)["current"].is_object());
         assert!(until(|| !hub.running()));
-        std::thread::sleep(Duration::from_millis(80));
-        slow.store(300, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1050));
+        slow.store(60, Ordering::SeqCst);
         let v = ask(1);
         assert!(v["current"].is_null(), "{v}");
         assert!(!v["history"].as_array().unwrap().is_empty());
