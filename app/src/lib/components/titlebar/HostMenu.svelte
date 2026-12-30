@@ -11,15 +11,15 @@
   import { hostColor, hostName } from '../../host/hosts';
   import { hostKey, openWindow } from '../../window';
 
-  let { tip, onclose }: { tip: string; onclose: () => void } = $props();
+  let { tip, onclose }: { tip: string; onclose: (refocus?: boolean) => void } = $props();
   $effect(holdPopup);
   const conn = $derived(app.conn);
   const many = $derived(app.hosts.length > 1);
   const here = $derived(new Set(app.hosts.map((l) => l.key)));
 
   function pick(h: HostTarget) {
-    onclose();
     const how = connectHow(settings, h, { active: hostKey(conn.target), keys: [...here], live: app.connected });
+    onclose(how === 'ask');
     if (how === 'ask') app.open('connect', `ask:${JSON.stringify(h)}`);
     else if (how === 'window') void openWindow(h);
     else if (how === 'switch') void app.switchHost(hostKey(h));
@@ -52,7 +52,7 @@
     <button role="menuitem" onclick={() => pick(h)}><Server size={13} />{h.label}</button>
   {/each}
   <hr />
-  <button role="menuitem" onclick={() => app.open('connect')}>{t('host.connect')}</button>
+  <button role="menuitem" onclick={() => (onclose(true), app.open('connect'))}>{t('host.connect')}</button>
   {#if conn.phase === 'connected' && conn.target.kind !== 'local'}
     <button role="menuitem" onclick={disconnect}>{t('host.disconnect')}</button>
   {/if}

@@ -17,7 +17,8 @@
   import Megaphone from '@lucide/svelte/icons/megaphone';
   import { settings } from '../../settings/settings.svelte';
   import { tabLabel } from '../../tabs/tab-label';
-  import { coarsePointer, endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
+  import { coarsePointer } from '../../focus';
+  import { endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
   import { broadcastTo, newSessionItems } from '../../workspace/wsactions';
   import { wsDropTarget } from '../../workspace/workspaces';
   import { t, type Key } from '../../i18n.svelte';
@@ -295,7 +296,7 @@
         title={tab.item?.status && tab.item.status !== label(tab) ? tab.item.status : label(tab)}
         aria-selected={pane.active === key}
         onclick={(e) => click(e, key)}
-        onkeydown={(e) => e.key === 'Enter' && activate(key)}
+        onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && activate(key)}
         onauxclick={(e) => e.button === 1 && close(e, key)}
         oncontextmenu={(e) => tabMenu(e, tab)}
         onpointerdown={(e) => tabDown(e, key)}
