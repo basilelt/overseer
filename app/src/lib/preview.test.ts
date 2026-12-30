@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { api } from './daemon/api';
 import type { DaemonClient } from './daemon/client';
 import { DaemonError } from './daemon/client';
-import { MockDaemon } from './daemon/mock';
 import { openFile } from './preview';
 import { app } from './state.svelte';
 import { quietMock } from '../test/quiet-mock';

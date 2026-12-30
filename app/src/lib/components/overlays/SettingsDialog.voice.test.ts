@@ -35,4 +35,13 @@ describe('settings voice section', () => {
     const html = await rendered();
     for (const o of ['Automatic', 'This device', 'Transcription server']) expect(html).toContain(`>${o}<`);
   });
+
+  it('explains in the web version why there is no transcription server, instead of offering one', async () => {
+    vi.stubEnv('VITE_WEB', '1');
+    const html = await rendered();
+    vi.unstubAllEnvs();
+    expect(html).toContain('A transcription server cannot be used here');
+    for (const gone of ['Transcription server URL', 'Look for a local whisper.cpp', 'Transcription API key']) expect(html).not.toContain(gone);
+    expect(html).toContain('Speak the replies');
+  });
 });

@@ -77,7 +77,7 @@ describe('MockDaemon error strings', () => {
   });
 
   it('refuses to kill a term that has exited', async () => {
-    const { m, a } = setup();
+    const { a } = setup();
     await a.killTerm('tm_shell1');
     await expect(a.killTerm('tm_shell1')).rejects.toMatchObject({ status: 409, message: 'term has exited' });
   });

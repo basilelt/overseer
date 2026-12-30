@@ -1,5 +1,5 @@
 import { splitMinutes, wholeMinutes } from '../duration';
-import type { UsageAgent, UsageBy, UsageLimits, UsageRange, UsageWindow } from './types';
+import type { UsageAgent, UsageLimits, UsageWindow } from './types';
 
 import { level, worst, type Level } from '../severity';
 

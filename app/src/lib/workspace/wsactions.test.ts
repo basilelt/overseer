@@ -78,8 +78,10 @@ function freshApp() {
     nameDialog: null as any,
     broadcastTarget: null as any,
     api: api(),
+    here: () => () => true,
     open: vi.fn(),
     notify: vi.fn(),
+    edits: { folders: { over: (rows: unknown[]) => rows } },
     progress: vi.fn(),
     refresh: vi.fn(async () => {}),
     select: vi.fn(),
@@ -604,6 +606,14 @@ describe('itemMenu', () => {
     await pick(items, t('action.resume')).run!();
     expect(app.resumeLine).toHaveBeenCalledWith(item);
     expect(app.select).toHaveBeenCalledWith('line:a');
+  });
+
+  it('selects nothing when another host was opened before the answer', async () => {
+    app.items = [{ key: 'line:a', lineId: 'a' }];
+    app.data.lines = [liveLine('a')];
+    app.openTerm.mockResolvedValueOnce(null);
+    await pick(itemMenu('line:a'), t('line.attach')).run!();
+    expect(app.select).not.toHaveBeenCalled();
   });
 
   it('reports a failed line action without selecting', async () => {

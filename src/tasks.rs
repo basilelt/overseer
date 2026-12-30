@@ -172,7 +172,7 @@ impl Task {
             "description": self.description, "project": self.project, "status": self.status,
             "agent": self.agent, "model": self.model, "effort": self.effort, "station": station,
             "rank": self.rank, "origin": self.origin.as_deref().unwrap_or("user"),
-            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
+            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms), "updatedMs": self.updated_ms,
             "dependsOn": self.depends_on,
         });
         for (k, val) in [

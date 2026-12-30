@@ -20,7 +20,7 @@
   }
 </script>
 
-<Modal title={at('title')} onclose={close} width={480}>
+<Modal closeOnEscape title={at('title')} onclose={close} width={480}>
   {#if apk.phase === 'checking'}
     <p class="muted">{at('checking')}</p>
   {:else if apk.phase === 'current'}

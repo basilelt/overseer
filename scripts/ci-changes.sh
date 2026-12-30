@@ -29,6 +29,7 @@ else
       scripts/windows-state-access.ps1) windows=true ;;
     esac
     case $f in
+      app/src-tauri/gen/android/*/MainActivity.kt) app=true ;;
       app/src-tauri/gen/* | app/fastlane/*) ;;
       app/* | scripts/perf-cpu.sh) app=true ;;
       contract/*) app=true rust=true ;;

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_LIMITS, KittyGraphics, MARKER, type KittyHost } from '../terminal/kitty';
-import { paintImages } from '../terminal/kittypaint';
+import { RESCAN_MS, bindImages, installKittyImages, paintImages } from '../terminal/kittypaint';
 
 const enc = new TextEncoder();
 const rgba = (w: number, h: number) => btoa('\x01'.repeat(w * h * 4));
@@ -202,6 +202,66 @@ describe('kitty graphics work', () => {
       paintImages(renderer as never, g, { getViewport, getLine, getDimensions: () => ({ cols: 80, rows }) } as never, 0, null);
       expect(getViewport).toHaveBeenCalledTimes(1);
       expect(getLine).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('painting once the images are gone from the screen', () => {
+  it('reads the screen a few times a second however often it is painted, finds an image that comes back, and never reads a freed screen', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));
+    const draws: string[] = [];
+    const ctx = new Proxy({}, { get: (_, op: string) => (...a: unknown[]) => void (op === 'drawImage' && draws.push(op), a), set: () => true });
+    vi.stubGlobal('document', { createElement: () => ({ style: {}, getContext: () => ctx }) });
+    try {
+      const mod = { CanvasRenderer: { prototype: { render: () => {} } } };
+      installKittyImages(mod);
+      const render = mod.CanvasRenderer.prototype.render as (...a: unknown[]) => void;
+      const g = new KittyGraphics(host());
+      g.images.set(1, { id: 1, width: 8, height: 16, bytes: 1, bitmap: { close() {} } as unknown as ImageBitmap, used: 0 });
+      g.placements.set(5, { image: 1, cols: 1, rows: 1, fw: 1, fh: 1, hidden: false });
+      const blank = { codepoint: 32, fg_r: 0, fg_g: 0, fg_b: 0, bg_r: 0, bg_g: 0, bg_b: 0 };
+      let first: typeof blank = blank;
+      const getViewport = vi.fn(() => [first, ...Array(79).fill(blank)]);
+      const buf = { getViewport, getLine: () => null, getDimensions: () => ({ cols: 80, rows: 1 }) };
+      const renderer = { canvas: { parentElement: { style: {} }, after() {} }, metrics: { width: 8, height: 16 } };
+      bindImages(renderer, g);
+      const paints = (n: number) => {
+        getViewport.mockClear();
+        for (let i = 0; i < n; i++) {
+          render.call(renderer, buf, false, 0, null);
+          vi.advanceTimersByTime(1000 / n);
+        }
+        return getViewport.mock.calls.length;
+      };
+      const few = paints(20);
+      const many = paints(200);
+      expect(few).toBeLessThanOrEqual(1000 / RESCAN_MS + 2);
+      expect(many).toBeLessThanOrEqual(1000 / RESCAN_MS + 2);
+      vi.advanceTimersByTime(RESCAN_MS);
+      getViewport.mockClear();
+      vi.advanceTimersByTime(60_000);
+      expect(getViewport).not.toHaveBeenCalled();
+
+      render.call(renderer, buf, false, 0, null);
+      first = { ...blank, codepoint: MARKER, ...{ fg_b: 5 } };
+      render.call(renderer, buf, false, 0, null);
+      vi.advanceTimersByTime(RESCAN_MS);
+      expect(draws.length).toBe(1);
+      expect(paints(20)).toBe(20);
+
+      first = blank;
+      let live: object = buf;
+      bindImages(renderer, g, () => live);
+      render.call(renderer, buf, false, 0, null);
+      render.call(renderer, buf, false, 0, null);
+      getViewport.mockClear();
+      live = {};
+      g.placed++;
+      vi.advanceTimersByTime(RESCAN_MS);
+      expect(getViewport).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
