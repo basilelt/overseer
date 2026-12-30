@@ -333,6 +333,15 @@ pub fn run(args: &[String]) -> i32 {
                     s.fail(id, -32000, "Authentication required");
                     continue;
                 }
+                if flag("--trickle-load") && m["method"] == "session/load" {
+                    s.sid = p["sessionId"].as_str().unwrap_or("").to_string();
+                    for _ in 0..4 {
+                        std::thread::sleep(Duration::from_millis(300));
+                        s.say("replayed history");
+                    }
+                    s.reply(id, Value::Null);
+                    continue;
+                }
                 if flag("--load-fails")
                     || (flag("--load-only-fails") && m["method"] == "session/load")
                 {

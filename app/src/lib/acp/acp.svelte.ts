@@ -36,6 +36,7 @@ export class AcpFeed {
   offline = $state(false);
   failure = $state<string | null>(null);
   gone = $state(false);
+  activityAt = $state(0);
 
   private users = 0;
   private running = false;
@@ -146,6 +147,7 @@ export class AcpFeed {
         continue;
       }
       this.view = reduce(this.view, page.events);
+      if (page.events.length || !this.activityAt) this.activityAt = Date.now();
       this.loaded = true;
       if (needsSession(page, this.session)) void this.refresh();
       if (!page.events.length && IDLE.has(page.state)) {

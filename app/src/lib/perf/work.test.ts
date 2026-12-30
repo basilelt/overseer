@@ -16,6 +16,26 @@ describe('work counter', () => {
     expect(countWork(() => {})).toBe(0);
   });
 
+  it('counts string searches by the distance they scan, not by the length of the text', () => {
+    const text = `${'x'.repeat(10_000)} tail`;
+    const near = countWork(() => void text.lastIndexOf(' ', text.length));
+    expect(near).toBeLessThan(10);
+    expect(countWork(() => void text.indexOf('zzz'))).toBeGreaterThan(10_000);
+    expect(countWork(() => void text.slice(0, 5))).toBe(6);
+    expect(countWork(() => void /a/.test('a'))).toBeGreaterThan(0);
+    expect(countWork(() => void 'abc'.charCodeAt(1))).toBe(1);
+  });
+
+  it('keeps the results of the patched string and regexp methods', () => {
+    countWork(() => {
+      expect('a b c'.lastIndexOf(' ')).toBe(3);
+      expect('a b c'.includes('b')).toBe(true);
+      expect('a b c'.startsWith('a b')).toBe(true);
+      expect('a b c'.substring(2, 3)).toBe('b');
+      expect(/b/.exec('abc')?.index).toBe(1);
+    });
+  });
+
   it('restores the built-ins when the measured run throws', () => {
     const map = Map.prototype.get;
     expect(() => countWork(() => { throw new Error('boom'); })).toThrow('boom');

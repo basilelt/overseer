@@ -18,6 +18,8 @@
   import Square from '@lucide/svelte/icons/square';
   import OctagonX from '@lucide/svelte/icons/octagon-x';
   import { onMount, tick, untrack } from 'svelte';
+  import { onPresence, presence } from '../presence';
+  import { armSilence } from './silence';
   import { enterAction } from '../chat/composer';
   import { clearComposerHeight, reportComposerHeight } from '../chat/composer-height';
   import { visible as progressVisible } from '../chat/progress';
@@ -46,6 +48,8 @@
   let sending = $state(false);
   let answering = $state(false);
   let acting = $state(false);
+  let silentSecs = $state(0);
+  let shownWindow = $state(presence().visible);
 
   const id = $derived(tab.arg);
   const phone = $derived(isPhone());
@@ -68,6 +72,15 @@
   const dot = $derived(asks.length ? 'input' : phaseOf === 'busy' ? 'busy' : phaseOf === 'ready' ? 'idle' : phaseOf === 'failed' ? 'failed' : phaseOf === 'starting' ? 'paused' : 'ended');
 
   $effect(() => feed.attach());
+
+  onMount(() => onPresence((p) => (shownWindow = p.visible)));
+
+  $effect(() => {
+    const at = feed.activityAt;
+    untrack(() => (silentSecs = 0));
+    if (!busy || asks.length || !shownWindow || !focused || !at) return;
+    return armSilence(at, Date.now, (s) => (silentSecs = s));
+  });
 
   $effect(() => {
     const k = id;
@@ -276,6 +289,7 @@
           {#if entry}<div class="item {entry.kind}" data-id={b.id}><Entry {entry} showModel={false} /></div>{/if}
         {/if}
       {/each}
+      {#if busy && silentSecs && !asks.length}<div class="item note faint" role="status">{t('acp.silent', { secs: silentSecs })}</div>{/if}
     </div>
     {#if !following}
       <button class="jump" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>

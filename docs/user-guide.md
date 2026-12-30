@@ -2521,6 +2521,7 @@ chat tab.
   per method the agent offers).
 - **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
   poll answered when something happens); a stopped, failed or hidden session makes no request.
+- **Silent agents**: when an agent says nothing for 30 s in the middle of a turn, a quiet note under the conversation reads "No response from the agent for 30 s" (then 60, 120 and 300 s). It goes away as soon as the agent speaks, is hidden with the window, and does not appear while the agent waits for your permission. Reloading a saved session waits as long as the agent keeps replying; only a silence of `OVERSEER_ACP_LOAD_TIMEOUT_MS` (120 s) gives up.
 - **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
   `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
   `resume`, `authenticate`, `config` and `permissions/{reqId}`.

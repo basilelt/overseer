@@ -45,6 +45,7 @@ export const acpEn = {
   'acp.auth': 'The agent needs you to sign in before it can work.',
   'acp.gone': 'This session no longer exists.',
   'acp.offline': 'The daemon is unreachable, retrying',
+  'acp.silent': 'No response from the agent for {secs} s',
   'acp.loading': 'Loading the session',
   'acp.empty': 'Send a message to start.',
   'acp.earlier': 'Show earlier messages',

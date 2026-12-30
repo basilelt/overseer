@@ -1027,3 +1027,26 @@ fn a_session_load_that_never_answers_falls_back_to_a_fresh_context_with_the_tran
     assert!(n["message"].as_str().unwrap().contains("in time"), "{n}");
     assert_eq!(state(&app, &id)["state"], "ready");
 }
+
+#[test]
+fn a_session_load_that_keeps_replaying_is_not_timed_out() {
+    let envs = [
+        (
+            "OVERSEER_ACP_KIMI".to_string(),
+            format!("{} acp-stub --trickle-load", bin()),
+        ),
+        (
+            "OVERSEER_ACP_LOAD_TIMEOUT_MS".to_string(),
+            "600".to_string(),
+        ),
+    ];
+    let refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let app = App::with_env("acp-trickle-load", json!({"autoConcurrency": 0}), &refs);
+    let id = start(&app, "kimi");
+    until(&app, &id, "ready");
+    say(&app, &id, "remember 888");
+    app.ok("POST", &path(&id, "/stop"), Value::Null);
+    say(&app, &id, "again");
+    assert!(events(&app, &id).iter().all(|e| e["t"] != "notice"));
+    assert_eq!(state(&app, &id)["state"], "ready");
+}

@@ -80,6 +80,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--noise-first",
                 "--no-modes",
                 "--hang-load",
+                "--trickle-load",
             ],
             max: 2,
             ..NONE

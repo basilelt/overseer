@@ -35,7 +35,7 @@ type Patch = [object, PropertyKey, Fn];
 
 const callbackMethods = ['forEach', 'map', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex', 'some', 'every', 'reduce', 'reduceRight', 'flatMap'];
 const scanMethods = ['indexOf', 'lastIndexOf', 'includes', 'join', 'concat', 'splice', 'unshift', 'reverse', 'flat', 'fill', 'slice'];
-const stringMethods = ['split', 'slice', 'substring', 'indexOf', 'lastIndexOf', 'includes', 'match', 'matchAll', 'replace', 'replaceAll', 'localeCompare', 'startsWith', 'endsWith'];
+const stringMethods = ['split', 'match', 'matchAll', 'replace', 'replaceAll', 'localeCompare'];
 
 function patches(): Patch[] {
   const out: Patch[] = [];
@@ -84,6 +84,53 @@ function patches(): Patch[] {
   for (const k of stringMethods) {
     const orig = S[k];
     out.push([S, k, function (this: string, ...a) { bump(this.length + 1); return orig.apply(this, a); }]);
+  }
+  const sidx = S.indexOf;
+  const slast = S.lastIndexOf;
+  const sincl = S.includes;
+  const sslice = S.slice;
+  const ssub = S.substring;
+  const sstarts = S.startsWith;
+  const sends = S.endsWith;
+  const fromOf = (v: unknown, dflt: number, len: number) => (v === undefined ? dflt : Math.min(Math.max(Math.trunc(Number(v)) || 0, 0), len));
+  out.push([S, 'indexOf', function (this: string, q: string, f?: number) {
+    const r = sidx.call(this, q, f);
+    const from = fromOf(f, 0, this.length);
+    bump((r < 0 ? this.length : r) - from + 1);
+    return r;
+  }]);
+  out.push([S, 'includes', function (this: string, q: string, f?: number) {
+    const r = sidx.call(this, q, f);
+    const from = fromOf(f, 0, this.length);
+    bump((r < 0 ? this.length : r) - from + 1);
+    return sincl.call(this, q, f);
+  }]);
+  out.push([S, 'lastIndexOf', function (this: string, q: string, f?: number) {
+    const r = slast.call(this, q, f);
+    const from = f === undefined || Number.isNaN(Number(f)) ? this.length : fromOf(f, this.length, this.length);
+    bump(r < 0 ? from + 1 : from - r + 1);
+    return r;
+  }]);
+  out.push([S, 'slice', function (this: string, a?: number, b?: number) {
+    const r = sslice.call(this, a, b);
+    bump(r.length + 1);
+    return r;
+  }]);
+  out.push([S, 'substring', function (this: string, a?: number, b?: number) {
+    const r = ssub.call(this, a, b);
+    bump(r.length + 1);
+    return r;
+  }]);
+  out.push([S, 'startsWith', function (this: string, q: string, f?: number) { bump(String(q).length + 1); return sstarts.call(this, q, f); }]);
+  out.push([S, 'endsWith', function (this: string, q: string, f?: number) { bump(String(q).length + 1); return sends.call(this, q, f); }]);
+  for (const k of ['charAt', 'charCodeAt', 'codePointAt', 'at']) {
+    const orig = S[k];
+    out.push([S, k, function (this: string, ...a) { bump(1); return orig.apply(this, a); }]);
+  }
+  const R = RegExp.prototype as unknown as Record<string, Fn>;
+  for (const k of ['exec', 'test']) {
+    const orig = R[k];
+    out.push([R, k, function (this: RegExp, ...a) { bump(1); return orig.apply(this, a); }]);
   }
   for (const k of ['keys', 'values', 'entries'] as const) {
     const orig = Object[k] as unknown as Fn;

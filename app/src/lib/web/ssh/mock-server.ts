@@ -299,7 +299,10 @@ export class MockServer {
         return;
       case MSG.GLOBAL_REQUEST:
         this.log.push(`global:${r.text()}`);
-        if (r.bool() && !this.opts.silentKeepalive) await this.sendPacket(Uint8Array.of(MSG.REQUEST_FAILURE));
+        if (r.bool() && !this.opts.silentKeepalive) {
+          await this.sendPacket(Uint8Array.of(MSG.REQUEST_FAILURE));
+          this.log.push('answered');
+        }
         return;
       default:
         this.log.push(`msg:${p[0]}`);
