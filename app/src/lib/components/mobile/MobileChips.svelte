@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Plus from '@lucide/svelte/icons/plus';
   import PanelRight from '@lucide/svelte/icons/panel-right';
   import Globe from '@lucide/svelte/icons/globe';
@@ -60,16 +61,24 @@
     if (start !== more.start || end !== more.end) more = { start, end };
   }
 
+  function reveal(key: string | null) {
+    if (!strip || !key) return;
+    strip.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    measure();
+  }
+
   $effect(() => {
     const key = app.selectedKey;
+    untrack(() => reveal(key));
+  });
+
+  $effect(() => {
     void tabs.length;
-    if (!strip) return;
-    if (key) strip.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
-    measure();
+    untrack(measure);
   });
 </script>
 
-<svelte:window onresize={measure} />
+<svelte:window onresize={() => reveal(app.selectedKey)} />
 
 <div class="chips" data-tour="tabs">
   <div class="strip" class:more-start={more.start} class:more-end={more.end} role="tablist" aria-label={t('mobile.shell.tabs')} bind:this={strip} onscroll={measure}>
@@ -142,7 +151,7 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 220px;
+    max-width: min(220px, calc(100% - 56px));
     min-height: 36px;
     padding: 0 12px;
     border: 1px solid var(--border);

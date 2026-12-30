@@ -27,7 +27,7 @@ SPILL = """() => [...document.querySelectorAll('*')]
 
 SMALL = """() => [...document.querySelectorAll('button, a, input, select, [role=tab], [role=switch]')]
   .filter((e) => e.checkVisibility() && getComputedStyle(e).pointerEvents !== 'none' && !(e.tagName === 'A' && getComputedStyle(e).display === 'inline'))
-  .map((e) => [e, e.getBoundingClientRect()])
+  .map((e) => [e, (e.closest('label') || e).getBoundingClientRect()])
   .filter(([, r]) => r.width && (r.width < 24 || r.height < 24))
   .map(([e, r]) => `${e.tagName.toLowerCase()}.${String(e.className).replace(/svelte-\w+/g, '').trim().split(' ')[0]} "${(e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 24)}" is ${Math.round(r.width)}x${Math.round(r.height)}, under 24x24`)"""
 

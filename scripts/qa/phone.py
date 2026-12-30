@@ -28,6 +28,19 @@ CHIP = """() => {
   return c.left < s.left - 1 || c.right > s.right + 1 ? ['selected tab is cut by the toolbar'] : [];
 }"""
 
+SCROLL = """async () => {
+  const strip = document.querySelector('[role=tablist]');
+  if (strip.scrollWidth <= strip.clientWidth + 2) return [];
+  strip.scrollLeft = strip.scrollWidth;
+  await new Promise((r) => setTimeout(r, 900));
+  return strip.scrollLeft < 20 ? ['strip jumps back to the selected tab after it was scrolled'] : [];
+}"""
+
+MESSAGE = """() => {
+  const m = document.querySelector('.banner .msg');
+  return m && m.scrollHeight > m.clientHeight + 1 ? ['banner message is cut'] : [];
+}"""
+
 if __name__ == "__main__":
     modes = sys.argv[1:] or MODES
     bad = 0
@@ -51,7 +64,11 @@ if __name__ == "__main__":
                     later.last.click()
                     pg.wait_for_timeout(500)
                 shot(pg, f"phone-{mode}-{theme}")
-                off = pg.evaluate(BANNER) + pg.evaluate(CHIP)
+                off = pg.evaluate(BANNER) + pg.evaluate(CHIP) + pg.evaluate(MESSAGE)
+                pg.set_viewport_size({"width": 360, "height": 740})
+                pg.wait_for_timeout(500)
+                off += [f"360 px: {o}" for o in pg.evaluate(CHIP) + pg.evaluate(MESSAGE)]
+                off += pg.evaluate(SCROLL)
                 for o in off:
                     print(f"FAIL {mode} {theme}: {o}")
                 bad += len(off)

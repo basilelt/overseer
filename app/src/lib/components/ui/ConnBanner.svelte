@@ -138,6 +138,11 @@
     gap: 8px;
     padding: 4px 8px;
   }
+  :global(:root.phone) .msg.wrap {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
   :global(:root.phone) .btn {
     min-height: 36px;
     padding: 0 10px;

@@ -96,11 +96,14 @@ describe('phone tab strip', () => {
     expect(declOf(chips, '.strip.more-start', 'mask-image')).toContain('transparent');
     expect(declOf(chips, '.strip', 'padding-inline-end')).toBe('4px');
     expect(declOf(chips, '.strip', 'scroll-padding-inline')).toBe('16px');
+    expect(declOf(chips, '.chip', 'max-width')).toBe('min(220px, calc(100% - 56px))');
   });
 
   it('keeps the selected chip in view when the strip scrolls', () => {
     expect(chips).toContain("inline: 'center'");
     expect(chips).toContain('onscroll={measure}');
+    expect(chips).toContain('untrack(() => reveal(key))');
+    expect(chips).toContain('untrack(measure)');
   });
 });
 
@@ -126,7 +129,7 @@ describe('keep-running banner', () => {
   it('still says what it offers and for which host', () => {
     expect(en['lifecycle.offer']).toContain('{host}');
     expect(en['lifecycle.offer']).toContain('24/7');
-    expect(en['lifecycle.offer'].length).toBeLessThanOrEqual(60);
+    expect(declOf(banner, ':global(:root.phone) .msg.wrap', 'line-clamp')).toBe('none');
     expect(en['lifecycle.keep']).toBe('Keep running');
   });
 });
