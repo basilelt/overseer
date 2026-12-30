@@ -1,5 +1,6 @@
 import { isPhone } from '../mobile/ui.svelte';
 import { settings } from '../settings/settings.svelte';
+import { blankMarkers } from './kittycells';
 import { DESKTOP_LIMITS, KittyGraphics, PHONE_LIMITS } from './kitty';
 import { bindImages, installKittyImages } from './kittypaint';
 import { loadGhostty } from './terminal';
@@ -10,10 +11,12 @@ export interface FeedTerm {
   wasmTerm?: { getCursor(): { x: number } };
   write(data: string | Uint8Array): void;
   selectionManager?: { copyToClipboard?: (text: string) => void };
+  getSelection?(): string;
 }
 
 export interface FeedHost {
   reply(data: string): unknown;
+  slot?(): (data?: string) => void;
   replaying(): boolean;
   changed?(): void;
 }
@@ -30,7 +33,9 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   const orig = tm.write.bind(tm);
   const sm = tm.selectionManager;
   const copy = sm?.copyToClipboard;
-  if (sm && copy) sm.copyToClipboard = (text) => copy(text.replace(/\u{10fffc}/gu, ' '));
+  if (sm && copy) sm.copyToClipboard = (text) => copy(blankMarkers(text));
+  const select = tm.getSelection;
+  if (select) tm.getSelection = () => blankMarkers(select.call(tm));
   let gfx: KittyGraphics | null = null;
   tm.write = (data) => {
     if (typeof data === 'string') return orig(data);
@@ -43,7 +48,7 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       return orig(data);
     }
     if (!gfx) {
-      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
+      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, slot: h.slot, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
       bindImages(tm.renderer, gfx);
     }
     gfx.feed(data, orig);
@@ -55,6 +60,7 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       gfx = null;
       tm.write = orig;
       if (sm && copy) sm.copyToClipboard = copy;
+      if (select) tm.getSelection = select;
     },
   };
 }

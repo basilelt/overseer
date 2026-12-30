@@ -29,6 +29,8 @@
   import { termLink, type TermLink } from '../../terminal/termlink';
   import { replayGuard, replayPaint } from '../../terminal/termreplay';
   import type { KittyTap } from '../../terminal/kittyfeed';
+  import { blankMarkers } from '../../terminal/kittycells';
+  import { ReplyQueue } from '../../terminal/replyqueue';
   import { LONG_PRESS_MS, pinchFontSize, pressTimer, touchDistance } from '../../mobile/gestures';
   import { canResize, fitTo, isAgentTerm, shouldReassert, sizedElsewhere, startSize } from '../../mobile/termsize';
   import { ui, isPhone } from '../../mobile/ui.svelte';
@@ -127,10 +129,15 @@
     if (term) mine = { cols: term.cols, rows: term.rows };
   }
 
+  function cellSize() {
+    const m = (term?.renderer as { metrics?: { width: number; height: number } } | undefined)?.metrics;
+    return m && m.width > 0 && m.height > 0 ? { width: Math.round(m.width), height: Math.round(m.height) } : undefined;
+  }
+
   function reassert() {
     if (!term || !io || fixed) return;
     refit?.();
-    io.resize(term.cols, term.rows);
+    io.resize(term.cols, term.rows, cellSize());
     measured();
   }
 
@@ -150,9 +157,10 @@
     });
   }
 
+  const replies = new ReplyQueue((d) => io?.write(d));
   let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
   function tapKitty() {
-    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => io?.write(d), replaying: replay.replaying } as never));
+    if (term && tapper && !kitty && settings.kittyGraphics) return (kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never));
   }
 
   $effect(() => void tapKitty());
@@ -365,7 +373,7 @@
             painting.up();
             if (!term) return;
             if (!scheduler.shown(term as unknown as PaintTarget)) conn.background?.(true);
-            if (!fixed) conn.resize(term.cols, term.rows);
+            if (!fixed) conn.resize(term.cols, term.rows, cellSize());
             measured();
           },
           down: () => {
@@ -387,10 +395,10 @@
         const typed = (d: string) => {
           if (!replay.allow(d)) return;
           if (!writing) toBottom();
-          if (mods.ctrl === 'off' && mods.alt === 'off') return void io?.write(d);
+          if (mods.ctrl === 'off' && mods.alt === 'off') return replies.send(d);
           const p = applyMods(d, mods);
           mods = p.mods;
-          io?.write(p.send ?? d);
+          replies.send(p.send ?? d);
         };
         term.onData(typed);
         stopIme = attachIme(el, typed);
@@ -462,6 +470,8 @@
       link?.dispose();
       replay.dispose();
       painting.end();
+      void kitty?.then((k) => k.dispose()).catch(() => {});
+      kitty = null;
       link = null;
       io = null;
       term?.dispose();
@@ -531,7 +541,7 @@
     const b = tm.buffer.active;
     const lines: string[] = [];
     for (let y = Math.max(0, b.length - tm.rows); y < b.length; y++) lines.push(b.getLine(y)?.translateToString(true) ?? '');
-    return lines.join('\n').replace(/\s+$/, '');
+    return blankMarkers(lines.join('\n')).replace(/\s+$/, '');
   }
 
   async function copy() {

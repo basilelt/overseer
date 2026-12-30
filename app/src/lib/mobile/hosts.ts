@@ -107,7 +107,16 @@ export function hostFromForm(f: HostForm, web = false): { host: SavedHost } | { 
 
 export type ConnectHint = 'notInstalled' | 'deviceKey' | 'hostKeyChanged' | 'unreachable' | null;
 
-export function connectHint(error: string | undefined): ConnectHint {
+const BY_CODE: Record<string, ConnectHint> = {
+  notInstalled: 'notInstalled',
+  deviceKey: 'deviceKey',
+  hostKeyChanged: 'hostKeyChanged',
+  relayUnreachable: 'unreachable',
+  timeout: 'unreachable',
+};
+
+export function connectHint(error: string | undefined, code?: string): ConnectHint {
+  if (code && code in BY_CODE) return BY_CODE[code];
   if (!error) return null;
   if (error.includes('not installed on this host')) return 'notInstalled';
   if (error.includes("did not accept this device's key")) return 'deviceKey';

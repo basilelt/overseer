@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 D = os.environ.get("QA_DIR") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "sbqa-webssh")
 QA_PORT = int(os.environ.get("QA_PORT", "47811"))
-APP = f"http://127.0.0.1:{os.environ.get('QA_WEB', '4930')}/"
+APP = f"http://127.0.0.1:{os.environ.get('QA_WEB', '4930')}{os.environ.get('QA_WEB_PATH', '/')}{os.environ.get('QA_QUERY', '')}"
 SSH_PORT = os.environ.get("QA_SSH_PORT", str(QA_PORT + 2))
 RELAY = f"ws://127.0.0.1:{os.environ.get('QA_RELAY_PORT', str(QA_PORT + 3))}/ssh"
 SHOTS = os.environ.get("QA_SHOTS", "/tmp")
@@ -43,57 +43,70 @@ def wait_text(pg, needle, timeout=20000):
 
 
 def shot(pg, name):
-    pg.screenshot(path=os.path.join(SHOTS, f"web-ssh-{MODE}-{name}.png"))
+    pg.screenshot(path=os.path.join(SHOTS, f"web-ssh-{MODE}{os.environ.get('QA_TAG', '')}-{name}.png"))
 
 
 def run(cmd):
     return subprocess.run(cmd, shell=True, capture_output=True, text=True)
 
 
-def main():
+def open_page(p):
     engine, device = drive.MODES[MODE]
+    browser = drive.launch_chromium(p) if engine == "chromium" else p.webkit.launch()
+    kw = dict(p.devices[device]) if device else {"viewport": drive.DESKTOP}
+    if os.environ.get("QA_VIEWPORT"):
+        width, height = os.environ["QA_VIEWPORT"].split("x")
+        kw["viewport"] = {"width": int(width), "height": int(height)}
+    ctx = browser.new_context(**kw)
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    return browser, ctx, pg, errors
+
+
+def setup(pg):
+    pg.goto(APP)
+    wait_text(pg, "Add server")
+    shot(pg, "1-list")
+
+    pg.get_by_role("button", name="Add server").click()
+    pg.get_by_placeholder("workstation.lan").fill("127.0.0.1")
+    pg.get_by_label("User", exact=True).fill(getpass.getuser())
+    pg.get_by_label("Port", exact=True).fill(SSH_PORT)
+    pg.get_by_placeholder("wss://relay.example.com/ssh").fill(RELAY)
+    shot(pg, "2-form")
+    pg.get_by_role("button", name="Save and connect").click()
+
+    wait_text(pg, "Key fingerprint")
+    shot(pg, "3-hostkey")
+    check("SHA256:" in text(pg), "O1 the host key prompt shows a fingerprint")
+    pg.get_by_role("button", name="Trust and connect").click()
+
+    wait_text(pg, "did not accept this device")
+    shot(pg, "4-denied")
+    check(True, "O2 first connection is refused until the key is installed")
+    pg.get_by_role("button", name="Show device key").click()
+    pg.wait_for_selector("code.public")
+    pg.get_by_role("button", name="Show full key").click()
+    line = pg.inner_text("code.public").strip()
+    check(line.startswith("ssh-ed25519 ") or line.startswith("ecdsa-sha2-nistp256 "), "O2 the device key is an authorized_keys line")
+    shot(pg, "5-key")
+    with open(os.path.join(D, "authorized_keys"), "a") as f:
+        f.write(line + "\n")
+    pg.get_by_role("button", name="Back").last.click()
+    wait_text(pg, "Retry")
+    pg.get_by_role("button", name="Retry").last.click()
+    wait_text(pg, "Connected", 30000)
+    shot(pg, "6-connected")
+    check(True, "O2 retry connects")
+    return line
+
+
+def main():
     with sync_playwright() as p:
-        browser = (drive.launch_chromium(p) if engine == "chromium" else p.webkit.launch())
-        kw = dict(p.devices[device]) if device else {"viewport": drive.DESKTOP}
-        ctx = browser.new_context(**kw)
-        pg = ctx.new_page()
-        errors = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        pg.goto(APP)
-        wait_text(pg, "Add server")
-        shot(pg, "1-list")
-
-        pg.get_by_role("button", name="Add server").click()
-        pg.get_by_placeholder("workstation.lan").fill("127.0.0.1")
-        pg.get_by_label("User", exact=True).fill(getpass.getuser())
-        pg.get_by_label("Port", exact=True).fill(SSH_PORT)
-        pg.get_by_placeholder("wss://relay.example.com/ssh").fill(RELAY)
-        shot(pg, "2-form")
-        pg.get_by_role("button", name="Save and connect").click()
-
-        wait_text(pg, "Key fingerprint")
-        shot(pg, "3-hostkey")
-        check("SHA256:" in text(pg), "O1 the host key prompt shows a fingerprint")
-        pg.get_by_role("button", name="Trust and connect").click()
-
-        wait_text(pg, "did not accept this device")
-        shot(pg, "4-denied")
-        check(True, "O2 first connection is refused until the key is installed")
-        pg.get_by_role("button", name="Show device key").click()
-        pg.wait_for_selector("code.public")
-        pg.get_by_role("button", name="Show full key").click()
-        line = pg.inner_text("code.public").strip()
-        check(line.startswith("ssh-ed25519 ") or line.startswith("ecdsa-sha2-nistp256 "), "O2 the device key is an authorized_keys line")
-        shot(pg, "5-key")
-        with open(os.path.join(D, "authorized_keys"), "a") as f:
-            f.write(line + "\n")
-        pg.get_by_role("button", name="Back").last.click()
-        wait_text(pg, "Retry")
-        pg.get_by_role("button", name="Retry").last.click()
-        wait_text(pg, "Connected", 30000)
-        shot(pg, "6-connected")
-        check(True, "O2 retry connects")
+        browser, ctx, pg, errors = open_page(p)
+        setup(pg)
         pg.wait_for_timeout(1500)
         shot(pg, "7-main")
         print("---- body after connect ----")
@@ -164,7 +177,7 @@ def main():
         pg.get_by_role("button", name="Cancel").last.click()
         os.kill(int(open(os.path.join(D, "relay.pid")).read()), signal.SIGKILL)
         pg.get_by_role("button", name="Retry").last.click()
-        wait_text(pg, "could not reach the relay", 30000)
+        wait_text(pg, "ould not reach the relay", 30000)
         shot(pg, "13-relay-down")
         check(True, "O7 a relay that is down is reported")
 
@@ -173,4 +186,6 @@ def main():
     sys.exit(1 if check.failed else 0)
 
 
-main()
+
+if __name__ == "__main__":
+    main()

@@ -131,6 +131,8 @@ export const more = [
   { id: 'worktrees', icon: FolderTree, label: label('palette.openWorktrees'), section: 'views', available: hasProject, run: () => app.openProjectTab('worktrees') },
   { id: 'system', icon: Activity, label: () => st('open'), section: 'views', available: connected, run: () => app.open('system') },
   { id: 'usage', icon: Gauge, label: () => ust('open'), section: 'views', available: connected, run: () => app.open('usage') },
+  { id: 'acp-new', icon: AppWindow, label: label('palette.acpNew'), section: 'actions', available: connected, run: () => app.open('acp', 'new') },
+  { id: 'acp-open', icon: AppWindow, label: label('palette.acpOpen'), section: 'actions', available: connected, run: () => app.open('acp', 'open') },
   { id: 'prs', icon: GitPullRequestArrow, label: () => gt('open'), section: 'views', available: connected, run: () => openPrReviews() },
   { id: 'review-close', icon: GitPullRequest, label: label('review.close'), available: () => !!beside.key, run: () => closeSideReview() },
   { id: 'agents', icon: LayoutGrid, label: label('palette.openAgents'), run: () => (app.view = 'agents') },

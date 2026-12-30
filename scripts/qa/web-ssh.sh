@@ -7,6 +7,7 @@ QA_PORT=${QA_PORT:-47811}
 SSH_PORT=${QA_SSH_PORT:-$((QA_PORT + 2))}
 RELAY_PORT=${QA_RELAY_PORT:-$((QA_PORT + 3))}
 WEB_PORT=${QA_WEB:-4930}
+WEB_PATH=${QA_WEB_PATH:-/}
 BIN=${CARGO_TARGET_DIR:-$R/target}/debug/overseer
 SSHD=${SSHD:-/usr/sbin/sshd}
 
@@ -63,10 +64,16 @@ LogLevel ERROR
 CFG
   "$SSHD" -f "$D/sshd_config" -E "$D/sshd.log"
   "$0" relay
-  nohup python3 -m http.server "$WEB_PORT" --bind 127.0.0.1 --directory "$R/app/dist-web" > "$D/web.log" 2>&1 &
+  site="$R/app/dist-web"
+  if [ "$WEB_PATH" != / ]; then
+    site="$D/site"
+    mkdir -p "$site$(dirname "${WEB_PATH%/}")"
+    ln -s "$R/app/dist-web" "$site${WEB_PATH%/}"
+  fi
+  nohup python3 -m http.server "$WEB_PORT" --bind 127.0.0.1 --directory "$site" > "$D/web.log" 2>&1 &
   echo $! > "$D/web.pid"
   sleep 1
-  echo "app http://127.0.0.1:$WEB_PORT/  relay ws://127.0.0.1:$RELAY_PORT/ssh  ssh 127.0.0.1:$SSH_PORT user $(id -un)"
+  echo "app http://127.0.0.1:$WEB_PORT$WEB_PATH  relay ws://127.0.0.1:$RELAY_PORT/ssh  ssh 127.0.0.1:$SSH_PORT user $(id -un)"
   ;;
 relay)
   nohup "$BIN" relay --listen "127.0.0.1:$RELAY_PORT" --allow "127.0.0.1:$SSH_PORT" --origin "http://127.0.0.1:$WEB_PORT" >> "$D/relay.log" 2>&1 &

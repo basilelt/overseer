@@ -1,3 +1,4 @@
+import { acpRoutes } from '../acp/routes';
 import { describe, expect, it } from 'vitest';
 import { api } from './api';
 import type { DaemonClient } from './client';
@@ -62,5 +63,42 @@ describe('daemon routes spelled by the app', () => {
     await feedbackApi(c).startFeedback({ agent: 'claude' });
     await feedbackApi(c).directFeedback({ repo: 'o/r' });
     expect(calls).toEqual([['POST', '/v1/feedback/start', { agent: 'claude' }], ['POST', '/v1/feedback/direct', { repo: 'o/r' }]]);
+  });
+
+  it('spells the ACP routes with encoded ids and query', async () => {
+    const { calls, c } = capture();
+    const a = acpRoutes(c);
+    await a.acpAgents();
+    await a.acpSessions();
+    await a.acpSession('a b/c');
+    await a.acpStart({ agent: 'goose', cwd: '/w x', text: 'hi' });
+    await a.acpDelete('s1');
+    await a.acpEvents('s1', 7, 25000);
+    await a.acpEvents('s1');
+    await a.acpPrompt('s1', 'héllo');
+    await a.acpCancel('s1');
+    await a.acpStop('s1');
+    await a.acpResume('s1');
+    await a.acpAuthenticate('s1', 'key');
+    await a.acpConfig('s1', { modeId: 'plan' });
+    await a.acpPermission('s1', 'p 1', { optionId: 'allow' });
+    await a.acpPermission('s1', 'p2', { cancelled: true });
+    expect(calls).toEqual([
+      ['GET', '/v1/acp/agents'],
+      ['GET', '/v1/acp/sessions'],
+      ['GET', '/v1/acp/sessions/a%20b%2Fc'],
+      ['POST', '/v1/acp/sessions', { agent: 'goose', cwd: '/w x', text: 'hi' }],
+      ['DELETE', '/v1/acp/sessions/s1'],
+      ['GET', '/v1/acp/sessions/s1/events?after=7&wait=25000'],
+      ['GET', '/v1/acp/sessions/s1/events?after=0&wait=0'],
+      ['POST', '/v1/acp/sessions/s1/prompt', { text: 'héllo' }],
+      ['POST', '/v1/acp/sessions/s1/cancel'],
+      ['POST', '/v1/acp/sessions/s1/stop'],
+      ['POST', '/v1/acp/sessions/s1/resume'],
+      ['POST', '/v1/acp/sessions/s1/authenticate', { methodId: 'key' }],
+      ['POST', '/v1/acp/sessions/s1/config', { modeId: 'plan' }],
+      ['POST', '/v1/acp/sessions/s1/permissions/p%201', { optionId: 'allow' }],
+      ['POST', '/v1/acp/sessions/s1/permissions/p2', { cancelled: true }],
+    ]);
   });
 });

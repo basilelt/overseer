@@ -62,6 +62,22 @@ describe('connect hints', () => {
     expect(connectHint('something else')).toBeNull();
     expect(connectHint(undefined)).toBeNull();
   });
+
+  it.each([
+    ['notInstalled', 'notInstalled'],
+    ['deviceKey', 'deviceKey'],
+    ['hostKeyChanged', 'hostKeyChanged'],
+    ['relayUnreachable', 'unreachable'],
+    ['timeout', 'unreachable'],
+  ])('maps the stable code %s without reading the English text', (code, hint) => {
+    expect(connectHint('texte quelconque', code)).toBe(hint);
+    expect(connectHint(undefined, code)).toBe(hint);
+  });
+
+  it('falls back to the text for a code it does not know', () => {
+    expect(connectHint('Connection refused', 'other')).toBe('unreachable');
+    expect(connectHint('something else', 'other')).toBeNull();
+  });
 });
 
 describe('web hosts', () => {

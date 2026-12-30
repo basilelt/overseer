@@ -991,4 +991,7 @@ export const core = {
   'usage.paused': 'Paused while the window is in the background',
   'usage.chip': 'Agent usage today. Open the usage panel',
   'usage.untitled': 'Session {id}',
+  'tabs.acp': 'ACP',
+  'palette.acpNew': 'New ACP agent session',
+  'palette.acpOpen': 'Open ACP session',
 };

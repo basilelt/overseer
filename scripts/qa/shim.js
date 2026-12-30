@@ -146,7 +146,7 @@
     daemon_events_stop: (a) => { subs.get(a.sub)?.abort(); subs.delete(a.sub); },
     term_attach: (a) => attach(a.termId, a.onData, a.slot),
     term_write: (a) => { terms.get(a.attach)?.send(new TextEncoder().encode(a.data)); },
-    term_resize: (a) => { terms.get(a.attach)?.send(JSON.stringify({ resize: { cols: a.cols, rows: a.rows }, client: 'desktop' })); },
+    term_resize: (a) => { terms.get(a.attach)?.send(JSON.stringify({ resize: { cols: a.cols, rows: a.rows, cellWidth: a.cellWidth, cellHeight: a.cellHeight }, client: 'desktop' })); },
     voice_probe: async (a) => { try { await fetch(a.url, { signal: AbortSignal.timeout(a.ms || 1500) }); return true; } catch { return false; } },
     voice_post: async (a) => { const bin = Uint8Array.from(atob(a.body), (c) => c.charCodeAt(0)); const h = { 'Content-Type': a.contentType }; if (a.key) h.Authorization = 'Bearer ' + a.key; const r = await fetch(a.url, { method: 'POST', headers: h, body: bin }); return { status: r.status, body: await r.text() }; },
     term_background: () => null,

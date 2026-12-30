@@ -1,0 +1,346 @@
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+struct Out(std::io::Stdout);
+
+impl Out {
+    fn send(&mut self, v: Value) {
+        let _ = writeln!(self.0, "{v}");
+        let _ = self.0.flush();
+    }
+
+    fn raw(&mut self, s: &str) {
+        let _ = writeln!(self.0, "{s}");
+        let _ = self.0.flush();
+    }
+}
+
+struct Stub {
+    rx: Receiver<Value>,
+    out: Out,
+    next: u64,
+    cancelled: bool,
+    mode: String,
+    sid: String,
+    queue: Vec<Value>,
+}
+
+impl Stub {
+    fn pump(&mut self, wait: Duration) -> Option<Value> {
+        if !self.queue.is_empty() {
+            return Some(self.queue.remove(0));
+        }
+        self.rx.recv_timeout(wait).ok()
+    }
+
+    fn update(&mut self, u: Value) {
+        let sid = self.sid.clone();
+        self.out.send(json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}}));
+    }
+
+    fn say(&mut self, t: &str) {
+        self.update(
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}}),
+        );
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = 1000 + self.next;
+        self.out
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let Some(m) = self.rx.recv_timeout(Duration::from_secs(20)).ok() else {
+                return json!({"error": {"message": "no answer"}});
+            };
+            if m["id"] == json!(id) && m.get("method").is_none() {
+                return m;
+            }
+            if m["method"] == "session/cancel" {
+                self.cancelled = true;
+                continue;
+            }
+            self.queue.push(m);
+        }
+    }
+
+    fn prompt(&mut self, id: Value, text: &str) {
+        self.cancelled = false;
+        let mut parts = text.splitn(3, ' ');
+        let cmd = parts.next().unwrap_or("");
+        let a = parts.next().unwrap_or("");
+        let b = parts.next().unwrap_or("");
+        let mut stop = "end_turn";
+        match cmd {
+            "tool" => {
+                self.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Run ls", "kind": "execute", "status": "pending"}));
+                self.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "done"}}]}));
+                self.say("tool ran");
+            }
+            "plan" => {
+                self.update(json!({"sessionUpdate": "plan", "entries": [{"content": "step one", "priority": "high", "status": "in_progress"}]}));
+                self.update(json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}}));
+                self.update(
+                    json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+                );
+                self.update(json!({"sessionUpdate": "session_info_update", "title": "Stub title"}));
+                self.say("planned");
+            }
+            "perm" => {
+                let r = self.ask(
+                    "session/request_permission",
+                    json!({"sessionId": self.sid, "toolCall": {"toolCallId": "c2", "title": "Edit file"}, "options": [
+                        {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}),
+                );
+                let o = &r["result"]["outcome"];
+                let t = match o["outcome"].as_str() {
+                    Some("selected") => format!("perm:{}", o["optionId"].as_str().unwrap_or("")),
+                    Some(x) => format!("perm:{x}"),
+                    None => "perm:none".into(),
+                };
+                self.say(&t);
+                if o["outcome"] == "cancelled" {
+                    stop = "cancelled";
+                }
+            }
+            "read" => {
+                let r = self.ask(
+                    "fs/read_text_file",
+                    json!({"sessionId": self.sid, "path": a}),
+                );
+                match r["result"]["content"].as_str() {
+                    Some(c) => self.say(&format!("read:{c}")),
+                    None => self.say(&format!(
+                        "readerr:{}",
+                        r["error"]["message"].as_str().unwrap_or("?")
+                    )),
+                }
+            }
+            "write" => {
+                let r = self.ask(
+                    "fs/write_text_file",
+                    json!({"sessionId": self.sid, "path": a, "content": b}),
+                );
+                if r.get("error").is_some() {
+                    self.say(&format!(
+                        "writeerr:{}",
+                        r["error"]["message"].as_str().unwrap_or("?")
+                    ));
+                } else {
+                    self.say("written");
+                }
+            }
+            "term" => {
+                let r = self.ask("terminal/create", json!({"sessionId": self.sid, "command": "sh", "args": ["-c", format!("{a} {b}")], "outputByteLimit": 4096}));
+                let Some(t) = r["result"]["terminalId"].as_str().map(String::from) else {
+                    self.say(&format!(
+                        "termerr:{}",
+                        r["error"]["message"].as_str().unwrap_or("?")
+                    ));
+                    self.finish(id, stop);
+                    return;
+                };
+                let w = self.ask(
+                    "terminal/wait_for_exit",
+                    json!({"sessionId": self.sid, "terminalId": t}),
+                );
+                let o = self.ask(
+                    "terminal/output",
+                    json!({"sessionId": self.sid, "terminalId": t}),
+                );
+                self.ask(
+                    "terminal/release",
+                    json!({"sessionId": self.sid, "terminalId": t}),
+                );
+                self.say(&format!(
+                    "term:{}:{}",
+                    w["result"]["exitCode"],
+                    o["result"]["output"].as_str().unwrap_or("").trim()
+                ));
+            }
+            "unknown" => {
+                let r = self.ask("nope/unknown", json!({}));
+                self.say(&format!("unknown:{}", r["error"]["code"]));
+            }
+            "foreign" => {
+                let r = self.ask(
+                    "fs/read_text_file",
+                    json!({"sessionId": "someone-else", "path": a}),
+                );
+                self.say(&format!("foreign:{}", r["error"]["code"]));
+            }
+            "garbage" => {
+                self.out.raw("this is not json");
+                self.out.raw("{\"jsonrpc\": \"2.0\", \"method\": ");
+                self.say("survived");
+            }
+            "slow" => {
+                for _ in 0..100 {
+                    if self.cancelled {
+                        break;
+                    }
+                    if let Some(m) = self.pump(Duration::from_millis(100)) {
+                        if m["method"] == "session/cancel" {
+                            self.cancelled = true;
+                        }
+                    }
+                }
+                if self.cancelled {
+                    stop = "cancelled";
+                }
+            }
+            "crash" => {
+                self.say("about to crash");
+                eprintln!("stub crashed on purpose");
+                std::process::exit(3);
+            }
+            "flood" => {
+                let n: usize = a.parse().unwrap_or(100);
+                for i in 0..n {
+                    self.say(&format!("{i} "));
+                }
+            }
+            "orphan" => {
+                let _ = std::process::Command::new("sleep").arg("30").spawn();
+                std::process::exit(4);
+            }
+            "bigout" => {
+                self.say(&"x".repeat(300_000));
+            }
+            "error" => {
+                self.out.send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "stub prompt failure"}}));
+                return;
+            }
+            _ => self.say(&format!("echo: {text}")),
+        }
+        self.finish(id, stop);
+    }
+
+    fn finish(&mut self, id: Value, stop: &str) {
+        self.out
+            .send(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}));
+    }
+
+    fn reply(&mut self, id: Value, r: Value) {
+        self.out
+            .send(json!({"jsonrpc": "2.0", "id": id, "result": r}));
+    }
+
+    fn fail(&mut self, id: Value, code: i64, msg: &str) {
+        self.out
+            .send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}));
+    }
+}
+
+pub fn run(args: &[String]) -> i32 {
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                if tx.send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut s = Stub {
+        rx,
+        out: Out(std::io::stdout()),
+        next: 0,
+        cancelled: false,
+        mode: "default".into(),
+        sid: String::new(),
+        queue: Vec::new(),
+    };
+    if flag("--die") {
+        eprintln!("stub refuses to start");
+        return 2;
+    }
+    let mut authed = !flag("--auth");
+    let mut sessions = 0;
+    while let Some(m) = s.pump(Duration::from_secs(3600)) {
+        let id = m["id"].clone();
+        let p = &m["params"];
+        match m["method"].as_str() {
+            Some("initialize") => {
+                if flag("--noise-first") {
+                    s.out.raw("stub banner on stdout");
+                }
+                let version = if flag("--future") { 99 } else { 1 };
+                let mut caps = json!({"promptCapabilities": {"image": false}});
+                if !flag("--no-load") {
+                    caps["loadSession"] = json!(true);
+                }
+                if flag("--resume-only") {
+                    caps["sessionCapabilities"] = json!({"resume": {}});
+                }
+                let methods = if flag("--auth") {
+                    json!([{"id": "key", "name": "API key"}])
+                } else {
+                    json!([])
+                };
+                s.reply(id, json!({"protocolVersion": version, "agentCapabilities": caps, "agentInfo": {"name": "stub", "version": "0"}, "authMethods": methods}));
+            }
+            Some("authenticate") => {
+                if p["methodId"] == "key" {
+                    authed = true;
+                    s.reply(id, json!({}));
+                } else {
+                    s.fail(id, -32602, "bad method");
+                }
+            }
+            Some("session/new") => {
+                if !authed {
+                    s.fail(id, -32000, "Authentication required");
+                    continue;
+                }
+                sessions += 1;
+                s.sid = format!("stub-{sessions}");
+                let sid = s.sid.clone();
+                s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+            }
+            Some("session/load") | Some("session/resume") => {
+                if !authed {
+                    s.fail(id, -32000, "Authentication required");
+                    continue;
+                }
+                if flag("--load-fails") {
+                    s.fail(id, -32602, "unknown session");
+                    continue;
+                }
+                s.sid = p["sessionId"].as_str().unwrap_or("").to_string();
+                if m["method"] == "session/load" {
+                    s.say("replayed history");
+                }
+                s.reply(
+                    id,
+                    if m["method"] == "session/load" {
+                        Value::Null
+                    } else {
+                        json!({})
+                    },
+                );
+            }
+            Some("session/set_mode") => {
+                s.mode = p["modeId"].as_str().unwrap_or("").to_string();
+                let mode = s.mode.clone();
+                s.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}));
+                s.reply(id, json!({}));
+            }
+            Some("session/set_model") => s.reply(id, json!({})),
+            Some("session/set_config_option") => s.reply(id, json!({"configOptions": []})),
+            Some("session/prompt") => {
+                let text = p["prompt"][0]["text"].as_str().unwrap_or("").to_string();
+                s.prompt(id, &text);
+            }
+            Some("session/cancel") => s.cancelled = true,
+            Some(_) if !id.is_null() => s.fail(id, -32601, "method not found"),
+            _ => {}
+        }
+    }
+    0
+}

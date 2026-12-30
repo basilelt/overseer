@@ -287,6 +287,19 @@ describe('transmission', () => {
     expect(r.replies).toEqual(['\x1b_Gi=1;OK\x1b\\']);
   });
 
+  it('continues a chunked transmission whose later chunks repeat the action, as kitten icat sends them', async () => {
+    const r = rig();
+    const data = rgba(2, 2);
+    r.feed(apc('a=T,q=2,f=32,m=1,s=2,v=2,X=2', data.slice(0, 8)));
+    r.feed(apc('a=T,q=2,m=1', data.slice(8, 16)));
+    r.feed(apc('a=T,q=2', data.slice(16)));
+    await settle();
+    const [img] = [...r.g.images.values()];
+    expect([img.width, img.height]).toEqual([2, 2]);
+    expect(img.bitmap).not.toBeNull();
+    expect(r.g.placements.size).toBe(1);
+  });
+
   it('starts over when a new command interrupts a chunked one', async () => {
     const r = rig();
     r.feed(apc('a=t,f=32,s=2,v=2,i=1,m=1', rgba(2, 2).slice(0, 8)));
@@ -433,6 +446,39 @@ describe('transmission', () => {
     const f = rig();
     f.feed(apc('i=31,s=1,v=1,a=q,t=f,f=24', rgb(1, 1)));
     expect(f.replies[0]).toContain('EPERM');
+  });
+
+  it('reserves the reply slot of a transmission so a later reply cannot overtake it', async () => {
+    const order: string[] = [];
+    const r = rig(DESKTOP_LIMITS, { slot: () => (d) => void (d && order.push(d)) });
+    r.feed(apc('a=t,f=32,s=1,v=1,i=7', rgba(1, 1)));
+    expect(order).toEqual([]);
+    await vi.waitFor(() => expect(order).toEqual(['\x1b_Gi=7;OK\x1b\\']));
+  });
+
+  it('settles the reserved slot empty when the image is replaced before it decodes', async () => {
+    const got: (string | undefined)[] = [];
+    const r = rig(DESKTOP_LIMITS, { slot: () => (d) => void got.push(d) });
+    r.feed(apc('a=t,f=32,s=1,v=1,i=7', rgba(1, 1)));
+    r.g.reset();
+    await vi.waitFor(() => expect(got).toEqual([undefined]));
+  });
+
+  it('keeps the number of stored images under the cap, dropping the oldest', async () => {
+    const r = rig({ ...DESKTOP_LIMITS, images: 3 });
+    for (let i = 1; i <= 5; i++) r.feed(apc(`a=t,f=24,s=1,v=1,q=2,i=${i}`, rgb(1, 1)));
+    expect([...r.g.images.keys()]).toEqual([3, 4, 5]);
+    await settle();
+  });
+
+  it('opens no reply slot for a transmission that can never be answered', () => {
+    const slot = vi.fn(() => () => {});
+    const r = rig(DESKTOP_LIMITS, { slot });
+    r.feed(apc('a=t,f=24,s=1,v=1,q=2,i=1', rgb(1, 1)));
+    r.feed(apc('a=t,f=24,s=1,v=1', rgb(1, 1)));
+    expect(slot).not.toHaveBeenCalled();
+    r.feed(apc('a=t,f=24,s=1,v=1,i=2', rgb(1, 1)));
+    expect(slot).toHaveBeenCalledTimes(1);
   });
 
   it('inflates compressed data and rejects a bomb', async () => {

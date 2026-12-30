@@ -1,5 +1,6 @@
 import { mockReviewRequests } from '../github/mock';
 import { mockUsage } from '../usage/mock';
+import { MockAcp } from '../acp/mock';
 import { DaemonError, type DaemonClient, type TermIO } from './client';
 import { phoneParam } from '../mobile/layout';
 import { MockGit } from '../git/mockGit';
@@ -9,6 +10,7 @@ import { MockExtensions } from '../extensions/mock';
 import { chatPage, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
 import type { Proof, Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
 import { PROOF_DARK, PROOF_LIGHT } from '../proof/mock-images';
+import { checkAttach, checkCapture, MAX_COUNT, mimeOf } from '../proof/validate';
 import { mockSystem } from '../system/mock';
 import { resolveProfile, TASK_TYPES } from '../profiles/profiles';
 import { fileKind } from '../files';
@@ -407,6 +409,8 @@ const AGENT_TASK_SEEDS: [string, string, string, boolean | null, boolean | null]
   ['Remove dead resize helper', 'term::resize_legacy has no callers left.', 'tk_07', false, false],
   ['Document the shared id type', 'The new id type in ids.rs has no doc comment or test.', 'tk_08', null, null],
 ];
+
+const mockProofId = (task: string, n: number | string) => `PF${task}${n}`.replace(/[^A-Za-z0-9-]/g, '').slice(0, 40);
 
 function seedAgentTasks(now: number): Task[] {
   return AGENT_TASK_SEEDS.map(([title, description, parentId, urgent, important], i): Task => ({
@@ -844,6 +848,10 @@ export class MockDaemon implements DaemonClient {
   autoApprove: Record<string, boolean> = Object.fromEntries(Object.keys(AUTO_APPROVE_ARGS).map((id) => [id, true]));
   messages: TaskMessage[];
   proofs = new Map<string, { meta: Proof; data: string }[]>();
+  proofImagesInPr = false;
+  proofSeq = 0;
+  proofFiles: Record<string, number> = { '/tmp/e2e/run.png': 48_000, '/tmp/e2e/clip.webm': 3_000_000, '/tmp/e2e/empty.png': 0, '/tmp/e2e/huge.png': 9_000_000 };
+  proofListening = ['localhost:5173', 'localhost:3000', '127.0.0.1:5173'];
   activity: Record<string, Activity>;
   projects: Project[] = structuredClone(MOCK_PROJECTS);
   taskSources: (TaskSource & { project: string })[] = [];
@@ -862,6 +870,7 @@ export class MockDaemon implements DaemonClient {
   private subs = new Set<(e: DaemonEvent) => void>();
   ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
+  acp = new MockAcp();
   private seq = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private live: boolean;
@@ -933,6 +942,10 @@ export class MockDaemon implements DaemonClient {
     const m = (re: RegExp) => path.match(re);
     let r: RegExpMatchArray | null;
     if (path.startsWith('/v1/review')) return this.review.route(method, fullPath, body);
+    if (path.startsWith('/v1/acp/')) {
+      const a = this.acp.route(method, path, new URLSearchParams(qs), body);
+      if (a !== undefined) return a;
+    }
     if (path.startsWith('/v1/extensions')) {
       const x = this.ext.route(method, path, body);
       if (x !== undefined) return x;
@@ -1047,7 +1060,14 @@ export class MockDaemon implements DaemonClient {
     }
     if (method === 'POST' && path === '/v1/tasks/organize') return this.organize(body);
     if (path.startsWith('/v1/organize/')) return this.organizeRoute(method, path, body);
-    if ((r = m(/^\/v1\/tasks\/([^/]+)\/proofs(?:\/([^/]+))?$/))) return this.proofsRoute(method, decodeURIComponent(r[1]), r[2] ? decodeURIComponent(r[2]) : undefined);
+    if (path === '/v1/proofs/pr-images' && (method === 'GET' || method === 'PUT')) {
+      if (method === 'PUT') {
+        if (typeof body?.value !== 'boolean') throw new DaemonError(400, 'value must be a boolean');
+        this.proofImagesInPr = body.value;
+      }
+      return { value: this.proofImagesInPr };
+    }
+    if ((r = m(/^\/v1\/tasks\/([^/]+)\/proofs(?:\/([^/]+))?(?:\/(thumb))?$/))) return this.proofsRoute(method, decodeURIComponent(r[1]), r[2] ? decodeURIComponent(r[2]) : undefined, body, new URLSearchParams(qs), r[3] === 'thumb');
     if ((r = m(/^\/v1\/tasks\/([^/]+)\/messages$/))) return this.messagesRoute(method, decodeURIComponent(r[1]), body);
     if ((r = m(/^\/v1\/tasks\/([^/]+)(?:\/(start|review))?$/))) return this.taskAction(method, decodeURIComponent(r[1]), r[2], body);
     const sc = this.scm.route(method, path, new URLSearchParams(qs), body);
@@ -1949,29 +1969,63 @@ export class MockDaemon implements DaemonClient {
     this.proofs.set(
       t.id,
       rows.map(([name, source, url, note, data], i) => ({
-        meta: { id: `pf_${t.id}_${i}`, taskId: t.id, name, kind: 'image', mime: 'image/png', size: data.length, source, createdAt: new Date(now - (3 - i) * 60000).toISOString(), note, url, commit: 'a1b2c3d' },
+        meta: { id: mockProofId(t.id, i), taskId: t.id, name, kind: 'image', mime: 'image/png', size: data.length, source, createdAt: new Date(now - (3 - i) * 60000).toISOString(), note, url, commit: 'a1b2c3d' },
         data,
       })),
     );
   }
 
-  private proofsRoute(method: string, id: string, proof?: string): unknown {
-    this.findTask(id);
+  private proofsRoute(method: string, id: string, proof: string | undefined, body: any, qs: URLSearchParams, thumb: boolean): unknown {
+    if (!this.tasks.some((x) => x.id === id)) throw new DaemonError(404, `no task ${id}`);
+    const task = this.findTask(id);
     const all = this.proofs.get(id) ?? [];
-    if (!proof) {
+    if (!proof || (method === 'POST' && proof === 'capture')) {
+      if (method === 'POST') return this.addProof(task, all, proof === 'capture', body);
       if (method !== 'GET') throw new DaemonError(404, 'not found');
-      const proofs = all.map((p) => structuredClone(p.meta));
-      const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}`);
+      const on = qs.get('pr') === '1' && this.proofImagesInPr;
+      const proofs = all.map((p) => {
+        const meta = structuredClone(p.meta);
+        if (on && meta.kind === 'image') meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
+        return meta;
+      });
+      const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}${p.rawUrl ? `\n\n  ![${p.name}](${p.rawUrl})` : ''}`);
       return { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
     }
+    if (!/^[A-Za-z0-9-]{1,40}$/.test(proof)) throw new DaemonError(404, 'no such proof');
     const hit = all.find((p) => p.meta.id === proof);
     if (!hit) throw new DaemonError(404, 'no such proof');
-    if (method === 'DELETE') {
+    if (method === 'DELETE' && !thumb) {
       this.proofs.set(id, all.filter((p) => p !== hit));
       this.emit('task.updated', { task: this.findTask(id) });
       return { deleted: proof };
     }
+    if (method !== 'GET') throw new DaemonError(404, 'not found');
+    if (thumb && hit.meta.kind !== 'image') return { id: proof, none: true };
     return { id: proof, mime: hit.meta.mime, kind: hit.meta.kind, data: hit.data };
+  }
+
+  private addProof(task: Task, all: { meta: Proof; data: string }[], capture: boolean, body: any): unknown {
+    let name: string;
+    let note: string | undefined;
+    let ext = 'png';
+    let size = 48_000;
+    let dark = false;
+    let url: string | undefined;
+    if (capture) {
+      const c = checkCapture(body);
+      if (!this.proofListening.includes(`${c.host}:${c.port}`)) throw new DaemonError(424, `nothing is listening on ${c.host}:${c.port}: start the dev server first`);
+      ({ name, note, dark, url } = c);
+    } else {
+      const a = checkAttach(body, this.proofFiles);
+      ({ name, note, ext, size } = a);
+    }
+    const [mime, kind] = mimeOf(ext);
+    const n = ++this.proofSeq;
+    const meta: Proof = { id: mockProofId(task.id, `n${n}`), taskId: task.id, name, kind, mime, size, source: capture ? 'capture' : 'attach', createdAt: new Date().toISOString(), note, url, commit: 'a1b2c3d' };
+    const next = [...all, { meta, data: kind === 'video' ? '' : dark ? PROOF_DARK : PROOF_LIGHT }].slice(-MAX_COUNT);
+    this.proofs.set(task.id, next);
+    this.emit('task.updated', { task });
+    return structuredClone(meta);
   }
 
   private messagesRoute(method: string, id: string, body: any): unknown {

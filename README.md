@@ -75,6 +75,17 @@ your sessions, tasks, workspaces and settings in one click (also in Settings, He
 
 </details>
 
+### Any ACP agent, in a chat
+
+Besides the terminal agents, Overseer speaks the Agent Client Protocol (ACP): the daemon starts the
+agent for you and the app shows it as a chat tab, with the agent's messages, tool calls and diffs,
+its plan, a mode switch, and a card that asks you before it does something it needs permission
+for. Run **New ACP agent session** from the command palette, pick an agent (installed ones come
+first, the others show how to install them) and a folder; **Open ACP session** brings back any
+past session, history included, even after the daemon restarted. Goose, Qwen Code, Kimi, Kiro,
+Cline, Auggie, Junie, Droid, Gemini CLI, Codex, Claude, Copilot, OpenCode, Cursor, Amp, Mistral
+Vibe and every other agent in the official ACP registry are in the picker, which is the full list.
+
 ### A task board that starts agents for you
 
 Write a task, pick the agent, its model and reasoning effort, and start it: Overseer creates a
@@ -114,7 +125,8 @@ Agents can also leave visual proof: a screenshot of the running app (taken by Ov
 headless Chromium, Chrome or Edge from the dev server's localhost address) or a screenshot or
 recording of their own. The proof is kept with the task and shown as thumbnails above the diff when
 you review it, so you see the change working before you read the code. Open one full size, delete
-it, or copy it as markdown for the pull request description.
+it, or copy it as markdown for the pull request description. Images can go into the pull request
+too, on request: an opt-in setting publishes them to an `overseer-proofs` branch of the repository.
 
 ![Live review](app/docs/screenshots/review-light.png)
 ![Visual proof above the diff](app/docs/screenshots/visual-proof-light.png)

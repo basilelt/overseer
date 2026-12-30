@@ -72,6 +72,8 @@ export const settingsEn = {
   'settings.autoOrganizeHint': 'An organizer agent sorts the board by urgency and importance after new tasks arrive',
   'settings.agentTasks': 'Agents file what they find as tasks',
   'settings.agentTasksHint': 'On, an agent that finds a bug or improvement outside its task while working, merging or reviewing creates a pending task for it in Overseer. Off, it fixes what it finds itself, in its own task, and only creates tasks when you ask. Applies to agents started after the change.',
+  'settings.proofImages': 'Show visual proof images in pull requests',
+  'settings.proofImagesHint': 'Off by default. On, when an agent lists the visual proof of its task for the pull request, its images are pushed to a branch named overseer-proofs of the pull request repository and embedded in the pull request description. They stay on that branch even if you delete the proof or the task. Anyone who can read the repository can see them, and on a public repository that is everyone, so only turn it on for screens you are happy to publish.',
   'settings.hosts': 'Hosts',
   'settings.serverBinDir': 'Server binaries folder',
   'settings.hostWindows': 'Windows and hosts',

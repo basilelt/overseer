@@ -1398,7 +1398,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   permissive approval mode than the agent that delegated to it (the stricter of the two, down the
   whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
   off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
-  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with an explicit approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. The cap only knows each CLI's approval switches: a stricter mode of the delegating agent (for example plan mode) is not carried over to a different CLI, the delegated agent then asks for approval as usual. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. Defaults set in a CLI's own config file are not visible to Overseer. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost).
@@ -2216,18 +2216,33 @@ They show as thumbnails above the diff in the review dialog (hidden when there a
 for the full size, with its note, age and commit, and **Delete**. **Copy as markdown** puts a
 "Visual proof" section on the clipboard. When you approve with **Approve the PR** or **Merge the
 PR**, an agent whose task has proof is told to paste that section into the pull request description
-(GitHub cannot take images from the command line, so the pull request carries the captions and
-commits, and the pictures stay in the review).
+(GitHub cannot take images from the command line, so by default the pull request carries the
+captions and commits, and the pictures stay in the review).
+
+To put the pictures in the pull request too, turn on **Show visual proof images in pull requests**
+in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
+to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
+one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
+can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+remove them. Only GitHub remotes are supported, and a private repository's raw addresses need a
+login, so the pictures may not render there; if the push fails the agent still gets the text-only markdown, with the
+reason.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
-64 MB in all, the oldest removed first; it is deleted with the task, and proof of a task that no
-longer exists or untouched for 30 days is swept. Errors tell the agent what to do: no browser found,
+64 MB in all, the oldest removed first. Each image also gets a small thumbnail (made once, with the
+same headless browser) so the strip loads a few kilobytes per proof; the full file is only read when
+you open it. Proof is deleted with its task however the task goes, and proof of a task that no
+longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
+still exists is never swept). Errors tell the agent what to do: no browser found,
 nothing listening on that port (start the dev server first), the page did not finish loading, the
 file is too big.
 
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
-`/v1/tasks/<id>/proofs/<proof id>` (the file as base64).
+`/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
+embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+(`{value}`).
 
 ### 14.8a PR reviews (GitHub)
 
@@ -2478,6 +2493,34 @@ exits: Resume then reopens the session it was last in (`lines.session_now`). Two
   `GET /v1/lines/<id>/screen`, `POST /v1/lines/<id>/keys`, `GET /v1/lines/<id>/commands`
   (contract §6b). The daemon parses a chat only after someone opened it, incrementally, and
   forgets it after 15 minutes without readers.
+
+### 14.12 ACP sessions (chat with any ACP agent)
+
+The daemon is an ACP (Agent Client Protocol) client. An ACP session is a separate kind of session
+from the terminal agents: the daemon starts the agent process, talks JSON-RPC to it over stdio and
+keeps the history in `state_dir/acp/<id>/` (`meta.json` and `events.jsonl`), and the app shows it as a
+chat tab.
+
+- **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
+  is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
+  agents first, then those that can run through `npx` or `uvx`, then the others with their install
+  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  and an optional first message.
+- **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
+  (click the bin twice).
+- **In the tab**: the conversation (reusing the chat view's messages, tool rows and diffs), a plan
+  that updates as the agent works, a mode switch when the agent offers modes, **Stop** while a turn
+  runs (Esc in the box does the same), and a permission card above the box whenever the agent
+  asks: one button per option it offers plus **Cancel**. A request also lands in the notification
+  center while the window is in the background.
+- **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
+  (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
+  per method the agent offers).
+- **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
+  poll answered when something happens); a stopped, failed or hidden session makes no request.
+- **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
+  `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
+  `resume`, `authenticate`, `config` and `permissions/{reqId}`.
 
 ## 15. Web app and `overseer relay`
 

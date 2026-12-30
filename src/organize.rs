@@ -1131,8 +1131,7 @@ fn start(ctx: &Ctx, b: &Value) -> Res<Value> {
             "mcp": if claude { "configured" } else { "manual" },
         })),
         Err(e) => {
-            let _ = reg.conn.execute("DELETE FROM tasks WHERE id = ?1", [&t.id]);
-            publish("task.deleted", json!({"id": t.id}));
+            tasks::discard(ctx, &reg, &t.id);
             Err(e)
         }
     }

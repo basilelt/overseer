@@ -43,6 +43,10 @@
     font-size: var(--fs-sm);
     text-align: left;
   }
+  :global(:root.phone) .row {
+    min-height: var(--touch);
+    font-size: var(--fs-md);
+  }
   .row:hover {
     background: var(--hover);
   }

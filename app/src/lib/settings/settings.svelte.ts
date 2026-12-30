@@ -37,6 +37,7 @@ export interface Settings {
   autoConcurrencySynced?: boolean;
   autoOrganize: boolean;
   agentTasks: boolean;
+  proofImagesInPr: boolean;
   kanbanView: 'board' | 'matrix';
   recentHosts: HostTarget[];
   serverBinDir: string;
@@ -120,6 +121,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoConcurrency: 2,
   autoOrganize: false,
   agentTasks: true,
+  proofImagesInPr: false,
   kanbanView: 'board',
   recentHosts: [],
   serverBinDir: '',
