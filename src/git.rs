@@ -181,14 +181,14 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
         (out, false) => Ok(out),
         (_, true) => Err(format!(
             "git {}: {}",
-            args.first().unwrap_or(&""),
+            subcommand(args),
             crate::exec::RunError::TooLarge(crate::exec::OUTPUT_CAP)
         )),
     }
 }
 
 pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), String> {
-    let name = args.first().unwrap_or(&"");
+    let name = subcommand(args);
     let (out, cut) = crate::exec::run_cut(
         git_env(
             command("git", dir, args)
