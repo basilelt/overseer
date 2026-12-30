@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Optimistic } from './optimistic';
 
-type Row = { id: string; name: string; pinned?: boolean; state?: string };
+type Row = { id: string; name: string; pinned?: boolean; state?: string; updatedAt?: string };
 
 function rig(first: Row = { id: 'a', name: 'saved', pinned: false }) {
   let rows: Row[] = [first, { id: 'b', name: 'other' }];
@@ -90,6 +90,21 @@ describe('Optimistic', () => {
     await name.accept(row({ name: 'new' }));
     await start.accept({ ...row({ state: 'started', name: 'old answer' }), pinned: true });
     expect(r.row()).toEqual(row({ state: 'started', name: 'new', pinned: true }));
+  });
+
+  it('ignores an answer older than what an event brought meanwhile', async () => {
+    const r = rig();
+    const e = r.change({ name: 'mine' });
+    r.event([row({ name: 'theirs', updatedAt: '2026-01-01T00:00:02Z' })]);
+    await e.accept(row({ name: 'mine', updatedAt: '2026-01-01T00:00:01Z' }));
+    expect(r.row()!.name).toBe('theirs');
+  });
+
+  it('tells what the daemon last said about a row with open edits', () => {
+    const r = rig();
+    r.change({ name: 'new' });
+    expect(r.edits.said(r.row()!)).toEqual(row());
+    expect(r.edits.said({ id: 'z', name: 'z' })).toEqual({ id: 'z', name: 'z' });
   });
 
   it('keeps a step the daemon did when a later step of the same edit fails', async () => {

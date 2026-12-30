@@ -1,6 +1,6 @@
 import { deepEqual as same } from './reduce';
 
-type Row = { id: string };
+type Row = { id: string; updatedAt?: string };
 type Edit<T> = { change: Partial<T>; order: number; from: T };
 type Open<T> = { saved: T; shown: T; edits: Edit<T>[]; answered: Edit<T>[] };
 
@@ -29,6 +29,12 @@ export class Optimistic<T extends Row> {
     return out;
   }
 
+  /** The row as the daemon last sent it, without the edits still open. */
+  said(row: T): T {
+    this.current(row.id);
+    return this.open.get(row.id)?.saved ?? row;
+  }
+
   /** `send` may report each row the daemon returns on the way, so a later step that fails does not undo an earlier one. */
   async save(id: string, change: Partial<T>, send: (accept: (row: T) => void) => Promise<T>): Promise<T> {
     const row = this.current(id);
@@ -40,6 +46,7 @@ export class Optimistic<T extends Row> {
     this.show(id, o);
     const accept = (saved: T) => {
       this.current(id);
+      if (saved.updatedAt && o.saved.updatedAt && saved.updatedAt < o.saved.updatedAt) return;
       const later = o.answered.filter((e) => e.order > edit.order);
       o.answered.push(edit);
       if (!later.length) return void (o.saved = saved);

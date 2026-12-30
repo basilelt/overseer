@@ -24,7 +24,7 @@ import { startupTarget } from './conn';
 import { rememberShell } from './tabs/closed-tabs';
 import { activeKey, allTabs, EMPTY_LAYOUT, forgetLayouts, onTabClosed, openInFocused, update, workspace } from './workspace/workspace.svelte';
 import { newTabKey } from './tabs/tabs';
-import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
+import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, mergeFetchedWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
 import type { Workspace } from './types';
 import type { MenuItem, OpenMenu } from './commands/menu';
 import { isWebLink, resolveLink, type LinkFrom, type LinkGesture, type LinkRoute } from './links';
@@ -374,7 +374,7 @@ class AppState {
     let failed = false;
     const keep = <T>(e: unknown, v: T) => ((failed ||= !(e instanceof DaemonError && e.status === 404)), v);
     const stale = <T>(e: unknown, v: T) => ((complete = false), keep(e, v));
-    const [lines, terms, tasks, projects, agents, ws] = await Promise.all([
+    const [lines, terms, tasks, projects, agents, fetchedWs] = await Promise.all([
       a.lines().catch((e) => stale(e, null)),
       a.terms().catch((e) => stale(e, null)),
       a.tasks().catch((e) => keep(e, null)),
@@ -392,10 +392,8 @@ class AppState {
         tasks: this.edits.tasks.over(mergeFetched(tasks ?? cur.tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),
       };
     }
-    if (--this.refreshing === 0) {
-      this.touched.clear();
-      this.added.clear();
-    }
+    const ws = fetchedWs && mergeFetchedWs(fetchedWs, this.ws, this.touched, since);
+    this.fetched();
     if (!fresh) return;
     if (failed) this.retryRefresh();
     else this.refreshAttempt = 0;
@@ -470,6 +468,12 @@ class AppState {
     for (const p of added) this.addProject(p);
   }
 
+  private fetched() {
+    if (--this.refreshing) return;
+    this.touched.clear();
+    this.added.clear();
+  }
+
   private setWs(ws: WsData | null, projects: Project[]) {
     this.ws = keepWs(this.ws, this.withEdits(ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) }));
     this.wsPersistent = !!ws;
@@ -503,12 +507,16 @@ class AppState {
     if (!this.connected) return;
     const attempt = this.wsAttempt;
     const here = this.here();
+    const since = this.eventSeq;
+    this.refreshing++;
     try {
       const ws = await fetchWs(this.api);
       // A disconnect or a full refresh since this attempt owns the state now.
-      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws, this.projects);
+      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws && mergeFetchedWs(ws, this.ws, this.touched, since), this.projects);
     } catch {
       if (this.connected && here() && attempt === this.wsAttempt) this.retryWs();
+    } finally {
+      this.fetched();
     }
   }
 
@@ -727,6 +735,11 @@ class AppState {
     done();
   }
 
+  private touch(e: DaemonEvent) {
+    const k = this.refreshing ? touchedKey(e) : null;
+    if (k) this.touched.set(k, ++this.eventSeq);
+  }
+
   private reduceEvent(prev: Snapshot, e: DaemonEvent, after: (() => void)[]): Snapshot | null {
     if (e.type === 'profiles.changed') {
       this.loadProfiles();
@@ -743,7 +756,10 @@ class AppState {
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {
       if (e.data?.project) this.addProject(e.data.project);
-      else this.ws = this.withEdits(applyWsEvent(this.ws, e));
+      else {
+        this.touch(e);
+        this.ws = this.withEdits(applyWsEvent(this.ws, e));
+      }
       return null;
     }
     if (e.type === 'broadcast.delivered') {
@@ -789,10 +805,7 @@ class AppState {
     if (e.type === 'task.created') this.probeProject(e.data?.task?.project ?? e.data?.project);
     else if (e.type === 'line.created') this.probeProject(String(e.data?.line?.repo ?? '').replace(/^local:/, ''));
     const next = applyEvent(prev, e);
-    if (this.refreshing) {
-      const k = touchedKey(e);
-      if (k) this.touched.set(k, ++this.eventSeq);
-    }
+    this.touch(e);
     if (next === prev && e.type !== 'line.activity' && !/^(review|worktree)\./.test(e.type) && e.type !== 'git.changed' && e.type !== 'usage.updated') return null;
     return next;
   }

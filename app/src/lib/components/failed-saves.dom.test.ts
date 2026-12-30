@@ -4,6 +4,7 @@ import { app } from '../state.svelte';
 import { FALLBACK_AGENTS } from '../agents';
 import type { Folder, Group, Task, Workspace } from '../types';
 import SpacesView from './sidebar/SpacesView.svelte';
+import { patchOptimistic } from '../kanban/task-store';
 import { patchFolder } from '../workspace/ws-drag.svelte';
 import { folderMenu } from '../workspace/wsactions';
 import BroadcastDialog from './overlays/BroadcastDialog.svelte';
@@ -81,6 +82,24 @@ describe('a change the daemon did not save', () => {
     for (const key of [' ', 'ArrowRight', 'ArrowRight', ' ']) el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })), flushSync();
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('disk full', 'error'));
     expect(app.data.tasks[0]).toMatchObject({ status: 'in_progress', rank: 1 });
+  });
+
+  it('puts back a card that could be neither renamed nor deleted under its saved name', async () => {
+    const refuse: ((e: Error) => void)[] = [];
+    const wait = () => new Promise((_, r) => refuse.push(r));
+    api({ deleteTask: wait, patchTask: wait });
+    app.connected = true;
+    app.projects = [{ id: 'p', path: '/r', name: 'r' }] as never;
+    app.data = { ...app.data, tasks: [card] };
+    void patchOptimistic(card, { title: 'refused' });
+    show(KanbanView);
+    const del = q('[data-task="t"] .act.del');
+    del.click();
+    flushSync();
+    del.click();
+    refuse.forEach((r) => r(new Error('offline')));
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(app.data.tasks.map((x) => x.title)).toEqual(['card']);
   });
 
   it('puts back a card that could not be deleted and nothing else', async () => {

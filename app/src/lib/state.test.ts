@@ -514,6 +514,23 @@ describe('refresh', () => {
     expect(app.ws.workspaces[0].name).toBe(ws.name);
   });
 
+  it('keeps workspace events that arrive while the rest of a refresh is under way', async () => {
+    await connect();
+    const [a, b] = app.ws.workspaces;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/groups$/).length).toBe(1));
+    await new Promise((r) => setTimeout(r));
+    m.emit('workspace.updated', { workspace: { ...a, name: 'renamed' } });
+    m.emit('workspace.deleted', { id: b.id });
+    release();
+    await pending;
+    expect(app.ws.workspaces.find((w) => w.id === a.id)?.name).toBe('renamed');
+    expect(app.ws.workspaces.some((w) => w.id === b.id)).toBe(false);
+  });
+
   it('drops a refresh that resolves after the app disconnected', async () => {
     await connect();
     const before = await m.request<unknown[]>('GET', '/v1/lines');

@@ -270,6 +270,7 @@
 
   async function remove(task: Task) {
     const at = app.data.tasks.findIndex((x) => x.id === task.id);
+    const was = app.edits.tasks.said(task);
     const here = app.here();
     let gone = false;
     const off = app.onChange((_, __, e) => (gone ||= e.type === 'task.deleted' && (e.data?.id ?? e.data?.task?.id) === task.id));
@@ -278,7 +279,7 @@
       await app.api.deleteTask(task.id);
     } catch (e) {
       if (gone || (e as { status?: number })?.status === 404) return;
-      if (here() && !app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks.slice(0, at), task, ...app.data.tasks.slice(at)] };
+      if (here() && !app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: app.edits.tasks.over([...app.data.tasks.slice(0, at), was, ...app.data.tasks.slice(at)]) };
       app.notify(errorText(e), 'error');
     } finally {
       off();
