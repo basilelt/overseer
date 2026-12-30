@@ -1009,13 +1009,19 @@ device.
 - Rates (`net`, `disks`) are bytes per second; sizes are bytes. `top` lists 10 processes by CPU
   and 10 by RSS. `agents` is one entry per live terminal: its process and all descendants summed.
 - `pressure`, `load`, `uptimeSec` are `null` when the platform has no source.
+- `gpus` is always an array, empty without a GPU or driver (probed once per daemon, never again): one
+  `{id, vendor: "nvidia"|"amd"|"intel"|"apple", name, util: 0-100|null, vramUsed|null, vramTotal|null}` per
+  GPU (NVML, else `nvidia-smi`; amdgpu and Intel sysfs; macOS `ioreg`). `top.gpu` lists up to 10
+  `{pid, name, vram}` (NVIDIA only, processes visible in the daemon's `/proc`).
 
 ### Point (history)
 
 ```json
 {"t": 1793308481579, "cpu": 23.4, "memUsed": 10522669056, "memTotal": 17179869184,
- "swapUsed": 160563200, "rx": 18837, "tx": 119644, "read": 2041, "write": 28572}
+ "swapUsed": 160563200, "rx": 18837, "tx": 119644, "read": 2041, "write": 28572, "gpu": 12.0, "vramUsed": 1656946688, "vramTotal": 4294967296}
 ```
+
+`gpu` is the highest utilisation across GPUs (`null` without one); `vramUsed`/`vramTotal` are sums (0 without one).
 
 ### Routes
 

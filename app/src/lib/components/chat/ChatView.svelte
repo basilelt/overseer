@@ -15,8 +15,9 @@
   import { anchorOf, chats, type Anchor } from '../../chat/cache';
   import { hostKey } from '../../window';
   import { setMode } from '../../chat/viewmode.svelte';
-  import { agentName, elapsedMs, formatElapsed, formatTokens, runningAgents } from '../../chat/agents';
-  import { clock, tickWhile } from '../../chat/clock.svelte';
+  import { deriveProgress, visible as progressVisible } from '../../chat/progress';
+  import RunProgress from './RunProgress.svelte';
+  import { clock } from '../../chat/clock.svelte';
   import { gesture, isWebLink } from '../../links';
   import { Flights } from '../../chat/flight';
   import { closeConfirm } from '../../chat/close-confirm';
@@ -64,13 +65,10 @@
   const visibleEntries = $derived(chat.entries.slice(Math.max(0, chat.entries.length - shown)));
   const hiddenLocal = $derived(chat.entries.length - visibleEntries.length);
   const model = $derived(chat.model);
-  const running = $derived(runningAgents(chat.entries));
+  const progress = $derived(deriveProgress(chat.entries));
+  const showProgress = $derived(progressVisible(progress, !!local?.busy));
 
   setContext('chat-line', () => lineId);
-
-  $effect(() => {
-    if (running.length) return tickWhile();
-  });
 
   async function reveal(id: string) {
     const find = () => scroller?.querySelector<HTMLElement>(`#agent-${CSS.escape(id)}`);
@@ -394,19 +392,7 @@
     {:else if !following}
       <button class="jump round" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>
     {/if}
-    {#if running.length}
-      <div class="agents" aria-label={t('chat.agents')}>
-        <span class="lbl faint">{t('chat.agents')}</span>
-        {#each running as r (r.id)}
-          <button class="ag" title={r.agent.description} onclick={() => reveal(r.id)}>
-            <span class="dot"></span>
-            <span class="nm">{agentName(r.agent)}</span>
-            <span class="ds">{r.agent.description}</span>
-            <span class="tm faint">{formatElapsed(elapsedMs(r.agent, clock.now))}{r.agent.tokens ? ` · ↓ ${formatTokens(r.agent.tokens)}` : ''}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
+    {#if showProgress}<RunProgress {progress} {agent} model={model} onreveal={reveal} />{/if}
     <PromptCard {lineId} {agent} {waiting} {probe} onterminal={toTerminal} />
     {#if alive}
       <Composer {lineId} {agent} {local} {phone} history={sentHistory(chat.entries)} onsent={(text) => { if (isPickerCommand(text)) probe++; }} />
@@ -570,65 +556,5 @@
   }
   .small {
     font-size: var(--fs-sm);
-  }
-  .agents {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    border-top: 1px solid var(--border);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .lbl {
-    flex-shrink: 0;
-    font-size: var(--fs-xs);
-  }
-  .ag {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-    max-width: 360px;
-    min-height: 26px;
-    padding: 0 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    background: var(--surface);
-    color: var(--text-2);
-    font-size: var(--fs-sm);
-    cursor: pointer;
-  }
-  .ag:hover {
-    background: var(--surface-hover);
-  }
-  .dot {
-    flex-shrink: 0;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--st-working);
-  }
-  .nm {
-    flex-shrink: 0;
-    color: var(--text);
-    font-weight: 600;
-  }
-  .ds {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tm {
-    flex-shrink: 0;
-    font-variant-numeric: tabular-nums;
-  }
-  .phone .agents {
-    padding: 6px 10px;
-  }
-  .phone .ag {
-    max-width: 280px;
-    min-height: 32px;
   }
 </style>

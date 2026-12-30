@@ -1,0 +1,15 @@
+#!/bin/sh
+prev=
+for a in "$@"; do
+  [ "$prev" = --dir ] && data=${a%%::*}
+  prev=$a
+done
+echo "wasmtime $*" >> "$data/argv.log"
+while IFS= read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/.*"jsonrpc":"2.0","id":\([0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$l" in
+    *'"method":"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"api\":1}}" ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sandboxed\":true}}" ;;
+  esac
+done

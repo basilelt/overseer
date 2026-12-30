@@ -8,6 +8,9 @@ export interface SysPoint {
   tx: number;
   read: number;
   write: number;
+  gpu?: number | null;
+  vramUsed?: number;
+  vramTotal?: number;
 }
 
 export interface SysProc {
@@ -16,6 +19,23 @@ export interface SysProc {
   cpu: number;
   rss: number;
 }
+
+export interface SysGpuProc {
+  pid: number;
+  name: string;
+  vram: number;
+}
+
+export interface SysGpu {
+  id: string;
+  vendor: 'nvidia' | 'amd' | 'intel' | 'apple';
+  name: string;
+  util: number | null;
+  vramUsed: number | null;
+  vramTotal: number | null;
+}
+
+export type SysMetric = 'cpu' | 'ram' | 'gpu' | 'vram';
 
 export interface SysAgent {
   termId: string;
@@ -50,7 +70,8 @@ export interface SysSample {
   net?: { name: string; rx: number; tx: number }[];
   disks?: { name: string; read: number; write: number }[];
   fs?: SysFs[];
-  top?: { cpu: SysProc[]; mem: SysProc[] };
+  gpus?: SysGpu[];
+  top?: { cpu: SysProc[]; mem: SysProc[]; gpu?: SysGpuProc[] };
   agents?: SysAgent[];
 }
 

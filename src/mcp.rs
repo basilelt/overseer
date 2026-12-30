@@ -563,37 +563,43 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
 
 fn call_tool(id: &Value, params: &Value, own: Option<&str>, call: &mut Call) -> Value {
     let name = params["name"].as_str().unwrap_or("");
-    if ![
-        "list_tasks",
-        "get_task",
-        "create_task",
-        "cast_vote",
-        "set_task_dependencies",
-        "prioritize_task",
-        "send_message",
-        "read_messages",
-        "find_overlaps",
-        "update_task_progress",
-        "set_task_status",
-        "list_review_comments",
-        "resolve_review_comment",
-        "list_sessions",
-        "get_session_brief",
-        "list_projects",
-        "list_worktrees",
-        "list_layout",
-        "propose_organization",
-        "list_agents",
-        "delegate_task",
-        "await_task",
-        "cancel_task",
-        "send_session_message",
-    ]
-    .contains(&name)
+    let ext = crate::extensions::split_qualified(name);
+    if ext.is_none()
+        && ![
+            "list_tasks",
+            "get_task",
+            "create_task",
+            "cast_vote",
+            "set_task_dependencies",
+            "prioritize_task",
+            "send_message",
+            "read_messages",
+            "find_overlaps",
+            "update_task_progress",
+            "set_task_status",
+            "list_review_comments",
+            "resolve_review_comment",
+            "list_sessions",
+            "get_session_brief",
+            "list_projects",
+            "list_worktrees",
+            "list_layout",
+            "propose_organization",
+            "list_agents",
+            "delegate_task",
+            "await_task",
+            "cancel_task",
+            "send_session_message",
+        ]
+        .contains(&name)
     {
         return error(id, -32602, &format!("unknown tool: {name}"));
     }
-    let result = match run_tool(name, &params["arguments"], own, call) {
+    let outcome = match ext {
+        Some((e, t)) => run_ext_tool(e, t, &params["arguments"], call),
+        None => run_tool(name, &params["arguments"], own, call),
+    };
+    let result = match outcome {
         Ok(v) => {
             let text = serde_json::to_string_pretty(&v).unwrap_or_default();
             let structured = match v {
@@ -620,6 +626,37 @@ fn instructions(file_tasks: bool) -> String {
     format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. To hand work to an agent of another CLI or provider, look at list_agents, then delegate_task it and await_task its result (cancel_task stops it); send_session_message talks to a running session that is not your task. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
 }
 
+fn all_tools(file_tasks: bool, call: &mut Call) -> Value {
+    let mut list = tools(file_tasks);
+    if let Ok((200, Value::Array(ext))) = call("GET", "/v1/extensions/tools", None) {
+        let more = ext.iter().filter_map(|t| {
+            Some(
+                json!({"name": t["name"].as_str()?, "description": t["description"],
+                        "inputSchema": t["inputSchema"]}),
+            )
+        });
+        if let Some(l) = list.as_array_mut() {
+            l.extend(more);
+        }
+    }
+    list
+}
+
+fn run_ext_tool(ext: &str, tool: &str, args: &Value, call: &mut Call) -> Result<Value, String> {
+    let body = json!({"arguments": if args.is_null() { json!({}) } else { args.clone() }});
+    let v = daemon(
+        call,
+        "POST",
+        &format!("/v1/extensions/{ext}/tools/{tool}"),
+        Some(&body),
+    )?;
+    Ok(if v.is_object() {
+        v
+    } else {
+        json!({"result": v})
+    })
+}
+
 fn file_tasks(call: &mut Call) -> bool {
     !matches!(call("GET", "/v1/tasks/agent-tasks", None), Ok((200, v)) if v["enabled"] == false)
 }
@@ -643,7 +680,7 @@ pub fn handle(msg: &Value, own_task: Option<&str>, call: &mut Call) -> Option<Va
             }),
         ),
         "ping" => reply(id, json!({})),
-        "tools/list" => reply(id, json!({"tools": tools(file_tasks(call))})),
+        "tools/list" => reply(id, json!({"tools": all_tools(file_tasks(call), call)})),
         "tools/call" => call_tool(id, &msg["params"], own_task, call),
         _ => error(id, -32601, &format!("method not found: {method}")),
     })

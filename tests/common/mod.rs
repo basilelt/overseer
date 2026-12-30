@@ -770,6 +770,10 @@ impl App {
         d
     }
 
+    pub fn daemon_pid(&self) -> u32 {
+        self._d.as_ref().map(|d| d.0.id()).unwrap_or(0)
+    }
+
     pub fn crash_and_restart(&mut self) {
         drop(self._d.take());
         let env: Vec<(&str, &str)> = self
