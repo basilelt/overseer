@@ -112,10 +112,19 @@ pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
     let on = crate::registry::Registry::open(&ctx.state_dir)
         .map(|r| pr_images(&r))
         .unwrap_or(false);
-    if pr && on && proofs.iter().any(|p| p["kind"] == "image") {
-        match publish_images(ctx, task) {
-            Ok(p) => proofs = p,
-            Err((_, e)) => out["imageError"] = json!(e),
+    if on && proofs.iter().any(|p| p["kind"] == "image") {
+        if pr {
+            match publish_images(ctx, task) {
+                Ok(p) => proofs = p,
+                Err((code, e)) => {
+                    out["imageError"] = json!(e);
+                    if code == PRIVATE_CODE {
+                        out["privateRepo"] = json!(true);
+                    }
+                }
+            }
+        } else if task_repo_private(ctx, task) {
+            out["privateRepo"] = json!(true);
         }
     }
     out["markdown"] = json!(markdown(&proofs));
@@ -708,14 +717,71 @@ fn write_meta(dir: &Path, v: &Value) -> bool {
 
 static PUBLISH: Mutex<()> = Mutex::new(());
 
-pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
-    let t = task_exists(ctx, task)?;
-    let repo = t
-        .worktree_path
+const PRIVATE_CODE: u16 = 423;
+const PRIVATE_TTL: Duration = Duration::from_secs(600);
+const UNKNOWN_TTL: Duration = Duration::from_secs(60);
+const PRIVATE_LIMIT: Duration = Duration::from_secs(15);
+
+type PrivacyCache = std::collections::HashMap<String, (Option<bool>, std::time::Instant)>;
+
+static PRIVACY: Mutex<Option<PrivacyCache>> = Mutex::new(None);
+
+fn proof_repo(t: &crate::tasks::Task) -> String {
+    t.worktree_path
         .as_deref()
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(&t.project)
-        .to_string();
+        .to_string()
+}
+
+pub fn parse_is_private(out: &str) -> Option<bool> {
+    match out.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn ask_gh_private(repo: &str) -> Option<bool> {
+    let mut cmd = Command::new("gh");
+    crate::git::gh_env(cmd.args(["repo", "view", "--json", "isPrivate", "-q", ".isPrivate"]))
+        .current_dir(repo);
+    let out = crate::exec::run_within(&mut cmd, PRIVATE_LIMIT).ok()?;
+    out.status
+        .success()
+        .then(|| parse_is_private(&String::from_utf8_lossy(&out.stdout)))
+        .flatten()
+}
+
+pub fn repo_private(repo: &str) -> Option<bool> {
+    let now = std::time::Instant::now();
+    {
+        let g = PRIVACY.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((v, at)) = g.as_ref().and_then(|m| m.get(repo)) {
+            let ttl = if v.is_some() { PRIVATE_TTL } else { UNKNOWN_TTL };
+            if now.duration_since(*at) < ttl {
+                return *v;
+            }
+        }
+    }
+    let v = ask_gh_private(repo);
+    PRIVACY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(repo.to_string(), (v, now));
+    v
+}
+
+fn task_repo_private(ctx: &Ctx, task: &str) -> bool {
+    task_exists(ctx, task)
+        .ok()
+        .is_some_and(|t| repo_private(&proof_repo(&t)) == Some(true))
+}
+
+pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
+    let t = task_exists(ctx, task)?;
+    let repo = proof_repo(&t);
     let remote = git_in(Path::new(&repo), &["remote", "get-url", "origin"])
         .map(|s| s.trim().to_string())
         .map_err(|_| {
@@ -730,6 +796,12 @@ pub fn publish_images(ctx: &Ctx, task: &str) -> Res<Vec<Value>> {
             "proof images can only be published to a github.com remote".to_string(),
         )
     })?;
+    if repo_private(&repo) == Some(true) {
+        return Err((
+            PRIVATE_CODE,
+            "the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only".to_string(),
+        ));
+    }
     let dir = task_dir(ctx, task);
     let _g = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
     let mut proofs = meta_files(&dir);
@@ -949,6 +1021,15 @@ mod tests {
         assert!(page.contains("file:///tmp/a%20b.png"));
         assert!(page.contains("image/jpeg"));
         assert!(page.contains("W=480") && page.contains("H=304"));
+    }
+
+    #[test]
+    fn the_privacy_answer_is_read_strictly() {
+        assert_eq!(parse_is_private("true\n"), Some(true));
+        assert_eq!(parse_is_private(" false "), Some(false));
+        assert_eq!(parse_is_private(""), None);
+        assert_eq!(parse_is_private("[]"), None);
+        assert_eq!(parse_is_private("TRUE"), None);
     }
 
     #[test]

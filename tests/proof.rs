@@ -332,18 +332,27 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn app_with_remote(tag: &str, browser: &Path, remote: bool) -> (App, String, String, PathBuf) {
+    app_with_gh(tag, browser, remote, None)
+}
+
+fn app_with_gh(
+    tag: &str,
+    browser: &Path,
+    remote: bool,
+    private: Option<&str>,
+) -> (App, String, String, PathBuf) {
     let d = tempfile_dir(&format!("{tag}-remote"));
     let bare = d.join("remote.git");
     std::fs::create_dir_all(&bare).unwrap();
     git(&bare, &["init", "-q", "--bare"]);
-    let app = App::with_env(
-        tag,
-        json!({"autoConcurrency": 0}),
-        &[
-            ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
-            ("OVERSEER_PROOF_RAW_BASE", "https://raw.example/ov"),
-        ],
-    );
+    let mut env = vec![
+        ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
+        ("OVERSEER_PROOF_RAW_BASE", "https://raw.example/ov"),
+    ];
+    if let Some(p) = private {
+        env.push(("SB_GH_PRIVATE", p));
+    }
+    let app = App::with_env(tag, json!({"autoConcurrency": 0}), &env);
     let wt = app.fx.base.join("proj");
     std::fs::create_dir_all(&wt).unwrap();
     git(&wt, &["init", "-q"]);
@@ -801,4 +810,54 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
     assert_eq!(t["mime"], "image/jpeg", "{t}");
     assert!(t["data"].as_str().unwrap().starts_with("/9j/"));
     assert!(t["data"].as_str().unwrap().len() < 60_000);
+}
+
+fn publish_with(tag: &str, private: Option<&str>, opted_in: bool) -> (Value, Value, PathBuf) {
+    let d = tempfile_dir(tag);
+    let (app, _id, base, bare) = app_with_gh(tag, &shooter(&d), true, private);
+    if opted_in {
+        app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    }
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let plain = app.ok("GET", &base, Value::Null);
+    let pr = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    (plain, pr, bare)
+}
+
+#[test]
+fn a_private_repository_is_never_published_to_and_the_ui_is_told() {
+    let (plain, pr, bare) = publish_with("proof-private", Some("true"), true);
+    assert_eq!(plain["privateRepo"], true, "{plain}");
+    assert_eq!(pr["privateRepo"], true, "{pr}");
+    assert!(pr["imageError"].as_str().unwrap().contains("private"), "{pr}");
+    assert!(!pr["markdown"].as_str().unwrap().contains("!["));
+    assert!(pr["markdown"].as_str().unwrap().contains("- **home**"));
+    assert!(pr["proofs"][0].get("rawUrl").is_none());
+    assert!(git(&bare, &["branch", "--list"]).trim().is_empty());
+}
+
+#[test]
+fn a_public_repository_or_an_unreadable_answer_still_publishes() {
+    for (tag, private) in [
+        ("proof-public", Some("false")),
+        ("proof-garbage", Some("garbage")),
+        ("proof-nogh", None),
+    ] {
+        let (plain, pr, bare) = publish_with(tag, private, true);
+        assert!(plain.get("privateRepo").is_none(), "{tag} {plain}");
+        assert!(pr.get("privateRepo").is_none(), "{tag} {pr}");
+        assert!(pr.get("imageError").is_none(), "{tag} {pr}");
+        assert!(pr["markdown"].as_str().unwrap().contains("!["), "{tag}");
+        assert!(!git(&bare, &["branch", "--list"]).trim().is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn the_privacy_warning_waits_for_the_opt_in() {
+    let (plain, pr, _bare) = publish_with("proof-private-off", Some("true"), false);
+    assert!(plain.get("privateRepo").is_none(), "{plain}");
+    assert!(pr.get("privateRepo").is_none(), "{pr}");
+    assert!(pr.get("imageError").is_none(), "{pr}");
 }
