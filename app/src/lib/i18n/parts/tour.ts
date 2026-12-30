@@ -132,6 +132,8 @@ export const tourEn = {
   'tour.limitPace.phone': 'The session panel shows the plan limits of its CLI. The tick on each bar marks an even pace; a bar past it turns amber. Tap a row to open Usage.',
   'tour.workspaceCheckout.title': 'Worktree or checkout, per workspace',
   'tour.workspaceCheckout.body': 'Agent sessions start in their own worktree by default. To run a workspace\'s agents in its folder instead, open the + of the tab bar and tick Run in the checkout of that workspace; other workspaces keep their own choice.',
+  'tour.runProgress.title': 'Follow every sub-agent at a glance',
+  'tour.runProgress.body': 'While an agent works, a slim strip above the message box shows the current plan step, one segment per step, the running tool and how many sub-agents are running. Open it for the plan and a tree of sub-agents with their latest step; click one to jump to it in the conversation.',
   'tour.systemGpu.title': 'GPU and VRAM in the system monitor',
   'tour.systemGpu.body': 'The system monitor now shows GPU load and video memory next to CPU and RAM when the host has a GPU. Use the Metrics dropdown at the top of the System view to choose which ones appear, in the title bar chip and in the view; the choice is remembered.',
   'tour.systemGpu.phone': 'The System view shows GPU load and VRAM when the host has a GPU. The Metrics dropdown at its top chooses what is shown, and the choice is remembered.',
