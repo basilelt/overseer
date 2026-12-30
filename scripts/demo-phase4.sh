@@ -32,7 +32,7 @@ echo "== api on $url (db and state in $tmp)"
 curl -fsS "$url/healthz"; echo
 
 as_admin() { curl -fsS -H "Authorization: Bearer $admin" -H 'Content-Type: application/json' "$@"; }
-user=$(as_admin -d '{"name":"demo"}' "$url/v1/users" | jq -r .token)
+user=$(as_admin -d '{"name":"alice"}' "$url/v1/users" | jq -r .token)
 as_user() { curl -fsS -H "Authorization: Bearer $user" -H 'Content-Type: application/json' "$@"; }
 
 station() {
@@ -46,7 +46,7 @@ station() {
       -e "s#{{CLONE}}#/home/demo/clone#g" "$f" >"$f.tmp" && mv "$f.tmp" "$f"
   done
   printf '{"stationId":"%s","owner":"alice"}\n' "$id" >"$dir/state/config.json"
-  as_admin -d "{\"stationId\":\"$id\",\"kind\":\"$kind\"}" "$url/v1/stations" | jq -r .token |
+  as_admin -d "{\"stationId\":\"$id\",\"kind\":\"$kind\",\"owner\":\"alice\"}" "$url/v1/stations" | jq -r .token |
     OVERSEER_STATE_DIR="$dir/state" "$sb" enroll --api "$url"
 }
 run_station() {

@@ -7,6 +7,7 @@ import type { DaemonClient } from '../daemon/client';
 import type { SidebarItem } from '../session/grouping';
 import type { Term } from '../types';
 import { cleanTitle } from './titles';
+import { lineGone } from '../session/gone';
 import type { MenuItem } from '../commands/menu';
 import type { Snapshot } from '../reduce';
 import type { app as appState } from '../state.svelte';
@@ -137,6 +138,7 @@ export function tabClosed(app: App, key: string, end: boolean) {
     .forceClose(target.line)
     .then(() => app.refresh())
     .catch((e) => {
+      if (lineGone(e)) return app.dropLine(target.line);
       app.notify(errorText(e), 'error');
       return app.refresh();
     });

@@ -16,6 +16,7 @@ trap stop EXIT INT TERM
 
 admin=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 OVERSEER_API_ADDR=127.0.0.1:0 OVERSEER_API_DB="$demo/api.db" OVERSEER_ADMIN_TOKEN="$admin" \
+  OVERSEER_API_ACT_FOR_OTHERS=feedback-hub \
   "$root/target/release/overseer-api" >"$demo/api.log" 2>&1 &
 api_pid=$!
 addr=""
@@ -46,9 +47,9 @@ git -C "$demo/repo" -c commit.gpgsign=false commit -q -m init
 say "this station plays runner-1: acceptRemoteCommands on, its clone of github.com/acme/demo is $demo/repo"
 mkdir -p "$OVERSEER_STATE_DIR"
 jq -n --arg r "$demo/repo" --arg w "$demo/worktrees" '{stationId: "runner-1", owner: "runner@example.com",
-  acceptRemoteCommands: true, repos: {"github.com/acme/demo": $r}, worktreeDir: $w}' \
+  acceptRemoteCommands: true, trustedRequesters: ["feedback-hub"], repos: {"github.com/acme/demo": $r}, worktreeDir: $w}' \
   >"$OVERSEER_STATE_DIR/config.json"
-as_admin -d '{"stationId":"runner-1","kind":"runner"}' "$url/v1/stations" | jq -r .token | sb enroll --api "$url"
+as_admin -d '{"stationId":"runner-1","kind":"runner","owner":"runner@example.com"}' "$url/v1/stations" | jq -r .token | sb enroll --api "$url"
 "$SB" sync >"$demo/sync.log" 2>&1 &
 sync_pid=$!
 for _ in $(seq 50); do

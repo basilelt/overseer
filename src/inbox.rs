@@ -5,7 +5,47 @@ use crate::{mkdir_private, scan, Ctx};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+pub const NO_OWNER: &str = "unknown";
 pub const DISABLED: &str = "disabled: acceptRemoteCommands is false on this station";
+
+const MAX_AGE_MS: i64 = 5 * 60_000;
+
+pub fn trusted_requesters(state_dir: &Path) -> Vec<String> {
+    read(&state_dir.join("config.json"))["trustedRequesters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+fn check_requester(ctx: &Ctx, cmd: &Value) -> Result<(), String> {
+    let by = cmd["requestedBy"].as_str().unwrap_or_default();
+    let owner = ctx.config.owner.as_str();
+    if !by.is_empty()
+        && ((by == owner && owner != NO_OWNER)
+            || trusted_requesters(&ctx.state_dir).iter().any(|t| t == by))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{by:?} may not run commands on station {}, whose owner is {owner:?}: in {}, set \"owner\": {by:?} if the station is yours, or add {by:?} to \"trustedRequesters\"",
+        ctx.config.station_id,
+        ctx.state_dir.join("config.json").display(),
+    ))
+}
+
+fn check_age(ctx: &Ctx, cmd: &Value) -> Result<(), String> {
+    let at = cmd["requestedAt"].as_str().unwrap_or_default();
+    match crate::util::parse_rfc3339(at) {
+        None => Err("the command has no valid requestedAt".into()),
+        Some(ms) if ctx.now_ms - ms > MAX_AGE_MS => Err(format!(
+            "the command is too old: requested at {at}, and it is {} on this station; send it again, or check the clocks of the station and the api",
+            crate::util::format_rfc3339(ctx.now_ms)
+        )),
+        Some(_) => Ok(()),
+    }
+}
 
 pub fn running(state_dir: &Path) -> PathBuf {
     state_dir
@@ -129,6 +169,9 @@ pub fn execute(ctx: &Ctx, cmd: &Value) -> (&'static str, Option<String>) {
     if !ctx.config.accept_remote_commands {
         return (STATUS_REFUSED, Some(DISABLED.into()));
     }
+    if let Err(e) = check_requester(ctx, cmd).and_then(|_| check_age(ctx, cmd)) {
+        return (STATUS_REFUSED, Some(e));
+    }
     let line = cmd["lineId"].as_str().unwrap_or_default();
     let kind = cmd["kind"].as_str().unwrap_or_default();
     let args = &cmd["args"];
@@ -178,5 +221,89 @@ pub fn execute(ctx: &Ctx, cmd: &Value) -> (&'static str, Option<String>) {
             STATUS_REFUSED,
             Some(format!("unknown command kind '{kind}'")),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{load_config, procs::System};
+
+    fn ctx(name: &str, config: Value) -> Ctx<'static> {
+        let dir = std::env::temp_dir().join(format!("sb-inbox-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), config.to_string()).unwrap();
+        Ctx {
+            claude_dir: dir.join("claude"),
+            codex_dir: dir.join("codex"),
+            gemini_dir: dir.join("gemini"),
+            vibe_dir: dir.join("vibe"),
+            snapshot: dir.join("snapshot"),
+            now_ms: 1_793_000_000_000,
+            probe: &System,
+            tmux: None,
+            config: load_config(&dir),
+            state_dir: dir,
+        }
+    }
+
+    fn run(ctx: &Ctx, by: Value, age_ms: i64) -> String {
+        let at = crate::util::format_rfc3339(ctx.now_ms - age_ms);
+        let cmd = json!({
+            "id": "c", "lineId": "vm-1", "kind": "nope", "requestedBy": by, "requestedAt": at,
+        });
+        let (status, reason) = execute(ctx, &cmd);
+        assert_eq!(status, STATUS_REFUSED);
+        reason.unwrap()
+    }
+
+    const PASSED: &str = "line vm-1 is not on this station";
+
+    #[test]
+    fn a_command_runs_only_for_the_owner_or_a_trusted_requester() {
+        let c = ctx(
+            "who",
+            json!({"stationId": "vm", "owner": "alice", "acceptRemoteCommands": true, "trustedRequesters": ["hub"]}),
+        );
+        assert_eq!(run(&c, json!("alice"), 0), PASSED);
+        assert_eq!(run(&c, json!("hub"), 0), PASSED);
+        for by in [json!("bob"), json!("admin"), json!("")] {
+            let r = run(&c, by.clone(), 0);
+            for part in [
+                "whose owner is \"alice\"".to_string(),
+                c.state_dir.join("config.json").display().to_string(),
+                format!("\"owner\": {by}"),
+                format!("add {by} to \"trustedRequesters\""),
+            ] {
+                assert!(r.contains(&part));
+            }
+        }
+        assert!(run(&c, Value::Null, 0).contains("may not run commands"));
+        let _ = std::fs::remove_dir_all(&c.state_dir);
+    }
+
+    #[test]
+    fn a_station_without_a_known_owner_trusts_nobody_by_default() {
+        let c = ctx(
+            "unknown",
+            json!({"owner": "unknown", "acceptRemoteCommands": true}),
+        );
+        assert!(run(&c, json!("unknown"), 0).contains("may not run commands"));
+        let _ = std::fs::remove_dir_all(&c.state_dir);
+    }
+
+    #[test]
+    fn a_command_requested_too_long_ago_is_refused() {
+        let c = ctx(
+            "age",
+            json!({"owner": "alice", "acceptRemoteCommands": true}),
+        );
+        assert_eq!(run(&c, json!("alice"), 60_000), PASSED);
+        assert_eq!(run(&c, json!("alice"), -60_000), PASSED);
+        assert!(run(&c, json!("alice"), 3_600_000).contains("too old"));
+        let cmd = json!({ "lineId": "vm-1", "kind": "hold", "requestedBy": "alice" });
+        assert!(execute(&c, &cmd).1.unwrap().contains("requestedAt"));
+        let _ = std::fs::remove_dir_all(&c.state_dir);
     }
 }

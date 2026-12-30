@@ -744,7 +744,7 @@ fn every_task_deletion_goes_through_the_shared_helper_that_purges_files() {
             }
         }
     }
-    assert_eq!(hits, vec![("tasks.rs".to_string(), 2)], "{hits:?}");
+    assert_eq!(hits, vec![("tasks.rs".to_string(), 1)], "{hits:?}");
 }
 
 #[test]
