@@ -138,7 +138,7 @@ export function cardStatus(task: Task, next: Set<string>, tasks: Map<string, Tas
     const waiting = blockers(task, tasks);
     if (waiting.length) {
       const cancelled = waiting.filter(isCancelled).map((d) => d.number);
-      return cancelled.length ? { kind: 'blocked', waiting: waiting.map((d) => d.number), cancelled } : { kind: 'blocked', waiting: waiting.map((d) => d.number) };
+      return { kind: 'blocked', waiting: waiting.map((d) => d.number), cancelled: cancelled.length ? cancelled : undefined };
     }
   }
   if (isQueued(task.status) && next.has(task.id)) return { kind: 'next' };
