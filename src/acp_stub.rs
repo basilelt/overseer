@@ -301,7 +301,11 @@ pub fn run(args: &[String]) -> i32 {
                 sessions += 1;
                 s.sid = format!("stub-{sessions}");
                 let sid = s.sid.clone();
-                s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+                if flag("--no-modes") {
+                    s.reply(id, json!({"sessionId": sid}));
+                } else {
+                    s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+                }
             }
             Some("session/load") | Some("session/resume") => {
                 if !authed {

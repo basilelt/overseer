@@ -102,7 +102,7 @@ fn tools(file_tasks: bool) -> Value {
             json!({"id": s("Line id")}), json!(["id"])),
         tool("list_agents", "List the coding agents (CLIs and providers) installed on this machine that you can delegate to, with their models and effort levels. Read only.",
             json!({}), json!([])),
-        tool("delegate_task", "Hand a piece of work to another agent: it creates a task for the agent you name (any installed CLI or provider, for example claude, codex, gemini), in its own worktree, and starts it at once. Returns the task id; use await_task to wait for its result. Limited in depth and in how many run at once. Use it for work another agent suits better or to run independent work in parallel, not for what you can finish yourself.",
+        tool("delegate_task", "Hand a piece of work to another agent: it creates a task for the agent you name (any installed CLI or provider, for example claude, codex, gemini, or an ACP-only agent listed with acp: true, which runs as a session in your project's directory and returns an id like acp:<id>), in its own worktree, and starts it at once. Returns the task id; use await_task to wait for its result. Limited in depth and in how many run at once. Use it for work another agent suits better or to run independent work in parallel, not for what you can finish yourself.",
             json!({"title": s("Task title"), "description": s("Everything the agent needs: it does not see your conversation"),
                    "agent": s("Agent CLI that runs it, from list_agents"),
                    "model": s("Model of that agent, from list_agents (default its own)"),
@@ -116,7 +116,7 @@ fn tools(file_tasks: bool) -> Value {
             json!(["id"])),
         tool("cancel_task", "Stop a task you delegated, and everything it delegated. You cannot cancel other tasks.",
             json!({"id": s("Task id")}), json!(["id"])),
-        tool("send_session_message", "Send a message to a running agent session of your project that is not one of your tasks (see list_sessions). It is typed into that agent's input at once. The session must have a live terminal.",
+        tool("send_session_message", "Send a message to a running agent session of your project that is not one of your tasks (see list_sessions). It is typed into that agent's input at once. The session must have a live terminal. An id returned by delegate_task for an ACP agent (acp:<id>) works too.",
             json!({"to": s("Line id of the session"), "body": s("Message text, at most 8000 characters")}),
             json!(["to", "body"])),
         tool("list_projects", "List the git projects known to Overseer. Read only.", json!({}), json!([])),
@@ -190,6 +190,16 @@ fn daemon(
     Ok(v)
 }
 
+fn acp_only(call: &mut Call) -> Vec<Value> {
+    daemon(call, "GET", "/v1/acp/agents", None)
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| a["agent"].is_null() && a["available"] == true)
+        .collect()
+}
+
 fn git_top() -> Option<String> {
     let o = crate::exec::output_within(
         std::process::Command::new("git").args(["rev-parse", "--show-toplevel"]),
@@ -245,6 +255,27 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     .ok_or("description is required: the agent does not see your conversation")?;
             }
             let title = s("title").ok_or("title is required")?;
+            if delegating {
+                let agent = s("agent").unwrap_or_default();
+                if acp_only(call).iter().any(|e| e["id"] == agent) {
+                    let own = own.unwrap_or_default();
+                    let mut body = json!({"agent": agent, "title": title,
+                        "description": s("description").unwrap_or("")});
+                    if let Some(p) = s("project") {
+                        body["project"] = json!(p);
+                    }
+                    let v = daemon(
+                        call,
+                        "POST",
+                        &format!("/v1/tasks/{}/acp-delegations", encode(own)),
+                        Some(&body),
+                    )?;
+                    return Ok(
+                        json!({"id": format!("acp:{}", v["id"].as_str().unwrap_or_default()),
+                        "agent": agent, "state": v["state"], "readOnly": v["readOnly"]}),
+                    );
+                }
+            }
             let own_task = own
                 .and_then(|o| daemon(call, "GET", &format!("/v1/tasks/{}", encode(o)), None).ok());
             if own_task
@@ -497,14 +528,39 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         "list_agents" => {
             let v = daemon(call, "GET", "/v1/agents", None)?;
             let keep = ["id", "name", "version", "models", "efforts"];
-            Ok(json!({"agents": v.as_array().into_iter().flatten()
+            let mut agents: Vec<Value> = v
+                .as_array()
+                .into_iter()
+                .flatten()
                 .filter(|a| a["installed"] == true && a["id"] != "shell")
-                .map(|a| pick(a, &keep)).collect::<Vec<_>>()}))
+                .map(|a| pick(a, &keep))
+                .collect();
+            agents.extend(acp_only(call).into_iter().map(|a| {
+                json!({"id": a["id"], "name": a["name"], "models": [], "efforts": [], "acp": true})
+            }));
+            Ok(json!({"agents": agents}))
         }
         "await_task" => {
             let id = s("id").ok_or("id is required")?;
             let wait = a["timeoutSeconds"].as_u64().unwrap_or(30).min(50);
             let began = std::time::Instant::now();
+            if let Some(sid) = id.strip_prefix("acp:") {
+                let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
+                loop {
+                    let v = daemon(
+                        call,
+                        "GET",
+                        &format!("/v1/tasks/{}/acp-delegations/{}", encode(own), encode(sid)),
+                        None,
+                    )?;
+                    if v["done"] == true || began.elapsed().as_secs() >= wait {
+                        let mut out = v.clone();
+                        out["id"] = json!(id);
+                        return Ok(out);
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
             loop {
                 let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;
                 let status = t["status"].as_str().unwrap_or_default();
@@ -537,6 +593,18 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         "cancel_task" => {
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
             let id = s("id").ok_or("id is required")?;
+            if let Some(sid) = id.strip_prefix("acp:") {
+                return daemon(
+                    call,
+                    "POST",
+                    &format!(
+                        "/v1/tasks/{}/acp-delegations/{}/cancel",
+                        encode(own),
+                        encode(sid)
+                    ),
+                    Some(&json!({})),
+                );
+            }
             daemon(
                 call,
                 "POST",
@@ -548,6 +616,18 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
             let to = s("to").ok_or("to is required")?;
             let body = s("body").ok_or("body is required")?;
+            if let Some(sid) = to.strip_prefix("acp:") {
+                return daemon(
+                    call,
+                    "POST",
+                    &format!(
+                        "/v1/tasks/{}/acp-delegations/{}/message",
+                        encode(own),
+                        encode(sid)
+                    ),
+                    Some(&json!({"body": body})),
+                );
+            }
             daemon(
                 call,
                 "POST",
@@ -1754,6 +1834,96 @@ not json\n";
         assert_eq!(v.as_array().unwrap().len(), 1);
         assert_eq!(v[0]["id"], "claude");
         assert!(v[0].get("verified").is_none());
+    }
+
+    fn acp_fake(_: &str, t: &str) -> (u16, Value) {
+        match t {
+            "/v1/agents" => (
+                200,
+                json!([{"id": "claude", "name": "Claude", "installed": true}]),
+            ),
+            "/v1/acp/agents" => (
+                200,
+                json!([
+                    {"id": "goose", "name": "goose", "agent": null, "available": true, "installed": true},
+                    {"id": "kiro", "name": "Kiro", "agent": null, "available": false},
+                    {"id": "claude", "name": "Claude", "agent": "claude", "available": true}
+                ]),
+            ),
+            "/v1/tasks/OWN/acp-delegations" => {
+                (201, json!({"id": "S1", "state": "busy", "readOnly": false}))
+            }
+            "/v1/tasks/OWN/acp-delegations/S1" => (
+                200,
+                json!({"id": "S1", "done": true, "status": "ready", "lastMessage": "hi"}),
+            ),
+            _ => (200, json!({"ok": true})),
+        }
+    }
+
+    #[test]
+    fn list_agents_adds_the_available_acp_only_agents() {
+        let (out, _) = with_fake(tool("list_agents", json!({})), None, acp_fake);
+        let v = out.unwrap()["result"]["structuredContent"]["agents"].clone();
+        let ids: Vec<&str> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["claude", "goose"]);
+        assert_eq!(v[1]["acp"], true);
+    }
+
+    #[test]
+    fn delegating_to_an_acp_agent_opens_an_acp_delegation() {
+        let (out, log) = with_fake(
+            tool(
+                "delegate_task",
+                json!({"title": "t", "description": "d", "agent": "goose"}),
+            ),
+            Some("OWN"),
+            acp_fake,
+        );
+        let v = out.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(v["id"], "acp:S1");
+        let (m, t, b) = log.last().unwrap();
+        assert_eq!(
+            (m.as_str(), t.as_str()),
+            ("POST", "/v1/tasks/OWN/acp-delegations")
+        );
+        assert_eq!(b.as_ref().unwrap()["agent"], "goose");
+    }
+
+    #[test]
+    fn acp_delegations_are_awaited_cancelled_and_messaged_by_their_prefixed_id() {
+        let (out, log) = with_fake(
+            tool("await_task", json!({"id": "acp:S1"})),
+            Some("OWN"),
+            acp_fake,
+        );
+        let v = out.unwrap()["result"]["structuredContent"].clone();
+        assert_eq!(
+            (v["done"].clone(), v["id"].clone(), v["lastMessage"].clone()),
+            (json!(true), json!("acp:S1"), json!("hi"))
+        );
+        assert_eq!(log[0].1, "/v1/tasks/OWN/acp-delegations/S1");
+        let (_, log) = with_fake(
+            tool("cancel_task", json!({"id": "acp:S1"})),
+            Some("OWN"),
+            acp_fake,
+        );
+        assert_eq!(log[0].1, "/v1/tasks/OWN/acp-delegations/S1/cancel");
+        let (_, log) = with_fake(
+            tool(
+                "send_session_message",
+                json!({"to": "acp:S1", "body": "hey"}),
+            ),
+            Some("OWN"),
+            acp_fake,
+        );
+        assert_eq!(log[0].1, "/v1/tasks/OWN/acp-delegations/S1/message");
+        assert_eq!(log[0].2.as_ref().unwrap()["body"], "hey");
     }
 
     #[test]

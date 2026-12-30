@@ -566,6 +566,18 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
             mark(Effect::Rescan);
             res(200, crate::delegation::cancel(ctx, id, body))
         }
+        ("POST", ["v1", "tasks", id, "acp-delegations"]) => {
+            res(201, crate::delegation::acp_delegate(ctx, id, body))
+        }
+        ("GET", ["v1", "tasks", id, "acp-delegations", sid]) => {
+            res(200, crate::delegation::acp_status(ctx, id, sid))
+        }
+        ("POST", ["v1", "tasks", id, "acp-delegations", sid, "cancel"]) => {
+            res(200, crate::delegation::acp_cancel(ctx, id, sid))
+        }
+        ("POST", ["v1", "tasks", id, "acp-delegations", sid, "message"]) => {
+            res(200, crate::delegation::acp_message(ctx, id, sid, body))
+        }
         ("GET", ["v1", "tasks", id, "landed"]) => res(200, task_landed(ctx, id)),
         ("GET", ["v1", "tasks", id, "overlaps"]) => {
             res(200, crate::task_agents::overlaps(ctx, id).map(Value::from))
