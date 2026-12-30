@@ -23,10 +23,13 @@ pub fn innermost(syms: &[Sym], n: u32) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+const DEPTH_CAP: usize = 32;
+const NAME_CAP: usize = 200;
+
 pub fn qualified(syms: &[Sym], i: usize) -> String {
     let mut parts = vec![syms[i].name.as_str()];
     let mut p = syms[i].parent;
-    while let Some(j) = p {
+    while let Some(j) = p.filter(|_| parts.len() < DEPTH_CAP) {
         parts.push(&syms[j].name);
         p = syms[j].parent;
     }
@@ -35,7 +38,7 @@ pub fn qualified(syms: &[Sym], i: usize) -> String {
 }
 
 pub fn scan(lang: Lang, path: &str, lines: &[&str]) -> Vec<Sym> {
-    match lang {
+    let mut syms = match lang {
         Lang::Svelte => {
             let file = path.rsplit('/').next().unwrap_or(path);
             vec![Sym {
@@ -49,7 +52,13 @@ pub fn scan(lang: Lang, path: &str, lines: &[&str]) -> Vec<Sym> {
         Lang::Python => indented(lang, lines),
         Lang::Rust | Lang::Ts | Lang::Go | Lang::Dart => braces(lang, lines),
         Lang::Doc | Lang::Other => vec![],
+    };
+    for s in &mut syms {
+        if let Some((cut, _)) = s.name.char_indices().nth(NAME_CAP) {
+            s.name.truncate(cut);
+        }
     }
+    syms
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -277,6 +286,27 @@ mod tests {
                 ("Words::words".into(), "fn", 27, 27),
             ]
         );
+    }
+
+    #[test]
+    fn nested_and_long_names_stay_bounded() {
+        let size = |depth: usize| -> usize {
+            let src: Vec<String> = (0..depth).map(|i| format!("mod m{i:05} {{")).collect();
+            let lines: Vec<&str> = src.iter().map(String::as_str).collect();
+            let syms = scan(Lang::Rust, "x.rs", &lines);
+            assert_eq!(syms.len(), depth);
+            (0..depth).map(|i| qualified(&syms, i).len()).sum()
+        };
+        let (small, big) = (size(100), size(1000));
+        assert!(big <= small * 13, "{small} -> {big}");
+        let long = format!("fn {}() {{}}", "é".repeat(5000));
+        assert_eq!(
+            scan(Lang::Rust, "x.rs", &[&long])[0].name.chars().count(),
+            NAME_CAP
+        );
+        let close: Vec<&str> = ["mod a {", "mod b {", "fn c() {}", "}", "}"].into();
+        let syms = scan(Lang::Rust, "x.rs", &close);
+        assert_eq!(qualified(&syms, 2), "a::b::c");
     }
 
     #[test]

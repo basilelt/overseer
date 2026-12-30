@@ -8,6 +8,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[path = "../../../src/redact.rs"]
+mod shared;
+pub use shared::redact;
+
 pub const LOG: &str = "app.log";
 const MAX_BYTES: u64 = 5 << 20;
 const KEEP: usize = 5;
@@ -139,123 +143,6 @@ pub fn format_line(ms: u64, level: Level, target: &str, msg: &str) -> String {
     out
 }
 
-fn is_word(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
-}
-
-fn run_until(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
-    let mut i = from;
-    while i < b.len() && keep(b[i]) {
-        i += 1;
-    }
-    i
-}
-
-const SECRET_KEYS: [&str; 11] = [
-    "access_token",
-    "refresh_token",
-    "token",
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-    "api_key",
-    "apikey",
-    "authorization",
-    "cookie",
-];
-const TOKEN_PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
-
-pub fn redact(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let b = s.as_bytes();
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    for p in TOKEN_PREFIXES {
-        for (i, _) in lower.match_indices(p) {
-            if i > 0 && b[i - 1].is_ascii_alphanumeric() {
-                continue;
-            }
-            let start = i + p.len();
-            let end = run_until(b, start, is_word);
-            if end - start >= 8 {
-                spans.push((start, end));
-            }
-        }
-    }
-    for (i, _) in lower.match_indices("sk-") {
-        if i > 0 && is_word(b[i - 1]) {
-            continue;
-        }
-        let end = run_until(b, i + 3, |c| is_word(c) || c == b'-');
-        if end - (i + 3) >= 16 {
-            spans.push((i + 3, end));
-        }
-    }
-    for (i, _) in lower.match_indices("bearer ") {
-        let start = run_until(b, i + 7, |c| c == b' ');
-        let end = run_until(b, start, |c| {
-            !c.is_ascii_whitespace() && c != b'"' && c != b'\''
-        });
-        if end > start {
-            spans.push((start, end));
-        }
-    }
-    for key in SECRET_KEYS {
-        for (i, _) in lower.match_indices(key) {
-            if i > 0 && b[i - 1].is_ascii_alphanumeric() {
-                continue;
-            }
-            let mut j = run_until(b, i + key.len(), |c| c == b'"' || c == b'\'');
-            j = run_until(b, j, |c| c == b' ');
-            if j >= b.len() || (b[j] != b'=' && b[j] != b':') {
-                continue;
-            }
-            j = run_until(b, j + 1, |c| c == b' ');
-            let (start, end) = match b.get(j) {
-                Some(&q) if q == b'"' || q == b'\'' => (j + 1, run_until(b, j + 1, |c| c != q)),
-                _ => (
-                    j,
-                    run_until(b, j, |c| {
-                        !c.is_ascii_whitespace()
-                            && !matches!(c, b'&' | b',' | b';' | b'}' | b'"' | b'\'')
-                    }),
-                ),
-            };
-            if end > start && &s[start..end] != "***" {
-                spans.push((start, end));
-            }
-        }
-    }
-    for (i, _) in s.match_indices("://") {
-        let start = i + 3;
-        let end = run_until(b, start, |c| {
-            !c.is_ascii_whitespace() && !matches!(c, b'/' | b'"' | b'\'')
-        });
-        let auth = &s[start..end];
-        if let Some(at) = auth.rfind('@') {
-            if let Some(colon) = auth[..at].find(':') {
-                spans.push((start + colon + 1, start + at));
-            }
-        }
-    }
-    if spans.is_empty() {
-        return s.to_string();
-    }
-    spans.sort();
-    let mut out = String::with_capacity(s.len());
-    let mut pos = 0;
-    for (start, end) in spans {
-        if end <= pos {
-            continue;
-        }
-        out.push_str(&s[pos..start.max(pos)]);
-        out.push_str("***");
-        pos = end;
-    }
-    out.push_str(&s[pos..]);
-    out
-}
-
 impl Sink {
     fn push(&mut self, line: String) {
         for l in line.lines() {
@@ -293,9 +180,7 @@ impl Sink {
     }
 
     fn open(&mut self, dir: &Path) {
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        self.file = private(OpenOptions::new().create(true).append(true))
             .open(dir.join(LOG))
             .ok();
         self.size = self
@@ -304,6 +189,27 @@ impl Sink {
             .and_then(|f| f.metadata().ok())
             .map(|m| m.len())
             .unwrap_or(0);
+    }
+}
+
+fn private(opts: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(opts, 0o600);
+    opts
+}
+
+/// Also covers what an earlier version wrote with the default permissions.
+#[cfg(unix)]
+fn restrict(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let set = |p: &Path, mode| {
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(mode));
+    };
+    set(dir, 0o700);
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_file()) {
+            set(&e.path(), 0o600);
+        }
     }
 }
 
@@ -444,7 +350,7 @@ pub fn previous_from(
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    let mut f = File::create(&tmp)?;
+    let mut f = private(OpenOptions::new().create(true).write(true).truncate(true)).open(&tmp)?;
     f.write_all(data)?;
     f.sync_all()?;
     drop(f);
@@ -596,6 +502,8 @@ pub fn init(dir: PathBuf, version: &str) {
         eprintln!("overseer: log folder {}: {e}", dir.display());
         return;
     }
+    #[cfg(unix)]
+    restrict(&dir);
     let now = now_ms();
     let mut previous: Option<Previous> = fs::read(dir.join(PREVIOUS))
         .ok()
@@ -1189,7 +1097,10 @@ pub fn diag_save(app: AppHandle, text: String) -> Result<String, String> {
         .ok_or("no folder to save into")?;
     let stamp = rfc3339(now_ms()).replace([':', '.'], "-");
     let path = dir.join(format!("overseer-logs-{stamp}.txt"));
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    private(OpenOptions::new().create(true).write(true).truncate(true))
+        .open(&path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     info(
         "diag",
         format!("diagnostic bundle saved to {}", path.display()),
@@ -1220,6 +1131,33 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_are_for_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("modes");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        let old = d.join("app.log.1");
+        fs::write(&old, "a").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        restrict(&d);
+        let mut sink = Sink {
+            dir: None,
+            file: None,
+            size: 0,
+            ring: VecDeque::new(),
+            pending: Vec::new(),
+        };
+        sink.open(&d);
+        write_atomic(&d.join(PREVIOUS), b"{}").unwrap();
+        assert_eq!(mode(&d), 0o700);
+        for f in [&old, &d.join(LOG), &d.join(PREVIOUS)] {
+            assert_eq!(mode(f), 0o600, "{}", f.display());
+        }
+        let _ = fs::remove_dir_all(d);
     }
 
     #[cfg(all(unix, desktop))]
@@ -1273,12 +1211,38 @@ mod tests {
     }
 
     #[test]
+    fn redaction_covers_the_table_shared_with_the_app_and_the_server() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/redact.json")).unwrap();
+        let list = |v: &serde_json::Value| -> Vec<String> {
+            serde_json::from_value(v.clone()).unwrap_or_default()
+        };
+        for c in table["masked"].as_array().unwrap() {
+            let input = c["in"].as_str().unwrap();
+            let got = redact(input);
+            if let Some(want) = c["out"].as_str() {
+                assert_eq!(got, want, "{input}");
+            }
+            for s in list(&c["gone"]) {
+                assert!(!got.contains(&s), "{input} => {got}");
+            }
+            for s in list(&c["kept"]) {
+                assert!(got.contains(&s), "{input} => {got}");
+            }
+            assert_eq!(redact(&got), got);
+        }
+        for s in list(&table["plain"]) {
+            assert_eq!(redact(&s), s);
+        }
+    }
+
+    #[test]
     fn redaction_masks_secrets_and_keeps_the_rest() {
         let plain = "GET /v1/terms took 2.3 s (attempt 2, host w)";
         assert_eq!(redact(plain), plain);
         assert_eq!(
             redact("Authorization: Bearer abc.def-ghi"),
-            "Authorization: *** ***"
+            "Authorization: Bearer ***"
         );
         assert_eq!(redact("curl -H 'bearer xyz123'"), "curl -H 'bearer ***'");
         assert_eq!(redact("url?token=s3cr3t&x=1"), "url?token=***&x=1");

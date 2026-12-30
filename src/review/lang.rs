@@ -17,7 +17,7 @@ pub struct Spec {
     pub defs: &'static [(&'static str, &'static str)],
 }
 
-const C_LIKE: &[&str] = &["//", "/*", "*/", "* "];
+const C_LIKE: &[&str] = &["//", "/*", "*/"];
 
 const RUST: Spec = Spec {
     comments: C_LIKE,
@@ -76,7 +76,7 @@ const TS: Spec = Spec {
 };
 
 const SVELTE: Spec = Spec {
-    comments: &["//", "/*", "*/", "* ", "<!--", "-->"],
+    comments: &["//", "/*", "*/", "<!--", "-->"],
     ..TS
 };
 
@@ -160,11 +160,34 @@ impl Lang {
     }
 
     pub fn is_comment(self, line: &str) -> bool {
-        let t = line.trim_start();
-        let spec = self.spec();
-        !t.is_empty()
-            && (spec.comments.iter().any(|p| t.starts_with(p))
-                || (t.trim_end() == "*" && spec.comments.contains(&"* ")))
+        let t = line.trim();
+        let Some(open) = self.spec().comments.iter().find(|p| t.starts_with(**p)) else {
+            return false;
+        };
+        let rest = &t[open.len()..];
+        let alone = |close: &str| match rest.split_once(close) {
+            Some((_, after)) => after.trim().is_empty(),
+            None => true,
+        };
+        match *open {
+            "/*" => alone("*/"),
+            "<!--" => alone("-->"),
+            "\"\"\"" | "'''" => match rest.split_once(open) {
+                Some((_, after)) => after.trim().is_empty(),
+                None => !rest.contains(['(', ')', '[', ']', '{', '}', '=', ';', '%', '+']),
+            },
+            "*/" | "-->" => rest.trim().is_empty(),
+            "//" if self == Lang::Svelte => !rest.contains(['<', '{']),
+            _ => true,
+        }
+    }
+
+    pub fn in_block(self, line: &str) -> bool {
+        let t = line.trim();
+        self.spec().comments.contains(&"/*")
+            && (t == "*" || t.starts_with("* "))
+            && t.split_once("*/")
+                .is_none_or(|(_, after)| after.trim().is_empty())
     }
 
     pub fn is_import(self, line: &str) -> bool {
@@ -237,15 +260,195 @@ impl Lang {
                 "if", "for", "while", "switch", "catch", "return", "function", "await", "new",
                 "typeof", "super", "this",
             ];
-            if after.starts_with('(')
-                && t.trim_end().ends_with('{')
-                && !control.contains(&n.as_str())
-            {
+            if after.starts_with('(') && opens_body(after) && !control.contains(&n.as_str()) {
                 return Some(("fn", n));
             }
         }
         None
     }
+}
+
+fn opens_body(params: &str) -> bool {
+    let mut depth = 0;
+    let end = params.char_indices().find_map(|(i, c)| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        (depth == 0).then_some(i + 1)
+    });
+    end.is_some_and(|i| {
+        let rest = params[i..].trim();
+        rest.ends_with('{') && !rest.contains("=>")
+    })
+}
+
+const FREE_SPACING: &[&str] = &["java", "c", "h", "cc", "cpp", "hpp", "cs", "kt", "php"];
+
+pub fn free_spacing(path: &str) -> bool {
+    of(path) != Lang::Other
+        || path
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| FREE_SPACING.contains(&e))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Markup {
+    None,
+    Jsx,
+    Html,
+}
+
+fn extension(path: &str) -> &str {
+    path.rsplit_once('.').map_or("", |(_, e)| e)
+}
+
+pub fn markup(path: &str) -> Markup {
+    match extension(path) {
+        "tsx" | "jsx" | "js" | "mjs" | "cjs" => Markup::Jsx,
+        "svelte" | "php" | "ts" | "mts" | "cts" => Markup::Html,
+        _ => Markup::None,
+    }
+}
+
+fn spaced(text: &str) -> bool {
+    let mut last = [' '; 3];
+    text.chars().any(|c| {
+        let [a, gap, mark] = last;
+        last = [gap, mark, c];
+        !a.is_whitespace() && gap == ' ' && ".:#<".contains(mark) && c.is_alphabetic()
+    })
+}
+
+fn signature(t: &str) -> bool {
+    let head = t.strip_suffix(") {").unwrap_or("");
+    let query = ["and ", "or ", "not ", "only "];
+    head.starts_with(char::is_alphabetic)
+        && !query.iter().any(|q| head.starts_with(q))
+        && !head.contains(['{', '}', '*', '[', ':', '#', '&'])
+}
+
+pub fn statement(path: &str, code: &str) -> bool {
+    let t = code.trim();
+    let marked = ["</", "/>", "?>", "{{", "&nbsp;", "calc("];
+    let template = t.contains("${") && !t.contains('`');
+    if marked.iter().any(|m| t.contains(m)) || template || spaced(t) {
+        return false;
+    }
+    if matches!(extension(path), "ts" | "mts" | "cts") {
+        return true;
+    }
+    let name = t.trim_start_matches(|c| is_ident(c) || c == '-');
+    if name.len() < t.len() && name.trim_start().starts_with(':') {
+        return false;
+    }
+    let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
+    let assigns = t.contains('=');
+    (t.ends_with(';') && (assigns || t.contains('(') || t.starts_with("return ")))
+        || signature(t)
+        || (assigns && starts(&["const ", "let ", "export const "]))
+        || starts(&[
+            "if (",
+            "if(",
+            "for (",
+            "for(",
+            "while (",
+            "while(",
+            "} else",
+            "}else",
+            "function ",
+            "async function ",
+            "export function ",
+            "export async function ",
+            "export default function ",
+        ])
+}
+
+pub fn annotation(path: &str, line: &str) -> bool {
+    let t = line.trim_start();
+    let lang = of(path);
+    if lang == Lang::Doc || lang.is_comment(t) {
+        return false;
+    }
+    let starts = |marks: &[&str]| marks.iter().any(|m| t.starts_with(m));
+    match lang {
+        _ if t.starts_with('@') => true,
+        Lang::Rust => starts(&["#[", "#!["]),
+        Lang::Other => {
+            let directive = t.strip_prefix('#').map_or("", str::trim_start);
+            let pragma = directive
+                .strip_prefix("pragma ")
+                .map_or("", str::trim_start);
+            let neutral = ["", "once", "mark", "region", "endregion"];
+            starts(&["#[", "[["])
+                || ["if", "el"].iter().any(|d| directive.starts_with(d))
+                || !neutral.contains(&pragma.split_whitespace().next().unwrap_or(""))
+                || (extension(path) == "cs" && t.starts_with('['))
+        }
+        _ => false,
+    }
+}
+
+pub fn open_brackets(line: &str) -> i32 {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut depth = 0;
+    for c in line.chars() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
+            },
+        }
+    }
+    depth
+}
+
+pub fn movable(lang: Lang, line: &str) -> bool {
+    let t = line.trim_start();
+    if let Some((kind, _)) = lang.def(t) {
+        return kind != "const" || t.trim_end().ends_with("=> {");
+    }
+    if lang != Lang::Other {
+        return false;
+    }
+    let Some((head, _)) = t.split_once('(') else {
+        return false;
+    };
+    let mut words = head.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let control = [
+        "else",
+        "return",
+        "new",
+        "throw",
+        "do",
+        "try",
+        "await",
+        "case",
+        "delete",
+        "goto",
+        "if",
+        "while",
+        "for",
+        "switch",
+        "catch",
+        "synchronized",
+        "lock",
+        "using",
+        "fixed",
+    ];
+    words.next().is_some()
+        && !control.contains(&first)
+        && !head.contains(['=', '.', '"', ';', '{', '}', '#'])
+        && opens_body(&t[head.len()..])
 }
 
 fn strip_generics(s: &str) -> String {
@@ -361,6 +564,124 @@ fn impl_name(rest: &str) -> Option<String> {
     let base = target.split('<').next().unwrap_or(target);
     let last = base.rsplit("::").next().unwrap_or(base);
     ident(last)
+}
+
+pub fn indent_matters(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    name.eq_ignore_ascii_case("makefile")
+        || matches!(
+            ext,
+            "py" | "pyi"
+                | "pyx"
+                | "bzl"
+                | "star"
+                | "yaml"
+                | "yml"
+                | "mk"
+                | "sass"
+                | "pug"
+                | "haml"
+                | "slim"
+                | "coffee"
+                | "nim"
+                | "hs"
+                | "fs"
+                | "fsx"
+                | "gd"
+        )
+}
+
+pub fn item(lang: Lang, line: &str) -> Option<String> {
+    lang.def(line)
+        .filter(|(kind, _)| matches!(*kind, "fn" | "type" | "class"))
+        .map(|(_, name)| name)
+}
+
+pub fn declares(lang: Lang, line: &str, name: &str) -> bool {
+    if item(lang, line).is_some_and(|n| n == name) {
+        return true;
+    }
+    let mut t = line.trim_start();
+    while let Some(rest) = ["pub", "export", "async", "declare", "late"]
+        .iter()
+        .find_map(|m| word(t, m))
+    {
+        t = rest;
+    }
+    let keyword = ["let", "const", "var", "val", "final", "static"]
+        .iter()
+        .find_map(|k| word(t, k));
+    if let Some(rest) = keyword {
+        let rest = word(rest, "mut").unwrap_or(rest);
+        return ident(rest).is_some_and(|n| n == name);
+    }
+    let Some(after) = t.strip_prefix(name).map(str::trim_start) else {
+        return false;
+    };
+    match lang {
+        Lang::Go => after.starts_with(":="),
+        Lang::Python => after.starts_with('=') && !after.starts_with("=="),
+        _ => false,
+    }
+}
+
+fn word<'a>(t: &'a str, w: &str) -> Option<&'a str> {
+    t.strip_prefix(w)
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+}
+
+pub fn directive(line: &str) -> bool {
+    let t = line.trim_start();
+    let body = t.trim_start_matches(|c: char| "/*#!<-".contains(c) || c.is_whitespace());
+    t.starts_with("#!")
+        || [
+            "+build",
+            "@dart",
+            "@flow",
+            "@jsx",
+            "@ts-",
+            "@vite",
+            "-*-",
+            "biome-",
+            "c8 ",
+            "cgo ",
+            "coding",
+            "define ",
+            "dependencies",
+            "cython:",
+            "deno-",
+            "eslint",
+            "export ",
+            "flake8",
+            "fmt:",
+            "go:",
+            "ignore",
+            "include ",
+            "isort:",
+            "istanbul",
+            "mypy:",
+            "nolint",
+            "noqa",
+            "nosec",
+            "oxlint",
+            "pragma",
+            "prettier-",
+            "pylint",
+            "pyre-",
+            "pyright:",
+            "reference ",
+            "requires-python",
+            "ruff:",
+            "svelte-ignore",
+            "tslint",
+            "type:",
+            "v8 ",
+            "webpack",
+        ]
+        .iter()
+        .any(|p| body.starts_with(p))
 }
 
 pub fn generated(path: &str, head: &[&str]) -> bool {

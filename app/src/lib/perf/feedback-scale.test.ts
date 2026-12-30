@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { findIssueUrl } from '../feedback/feedback';
+import { findIssueUrl, hideMachines, redact } from '../feedback/feedback';
+import { expectLinearCpu } from './work';
 
 const LINEAR = 30;
 
@@ -29,5 +30,19 @@ describe('ISSUE_URL scan scaling', () => {
   it('stays linear with many markers', () => {
     const text = (n: number) => 'ISSUE_URL=https://github.com/o/r/is\n'.repeat(n);
     expect(ratio(text(100), text(1000))).toBeLessThan(LINEAR);
+  });
+});
+
+describe('masking scaling', () => {
+  const seeds = ['a.', 'token:', 'cookie:', 'token=\\', '"token":"', 'bearer ', '://a', 'a@', '@[', 'a:', '1.', '/home/a', 'token ', 'authorization: a ', '\\Users\\a', ' → a:', ' via ProxyJump a (b:1)'];
+
+  it.each(seeds)('masks a long line of %j in time linear to its length', (seed) => {
+    const line = (n: number) => seed.repeat(n);
+    expectLinearCpu(() => void redact(line(1000)), () => void redact(line(10_000)));
+  });
+
+  it.each(seeds)('finds the machine names in a long line of %j in time linear to its length', (seed) => {
+    const line = (n: number) => seed.repeat(n);
+    expectLinearCpu(() => void hideMachines(line(1000)), () => void hideMachines(line(10_000)));
   });
 });

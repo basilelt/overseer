@@ -10,7 +10,7 @@ enum Found {
 }
 
 fn read(path: &Path) -> Result<Option<String>, ()> {
-    match std::fs::read_to_string(path) {
+    match crate::util::read_small(path, 4 << 20) {
         Ok(s) => Ok(Some(s.trim_start_matches('\u{feff}').to_string())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(()),

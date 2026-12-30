@@ -36,7 +36,7 @@ export function reviewApi(c: DaemonClient) {
     setStatus: (threadId: string, status: 'resolved' | 'open') => c.request<Thread>('PATCH', `/v1/review/comments/${enc(threadId)}`, { status }),
     editComment: (commentId: string, body: string) => c.request<Thread>('PATCH', `/v1/review/comments/${enc(commentId)}`, { body }),
     remove: (id: string) => c.request<{ deleted: string }>('DELETE', `/v1/review/comments/${enc(id)}`),
-    apply: (threadId: string) => c.request<Thread>('POST', `/v1/review/comments/${enc(threadId)}/apply`),
+    apply: (threadId: string, commentId: string, lines: string[]) => c.request<Thread>('POST', `/v1/review/comments/${enc(threadId)}/apply`, { commentId, lines }),
     submit: (t: ReviewTarget, kind: SubmitKind, body?: string) => c.request<SubmitResult>('POST', '/v1/review/submit', { ...targetBody(t), kind, body: body?.trim() || undefined }),
   };
 }

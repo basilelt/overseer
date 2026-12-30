@@ -33,7 +33,6 @@ tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 russh = { version = "0.67", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-mldsa", "key-rsa"] }
-ring = "0.17"
 rand = { version = "0.10", features = ["thread_rng"] }
 semver = "1"
 webpki-root-certs = "1"
@@ -44,6 +43,15 @@ tauri-plugin-updater = "2.14.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 webkit2gtk = "3.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_System_Threading",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

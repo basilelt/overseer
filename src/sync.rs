@@ -1,5 +1,6 @@
 use crate::sys::OpenOptionsExt;
 use crate::util::format_rfc3339;
+use crate::{complain, say};
 use crate::{load_config, mkdir_private, procs::System, scan, Ctx};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -14,6 +15,7 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
+const CREDS_CHECK: Duration = Duration::from_secs(5);
 use crate::wire::*;
 
 pub trait Transport {
@@ -91,14 +93,14 @@ pub(crate) fn check_plain(api: &str, insecure: bool) -> Result<(), String> {
 pub(crate) fn warn_plain(file: &str, command: &str, v: &Value) {
     let api = v["api"].as_str().unwrap_or_default();
     if let Err(e) = check_plain(api, v["insecure"] == true) {
-        eprintln!("overseer: {file}: {e}. Run `overseer {command}` again to record the choice; it keeps working until then");
+        complain!("overseer: {file}: {e}. Run `overseer {command}` again to record the choice; it keeps working until then");
     }
 }
 
 fn print_notice(frame: &Value) {
     if let Some(n) = frame["notice"].as_str() {
         let n: String = n.chars().filter(|c| !c.is_control()).collect();
-        eprintln!("overseer: sync: {n}");
+        complain!("overseer: sync: {n}");
     }
 }
 
@@ -177,6 +179,7 @@ pub struct Client {
     conn: Option<Box<dyn Transport>>,
     snapshot_unacked: Cell<Option<i64>>,
     policy: Value,
+    other_api: bool,
 }
 
 pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -252,6 +255,7 @@ impl Client {
             conn: None,
             snapshot_unacked: Cell::new(None),
             policy: json!({}),
+            other_api: false,
         })
     }
 
@@ -501,6 +505,25 @@ impl Client {
         frames.iter().try_for_each(|f| t.send(f))
     }
 
+    fn leave(&mut self, station: &str) {
+        self.conn = None;
+        self.station = station.into();
+    }
+
+    pub fn connect_to(
+        &mut self,
+        api: &str,
+        t: Box<dyn Transport>,
+        version: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let peer = crate::util::fnv1a(format!("{} {api}", self.station).as_bytes()) as i64;
+        self.other_api = self.meta("peer", peer) != peer;
+        self.connect(t, version, now_ms)?;
+        self.other_api = false;
+        self.set_meta("peer", peer)
+    }
+
     pub fn connect(
         &mut self,
         mut t: Box<dyn Transport>,
@@ -528,8 +551,8 @@ impl Client {
             }
         };
         print_notice(&ack);
-        let frames =
-            self.frames_after(ack["seq"].as_i64().unwrap_or(0), ack[FRAME_RESYNC] == true)?;
+        let resync = self.other_api || ack[FRAME_RESYNC] == true;
+        let frames = self.frames_after(ack["seq"].as_i64().unwrap_or(0), resync)?;
         frames.iter().try_for_each(|f| t.send(f))?;
         self.conn = Some(t);
         Ok(())
@@ -616,6 +639,7 @@ pub fn write_stations(state_dir: &Path, me: &str, v: &Value) -> Result<(), Strin
             .into_iter()
             .flatten()
             .filter(|l| owner.is_some() && l["owner"].as_str() == owner.as_deref())
+            .filter(|l| l["id"].as_str().is_some_and(safe_id))
             .collect();
         let body = json!({ "stationId": id, "lastSeenAt": st["lastSeenAt"], "lines": lines });
         private_file(&dir.join(format!("{id}.json")), body.to_string().as_bytes())?;
@@ -645,33 +669,62 @@ fn meminfo() -> Option<(u64, u64)> {
     Some((total.saturating_sub(avail), total))
 }
 
-fn creds(state_dir: &Path) -> Option<(String, String)> {
+#[derive(Clone, PartialEq)]
+struct Creds {
+    api: String,
+    token: String,
+    insecure: bool,
+}
+
+fn creds(state_dir: &Path) -> Option<Creds> {
     let v: Value =
         serde_json::from_slice(&std::fs::read(state_dir.join(crate::paths::SYNC_FILE)).ok()?)
             .ok()?;
-    let creds = (
-        v["api"].as_str()?.to_string(),
-        v["token"].as_str()?.to_string(),
-    );
+    Some(Creds {
+        api: v["api"].as_str()?.to_string(),
+        token: v["token"].as_str()?.to_string(),
+        insecure: v["insecure"] == true,
+    })
+}
+
+fn warn_creds(c: &Creds) {
+    let v = json!({ "api": c.api, "insecure": c.insecure });
     warn_plain(crate::paths::SYNC_FILE, "enroll", &v);
-    Some(creds)
+}
+
+fn enrolled(state_dir: &Path) -> bool {
+    state_dir
+        .join(crate::paths::SYNC_FILE)
+        .try_exists()
+        .unwrap_or(true)
+}
+
+fn sleep_unless_enrolled_again(state_dir: &Path, current: &Creds, total: Duration) {
+    let end = Instant::now() + total;
+    while enrolled(state_dir) && creds(state_dir).is_none_or(|c| c == *current) {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(CREDS_CHECK));
+    }
 }
 
 pub fn cli_enroll(args: &[String]) -> ExitCode {
     let (api, insecure) = match api_arg(args) {
         Some((url, i)) if url.starts_with("http://") || url.starts_with("ws://") => (url, i),
         _ => {
-            eprintln!("usage: overseer enroll --api http://HOST:PORT [--insecure]  (station token on stdin)");
+            complain!("usage: overseer enroll --api http://HOST:PORT [--insecure]  (station token on stdin)");
             return ExitCode::from(2);
         }
     };
     if let Err(e) = check_plain(api, insecure) {
-        eprintln!("overseer: {e}");
+        complain!("overseer: {e}");
         return ExitCode::from(2);
     }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
-        eprintln!("overseer: no station token on stdin");
+        complain!("overseer: no station token on stdin");
         return ExitCode::from(2);
     }
     let state = crate::default_state_dir();
@@ -687,14 +740,14 @@ pub fn cli_enroll(args: &[String]) -> ExitCode {
         });
     match r {
         Ok(()) => {
-            println!(
+            say!(
                 "station {} enrolled with {api}",
                 load_config(&state).station_id
             );
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             ExitCode::FAILURE
         }
     }
@@ -705,26 +758,44 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
         [] => false,
         [a] if a == "--once" => true,
         _ => {
-            eprintln!("usage: overseer sync [--once]");
+            complain!("usage: overseer sync [--once]");
             return ExitCode::from(2);
         }
     };
     let state = crate::default_state_dir();
-    let Some((api, token)) = creds(&state) else {
-        eprintln!("overseer: not enrolled, run `overseer enroll --api URL` first");
+    let Some(mut link) = creds(&state) else {
+        complain!("overseer: not enrolled, run `overseer enroll --api URL` first");
         return ExitCode::FAILURE;
     };
-    let station = load_config(&state).station_id;
+    warn_creds(&link);
+    let mut station = load_config(&state).station_id;
     let mut client = match Client::open(&state, &station) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             return ExitCode::FAILURE;
         }
     };
     let version = env!("CARGO_PKG_VERSION");
     let mut backoff = Duration::from_secs(1);
     loop {
+        match creds(&state) {
+            Some(new) if new != link => {
+                station = load_config(&state).station_id;
+                client.leave(&station);
+                complain!("overseer: sync: enrolled again, connecting to {}", new.api);
+                warn_creds(&new);
+                link = new;
+                backoff = Duration::from_secs(1);
+            }
+            None if !enrolled(&state) => {
+                complain!(
+                    "overseer: this station is not enrolled any more, stopping; run `overseer enroll --api URL`"
+                );
+                return ExitCode::FAILURE;
+            }
+            _ => {}
+        }
         let ctx = Ctx::from_env(&System);
         crate::inbox::process(&ctx);
         client.set_policy(
@@ -734,19 +805,19 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
         let scanned: Option<Vec<Value>> = match scan(&ctx) {
             Ok(l) => Some(l.iter().map(|l| l.to_json()["line"].clone()).collect()),
             Err(e) => {
-                eprintln!("overseer: scan failed, nothing pushed: {e}");
+                complain!("overseer: scan failed, nothing pushed: {e}");
                 None
             }
         };
         if let Some(Err(e)) = scanned.as_ref().map(|l| client.push(l)) {
-            eprintln!("overseer: sync: {e}");
+            complain!("overseer: sync: {e}");
         }
         let lines = scanned.as_deref().unwrap_or_default();
         if !client.connected() {
-            let r = Ws::connect(&api, &station, &token)
-                .and_then(|ws| client.connect(Box::new(ws), version, ctx.now_ms));
+            let r = Ws::connect(&link.api, &station, &link.token)
+                .and_then(|ws| client.connect_to(&link.api, Box::new(ws), version, ctx.now_ms));
             if let Err(e) = r {
-                eprintln!("overseer: sync: {e}");
+                complain!("overseer: sync: {e}");
             }
         }
         if client.connected() {
@@ -758,7 +829,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             };
             match client.pump(wait, hb, ctx.now_ms) {
                 Ok(()) => backoff = Duration::from_secs(1),
-                Err(e) => eprintln!("overseer: sync: {e}"),
+                Err(e) => complain!("overseer: sync: {e}"),
             }
         }
         if once {
@@ -770,7 +841,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
             }
             let ok = client.connected() && client.unacked() == 0;
-            println!(
+            say!(
                 "station {station}: {} lines, acked seq {}{}",
                 lines.len(),
                 client.acked(),
@@ -783,7 +854,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             };
         }
         if !client.connected() {
-            std::thread::sleep(backoff);
+            sleep_unless_enrolled_again(&state, &link, backoff);
             backoff = (backoff * 2).min(Duration::from_secs(60));
         }
     }
@@ -833,6 +904,18 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn only_a_missing_enrolment_file_ends_the_enrolment() {
+        let d = std::env::temp_dir().join(format!("ov-enrolled-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!enrolled(&d));
+        std::fs::write(d.join(crate::paths::SYNC_FILE), "{half").unwrap();
+        assert!(enrolled(&d));
+        #[cfg(unix)]
+        assert!(enrolled(&d.join(crate::paths::SYNC_FILE)));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -895,6 +978,49 @@ mod tests {
         c.connect(Box::new(f.clone()), "t", 0).unwrap();
         assert_eq!(kinds(&f), [("hello".into(), -1), ("snapshot".into(), 5)]);
         assert_eq!(f.sent.borrow()[1]["lines"].as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn another_api_gets_a_snapshot_even_when_its_count_matches() {
+        let d = dir("other-api");
+        let mut c = Client::open(&d, "vm").unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        let ack = || json!({ "kind": "ack", "seq": 1, "resync": false });
+        let to = |c: &mut Client, api: &str| {
+            let f = Fake::default();
+            f.incoming.borrow_mut().push_back(ack());
+            c.connect_to(api, Box::new(f.clone()), "t", 0).unwrap();
+            snapshots(&f)
+        };
+        assert_eq!(to(&mut c, "http://one"), 0);
+        assert_eq!(to(&mut c, "http://one"), 0);
+        assert_eq!(to(&mut c, "http://two"), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_wait_ends_when_the_station_is_enrolled_again_or_no_longer() {
+        let d = dir("wait");
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join(crate::paths::SYNC_FILE);
+        let write = |token: &str| {
+            private_file(
+                &f,
+                json!({"api": "http://a", "token": token})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap()
+        };
+        write("one");
+        let old = creds(&d).unwrap();
+        let hour = Duration::from_secs(3600);
+        sleep_unless_enrolled_again(&d, &old, Duration::from_millis(20));
+        write("two");
+        sleep_unless_enrolled_again(&d, &old, hour);
+        std::fs::remove_file(&f).unwrap();
+        sleep_unless_enrolled_again(&d, &old, hour);
         let _ = std::fs::remove_dir_all(d);
     }
 

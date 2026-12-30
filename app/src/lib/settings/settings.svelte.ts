@@ -1,6 +1,7 @@
 import { installDemoStorage } from '../daemon/demo';
 import { isLocale, setLocale, systemLocale, type Locale } from '../i18n.svelte';
 import { DEFAULT_SCROLLBACK_LINES } from '../terminal/scroll';
+import type { ConnectOptions } from '../daemon/client';
 import type { Agent, Effort, HostTarget, Project } from '../types';
 import type { LinkTarget } from '../links';
 import type { HostChoice, HostWindows } from '../host/host-choice';
@@ -72,6 +73,8 @@ export interface Settings {
   hideSessionTasks?: boolean;
   feedbackRepo?: string;
   feedbackAgent?: Agent;
+  feedbackNoDiagnostics?: boolean;
+  agentForward?: Record<string, boolean>;
   tourSeen?: number | string;
   organizeNudgeAt?: number;
   fetchClaudeLimits: boolean;
@@ -212,6 +215,10 @@ export function rememberHost(h: HostTarget, main = true) {
   if (h.kind !== 'ssh') return saveSettings(last);
   const rest = settings.recentHosts.filter((x) => x.host !== h.host);
   saveSettings({ recentHosts: [h, ...rest].slice(0, 8), ...last });
+}
+
+export function connectOptions(h: HostTarget): ConnectOptions {
+  return { serverBinDir: settings.serverBinDir || undefined, forwardAgent: h.kind === 'ssh' && settings.agentForward?.[h.host ?? ''] === true };
 }
 
 export function workspaceFor(h: HostTarget): string | undefined {

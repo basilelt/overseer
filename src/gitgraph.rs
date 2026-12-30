@@ -398,8 +398,11 @@ pub fn commit(path: &str, sha: &str) -> Res<Value> {
     let ns =
         git_out(&root, &["diff", "--name-status", "-z", "-M", from, &full]).unwrap_or_default();
     let num = git_out(&root, &["diff", "--numstat", "-z", "-M", from, &full]).unwrap_or_default();
-    let mut diff =
-        git_out(&root, &["diff", "-M", "--no-ext-diff", from, &full]).unwrap_or_default();
+    let mut diff = git_out(
+        &root,
+        &["diff", "-M", "--no-ext-diff", "--no-textconv", from, &full],
+    )
+    .unwrap_or_default();
     let truncated = diff.len() > DIFF_CAP;
     if truncated {
         let mut cut = DIFF_CAP;

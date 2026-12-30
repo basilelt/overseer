@@ -30,10 +30,11 @@ expect "root markdown runs nothing" "" README.md
 expect "issue template runs nothing" "" .github/ISSUE_TEMPLATE/bug.yml
 expect "nested markdown runs nothing" "" sub/notes.md
 expect "daemon source" "rust app windows " src/main.rs
+expect "windows state folder check" "windows store_guard " scripts/windows-state-access.ps1
 expect "wire vocabulary shared by the daemon and the relay" "rust app windows " contract/wire.rs
 expect "app source" "app " app/src/main.ts
 expect "daemon error golden runs rust and app" "rust app windows " tests/golden/daemon_errors.json
-expect "tauri source" "app android " app/src-tauri/src/lib.rs
+expect "tauri source" "app windows android " app/src-tauri/src/lib.rs
 expect "setup action is wide" "rust app windows android actionlint store_guard tap ci_scripts " .github/actions/setup/action.yml
 expect "apt script is wide" "rust app windows android actionlint store_guard tap ci_scripts " scripts/ci-apt.sh
 expect "ci workflow is wide" "rust app windows android actionlint store_guard tap ci_scripts " .github/workflows/ci.yml

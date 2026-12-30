@@ -25,7 +25,9 @@ pub mod ext_cli;
 pub mod extensions;
 pub mod feedback;
 pub mod files;
+pub mod forge;
 pub mod fsdirs;
+mod gate;
 pub mod gemini;
 pub mod gh;
 pub mod git;
@@ -56,6 +58,7 @@ pub mod profiles;
 pub mod proof;
 pub mod proxy;
 pub mod quorum;
+pub mod redact;
 pub mod registry;
 pub mod relay;
 pub mod remote;
@@ -67,6 +70,7 @@ pub mod session_tasks;
 pub mod shellenv;
 pub mod status;
 pub mod statusline;
+pub mod submodules;
 pub mod sync;
 pub mod sys;
 pub mod sysmon;
@@ -84,6 +88,8 @@ pub mod uploads;
 pub mod usage;
 pub mod util;
 pub mod vibe;
+#[cfg(any(windows, test))]
+mod winacl;
 pub mod workspaces;
 pub mod worktrees;
 
@@ -241,6 +247,8 @@ pub fn private_state_dir(p: &Path) -> std::io::Result<()> {
             let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode & 0o700));
         }
     }
+    #[cfg(windows)]
+    winacl::only_owner(p, true);
     Ok(())
 }
 

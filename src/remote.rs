@@ -1,17 +1,22 @@
 use crate::actions::find_line;
 use crate::sync::{api_arg, check_plain, endpoint, private_file, safe_id, warn_plain};
-use crate::util::{parse_rfc3339, shell_quote};
+use crate::util::parse_rfc3339;
 use crate::wire::{
     STATE_ACTIVE, STATE_HELD, STATE_HUNG_UP, STATE_IDLE, STATUS_FAILED, STATUS_REFUSED,
     STATUS_SUCCEEDED,
 };
+use crate::{complain, say};
 use crate::{mkdir_private, Ctx, Line};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const MAX_REPLY: u64 = 64 << 20;
+const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+const SILENCE: Duration = Duration::from_secs(10);
 
 pub struct User {
     pub api: String,
@@ -36,6 +41,37 @@ pub fn get(u: &User, path: &str) -> Result<(u16, Value), String> {
     call(u, "GET", path, None)
 }
 
+fn read_reply(
+    s: TcpStream,
+    total: Duration,
+    silence: Duration,
+    max: u64,
+) -> Result<Vec<u8>, String> {
+    let started = Instant::now();
+    let mut raw = vec![];
+    match crate::gate::Timed::new(s, total)
+        .each_read(silence)
+        .take(max + 1)
+        .read_to_end(&mut raw)
+    {
+        Ok(n) if n as u64 > max => {
+            Err(format!("the api answered with more than {} MiB", max >> 20))
+        }
+        Ok(_) => Ok(raw),
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            Err(if started.elapsed() < total {
+                format!("the api sent nothing for {} s", silence.as_secs())
+            } else {
+                format!(
+                    "the api did not finish its answer within {} s",
+                    total.as_secs()
+                )
+            })
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 pub fn call(
     u: &User,
     method: &str,
@@ -49,18 +85,21 @@ pub fn call(
     };
     let mut s = TcpStream::connect_timeout(&sa, Duration::from_secs(5))
         .map_err(|e| format!("api {}: {e}", u.api))?;
-    s.set_read_timeout(Some(Duration::from_secs(10)))
+    s.set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|e| e.to_string())?;
     let b = body.map(Value::to_string).unwrap_or_default();
-    write!(
+    let sent = write!(
         s,
         "{method} {prefix}{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
         u.token,
         b.len()
-    )
-    .map_err(|e| e.to_string())?;
-    let mut raw = vec![];
-    s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    );
+    let raw = match read_reply(s, REPLY_TIMEOUT, SILENCE, MAX_REPLY) {
+        Ok(raw) if raw.is_empty() && sent.is_err() => {
+            return Err(sent.map_err(|e| e.to_string()).unwrap_err())
+        }
+        r => r?,
+    };
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text
         .split_once("\r\n\r\n")
@@ -107,8 +146,8 @@ pub fn relay(ctx: &Ctx, line_id: &str, kind: &str, args: Value) -> (u16, Value) 
         }
         Err(e) => return err(502, e),
     }
-    let end = std::time::Instant::now() + relay_timeout();
-    while std::time::Instant::now() < end {
+    let end = Instant::now() + relay_timeout();
+    while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));
         let Ok((200, list)) = get(&u, &format!("/v1/lines/{line_id}/commands")) else {
             continue;
@@ -160,16 +199,17 @@ fn get_ok(u: &User, path: &str) -> Result<Value, String> {
 
 pub fn to_line(row: &Value) -> Option<Line> {
     let l = &row["line"];
-    let s = |k: &str| l[k].as_str().unwrap_or_default().to_string();
-    let id = l["id"].as_str()?.to_string();
+    let s = |k: &str| crate::util::printable(l[k].as_str().unwrap_or_default());
+    let id = l["id"].as_str().filter(|i| safe_id(i))?.to_string();
+    let station_id = l["stationId"].as_str().filter(|i| safe_id(i))?.to_string();
     Some(Line {
         resume_command: format!("overseer resume {id}"),
         id,
         owner: s("owner"),
-        station_id: s("stationId"),
+        station_id,
         agent: crate::agents::id_of(l["agent"].as_str()?),
         session_id: s("agentSessionId"),
-        ticket: l["ticketKey"].as_str().map(str::to_string),
+        ticket: l["ticketKey"].as_str().map(crate::util::printable),
         repo: s("repo"),
         branch: s("branch"),
         worktree_path: s("worktreePath"),
@@ -250,13 +290,14 @@ pub fn resume(ctx: &Ctx, u: &User, q: &str, print: bool) -> Result<(), String> {
     let l = find(ctx, u, q)?;
     let argv = ssh_argv(ctx, &l)?;
     if print {
-        let quoted: Vec<String> = argv.iter().map(|a| shell_quote(a)).collect();
-        println!("{}", quoted.join(" "));
+        let line = crate::util::shell_line(None, &argv, crate::util::uses_powershell())?;
+        say!("{line}");
         return Ok(());
     }
-    eprintln!(
+    complain!(
         "overseer: {} is on station {}; connecting with ssh",
-        l.id, l.station_id
+        l.id,
+        l.station_id
     );
     let err = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
     Err(format!("exec ssh: {err}"))
@@ -279,19 +320,19 @@ pub fn cli_login(args: &[String]) -> ExitCode {
     let (api, insecure) = match api_arg(args) {
         Some((url, i)) if url.starts_with("http://") => (url.trim_end_matches('/'), i),
         _ => {
-            eprintln!(
+            complain!(
                 "usage: overseer login --api http://HOST:PORT [--insecure]  (user token on stdin)"
             );
             return ExitCode::from(2);
         }
     };
     if let Err(e) = check_plain(api, insecure) {
-        eprintln!("overseer: {e}");
+        complain!("overseer: {e}");
         return ExitCode::from(2);
     }
     let mut token = String::new();
     if std::io::stdin().read_line(&mut token).is_err() || token.trim().is_empty() {
-        eprintln!("overseer: no user token on stdin");
+        complain!("overseer: no user token on stdin");
         return ExitCode::from(2);
     }
     let u = User {
@@ -311,11 +352,11 @@ pub fn cli_login(args: &[String]) -> ExitCode {
     });
     match r {
         Ok(n) => {
-            println!("logged in to {api} ({n} stations)");
+            say!("logged in to {api} ({n} stations)");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("overseer: {e}");
+            complain!("overseer: {e}");
             ExitCode::FAILURE
         }
     }
@@ -354,5 +395,73 @@ mod tests {
         );
         assert_eq!(l.resume_command, "overseer resume vm2-01J");
         assert!(l.last_activity_ms > 0);
+    }
+
+    #[test]
+    fn rows_with_an_invalid_id_are_skipped_and_their_text_is_printable() {
+        let row = |id: &str, station: &str| {
+            json!({"line": {"id": id, "stationId": station, "agent": "claude", "state": "idle",
+                "repo": "r\u{1b}[2J", "branch": "fix/été", "ticketKey": "AS-1\n", "worktreePath": "/w\u{9b}"}})
+        };
+        for (id, station) in [
+            ("a b", "vm"),
+            ("", "vm"),
+            ("$(x)", "vm"),
+            ("vm-1", "v\u{1b}m"),
+        ] {
+            assert!(to_line(&row(id, station)).is_none(), "{id} {station}");
+        }
+        let l = to_line(&row("vm-1", "vm")).unwrap();
+        assert_eq!(
+            (l.repo.as_str(), l.branch.as_str()),
+            ("r\u{fffd}[2J", "fix/été")
+        );
+        assert_eq!(
+            (l.ticket.as_deref(), l.cwd.as_str()),
+            (Some("AS-1 "), "/w\u{fffd}")
+        );
+    }
+
+    fn peer(send: impl Fn(&mut TcpStream) -> std::io::Result<()> + Send + 'static) -> TcpStream {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            while send(&mut s).is_ok() {}
+        });
+        c
+    }
+
+    #[test]
+    fn a_reply_ends_at_its_size_and_time_limits() {
+        let endless = peer(|s| s.write_all(&[b'x'; 64 << 10]));
+        assert_eq!(
+            read_reply(endless, Duration::from_secs(30), SILENCE, 1 << 20).unwrap_err(),
+            "the api answered with more than 1 MiB"
+        );
+        let slow = peer(|s| {
+            std::thread::sleep(Duration::from_millis(20));
+            s.write_all(b"x")
+        });
+        let started = Instant::now();
+        assert_eq!(
+            read_reply(slow, Duration::from_secs(1), SILENCE, 1 << 20).unwrap_err(),
+            "the api did not finish its answer within 1 s"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let silent = peer(|_| {
+            std::thread::sleep(Duration::from_secs(3));
+            Err(ErrorKind::Other.into())
+        });
+        assert_eq!(
+            read_reply(silent, REPLY_TIMEOUT, Duration::from_secs(1), 1).unwrap_err(),
+            "the api sent nothing for 1 s"
+        );
+        let whole = peer(|s| {
+            s.write_all(b"done")?;
+            Err(ErrorKind::Other.into())
+        });
+        let got = read_reply(whole, Duration::from_secs(30), SILENCE, 4).unwrap();
+        assert_eq!(got, b"done");
     }
 }

@@ -21,7 +21,6 @@ sha2 = "0.11"
 overseer-api = { path = "api" }
 overseer-ext = { path = "ext/sdk" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 
 [[example]]
 name = "hello_extension"
@@ -32,3 +31,11 @@ strip = true
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }

@@ -33,10 +33,6 @@ export function uploadedPath(r: { path: string; short?: string }): string {
   return IMAGE.test(r.path) || !r.short ? r.path : r.short;
 }
 
-export function bracketed(text: string, on: boolean): string {
-  return on && text ? `\x1b[200~${text.replace(/\x1b\[20[01]~/g, '')}\x1b[201~` : text;
-}
-
 const isImage = (f: FileInfo) => f.type.startsWith('image/');
 
 export function planPaste(clip: { text: string; files: FileInfo[] }, remote: boolean): PastePlan {

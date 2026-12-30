@@ -10,6 +10,8 @@ publish = false
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.13"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 sha2 = "0.11"

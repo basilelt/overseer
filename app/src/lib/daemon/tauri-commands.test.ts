@@ -8,7 +8,7 @@ import * as commands from './tauri-commands';
 const NOT_CALLED_BY_FRONTEND: string[] = [];
 
 function handlerLists(src: string): string[][] {
-  return [...src.matchAll(/generate_handler!\[([\s\S]*?)\]\)?;/g)].map((m) => [...m[1].matchAll(/^\s*(?:[a-z_]+::)+(\w+),/gm)].map((n) => n[1]));
+  return [...src.matchAll(/generate_handler!\[([\s\S]*?)\]\)*;/g)].map((m) => [...m[1].matchAll(/^\s*(?:[a-z_]+::)+(\w+),/gm)].map((n) => n[1]));
 }
 
 const lists = handlerLists(libRs);

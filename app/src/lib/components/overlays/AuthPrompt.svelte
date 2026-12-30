@@ -43,7 +43,7 @@
   {#if prompt.kind === 'hostkey'}
     <div class="head" id="auth-prompt-title"><ShieldAlert size={15} /><strong>{t('auth.hostkey.title')}</strong></div>
     {#if prompt.host}<p class="host mono">{prompt.host}</p>{/if}
-    <p>{t('auth.hostkey.warning')}</p>
+    <p class:danger={prompt.warning}>{prompt.warning ?? t('auth.hostkey.warning')}</p>
     {#if prompt.fingerprint}
       <div class="fp">
         <span>{t('auth.hostkey.fingerprint')}</span>
@@ -109,6 +109,10 @@
   p {
     margin: 8px 0 0;
     color: var(--text-2);
+  }
+  p.danger {
+    color: var(--st-failed);
+    overflow-wrap: anywhere;
   }
   .host {
     color: var(--text);

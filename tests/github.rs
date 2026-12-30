@@ -245,8 +245,28 @@ fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(Path::new(&p.worktree).join("b.txt").exists());
 
+    git(
+        Path::new(&p.root),
+        &["config", "core.hooksPath", ".githooks"],
+    );
+    let hooks = Path::new(&p.worktree).join(".githooks");
+    let ran = d.join("hook.ran");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("post-merge"),
+        format!("#!/bin/sh\necho ran > '{}'\n", ran.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        hooks.join("post-merge"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    git(Path::new(&p.worktree), &["reset", "-q", "--hard", "HEAD~1"]);
     let again = github::prepare(&c, &gh, &clones, None, "acme/api", 7).unwrap();
     assert_eq!(again.worktree, p.worktree);
+    assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
+    assert!(!ran.exists());
 
     git(
         Path::new(&p.root),

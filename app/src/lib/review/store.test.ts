@@ -7,6 +7,7 @@ import { reviewCounts } from './counts.svelte';
 import type { Draft } from './draft';
 import { MOCK_ROOT, MOCK_WORKTREE } from './mock';
 import { ReviewStore } from './store.svelte';
+import { suggestionsOf } from './threads';
 import type { Delivery, ReviewTarget, Thread } from './types';
 
 let d: MockDaemon;
@@ -419,8 +420,8 @@ describe('ReviewStore file context', () => {
     await s.expand('src/term.rs', 'g1');
     await s.expand('src/term.rs', 'g1');
     await s.expand('src/term.rs', 'g2');
-    expect(s.expanded['src/term.rs']).toEqual(['g1', 'g2']);
-    expect(s.fileLines['src/term.rs'].length).toBeGreaterThan(30);
+    expect(s.expanded.get('src/term.rs')).toEqual(['g1', 'g2']);
+    expect(s.fileLines.get('src/term.rs')!.length).toBeGreaterThan(30);
     expect(fileCalls()).toBe(1);
     await s.reloadDiff(['other.rs']);
     expect(fileCalls()).toBe(1);
@@ -440,7 +441,7 @@ describe('ReviewStore file context', () => {
     const s = await loaded();
     await s.fetchLines('nope.rs');
     expect(notify).toHaveBeenCalledWith('no file nope.rs', 'error');
-    expect(s.fileLines['nope.rs']).toBeUndefined();
+    expect(s.fileLines.get('nope.rs')).toBeUndefined();
   });
 
   it('does nothing before the worktree is known', async () => {
@@ -463,7 +464,7 @@ describe('ReviewStore file context', () => {
     s.unfold('a', 1);
     s.unfold('a', 1);
     s.unfold('a', 2);
-    expect(s.unfolded.a).toEqual([1, 2]);
+    expect(s.unfolded.get('a')).toEqual([1, 2]);
   });
 });
 
@@ -668,7 +669,9 @@ describe('ReviewStore applying suggestions', () => {
     const t = s.threads.find((x) => x.path === 'app/src/lib/terminal.ts' && !x.outdated)!;
     const spy = vi.spyOn(d, 'request');
     const reload = vi.spyOn(s, 'reloadDiff');
-    await Promise.all([s.apply(t), s.apply(t)]);
+    const c = t.comments.find((x) => suggestionsOf(x.body).length)!;
+    const one = () => s.apply(t, c.id, suggestionsOf(c.body)[0]);
+    await Promise.all([one(), one()]);
     expect(spy.mock.calls.filter((c) => String(c[1]).endsWith('/apply'))).toHaveLength(1);
     expect(s.threads.find((x) => x.id === t.id)!.status).toBe('resolved');
     expect(reload).toHaveBeenCalledWith([t.path]);
@@ -678,8 +681,8 @@ describe('ReviewStore applying suggestions', () => {
     const s = await loaded();
     const t = s.threads.find((x) => x.outdated)!;
     const reload = vi.spyOn(s, 'reloadDiff');
-    await s.apply(t);
-    expect(notify).toHaveBeenCalledWith('no suggestion to apply', 'error');
+    await s.apply(t, t.comments[0].id, ['x']);
+    expect(notify).toHaveBeenCalledWith('the commented lines are outdated', 'error');
     expect(reload).not.toHaveBeenCalled();
   });
 });

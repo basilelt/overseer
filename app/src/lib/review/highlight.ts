@@ -128,11 +128,39 @@ export async function highlightLines(lines: string[], path: string): Promise<str
   if (!lang || !lines.length) return null;
   try {
     const render = await load();
-    const out = splitHtml(render(lines.join('\n'), lang));
-    return out.length === lines.length ? out : null;
+    const out: string[] = [];
+    let chars = 0;
+    for (const part of batches(lines)) {
+      if (out.length) await new Promise((r) => setTimeout(r));
+      chars += part.reduce((n, l) => n + l.length + 1, 0);
+      const plain = chars > MAX_CHARS || (part.length === 1 && part[0].length > BATCH_CHARS);
+      const html = plain ? part.map(escapeHtml) : splitHtml(render(part.join('\n'), lang));
+      if (html.length !== part.length) return null;
+      for (const h of html) out.push(h);
+    }
+    return out;
   } catch {
     return null;
   }
+}
+
+/** One pass colours this much at a time, so a large file never holds the page. */
+export const BATCH_CHARS = 60_000;
+/** Lines past this stay plain. */
+export const MAX_CHARS = 1_000_000;
+
+function batches(lines: string[]): string[][] {
+  const out: string[][] = [];
+  let size = Infinity;
+  for (const l of lines) {
+    size += l.length + 1;
+    if (size > BATCH_CHARS) {
+      out.push([]);
+      size = l.length + 1;
+    }
+    out[out.length - 1].push(l);
+  }
+  return out;
 }
 
 const LANG_NAMES = new Set([...Object.values(EXT), 'dockerfile', 'makefile']);

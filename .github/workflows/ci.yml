@@ -259,8 +259,25 @@ jobs:
         with:
           rust: "true"
           rust-components: clippy
+          rust-workspaces: |
+            . -> target
+            app/src-tauri -> target
 
       - run: cargo clippy --locked --target x86_64-pc-windows-msvc --lib --bins -- -D warnings
+
+      - run: cargo build --locked --target x86_64-pc-windows-msvc --bin overseer
+
+      - name: Access to a state folder outside the profile
+        shell: pwsh
+        run: scripts/windows-state-access.ps1 target/x86_64-pc-windows-msvc/debug/overseer.exe
+
+      - name: Desktop app
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          mkdir -p ../dist resources/server
+          cargo clippy --locked --lib --bins -- -D warnings
+          cargo test --locked --test peer
 
 
   tap:

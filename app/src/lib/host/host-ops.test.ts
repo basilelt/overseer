@@ -233,6 +233,26 @@ describe('several hosts in one window', () => {
     expect(app.hosts).toEqual([]);
   });
 
+  it.each([
+    ['another host is picked', () => app.switchHost('local')],
+    ['it is disconnected', () => app.disconnect()],
+  ])('does not connect a new host when %s before it is reached', async (_, leave) => {
+    settings.localNetworkAsked = false;
+    let answer!: () => void;
+    const ask = vi.spyOn(MockDaemon.prototype, 'localNetworkStatus').mockImplementation(() => new Promise((ok) => (answer = () => ok({ status: 'notApplicable' } as never))));
+    try {
+      const adding = app.connect(prod, 'add');
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledWith('prod'));
+      await leave();
+      answer();
+      await adding;
+      expect((made[0] as Made).connects).toEqual([]);
+      expect(app.conn.target).toEqual(local);
+    } finally {
+      ask.mockRestore();
+    }
+  });
+
   it('brings a host that is still connecting into the main area once it is ready', async () => {
     await app.addHost(gpu, false);
     const other = app.others[0];

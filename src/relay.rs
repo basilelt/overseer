@@ -1,10 +1,9 @@
-use crate::daemon::{read_head, HeadErr};
+use crate::daemon::{read_head, HeadErr, Stream};
+use crate::gate::{Gate, Notice, Pass, Timed, MAX_WAITING};
 use crate::http::{header, respond_err, respond_raw};
 use std::io::{BufReader, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::protocol::{Role, WebSocketConfig};
@@ -12,6 +11,7 @@ use tungstenite::{Message, WebSocket};
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SILENCE: Duration = Duration::from_secs(60);
 const REJECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DRAIN: u64 = 64 << 10;
 const MAX_FRAME: usize = 256 << 10;
@@ -151,11 +151,81 @@ fn connect(target: &str) -> std::io::Result<TcpStream> {
     Err(last)
 }
 
-struct Slot(Arc<AtomicUsize>);
+const FULL: &str = "too many connections";
+
+struct Tunnels {
+    max: usize,
+    from: Mutex<Vec<IpAddr>>,
+    notice: Notice,
+}
+
+struct Slot {
+    tunnels: Arc<Tunnels>,
+    from: IpAddr,
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut from = self.tunnels.open();
+        if let Some(i) = from.iter().position(|a| *a == self.from) {
+            from.swap_remove(i);
+        }
+    }
+}
+
+// `eprintln!` panics once whatever reads stderr is gone.
+fn log(text: &str) {
+    let _ = writeln!(std::io::stderr(), "overseer relay: {text}");
+}
+
+fn source(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            IpAddr::V6([s[0], s[1], s[2], s[3], 0, 0, 0, 0].into())
+        }
+        v4 => v4,
+    }
+}
+
+impl Tunnels {
+    fn new(max: usize) -> Arc<Tunnels> {
+        Arc::new(Tunnels {
+            max,
+            from: Mutex::new(vec![]),
+            notice: Notice::new(log),
+        })
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, Vec<IpAddr>> {
+        self.from.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn refused(&self, open: &[IpAddr], ip: IpAddr) -> Option<&'static str> {
+        if open.len() >= self.max {
+            return Some(FULL);
+        }
+        let shared = ip.to_canonical().is_loopback();
+        let same = open.iter().filter(|a| **a == source(ip)).count();
+        (!shared && same >= self.max - self.max / 4)
+            .then_some("too many connections from this address")
+    }
+
+    fn take(self: &Arc<Self>, ip: IpAddr) -> Result<Slot, &'static str> {
+        let mut open = self.open();
+        if let Some(e) = self.refused(&open, ip) {
+            drop(open);
+            self.notice.say(&format!(
+                "{e} ({ip}, --max-conns {}), refusing new ones",
+                self.max
+            ));
+            return Err(e);
+        }
+        open.push(source(ip));
+        Ok(Slot {
+            tunnels: self.clone(),
+            from: source(ip),
+        })
     }
 }
 
@@ -177,6 +247,7 @@ impl<R> Write for ReadOnly<R> {
     }
 }
 
+type Input = BufReader<Timed<TcpStream>>;
 type Shared = Arc<Mutex<WebSocket<TcpStream>>>;
 
 fn lock(w: &Shared) -> std::sync::MutexGuard<'_, WebSocket<TcpStream>> {
@@ -211,20 +282,19 @@ fn refuse<T>(s: &mut TcpStream, code: u16, error: &str) -> Option<T> {
 
 fn admit(
     s: &mut TcpStream,
-    r: &mut BufReader<TcpStream>,
-    ready: Sender<()>,
-    deadline: Instant,
+    r: &mut BufReader<Timed<TcpStream>>,
+    waiting: &mut Option<Pass>,
+    peer: IpAddr,
     cfg: &Config,
-) -> Option<(TcpStream, String)> {
-    let head = read_head(r);
-    drop(ready);
-    if Instant::now() >= deadline {
-        return refuse(s, 408, "request timeout");
-    }
-    let req = match head {
+    tunnels: &Arc<Tunnels>,
+) -> Option<(TcpStream, String, Slot)> {
+    let req = match read_head(r) {
         Ok(h) => h.req,
         Err(HeadErr::TooLarge(c)) => return refuse(s, c, "request too large"),
         Err(HeadErr::Io(ErrorKind::InvalidData)) => return refuse(s, 400, "bad request"),
+        Err(HeadErr::Io(ErrorKind::WouldBlock | ErrorKind::TimedOut)) => {
+            return refuse(s, 408, "request timeout")
+        }
         Err(HeadErr::Io(_)) => return None,
     };
     if req.method != "GET" {
@@ -232,6 +302,9 @@ fn admit(
     }
     match req.path.as_str() {
         "/healthz" => {
+            if tunnels.open().len() >= tunnels.max {
+                return refuse(s, 503, FULL);
+            }
             respond_raw(s, 200, "application/json", br#"{"ok":true}"#);
             return None;
         }
@@ -248,32 +321,29 @@ fn admit(
     let Some(target) = pick_target(&cfg.allow, req.param("to").as_deref()) else {
         return refuse(s, 403, "target not allowed");
     };
+    let slot = match tunnels.take(peer) {
+        Ok(slot) => slot,
+        Err(e) => return refuse(s, 503, e),
+    };
+    if !waiting.take().is_some_and(Pass::admit) {
+        return None;
+    }
     let Ok(up) = connect(target) else {
         return refuse(s, 502, "cannot reach target");
     };
     Some((
         up,
         tungstenite::handshake::derive_accept_key(key.as_bytes()),
+        slot,
     ))
 }
 
-fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
-    let _ = s.set_read_timeout(Some(HEAD_TIMEOUT));
+fn handle(mut s: TcpStream, peer: IpAddr, cfg: &Config, tunnels: &Arc<Tunnels>, waiting: Pass) {
+    let mut waiting = Some(waiting);
     let _ = s.set_write_timeout(Some(HEAD_TIMEOUT));
     let Ok(clone) = s.try_clone() else { return };
-    let deadline = Instant::now() + HEAD_TIMEOUT;
-    let (ready, waiting) = mpsc::channel::<()>();
-    if let Ok(dog) = s.try_clone() {
-        let _ = std::thread::Builder::new()
-            .stack_size(STACK)
-            .spawn(move || {
-                if waiting.recv_timeout(HEAD_TIMEOUT) == Err(RecvTimeoutError::Timeout) {
-                    let _ = dog.shutdown(Shutdown::Read);
-                }
-            });
-    }
-    let mut r = BufReader::with_capacity(8 << 10, clone);
-    let Some((up, accept)) = admit(&mut s, &mut r, ready, deadline, cfg) else {
+    let mut r = BufReader::with_capacity(8 << 10, Timed::new(clone, HEAD_TIMEOUT));
+    let Some((up, accept, slot)) = admit(&mut s, &mut r, &mut waiting, peer, cfg, tunnels) else {
         return finish(&s);
     };
     keepalive(&up);
@@ -282,9 +352,17 @@ fn handle(mut s: TcpStream, cfg: &Config, slot: Slot) {
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
-    let _ = s.set_read_timeout(None);
+    r.get_mut().untimed(Some(silence()));
     let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
     pump(s, r, up, slot);
+}
+
+fn silence() -> Duration {
+    std::env::var("OVERSEER_RELAY_SILENCE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(SILENCE, Duration::from_millis)
 }
 
 fn hang_up(a: &TcpStream, b: &TcpStream) {
@@ -292,7 +370,7 @@ fn hang_up(a: &TcpStream, b: &TcpStream) {
     let _ = b.shutdown(Shutdown::Both);
 }
 
-fn pump(s: TcpStream, r: BufReader<TcpStream>, up: TcpStream, _slot: Slot) {
+fn pump(s: TcpStream, r: Input, up: TcpStream, _slot: Slot) {
     let (Ok(s2), Ok(up_w), Ok(mut up_r)) = (s.try_clone(), up.try_clone(), up.try_clone()) else {
         return;
     };
@@ -334,10 +412,15 @@ fn pump(s: TcpStream, r: BufReader<TcpStream>, up: TcpStream, _slot: Slot) {
     let _ = down.join();
 }
 
-fn ws_to_tcp(r: ReadOnly<BufReader<TcpStream>>, mut up: TcpStream, writer: &Shared, s: &TcpStream) {
+fn ws_to_tcp(r: ReadOnly<Input>, mut up: TcpStream, writer: &Shared, s: &TcpStream) {
     let mut ws = WebSocket::from_raw_socket(r, Role::Server, Some(ws_config()));
+    let mut asked = false;
     loop {
-        match ws.read() {
+        let got = ws.read();
+        if got.is_ok() {
+            asked = false;
+        }
+        match got {
             Ok(Message::Binary(b)) => {
                 if up.write_all(&b).is_err() {
                     break;
@@ -351,46 +434,37 @@ fn ws_to_tcp(r: ReadOnly<BufReader<TcpStream>>, mut up: TcpStream, writer: &Shar
             Ok(Message::Close(_)) => break,
             Ok(_) => {}
             Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::Interrupted => {}
+            // A client that vanished behind a TLS front keeps its TCP connection open, so only
+            // an unanswered ping frees its slot.
+            Err(tungstenite::Error::Io(e))
+                if !asked && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                asked = true;
+                let ping = Message::Ping(Vec::new().into());
+                if lock(writer).send(ping).is_err() {
+                    break;
+                }
+            }
             Err(_) => break,
         }
     }
     hang_up(s, &up);
 }
 
-pub fn serve(listener: TcpListener, cfg: Config) {
+pub fn serve(listener: TcpListener, cfg: Config) -> ! {
     let cfg = Arc::new(cfg);
-    let active = Arc::new(AtomicUsize::new(0));
-    let refused = Arc::new(AtomicUsize::new(0));
-    for conn in listener.incoming() {
-        let mut s = match conn {
-            Ok(s) => s,
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-        };
-        if active.fetch_add(1, Ordering::SeqCst) >= cfg.max_conns {
-            active.fetch_sub(1, Ordering::SeqCst);
-            let _ = s.set_write_timeout(Some(REJECT_TIMEOUT));
-            respond_err(&mut s, 503, "too many connections");
-            if refused.fetch_add(1, Ordering::SeqCst) < cfg.max_conns {
-                let slot = Slot(refused.clone());
-                let _ = std::thread::Builder::new()
-                    .stack_size(STACK)
-                    .spawn(move || {
-                        finish(&s);
-                        drop(slot);
-                    });
-            } else {
-                refused.fetch_sub(1, Ordering::SeqCst);
-            }
+    let tunnels = Tunnels::new(cfg.max_conns);
+    let gate = Gate::new(MAX_WAITING, log);
+    loop {
+        let Ok((s, peer)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(100));
             continue;
-        }
-        let slot = Slot(active.clone());
-        let cfg = cfg.clone();
+        };
+        let waiting = gate.enter(s.closer());
+        let (cfg, tunnels) = (cfg.clone(), tunnels.clone());
         let _ = std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn(move || handle(s, &cfg, slot));
+            .spawn(move || handle(s, peer.ip(), &cfg, &tunnels, waiting));
     }
 }
 
@@ -414,8 +488,7 @@ pub fn run(rest: &[String]) -> ExitCode {
         "overseer relay: listening on {at}, allowing {}",
         cfg.allow.join(", ")
     );
-    serve(listener, cfg);
-    ExitCode::SUCCESS
+    serve(listener, cfg)
 }
 
 #[cfg(test)]
@@ -508,6 +581,49 @@ mod tests {
             pick_target(&allow, req.param("to").as_deref()),
             Some("b:2222")
         );
+    }
+
+    #[test]
+    fn one_remote_address_leaves_tunnels_for_the_others() {
+        let t = Tunnels::new(16);
+        let (a, b): (IpAddr, IpAddr) = (
+            "203.0.113.7".parse().unwrap(),
+            "2001:db8::1".parse().unwrap(),
+        );
+        let held: Vec<Slot> = (0..12).map(|_| t.take(a).ok().unwrap()).collect();
+        assert_eq!(
+            t.take(a).err(),
+            Some("too many connections from this address")
+        );
+        let mapped: IpAddr = "::ffff:203.0.113.7".parse().unwrap();
+        assert!(t.take(mapped).is_err());
+        let rest: Vec<Slot> = (0..4).map(|_| t.take(b).ok().unwrap()).collect();
+        assert_eq!(t.take(b).err(), Some("too many connections"));
+        drop(rest);
+        drop(held);
+        assert!(t.open().is_empty());
+    }
+
+    #[test]
+    fn clients_behind_a_local_proxy_share_every_tunnel() {
+        let t = Tunnels::new(16);
+        let local: IpAddr = "127.0.0.1".parse().unwrap();
+        let held: Vec<Slot> = (0..16).map(|_| t.take(local).ok().unwrap()).collect();
+        assert_eq!(t.take(local).err(), Some("too many connections"));
+        drop(held);
+        let few = Tunnels::new(2);
+        let one: IpAddr = "203.0.113.7".parse().unwrap();
+        let _held = (few.take(one).ok().unwrap(), few.take(one).ok().unwrap());
+    }
+
+    #[test]
+    fn addresses_of_one_ipv6_network_count_together() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert_eq!(
+            source(ip("2001:db8:1:2::1")),
+            source(ip("2001:db8:1:2:ffff::9"))
+        );
+        assert_ne!(source(ip("2001:db8:1:2::1")), source(ip("2001:db8:1:3::1")));
     }
 
     #[test]

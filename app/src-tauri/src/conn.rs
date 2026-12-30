@@ -94,6 +94,13 @@ pub struct ConnState {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved: Option<String>,
+    #[serde(rename = "agentForward", skip_serializing_if = "Option::is_none")]
+    pub agent_forward: Option<bool>,
+    #[serde(
+        rename = "passwordNotSaved",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub password_not_saved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,6 +122,7 @@ pub type Emit = Arc<dyn Fn(ConnState) + Send + Sync>;
 pub struct Reporter {
     emit: Emit,
     last: Mutex<ConnState>,
+    retired: std::sync::atomic::AtomicBool,
 }
 
 impl Reporter {
@@ -122,13 +130,30 @@ impl Reporter {
         Arc::new(Self {
             emit,
             last: Mutex::new(ConnState::new("idle", target)),
+            retired: Default::default(),
         })
     }
 
+    fn retire(&self) {
+        self.retired
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn retired(&self) -> bool {
+        self.retired.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn set(&self, mut s: ConnState) {
+        if self.retired() {
+            return;
+        }
         let mut last = self.last.lock().unwrap();
         if s.resolved.is_none() && s.target == last.target {
             s.resolved.clone_from(&last.resolved);
+        }
+        if s.target == last.target {
+            s.agent_forward = s.agent_forward.or(last.agent_forward);
+            s.password_not_saved |= last.password_not_saved;
         }
         let changed = describe_change(&last, &s);
         *last = s.clone();
@@ -150,13 +175,28 @@ impl Reporter {
         if last.resolved.as_deref() != Some(r) {
             crate::diag::info(
                 "conn",
-                format!("{} resolved: {r}", target_label(&last.target)),
+                format!(
+                    "{} resolved: {}",
+                    target_label(&last.target),
+                    without_proxy_command(r)
+                ),
             );
         }
         last.resolved = Some(r.to_string());
     }
 
+    fn remember_agent_forward(&self, on: Option<bool>) {
+        self.last.lock().unwrap().agent_forward = on;
+    }
+
+    pub fn remember_unsaved_password(&self, unsaved: bool) {
+        self.last.lock().unwrap().password_not_saved = unsaved;
+    }
+
     pub fn prompt(&self, p: Option<Prompt>) {
+        if self.retired() {
+            return;
+        }
         let mut s = self.last.lock().unwrap().clone();
         match &p {
             Some(p) => crate::diag::info(
@@ -171,6 +211,19 @@ impl Reporter {
     }
 }
 
+fn without_proxy_command(s: &str) -> String {
+    const LEAD: &str = " via ProxyCommand `";
+    s.split('\n')
+        .map(|l| match (l.find(LEAD), l.rfind('`')) {
+            (Some(i), Some(end)) if end >= i + LEAD.len() => {
+                format!("{}{}", &l[..i + LEAD.len() - 2], &l[end + 1..])
+            }
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[derive(Clone, Default)]
 pub struct Ctx {
     pub resource_dir: Option<PathBuf>,
@@ -180,6 +233,7 @@ pub struct Ctx {
     pub askpass: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
+    pub forward_agent: bool,
 }
 
 pub fn backoff(attempt: u32) -> Duration {
@@ -218,10 +272,12 @@ impl Reconnect {
 
 type Session = (Target, Arc<Reporter>, Ctx);
 
+const REPLACED: &str = "this connection was closed or replaced";
 const CONNECT_RETRY: Duration = Duration::from_millis(250);
 
 pub struct ConnManager {
     tx: watch::Sender<Option<Arc<DaemonConn>>>,
+    epoch: watch::Sender<u64>,
     monitor: Mutex<Option<JoinHandle<()>>>,
     reporter: Mutex<Option<Arc<Reporter>>>,
     session: Mutex<Option<Session>>,
@@ -234,6 +290,7 @@ impl Default for ConnManager {
     fn default() -> Self {
         Self {
             tx: watch::channel(None).0,
+            epoch: watch::channel(0).0,
             monitor: Mutex::new(None),
             reporter: Mutex::new(None),
             session: Mutex::new(None),
@@ -342,12 +399,57 @@ impl ConnManager {
         if let Some((t, _, _)) = self.session.lock().unwrap().as_ref() {
             crate::diag::info("conn", format!("{} disconnect", target_label(t)));
         }
-        if let Some(h) = self.monitor.lock().unwrap().take() {
-            h.abort();
+        self.end();
+    }
+
+    fn end(&self) -> u64 {
+        let (mine, ()) = self.supersede(|| {
+            if let Some(r) = self.reporter.lock().unwrap().take() {
+                r.retire();
+            }
+            self.session.lock().unwrap().take();
+        });
+        mine
+    }
+
+    /// `step` runs in the same step as the change, before any other attempt can start.
+    fn supersede<T>(&self, step: impl FnOnce() -> T) -> (u64, T) {
+        let mut mine = 0;
+        let mut out = None;
+        self.epoch.send_modify(|e| {
+            *e += 1;
+            mine = *e;
+            if let Some(h) = self.monitor.lock().unwrap().take() {
+                h.abort();
+            }
+            self.tx.send_replace(None);
+            out = Some(step());
+        });
+        (mine, out.unwrap())
+    }
+
+    /// Runs `f` only while no later connect or disconnect replaced the attempt `mine`.
+    fn if_current(&self, mine: u64, f: impl FnOnce()) -> bool {
+        let epoch = self.epoch.borrow();
+        let current = *epoch == mine;
+        if current {
+            f();
         }
-        self.reporter.lock().unwrap().take();
-        self.session.lock().unwrap().take();
-        self.tx.send_replace(None);
+        current
+    }
+
+    async fn establish(
+        &self,
+        mine: u64,
+        (target, rep, ctx): (&Target, &Arc<Reporter>, &Ctx),
+        steps: bool,
+        replace: bool,
+    ) -> Result<Established, String> {
+        let mut epoch = self.epoch.subscribe();
+        tokio::select! {
+            r = establish(target, rep, ctx, steps, replace) => r,
+            _ = epoch.wait_for(|e| *e != mine) => Err(REPLACED.into()),
+        }
     }
 
     pub async fn connect(
@@ -356,66 +458,71 @@ impl ConnManager {
         emit: Emit,
         ctx: Ctx,
     ) -> Result<(), String> {
-        self.disconnect();
+        let mine = self.end();
         let rep = Reporter::new(emit, &target);
-        *self.reporter.lock().unwrap() = Some(rep.clone());
-        *self.session.lock().unwrap() = Some((target.clone(), rep.clone(), ctx.clone()));
-        self.start(target, rep, ctx, true, false).await
+        self.if_current(mine, || {
+            *self.reporter.lock().unwrap() = Some(rep.clone());
+            *self.session.lock().unwrap() = Some((target.clone(), rep.clone(), ctx.clone()));
+        });
+        self.start(mine, target, rep, ctx, true, false).await
     }
 
     pub async fn restart_server(self: &Arc<Self>) -> Result<(), String> {
-        let (target, rep, ctx) = self
-            .session
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or("not connected")?;
-        if let Some(h) = self.monitor.lock().unwrap().take() {
-            h.abort();
-        }
-        self.tx.send_replace(None);
+        let (mine, session) = self.supersede(|| self.session.lock().unwrap().clone());
+        let (target, rep, ctx) = session.ok_or("not connected")?;
         rep.set(ConnState {
             attempt: Some(1),
             detail: Some("restarting the server".into()),
             ..ConnState::new("reconnecting", &target)
         });
-        self.start(target, rep, ctx, false, true).await
+        self.start(mine, target, rep, ctx, false, true).await
     }
 
     async fn start(
         self: &Arc<Self>,
+        mine: u64,
         target: Target,
         rep: Arc<Reporter>,
         ctx: Ctx,
         steps: bool,
         replace: bool,
     ) -> Result<(), String> {
-        match establish(&target, &rep, &ctx, steps, replace).await {
+        let watch = |target: Target, rep: Arc<Reporter>, lost: Option<String>| {
+            let (me, ctx) = (self.clone(), ctx.clone());
+            *self.monitor.lock().unwrap() = Some(tokio::spawn(async move {
+                me.monitor(mine, target, rep, ctx, lost).await
+            }));
+        };
+        match self
+            .establish(mine, (&target, &rep, &ctx), steps, replace)
+            .await
+        {
             Ok(e) => {
-                self.tx.send_replace(Some(Arc::new(e.conn)));
-                rep.set(ConnState {
-                    version: Some(e.version),
-                    server: e.server,
-                    ..ConnState::new("connected", &target)
+                let current = self.if_current(mine, || {
+                    self.tx.send_replace(Some(Arc::new(e.conn)));
+                    rep.set(ConnState {
+                        version: Some(e.version),
+                        server: e.server,
+                        ..ConnState::new("connected", &target)
+                    });
+                    watch(target, rep, None);
                 });
-                let me = self.clone();
-                *self.monitor.lock().unwrap() = Some(tokio::spawn(async move {
-                    me.monitor(target, rep, ctx, None).await
-                }));
-                Ok(())
+                if current {
+                    Ok(())
+                } else {
+                    Err(REPLACED.into())
+                }
             }
             Err(e) => {
-                rep.set(ConnState {
-                    error: Some(e.clone()),
-                    ..ConnState::new("error", &target)
+                self.if_current(mine, || {
+                    rep.set(ConnState {
+                        error: Some(e.clone()),
+                        ..ConnState::new("error", &target)
+                    });
+                    if is_local(&target) {
+                        watch(target, rep, Some(e.clone()));
+                    }
                 });
-                if is_local(&target) {
-                    let me = self.clone();
-                    let lost = e.clone();
-                    *self.monitor.lock().unwrap() = Some(tokio::spawn(async move {
-                        me.monitor(target, rep, ctx, Some(lost)).await
-                    }));
-                }
                 Err(e)
             }
         }
@@ -441,6 +548,7 @@ impl ConnManager {
 
     async fn monitor(
         self: Arc<Self>,
+        mine: u64,
         target: Target,
         rep: Arc<Reporter>,
         ctx: Ctx,
@@ -463,7 +571,11 @@ impl ConnManager {
                 "conn",
                 format!("{} connection lost: {reason}", target_label(&target)),
             );
-            self.tx.send_replace(None);
+            if !self.if_current(mine, || {
+                self.tx.send_replace(None);
+            }) {
+                return;
+            }
             let mut rc = Reconnect::default();
             let mut last = reason;
             loop {
@@ -474,14 +586,21 @@ impl ConnManager {
                 });
                 self.cancelled
                     .store(false, std::sync::atomic::Ordering::Relaxed);
-                match establish(&target, &rep, &ctx, false, false).await {
+                match self
+                    .establish(mine, (&target, &rep, &ctx), false, false)
+                    .await
+                {
                     Ok(e) => {
-                        self.tx.send_replace(Some(Arc::new(e.conn)));
-                        rep.set(ConnState {
-                            version: Some(e.version),
-                            server: e.server,
-                            ..ConnState::new("connected", &target)
-                        });
+                        if !self.if_current(mine, || {
+                            self.tx.send_replace(Some(Arc::new(e.conn)));
+                            rep.set(ConnState {
+                                version: Some(e.version),
+                                server: e.server,
+                                ..ConnState::new("connected", &target)
+                            });
+                        }) {
+                            return;
+                        }
                         break;
                     }
                     Err(e) => match rc.failed(&self.with_cancel(e.clone())) {
@@ -550,7 +669,7 @@ fn describe_change(last: &ConnState, s: &ConnState) -> Option<String> {
             u.running, u.installed, u.terms, u.reason
         ));
     }
-    Some(out)
+    Some(without_proxy_command(&out))
 }
 
 fn step(rep: &Reporter, target: &Target, phase: &'static str, detail: Option<String>) {
@@ -893,6 +1012,7 @@ pub fn ssh_options(ctx: &Ctx, replace: bool) -> ssh::Options {
             install::binary_candidates(p, res.as_deref(), bin.as_deref(), exe.as_deref())
         }),
         replace,
+        forward_agent: ctx.forward_agent,
     }
 }
 
@@ -917,6 +1037,7 @@ async fn establish_ssh(
     };
     let tunnel =
         Arc::new(ssh::connect(host, &ssh_options(ctx, replace), on_prompt, &on_step).await?);
+    rep.remember_agent_forward(tunnel.agent_forward);
     opened_remote(tunnel).await
 }
 
@@ -1165,6 +1286,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connection_closed_while_it_starts_ends_at_once_and_reports_nothing_more() {
+        let m = Arc::new(ConnManager::default());
+        let seen = Arc::new(Mutex::new(Vec::<(&'static str, String)>::new()));
+        let emit = |name: &str| -> Emit {
+            let (seen, name) = (seen.clone(), name.to_string());
+            Arc::new(move |s| seen.lock().unwrap().push((s.phase, name.clone())))
+        };
+        let target = |host: &str| Target {
+            kind: "ssh".into(),
+            host: Some(host.into()),
+            label: host.into(),
+        };
+        let dir = std::env::temp_dir().join(format!("ov-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ssh = dir.join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let ctx = Ctx {
+            ssh: SshCmd {
+                program: ssh,
+                config: None,
+            },
+            ..Default::default()
+        };
+        let first = tokio::spawn({
+            let (m, emit, ctx) = (m.clone(), emit("a"), ctx.clone());
+            let target = target("a");
+            async move { m.connect(target, emit, ctx).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let second = tokio::spawn({
+            let (m, emit) = (m.clone(), emit("b"));
+            let target = target("b");
+            async move { m.connect(target, emit, ctx).await }
+        });
+        let late = tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("the replaced attempt still runs")
+            .unwrap();
+        assert_eq!(late.unwrap_err(), REPLACED);
+        seen.lock().unwrap().clear();
+        m.disconnect();
+        let late = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("the closed attempt still runs")
+            .unwrap();
+        assert_eq!(late.unwrap_err(), REPLACED);
+        assert_eq!(*seen.lock().unwrap(), vec![]);
+        assert!(m.current().is_none() && m.monitor.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_late_result_is_not_published_over_a_newer_connection() {
+        let m = ConnManager::default();
+        let old = m.end();
+        assert!(m.if_current(old, || m.use_conn(DaemonConn::Local("/tmp/a.sock".into()))));
+        let new = m.end();
+        assert!(m.current().is_none());
+        assert!(!m.if_current(old, || m.use_conn(DaemonConn::Local("/tmp/a.sock".into()))));
+        assert!(m.current().is_none());
+        assert!(m.if_current(new, || {}));
+    }
+
     #[test]
     fn backoff_grows_and_caps() {
         assert_eq!(backoff(0), Duration::from_millis(500));
@@ -1258,6 +1446,45 @@ mod tests {
     }
 
     #[test]
+    fn a_later_state_keeps_the_agent_choice_of_its_host() {
+        let seen: Arc<Mutex<Vec<ConnState>>> = Arc::default();
+        let s = seen.clone();
+        let host = |h: &str| Target {
+            kind: "ssh".into(),
+            host: Some(h.into()),
+            label: h.into(),
+        };
+        let rep = Reporter::new(Arc::new(move |c| s.lock().unwrap().push(c)), &host("a"));
+        rep.remember_agent_forward(Some(false));
+        rep.set(ConnState::new("connected", &host("a")));
+        rep.remember_agent_forward(None);
+        rep.set(ConnState::new("connected", &host("a")));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].agent_forward, Some(false));
+        assert_eq!(seen[1].agent_forward, None);
+    }
+
+    #[test]
+    fn logged_lines_leave_the_proxy_command_out() {
+        assert_eq!(
+            without_proxy_command(
+                "ssh: closed\n(h → 10.0.0.2:22 as bob via ProxyCommand `nc -X `cat p` %h`, agent /a, from ssh -G)"
+            ),
+            "ssh: closed\n(h → 10.0.0.2:22 as bob via ProxyCommand, agent /a, from ssh -G)"
+        );
+        let plain = "h → 10.0.0.2:22 via ProxyJump b";
+        assert_eq!(without_proxy_command(plain), plain);
+        let t = Target::default();
+        let failed = ConnState {
+            error: Some("closed\n(h via ProxyCommand `nc --auth pw`, from ssh -G)".into()),
+            ..ConnState::new("error", &t)
+        };
+        let line = describe_change(&ConnState::new("connecting", &t), &failed).unwrap();
+        assert!(line.contains("via ProxyCommand, from ssh -G"), "{line}");
+        assert!(!line.contains("pw"), "{line}");
+    }
+
+    #[test]
     fn conn_state_serializes_like_the_frontend_type() {
         let s = ConnState {
             phase: "installing",
@@ -1269,11 +1496,12 @@ mod tests {
             version: Some("0.1.0".into()),
             detail: Some("linux-x86_64 (8.0 MB)".into()),
             resolved: Some("devbox → d:22".into()),
+            agent_forward: Some(false),
             ..Default::default()
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
-            serde_json::json!({"phase":"installing","target":{"kind":"ssh","host":"devbox","label":"devbox"},"version":"0.1.0","detail":"linux-x86_64 (8.0 MB)","resolved":"devbox → d:22"})
+            serde_json::json!({"phase":"installing","target":{"kind":"ssh","host":"devbox","label":"devbox"},"version":"0.1.0","detail":"linux-x86_64 (8.0 MB)","resolved":"devbox → d:22","agentForward":false})
         );
         let t: Target =
             serde_json::from_value(serde_json::json!({"kind":"local","label":"Local"})).unwrap();

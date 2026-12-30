@@ -1,3 +1,4 @@
+use crate::forge::{GH, GLAB};
 use crate::git::Git;
 use crate::http::{bad, err, Request, Res};
 use crate::registry::Registry;
@@ -57,7 +58,7 @@ fn project(r: &Request) -> Res<String> {
         .ok_or_else(|| bad("project must be an absolute path"))
 }
 
-fn remote_source(repo: &str) -> Option<(&'static str, String)> {
+fn remote_source(repo: &str, known: impl Fn(&str) -> bool) -> Option<(&'static str, String)> {
     if let Some(r) = repo.strip_prefix("github.com/") {
         return Some(("github", r.into()));
     }
@@ -65,13 +66,12 @@ fn remote_source(repo: &str) -> Option<(&'static str, String)> {
         return Some(("gitlab", r.into()));
     }
     let (host, _) = repo.split_once('/')?;
-    host.contains("gitlab")
-        .then(|| ("gitlab", format!("https://{repo}")))
+    known(host).then(|| ("gitlab", format!("https://{repo}")))
 }
 
 fn implicit(project: &str) -> Option<Source> {
     let (_, repo) = main_root(&mut Git::default(), project)?;
-    remote_source(&repo).map(|(kind, target)| Source {
+    remote_source(&repo, |h| GLAB.knows(h)).map(|(kind, target)| Source {
         id: kind.into(),
         kind: kind.into(),
         target,
@@ -261,8 +261,33 @@ pub fn parse_jira(out: &str, source: &str) -> Vec<Value> {
 }
 
 fn fetch(s: &Source) -> Res<Vec<Value>> {
+    let host = s
+        .target
+        .strip_prefix("https://")
+        .and_then(|t| Some(t.split('/').next()?.to_ascii_lowercase()));
+    if let Some(h) = host.as_deref().filter(|h| !GLAB.knows(h)) {
+        return Err((
+            424,
+            format!("glab is not logged in to {h}: run glab auth login --hostname {h}"),
+        ));
+    }
     let run = |bin: &str, args: &[&str]| {
-        crate::github::run(bin, None, args, TIMEOUT).map_err(|(c, e, _)| (c, e))
+        crate::github::run_with(bin, None, args, TIMEOUT, |c| match bin {
+            "gh" => {
+                let home = if s.implicit { GH.pin(c) } else { GH.home() };
+                GH.limit_tokens(c, &home);
+            }
+            "glab" => {
+                let home = match &host {
+                    Some(h) => h.clone(),
+                    None if s.implicit => GLAB.pin(c),
+                    None => GLAB.home(),
+                };
+                GLAB.limit_tokens(c, &home);
+            }
+            _ => {}
+        })
+        .map_err(|(c, e, _)| (c, e))
     };
     match s.kind.as_str() {
         "github" => parse_github(
@@ -389,7 +414,7 @@ mod tests {
 
     #[test]
     fn remotes_map_to_an_implicit_source() {
-        let r = remote_source;
+        let r = |repo: &str| remote_source(repo, |h| h.ends_with(".acme.io"));
         assert_eq!(
             r("github.com/Acme/widget"),
             Some(("github", "Acme/widget".into()))
@@ -399,6 +424,11 @@ mod tests {
             r("gitlab.acme.io/g/w"),
             Some(("gitlab", "https://gitlab.acme.io/g/w".into()))
         );
+        assert_eq!(
+            r("code.acme.io/g/w"),
+            Some(("gitlab", "https://code.acme.io/g/w".into()))
+        );
+        assert_eq!(r("gitlab.acme.example/g/w"), None);
         assert_eq!(r("bitbucket.org/a/b"), None);
         assert_eq!(r("local:/x"), None);
     }

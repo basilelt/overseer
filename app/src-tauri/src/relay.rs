@@ -11,6 +11,8 @@ pub const ARG: &str = "--ssh-relay";
 pub const ENV_TOKEN: &str = "OVERSEER_RELAY_TOKEN";
 pub const ENV_MODE: &str = "OVERSEER_SSH_RELAY";
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(60);
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CLIENTS: usize = 32;
 
 pub struct Relay {
     pub addr: SocketAddr,
@@ -101,21 +103,8 @@ pub async fn open_with(remote: TcpStream, accept_timeout: Duration) -> io::Resul
     let want = format!("{token}\n").into_bytes();
     let task = tokio::spawn(async move {
         let mut remote = remote;
-        let accepted = tokio::time::timeout(accept_timeout, async {
-            loop {
-                let Ok((mut local, _)) = listener.accept().await else {
-                    return None;
-                };
-                let mut got = vec![0u8; want.len()];
-                let read =
-                    tokio::time::timeout(Duration::from_secs(5), local.read_exact(&mut got)).await;
-                if matches!(read, Ok(Ok(_))) && got == want {
-                    return Some(local);
-                }
-            }
-        })
-        .await;
-        if let Ok(Some(mut local)) = accepted {
+        let accepted = tokio::time::timeout(accept_timeout, authenticated(listener, want)).await;
+        if let Ok(mut local) = accepted {
             let _ = local.set_nodelay(true);
             let _ = tokio::io::copy_bidirectional(&mut local, &mut remote).await;
         }
@@ -126,6 +115,27 @@ pub async fn open_with(remote: TcpStream, accept_timeout: Duration) -> io::Resul
         peer,
         task,
     })
+}
+
+async fn authenticated(listener: TcpListener, want: Vec<u8>) -> TcpStream {
+    let mut clients = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept(), if clients.len() < MAX_CLIENTS => match accepted {
+                Ok((local, _)) => { clients.spawn(check(local, want.clone())); }
+                Err(_) => tokio::time::sleep(crate::askpass::ACCEPT_RETRY).await,
+            },
+            Some(done) = clients.join_next() => if let Ok(Some(local)) = done {
+                return local;
+            }
+        }
+    }
+}
+
+async fn check(mut local: TcpStream, want: Vec<u8>) -> Option<TcpStream> {
+    let mut got = vec![0u8; want.len()];
+    let read = tokio::time::timeout(TOKEN_TIMEOUT, local.read_exact(&mut got)).await;
+    (matches!(read, Ok(Ok(_))) && got == want).then_some(local)
 }
 
 pub fn pipe<R: Read + Send + 'static, W: Write>(
@@ -289,6 +299,30 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(out, b"ping");
+    }
+
+    #[tokio::test]
+    async fn silent_clients_do_not_delay_the_real_one() {
+        let echo = echo_server().await;
+        let remote = connect_tcp("127.0.0.1", echo.port(), "any", Duration::from_secs(5))
+            .await
+            .unwrap();
+        let relay = open(remote).await.unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..3 {
+            silent.push(TcpStream::connect(relay.addr).await.unwrap());
+        }
+        let mut local = TcpStream::connect(relay.addr).await.unwrap();
+        local
+            .write_all(format!("{}\nping", relay.token).as_bytes())
+            .await
+            .unwrap();
+        let mut buf = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(2), local.read_exact(&mut buf))
+            .await
+            .expect("the silent clients were served first")
+            .unwrap();
+        assert_eq!(&buf, b"ping");
     }
 
     #[tokio::test]

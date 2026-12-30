@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { FALLBACK_AGENTS } from '../agents';
 import type { AgentInfo } from '../types';
-import { attachProblem, ATTACH_ACCEPT, buildBody, buildDiagnostics, buildPrompt, findClone, issueTitle, labelsFor, newIssueUrl, pickSender, wantsDiagnostics, PRIVACY_URL, redact, REPORT, repoSlug, stripAnsi, UrlWatcher, isFeedbackTerm, validate, validRepo, type Form } from './feedback';
+import { attachProblem, ATTACH_ACCEPT, buildBody, buildDiagnostics, buildPrompt, findClone, hideMachines, issueTitle, labelsFor, newIssueUrl, pickSender, wantsDiagnostics, PRIVACY_URL, redact, REPORT, repoSlug, stripAnsi, UrlWatcher, isFeedbackTerm, validate, validRepo, type Form } from './feedback';
 
 const form = (over: Partial<Form> = {}): Form => ({ kind: 'bug', title: '', description: 'It crashes', attachments: [], diagnostics: null, ...over });
 const enc = new TextEncoder();
@@ -44,8 +45,20 @@ describe('title and labels', () => {
 });
 
 describe('redaction', () => {
+  it('masks every form of the table shared with the app and server logs', () => {
+    const table = JSON.parse(readFileSync(new URL('../../../../tests/fixtures/redact.json', import.meta.url), 'utf8')) as { masked: { in: string; out?: string; gone?: string[]; kept?: string[] }[]; plain: string[] };
+    for (const c of table.masked) {
+      const got = redact(c.in);
+      if (c.out !== undefined) expect(got).toBe(c.out);
+      for (const s of c.gone ?? []) expect(got).not.toContain(s);
+      for (const s of c.kept ?? []) expect(got).toContain(s);
+      expect(redact(got)).toBe(got);
+    }
+    for (const s of table.plain) expect(redact(s)).toBe(s);
+  });
+
   it('masks the same secrets as the log redaction', () => {
-    expect(redact('Authorization: Bearer abc.def-ghi')).toBe('Authorization: *** ***');
+    expect(redact('Authorization: Bearer abc.def-ghi')).toBe('Authorization: Bearer ***');
     expect(redact('url?token=s3cr3t&x=1')).toBe('url?token=***&x=1');
     expect(redact('{"token":"abc","name":"n"}')).toBe('{"token":"***","name":"n"}');
     expect(redact('GITHUB_TOKEN=ghp_ABCDEFGHijklmnop1234')).toBe('GITHUB_TOKEN=***');
@@ -58,6 +71,49 @@ describe('redaction', () => {
     expect(redact('password = hunter2 and more')).toBe('password = *** and more');
     expect(redact('ssh://bob:pa55@host:22/x')).toBe('ssh://bob:***@host:22/x');
     for (const plain of ['https://host/x?y=1', 'tokens: 5', 'task-sk-1 done', 'plain text']) expect(redact(plain)).toBe(plain);
+  });
+});
+
+describe('machine names', () => {
+  const ssh = (host: string, label = host) => ({ kind: 'ssh' as const, host, label });
+
+  it('labels known hosts, users and addresses, and keeps the rest of the line', () => {
+    const got = hideMachines('INFO conn: devbox connected, server 0.40.5\nbob@devbox: Permission denied (publickey).\ncd /home/bob/app', [ssh('devbox')], ['devbox → 10.1.2.3:22 as bob']);
+    expect(got).toBe('INFO conn: host-1 connected, server 0.40.5\nuser-1@host-1: Permission denied (publickey).\ncd /home/user-1/app');
+  });
+
+  it('learns the hosts of earlier connections from the log, jump hosts included', () => {
+    const got = hideMachines('INFO conn: work resolved: work → box.corp.lan:2222 as eve via ProxyJump gate (gate.corp.lan:22 as adm) → inner, agent /run/a\nINFO conn: gate slow\nssh: connect to host box.corp.lan port 2222: No route to host');
+    for (const name of ['work', 'corp', 'eve', 'gate', 'adm', 'inner']) expect(got).not.toMatch(new RegExp(`\\b${name}\\b`));
+    expect(got).toContain('port 2222: No route to host');
+  });
+
+  it('drops the proxy command of older logs', () => {
+    expect(hideMachines('(h1 → 10.0.0.2:22 via ProxyCommand `nc -X `cat pw` %h`, from ssh -G)')).toBe('(host-1 → address-1:22 via ProxyCommand, from ssh -G)');
+  });
+
+  it('labels addresses but not loopback, versions or the local host', () => {
+    expect(hideMachines('/home/bob/data/home/.overseer/state and C:\\\\Users\\\\eve\\\\x')).toBe('/home/user-2/data/home/.overseer/state and C:\\\\Users\\\\user-1\\\\x');
+    expect(hideMachines('INFO conn: ws resolved: ws → 2001:db8::1:22 as carol\nssh: connect to host 2001:db8::1 port 22: refused\nfrom fe80::2%eth0 at 16:28:57')).toBe('INFO conn: host-1 resolved: host-1 → address-1:22 as user-1\nssh: connect to host address-1 port 22: refused\nfrom address-2 at 16:28:57');
+    expect(hideMachines('--- App log\nthe server is up', [ssh('app'), ssh('server')])).toBe('--- App log\nthe server is up');
+    expect(hideMachines('direct carol@fd00::5:22 connecting\nConnection closed by fdab::cafe port 22')).toBe('direct user-1@address-1:22 connecting\nConnection closed by address-2 port 22');
+    expect(hideMachines('direct carol@2001:db8:1:2:3:4:5:6:22 connecting')).toBe('direct user-1@address-1:22 connecting');
+    const code = 'use a::b::c, dead::beef and src/a.ts → b.ts:12';
+    expect(hideMachines(code)).toBe(code);
+    expect(hideMachines('C:\\Users\\Alice Smith\\x')).toBe('C:\\Users\\user-1\\x');
+    expect(hideMachines('peer 192.168.1.20:4000 and [fe80::1%eth0]:22')).toBe('peer address-1:4000 and [address-2]:22');
+    const plain = 'listening on 127.0.0.1:4870, [::1]:80, localhost, Local, server 0.40.5, v1.2.3.4x';
+    expect(hideMachines(plain, [{ kind: 'local', label: 'Local' }])).toBe(plain);
+  });
+
+  it('gives a saved direct host a label without touching its id', () => {
+    expect(hideMachines('h1 term; My Pi connected', [{ kind: 'direct', host: 'h1', label: 'My Pi' }])).toBe('h1 term; host-1 connected');
+  });
+
+  it('is part of the diagnostics', () => {
+    const d = buildDiagnostics({ appVersion: '1', os: 'linux', arch: 'x', serverVersion: '1', hostOs: '', hostArch: '', mode: 'ssh', crash: 'at devbox', appLog: ['devbox up'], serverLog: ['devbox here'], targets: [ssh('bob@devbox:2222', 'devbox')] });
+    expect(d).not.toContain('devbox');
+    expect(d.match(/host-1/g)).toHaveLength(3);
   });
 });
 

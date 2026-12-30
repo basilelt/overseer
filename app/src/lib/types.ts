@@ -649,6 +649,8 @@ export interface ConnState {
   attempt?: number;
   detail?: string;
   resolved?: string;
+  agentForward?: boolean;
+  passwordNotSaved?: boolean;
   prompt?: ConnPrompt;
   server?: ServerUpdate;
 }
@@ -683,6 +685,7 @@ export interface ConnPrompt {
   text: string;
   fingerprint?: string;
   host?: string;
+  warning?: string;
 }
 
 export interface Port {

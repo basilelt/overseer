@@ -114,3 +114,48 @@ fn unknown_command_prints_usage_and_fails() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stdout).contains("usage: scripts/dev.sh"));
 }
+
+#[test]
+fn the_checkout_launcher_builds_in_its_own_folder_and_runs_in_the_callers() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("ov-launcher-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, caller) = (base.join("check out"), base.join("caller"));
+    for d in [root.join("bin"), base.join("path"), caller.clone()] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let script = |path: PathBuf, text: &str| {
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/overseer");
+    script(
+        root.join("bin/overseer"),
+        &std::fs::read_to_string(source).unwrap(),
+    );
+    script(
+        base.join("path/cargo"),
+        "#!/bin/sh\npwd > \"$OUT\"\nmkdir -p target/release\nprintf '#!/bin/sh\\npwd\\necho \"$@\"\\n' > target/release/overseer\nchmod +x target/release/overseer\n",
+    );
+    let run = || {
+        ok(&Command::new(root.join("bin/overseer"))
+            .args(["ls", "--all"])
+            .current_dir(&caller)
+            .env("OUT", base.join("built-in"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", base.join("path").display()),
+            )
+            .output()
+            .unwrap())
+    };
+    let real = |p: &Path| p.canonicalize().unwrap().display().to_string();
+    let want = format!("{}\nls --all\n", real(&caller));
+    assert_eq!(run(), want);
+    let built = std::fs::read_to_string(base.join("built-in")).unwrap();
+    assert_eq!(built.trim(), real(&root));
+    std::fs::remove_file(base.join("built-in")).unwrap();
+    assert_eq!(run(), want);
+    assert!(!base.join("built-in").exists(), "built again");
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -26,12 +26,18 @@ else
       src/* | api/* | tests/* | board/* | contract/wire.rs | Cargo.toml | Cargo.lock | build.rs) rust=true app=true windows=true ;;
     esac
     case $f in
+      scripts/windows-state-access.ps1) windows=true ;;
+    esac
+    case $f in
       app/src-tauri/gen/* | app/fastlane/*) ;;
       app/* | scripts/perf-cpu.sh) app=true ;;
       contract/*) app=true rust=true ;;
     esac
     case $f in
       app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
+    esac
+    case $f in
+      app/src-tauri/*) windows=true ;;
     esac
     case $f in
       src/procs.rs | src/ports.rs | src/review/watch.rs | Cargo.toml) macos_procs=true ;;
