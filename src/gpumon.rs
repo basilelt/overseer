@@ -143,6 +143,8 @@ pub fn nvidia_pci(root: &Path) -> Vec<PathBuf> {
         .filter(|d| {
             text(&d.join("vendor")).as_deref().and_then(pci_vendor) == Some(0x10de)
                 && text(&d.join("class")).is_some_and(|c| c.starts_with("0x03"))
+                && std::fs::read_link(d.join("driver"))
+                    .is_ok_and(|l| l.file_name().is_some_and(|n| n == "nvidia"))
         })
         .collect();
     out.sort();
@@ -157,13 +159,15 @@ pub fn open_nvidia() -> Option<Box<dyn Backend>> {
     Smi::detect().map(|s| Box::new(s) as Box<dyn Backend>)
 }
 
+const RETRY_TICKS: u32 = 30;
+
 type Opener = Box<dyn FnMut() -> Option<Box<dyn Backend>> + Send>;
 
 pub struct Gated {
     devs: Vec<PathBuf>,
     open: Opener,
     inner: Option<Box<dyn Backend>>,
-    tried: bool,
+    wait: u32,
     last: Vec<(String, String)>,
 }
 
@@ -173,7 +177,7 @@ impl Gated {
             devs,
             open,
             inner: None,
-            tried: false,
+            wait: 0,
             last: vec![],
         }
     }
@@ -181,7 +185,7 @@ impl Gated {
 
 impl Backend for Gated {
     fn read(&mut self) -> Reading {
-        if self.devs.iter().all(|d| runtime_asleep(d)) {
+        if self.devs.iter().any(|d| runtime_asleep(d)) {
             let names = if self.last.is_empty() {
                 vec![("nvidia0".to_string(), "NVIDIA GPU".to_string())]
             } else {
@@ -203,9 +207,12 @@ impl Backend for Gated {
                 procs: vec![],
             };
         }
-        if self.inner.is_none() && !self.tried {
-            self.tried = true;
-            self.inner = (self.open)();
+        if self.inner.is_none() {
+            if self.wait == 0 {
+                self.inner = (self.open)();
+                self.wait = RETRY_TICKS;
+            }
+            self.wait = self.wait.saturating_sub(1);
         }
         let Some(inner) = self.inner.as_mut() else {
             return Reading::default();
@@ -1067,11 +1074,25 @@ mod tests {
     }
 
     fn pci(root: &Path, addr: &str, vendor: &str, class: &str, status: &str) -> PathBuf {
+        pci_drv(root, addr, vendor, class, status, "nvidia")
+    }
+
+    fn pci_drv(
+        root: &Path,
+        addr: &str,
+        vendor: &str,
+        class: &str,
+        status: &str,
+        driver: &str,
+    ) -> PathBuf {
         let d = root.join(addr);
         fs::create_dir_all(d.join("power")).unwrap();
         fs::write(d.join("vendor"), vendor).unwrap();
         fs::write(d.join("class"), class).unwrap();
         fs::write(d.join("power/runtime_status"), status).unwrap();
+        let drv = root.join("drivers").join(driver);
+        fs::create_dir_all(&drv).unwrap();
+        let _ = std::os::unix::fs::symlink(&drv, d.join("driver"));
         d
     }
 
@@ -1137,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn one_awake_nvidia_gpu_keeps_reading_and_a_failed_open_is_not_retried() {
+    fn one_suspended_gpu_among_several_is_never_opened_or_read() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         use std::sync::Arc;
         let r = tmp("gate2");
@@ -1153,9 +1174,52 @@ mod tests {
             }),
         );
         for _ in 0..3 {
+            assert!(g.read().gpus[0].asleep);
+        }
+        assert_eq!(opens.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_failed_open_is_retried_later_and_then_works() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let r = tmp("gate3");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let opens = Arc::new(AtomicUsize::new(0));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (o, rd) = (opens.clone(), reads.clone());
+        let mut g = Gated::new(
+            vec![a],
+            Box::new(move || {
+                if o.fetch_add(1, SeqCst) == 0 {
+                    None
+                } else {
+                    Some(Box::new(Count(rd.clone())) as Box<dyn Backend>)
+                }
+            }),
+        );
+        for _ in 0..RETRY_TICKS {
             assert!(g.read().gpus.is_empty());
         }
         assert_eq!(opens.load(SeqCst), 1);
+        assert_eq!(g.read().gpus[0].name, "GTX");
+        assert_eq!(opens.load(SeqCst), 2);
+        g.read();
+        assert_eq!(opens.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn nvidia_cards_on_another_driver_are_not_gated() {
+        let r = tmp("pci-nouveau");
+        pci_drv(
+            &r,
+            "0000:01:00.0",
+            "0x10de\n",
+            "0x030000\n",
+            "suspended\n",
+            "nouveau",
+        );
+        assert!(nvidia_pci(&r).is_empty());
     }
 
     #[test]
