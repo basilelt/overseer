@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REPLAY_FRAME, replayGuard, replayPaint } from './termreplay';
+import { version as own } from '../../../package.json';
+import { REPLAY_FRAME, answersEveryReport, replayGuard, replayPaint } from './termreplay';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -35,6 +36,26 @@ describe('replayGuard', () => {
     expect(g.strip(CPR)).toBe(CPR);
     expect(g.strip('\x1b[1;2R')).toBe('\x1b[1;2R');
     expect(g.strip('c')).toBe('c');
+  });
+
+  it('lets the terminal answer what a daemon before 1.0 leaves unanswered', () => {
+    let version: string | undefined = '0.40.4';
+    const g = replayGuard(100, Date.now, () => version);
+    const all = '\x1b[?62;22c\x1b[>1;10;0c\x1b[0n';
+    expect(g.strip(all)).toBe('\x1b[>1;10;0c\x1b[0n');
+    g.begin();
+    expect(g.strip(all)).toBe('');
+    vi.advanceTimersByTime(100);
+    version = '1.0.0';
+    expect(g.strip(all)).toBe('');
+    version = undefined;
+    expect(g.strip(all)).toBe('');
+  });
+
+  it('trusts a daemon of its own version, even before 1.0', () => {
+    expect(answersEveryReport(own)).toBe(true);
+    expect(answersEveryReport('0.39.0')).toBe(false);
+    expect(answersEveryReport('1.0.0')).toBe(true);
   });
 
   it('strips each report out of several answered at once and keeps the rest', () => {

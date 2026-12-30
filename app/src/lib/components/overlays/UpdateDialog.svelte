@@ -16,7 +16,7 @@
   }
 </script>
 
-<Modal title={ut('title')} {onclose} width={480}>
+<Modal closeOnEscape title={ut('title')} {onclose} width={480}>
   {#if updater.phase === 'checking'}
     <p class="muted">{ut('checking')}</p>
   {:else if updater.phase === 'current'}

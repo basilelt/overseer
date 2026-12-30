@@ -166,7 +166,7 @@
     const mode = nativeMenu({ tauri: isTauri(), phone: phoneOrMobile() }, target, selection);
     if (mode === 'native') return;
     e.preventDefault();
-    if (mode === 'copy') app.openMenu(e, '', [{ label: t('chat.copy'), icon: Copy, run: () => void app.client?.copyText(selection).catch(() => {}) }]);
+    if (mode === 'copy') app.openMenu(e, '', [{ label: t('chat.copy'), icon: Copy, run: () => void app.copyText(selection) }]);
   }
 
   function onKey(e: KeyboardEvent) {

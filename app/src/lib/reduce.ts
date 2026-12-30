@@ -56,7 +56,9 @@ export function touchedKey(e: DaemonEvent): string | null {
     const id = d?.id ?? d?.task?.id;
     return id ? `task:${id}` : null;
   }
-  return null;
+  const [, kind, op] = /^(workspace|folder|group)\.(created|updated|deleted)$/.exec(e.type) ?? [];
+  const id = op === 'deleted' ? d?.id : kind && d?.[kind]?.id;
+  return id ? `${kind}:${id}` : null;
 }
 
 export function mergeFetched<T>(fetched: T[], current: T[], kind: string, key: (t: T) => string, touched: Touched, since: number): T[] {

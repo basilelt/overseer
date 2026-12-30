@@ -128,7 +128,7 @@ describe('authentication', () => {
     const p = sshConnect(server.client, { user: 'u', key: signingKeyOf(await generateKey()), verifyHostKey: async () => true });
     server.start();
     await expect(p).rejects.toMatchObject({ code: 'auth' });
-    await vi.waitFor(() => expect(server.clientDisconnected).toBe('no more authentication methods available'));
+    await until(() => server.clientDisconnected === 'no more authentication methods available');
   });
 
   it('skips the authentication banner', async () => {
@@ -153,7 +153,7 @@ describe('strict kex and extensions', () => {
   it('resets sequence numbers after NEWKEYS when both sides agree', async () => {
     const c = await connectMock();
     await c.server.sendPacket(Uint8Array.of(77));
-    await vi.waitFor(() => expect(c.server.log.some((l) => l.startsWith('unimplemented:'))).toBe(true));
+    await until(() => c.server.log.some((l) => l.startsWith('unimplemented:')));
     expect(c.server.log.find((l) => l.startsWith('unimplemented:'))).toBe('unimplemented:3');
     c.session.close();
   });
@@ -161,7 +161,7 @@ describe('strict kex and extensions', () => {
   it('keeps counting sequence numbers when the server does not offer strict kex', async () => {
     const c = await connectMock({ strict: false });
     await c.server.sendPacket(Uint8Array.of(77));
-    await vi.waitFor(() => expect(c.server.log.some((l) => l.startsWith('unimplemented:'))).toBe(true));
+    await until(() => c.server.log.some((l) => l.startsWith('unimplemented:')));
     expect(c.server.log.find((l) => l.startsWith('unimplemented:'))).toBe('unimplemented:6');
     c.session.close();
   });
@@ -255,7 +255,7 @@ describe('failure paths', () => {
   it('answers unknown messages with UNIMPLEMENTED carrying the sequence number', async () => {
     const c = await connectMock();
     await c.server.sendPacket(Uint8Array.of(77));
-    await vi.waitFor(() => expect(c.server.log).toContain('unimplemented:3'));
+    await until(() => c.server.log.includes('unimplemented:3'));
     c.session.close();
   });
 });
@@ -278,7 +278,7 @@ describe('session lifecycle', () => {
     await c.server.sendPacket(new Writer().u8(MSG.IGNORE).string('x').finish());
     await c.server.sendPacket(new Writer().u8(MSG.DEBUG).bool(false).string('hi').string('').finish());
     await c.server.sendPacket(new Writer().u8(MSG.CHANNEL_OPEN).string('x11').u32(5).u32(1).u32(1).finish());
-    await vi.waitFor(() => expect(c.server.log.filter((l) => l === `msg:${MSG.REQUEST_FAILURE}` || l === `msg:${MSG.CHANNEL_OPEN_FAILURE}`)).toHaveLength(2));
+    await until(() => c.server.log.filter((l) => l === `msg:${MSG.REQUEST_FAILURE}` || l === `msg:${MSG.CHANNEL_OPEN_FAILURE}`).length === 2);
     c.session.close();
   });
 
@@ -327,12 +327,14 @@ describe('session lifecycle', () => {
     const ch = await c.session.exec('cat');
     ch.onData = (d) => received.push(...d);
     await ch.write(Uint8Array.of(1, 2));
-    await vi.waitFor(() => expect(received).toEqual([1, 2]));
+    await until(() => received.length >= 2);
+    expect(received).toEqual([1, 2]);
     const before = c.server.sessionId;
     await c.server.rekey();
     await ch.write(Uint8Array.of(3, 4));
     await ch.write(Uint8Array.of(5));
-    await vi.waitFor(() => expect(received).toEqual([1, 2, 3, 4, 5]));
+    await until(() => received.length >= 5);
+    expect(received).toEqual([1, 2, 3, 4, 5]);
     expect(c.server.sessionId).toBe(before);
     expect(c.fingerprints).toHaveLength(1);
     c.session.close();

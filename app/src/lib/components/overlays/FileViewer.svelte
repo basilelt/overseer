@@ -52,9 +52,7 @@
     };
   });
 
-  function copy() {
-    app.client?.copyText(file.path).then(() => app.notify(t('file.copied')), () => {});
-  }
+  const copy = () => app.copyText(file.path, t('file.copied'));
 
   async function download() {
     const client = app.client;

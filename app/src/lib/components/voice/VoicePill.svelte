@@ -41,7 +41,7 @@
     position: fixed;
     left: 50%;
     transform: translateX(-50%);
-    bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(96px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
     z-index: var(--z-record);
     display: flex;
     align-items: center;
@@ -56,14 +56,14 @@
   }
   .pill.phone {
     bottom: auto;
-    top: calc(56px + env(safe-area-inset-top, 0px));
+    top: calc(56px + var(--safe-top, env(safe-area-inset-top, 0px)));
     width: max-content;
   }
   .pill.lifted {
-    bottom: calc(140px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(140px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .pill.phone.lifted {
-    top: calc(100px + env(safe-area-inset-top, 0px));
+    top: calc(100px + var(--safe-top, env(safe-area-inset-top, 0px)));
     bottom: auto;
   }
   .pill.err {

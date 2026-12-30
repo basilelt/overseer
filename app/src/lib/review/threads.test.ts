@@ -37,6 +37,8 @@ describe('comment box', () => {
     expect(D.keyAction({ key: 'Enter', metaKey: true })).toBe('submit');
     expect(D.keyAction({ key: 'Enter' })).toBeNull();
     expect(D.keyAction({ key: 'Escape' })).toBe('cancel');
+    expect(D.keyAction({ key: 'Escape', isComposing: true })).toBeNull();
+    expect(D.keyAction({ key: 'Escape', keyCode: 229 })).toBeNull();
     let s = D.finish(D.extend(D.begin('a.rs', 'old', 2), 'a.rs', 'old', 3))!;
     expect(D.ready(s)).toBe(false);
     s = D.suggest(D.setBody(s, 'Rename'), ['let a = 1;', 'let b = 2;']);
