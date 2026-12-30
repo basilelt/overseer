@@ -369,6 +369,9 @@ Station counters as one text line. `--json` prints the full status object (`stat
 
 Prints the Board URL (with its token) of the running daemon; see section 5.
 
+Names and folders that contain control characters are shown with `�` in their place in the text
+output; `--json` keeps them as they are.
+
 ### `resume`
 
 Relaunches a line that is not running, in its cwd, with its original flags:
@@ -378,7 +381,10 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
 
-`--print` only prints the command. A running line is refused (attach to its pane instead).
+`--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
+shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
+character in it (a line break, for example) is refused, as no quoting carries it safely everywhere.
+A running line is refused (attach to its pane instead).
 
 `--attach` (what a remote resume runs on the far side): resume in the held pane or a new detached
 session `sb-...`, then `tmux attach` to it; a line already running in a pane is attached to.
@@ -1751,7 +1757,8 @@ request, the event stream, every terminal and every forwarded port over that one
 Static Linux binaries: `make dist` (`dist/overseer-<version>-x86_64-unknown-linux-musl`, and
 `aarch64-…` when `aarch64-linux-musl-gcc` is installed or on an arm64 runner); macOS binaries are
 built on the macOS CI runner. On Windows the daemon listens on loopback TCP with a token in
-`<state>\daemon.json` instead of a socket (ADR 0023).
+`<state>\daemon.json` instead of a socket (ADR 0023). A state folder outside your Windows profile
+(`OVERSEER_STATE_DIR`) is opened to you, SYSTEM and administrators only.
 
 ### 14.4a Ports
 

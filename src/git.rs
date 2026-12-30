@@ -471,14 +471,14 @@ pub fn git_dirs(dir: &str) -> Option<(PathBuf, PathBuf)> {
     if dot.is_dir() {
         return Some((dot.clone(), dot));
     }
-    let text = std::fs::read_to_string(&dot).ok()?;
+    let text = crate::util::read_small(&dot, 64 << 10).ok()?;
     let gd = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     let gd = if gd.is_absolute() {
         gd
     } else {
         Path::new(dir).join(gd)
     };
-    let common = std::fs::read_to_string(gd.join("commondir"))
+    let common = crate::util::read_small(&gd.join("commondir"), 64 << 10)
         .ok()
         .map(|c| {
             let c = PathBuf::from(c.trim());

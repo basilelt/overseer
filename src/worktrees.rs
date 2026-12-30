@@ -493,7 +493,7 @@ pub(crate) fn admin_dir(path: &str) -> Option<PathBuf> {
     if dotgit.is_dir() {
         return Some(dotgit);
     }
-    let s = std::fs::read_to_string(&dotgit).ok()?;
+    let s = crate::util::read_small(&dotgit, 64 << 10).ok()?;
     let g = s.trim().strip_prefix("gitdir:")?.trim();
     let p = Path::new(g);
     Some(if p.is_absolute() {
