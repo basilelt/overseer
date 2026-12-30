@@ -2703,6 +2703,7 @@ overseer relay --listen 127.0.0.1:8022
 - `--max-conns N` (default 16) connections to a target at once; more get a 503. When clients reach the
   relay directly, one address (one /64 for IPv6) gets at most three quarters of them; behind a proxy on
   the same machine, as below, all clients share them. A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+  A client that sends nothing for 60 s is asked for a sign of life, and one that does not answer within another 60 s loses its slot.
 
 Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
 TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
@@ -2724,7 +2725,11 @@ first connection, or `overseer` on the `PATH`); the web app starts the daemon th
    shows the browser's public key and a command to append it to `~/.ssh/authorized_keys`. An existing
    unencrypted OpenSSH ed25519 key can be imported instead (it is imported without the ability to
    read it back).
-4. After that, reloads, sleep and network changes reconnect on their own.
+4. After that, reloads, sleep, network changes and daemon restarts reconnect on their own, and the
+   board is read again each time. While the server cannot be reached the app shows "Reconnecting" and
+   waits longer between tries, up to 30 s. It does not try while the page is in the background or the
+   device is offline, and starts again at once when you come back. Only a changed host key, a refused
+   device key or a server without `overseer` stops it and asks you to act.
 
 ### Security model
 

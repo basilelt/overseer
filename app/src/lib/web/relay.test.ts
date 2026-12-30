@@ -43,7 +43,7 @@ describe('relayUrl', () => {
 
 describe('connectRelay', () => {
   it('resolves on open and passes bytes both ways', async () => {
-    const p = connectRelay('wss://r/ssh?to=a%3A22', WS);
+    const p = connectRelay('wss://r/ssh?to=a%3A22', undefined, WS);
     const ws = FakeWs.last;
     ws.onopen!();
     const t = await p;
@@ -67,22 +67,36 @@ describe('connectRelay', () => {
   });
 
   it('reports an unreachable relay without leaking the query', async () => {
-    const p = connectRelay('wss://r/ssh?to=secret%3A22', WS);
+    const p = connectRelay('wss://r/ssh?to=secret%3A22', undefined, WS);
     FakeWs.last.onerror!();
     await expect(p).rejects.toThrow(relayError('wss://r/ssh'));
-    const q = connectRelay('wss://r/ssh?to=a', WS);
+    const q = connectRelay('wss://r/ssh?to=a', undefined, WS);
     FakeWs.last.onclose!({ reason: '' });
     await expect(q).rejects.toThrow('wss://r/ssh');
   });
 
   it('tags the failures with stable codes', async () => {
-    const p = connectRelay('wss://r/ssh', WS);
+    const p = connectRelay('wss://r/ssh', undefined, WS);
     FakeWs.last.onerror!();
     await expect(p).rejects.toMatchObject({ code: 'relayUnreachable' });
     expect(() => relayUrl('https://r/ssh', 'a', 22)).toThrowError(expect.objectContaining({ code: 'relayScheme' }));
   });
 
   it('rejects when the browser refuses the address', async () => {
-    await expect(connectRelay('wss://throws', WS)).rejects.toThrow('bad url');
+    await expect(connectRelay('wss://throws', undefined, WS)).rejects.toThrow('bad url');
+  });
+
+  it('closes a socket that is still connecting when the dial is given up, and leaves an open one alone', async () => {
+    const ctl = new AbortController();
+    const p = connectRelay('wss://r/ssh', ctl.signal, WS);
+    ctl.abort();
+    await expect(p).rejects.toThrow('Cancelled');
+    expect(FakeWs.last.closed).toBe(true);
+    const later = new AbortController();
+    const q = connectRelay('wss://r/ssh', later.signal, WS);
+    FakeWs.last.onopen!();
+    await q;
+    later.abort();
+    expect(FakeWs.last.closed).toBe(false);
   });
 });
