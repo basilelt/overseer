@@ -32,7 +32,7 @@
 
 <style>
   .body {
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     line-height: 1.55;
     user-select: text;
     -webkit-user-select: text;
@@ -47,9 +47,9 @@
   }
   code {
     font-family: var(--mono);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     padding: 1px 4px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
   }
   .code {
@@ -58,7 +58,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     border: 1px solid var(--border);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     overflow-x: auto;
   }
   .sugg {
@@ -72,7 +72,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 4px 4px 4px 10px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--border);
@@ -80,11 +80,11 @@
   }
   .small {
     height: 22px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     padding: 0 8px;
   }
   .lines {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     overflow-x: auto;
   }
   .sl {

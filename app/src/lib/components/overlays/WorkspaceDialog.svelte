@@ -141,7 +141,7 @@
   }
   .field > label,
   label > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -149,14 +149,14 @@
     flex-direction: row;
     align-items: center;
     gap: 8px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   small {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
 </style>

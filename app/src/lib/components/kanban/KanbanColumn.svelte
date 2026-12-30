@@ -110,19 +110,19 @@
   .bar {
     width: 3px;
     height: 12px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--c);
   }
   h3 {
     margin: 0;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-2);
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
@@ -147,12 +147,12 @@
     border: 1px dashed var(--accent);
     border-radius: var(--radius);
     color: var(--accent);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .empty {
     padding: 18px 0;
     text-align: center;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .rail {
     flex: 1;
@@ -169,7 +169,7 @@
   }
   .vlabel {
     writing-mode: vertical-rl;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;

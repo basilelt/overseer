@@ -86,7 +86,7 @@
     height: 20px;
     padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: none;
     color: var(--text-2);
     opacity: 0;
@@ -125,7 +125,7 @@
     width: calc(100% - 20px);
     padding: 0 8px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius);
     background: var(--session-row-bg);
     text-align: left;
     min-width: 0;
@@ -176,7 +176,7 @@
     width: auto;
     height: 10px;
     background: none;
-    font-size: 10px;
+    font-size: var(--fs-2xs);
     font-weight: 700;
     letter-spacing: -1px;
   }
@@ -197,7 +197,7 @@
     flex: 1 1 0;
     min-width: 0;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -211,7 +211,7 @@
   .age {
     flex: none;
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
   }
@@ -225,7 +225,7 @@
     margin-left: 12px;
     width: calc(100% - 12px);
     padding: 0 10px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
   }
   @media (hover: none) {
     .wrap.agent .note {
@@ -261,9 +261,9 @@
   }
   :global(:root.phone) .action,
   :global(:root.phone) .age {
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   :global(:root.phone) .chev {
-    font-size: 18px;
+    font-size: var(--fs-2xl);
   }
 </style>

@@ -27,10 +27,10 @@
     height: 22px;
     padding: 0 2px 0 9px;
     border: 1px solid var(--accent);
-    border-radius: 11px;
+    border-radius: var(--radius-xl);
     background: var(--accent-soft);
     color: var(--text);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     white-space: nowrap;
   }
@@ -44,7 +44,7 @@
     height: 18px;
     padding: 0 8px;
     border: 0;
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     background: var(--surface);
     color: var(--text);
     font: inherit;
@@ -56,8 +56,8 @@
   .compact {
     height: 36px;
     padding: 0 0 0 10px;
-    border-radius: 18px;
-    font-size: 12px;
+    border-radius: var(--radius-2xl);
+    font-size: var(--fs-sm);
   }
   .compact .exit {
     display: grid;
@@ -65,7 +65,7 @@
     width: 34px;
     height: 34px;
     padding: 0;
-    border-radius: 17px;
+    border-radius: var(--radius-2xl);
     background: transparent;
   }
 </style>

@@ -434,13 +434,13 @@
     margin: 0;
   }
   .small {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     margin: 0;
   }
   .field {
     display: grid;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .field > span {
     color: var(--text-2);
@@ -452,7 +452,7 @@
   .refused {
     margin: 0;
     padding: 0 0 0 16px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   textarea {
     resize: vertical;
@@ -470,9 +470,9 @@
   }
   .seg button {
     padding: 3px 12px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .seg button.on {
     background: var(--surface);
@@ -486,7 +486,7 @@
     padding: 8px 10px;
     border: 1px dashed var(--border);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .drop.on {
     border-color: var(--accent, var(--text-2));
@@ -496,7 +496,7 @@
     padding: 0;
     color: var(--text);
     text-decoration: underline;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .preview-toggle {
     justify-self: start;
@@ -516,8 +516,8 @@
     gap: 2px;
     padding: 1px 2px 1px 8px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
   }
   .rec {
     display: flex;
@@ -526,20 +526,20 @@
     padding: 6px 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .check {
     display: flex;
     align-items: flex-start;
     gap: 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .check span {
     display: grid;
   }
   .check small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .preview {
     margin: 0;
@@ -550,7 +550,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     user-select: text;
@@ -576,7 +576,7 @@
   }
   .link {
     display: block;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     overflow-wrap: anywhere;
     margin-bottom: 6px;
   }

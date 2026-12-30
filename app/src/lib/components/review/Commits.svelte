@@ -47,7 +47,7 @@
     align-items: center;
     gap: 6px;
     padding: 8px 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text);
     text-align: left;
@@ -71,7 +71,7 @@
     align-items: center;
     gap: 10px;
     padding: 6px 10px 6px 30px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     min-width: 0;
   }
   li + li {
@@ -102,9 +102,9 @@
   }
   .since {
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     opacity: 0;
   }
   li:hover .since,

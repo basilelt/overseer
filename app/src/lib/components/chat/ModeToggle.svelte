@@ -28,7 +28,7 @@
     min-height: 22px;
     padding: 0 7px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: none;
     color: var(--text-3);
     font: 11.5px var(--font);

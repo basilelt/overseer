@@ -370,7 +370,7 @@
     gap: 8px;
   }
   .title {
-    font-size: 15px;
+    font-size: var(--fs-xl);
     font-weight: 600;
     line-height: 1.35;
     overflow-wrap: anywhere;
@@ -396,7 +396,7 @@
     min-width: 0;
   }
   .edit .field > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -406,7 +406,7 @@
   }
   .edit .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
   .edit input[aria-invalid='true'] {
@@ -432,12 +432,12 @@
     align-items: center;
     gap: 8px;
     margin-top: 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .desc {
     margin: 10px 0 0;
-    font-size: 13px;
+    font-size: var(--fs-md);
     color: var(--text-2);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -446,7 +446,7 @@
   }
   h4 {
     margin: 0 0 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -457,8 +457,8 @@
     align-items: center;
     gap: 4px;
     padding: 0 6px;
-    border-radius: 4px;
-    font-size: 11px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
     line-height: 18px;
     white-space: nowrap;
   }
@@ -495,7 +495,7 @@
     border: 1px solid var(--border);
     border-left: 3px solid var(--st-done);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .votes li.no {
     border-left-color: var(--st-failed);
@@ -521,7 +521,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .list {
     display: flex;
@@ -555,17 +555,17 @@
     display: flex;
     gap: 8px;
     margin-bottom: 2px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .text {
-    font-size: 13px;
+    font-size: var(--fs-md);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
   .empty {
     margin: auto;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .compose {
     display: flex;
@@ -582,6 +582,6 @@
   }
   .hint {
     margin: 6px 0 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

@@ -88,6 +88,10 @@ Every minor or major release (`x.y.0` or `x.0.0`) ships a tour of what it adds; 
 
 For any change to what the app shows, build the frontend in mock mode (`VITE_MOCK=1 pnpm exec vite build`), serve it with `pnpm exec vite preview`, and take headless Chromium screenshots of the touched views (desktop 1440×900 light and dark, phone 390×844 with `?phone=1`; `?theme=light|dark`). Look at every screenshot and fix overlaps, overflow, clipped text and unreadable contrast before pushing. Stop the preview server and the browser afterwards.
 
+## Design system
+
+`DESIGN.md` and `PRODUCT.md` (repo root) are the source of truth for the UI; the tokens live in `app/src/app.css` (colors, `--fs-*` type scale, `--radius-*`, `--z-*`, `--ease`). Style blocks never contain raw colors, px `font-size` or px `border-radius`: `app/src/lib/design/guard.test.ts` fails when a file exceeds its allowance in `baseline.json`, which only ever shrinks (regenerate with `UPDATE_DESIGN_BASELINE=1 pnpm exec vitest run src/lib/design` after removing raw values). Add a token to `app.css` (light, dark and palettes) and document it in `DESIGN.md` rather than a literal.
+
 ## One way to do each thing
 
 Every command has one home. Before adding a button, menu entry or shortcut, check whether the command palette (Ctrl/Cmd+P) already does it; if it does, do not add another entry point.

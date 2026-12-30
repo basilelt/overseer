@@ -282,11 +282,11 @@
   }
   .detail {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .section {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 500;
     color: var(--text-3);
     padding: 10px 10px 4px;
@@ -305,7 +305,7 @@
     align-items: center;
     gap: 8px;
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .progress {
     padding: 4px 0;
@@ -319,7 +319,7 @@
   }
   .resolved {
     margin: -6px 0 12px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     overflow-wrap: anywhere;
     user-select: text;
@@ -376,7 +376,7 @@
   pre {
     margin: 6px 0 0;
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--text-2);
@@ -390,7 +390,7 @@
     margin-top: 10px;
     padding: 10px 10px 2px;
     border-top: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     line-height: 1.4;
   }

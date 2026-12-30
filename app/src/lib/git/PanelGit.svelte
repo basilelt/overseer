@@ -100,7 +100,7 @@
     margin: 0;
     padding: 14px 12px;
     color: var(--text-3);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .wt {
     display: flex;
@@ -113,7 +113,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     text-align: left;
     cursor: pointer;
   }
@@ -132,7 +132,7 @@
     white-space: nowrap;
   }
   .n {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
 </style>

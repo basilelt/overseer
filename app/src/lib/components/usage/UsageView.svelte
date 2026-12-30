@@ -233,15 +233,11 @@
 
 <style>
   .use {
-    --use-warn: #b45309;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    font-size: 13px;
+    font-size: var(--fs-md);
     min-width: 0;
-  }
-  :global(:root[data-theme='dark']) .use {
-    --use-warn: #f59e0b;
   }
   .head {
     display: flex;
@@ -261,11 +257,11 @@
     text-align: center;
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     margin: 0;
   }
   .tiny {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     margin: 0;
   }
   .seg {
@@ -276,7 +272,7 @@
   }
   .seg button {
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .seg button.on {
@@ -291,7 +287,7 @@
     align-items: center;
     gap: 4px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     color: var(--text-2);
@@ -329,8 +325,8 @@
     align-items: center;
     gap: 8px;
     padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     cursor: pointer;
     white-space: nowrap;
   }
@@ -349,7 +345,7 @@
   }
   .block h3 {
     margin: 0 0 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-2);
   }
@@ -379,7 +375,7 @@
     min-width: 0;
   }
   .card.warn {
-    border-color: color-mix(in srgb, var(--use-warn) 45%, var(--border));
+    border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
   }
   .card.crit {
     border-color: color-mix(in srgb, var(--st-failed) 45%, var(--border));
@@ -404,7 +400,7 @@
   .hit {
     margin: 0;
     color: var(--st-failed);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .gauge {
     display: grid;
@@ -414,13 +410,13 @@
   }
   .wkey {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .bar {
     display: block;
     height: 6px;
     background: var(--surface-2);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     overflow: hidden;
   }
   .fill {
@@ -432,7 +428,7 @@
     text-align: right;
   }
   .pct.warn {
-    color: var(--use-warn);
+    color: var(--warn);
   }
   .pct.crit {
     color: var(--st-failed);
@@ -460,14 +456,14 @@
   }
   .stat .k {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .stat .v {
-    font-size: 18px;
+    font-size: var(--fs-2xl);
     font-weight: 500;
   }
   .stat .s {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 1.35;
   }
   table {

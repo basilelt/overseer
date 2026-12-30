@@ -51,7 +51,7 @@
     top: 9px;
     bottom: 9px;
     width: 2px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--bar);
   }
   .card:hover {
@@ -84,7 +84,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
   }
   .sd {
@@ -95,11 +95,11 @@
     background: var(--c);
   }
   .age {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
   }
   .line {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 16px;
     padding-left: 30px;
     overflow: hidden;
@@ -107,6 +107,6 @@
     white-space: nowrap;
   }
   .path {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 </style>

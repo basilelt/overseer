@@ -275,7 +275,7 @@
     padding: 0 12px 0 10px;
     border-top: 1px solid var(--border);
     background: var(--bg-subtle);
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .wt,
   .files-btn {
@@ -302,7 +302,7 @@
     font-weight: 600;
   }
   .wt .br {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     max-width: 240px;
     overflow: hidden;
@@ -316,7 +316,7 @@
   }
   .warn {
     color: var(--st-paused);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -353,12 +353,12 @@
   }
   .confirm span {
     color: var(--st-failed);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
     max-width: 420px;
   }
   .btn {
     height: 32px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .btn.main {
     min-width: 128px;
@@ -370,7 +370,7 @@
     justify-content: center;
   }
   .btn.danger {
-    color: #fff;
+    color: var(--white);
     background: var(--st-failed);
     border-color: var(--st-failed);
   }

@@ -40,7 +40,7 @@
   }
   h3 {
     margin: 0 0 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -52,7 +52,7 @@
     justify-content: space-between;
     gap: 16px;
     min-height: 28px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .keys {
     display: flex;
@@ -63,17 +63,17 @@
   }
   kbd {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     background: var(--bg-subtle);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     padding: 1px 6px;
     white-space: nowrap;
   }
   .or,
   small {
     color: var(--text-3);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
 </style>
