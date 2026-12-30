@@ -650,10 +650,6 @@ fn find(bin: &str, path: &str) -> Option<PathBuf> {
     })
 }
 
-pub fn on_path(bin: &str, path: &str) -> bool {
-    find(bin, path).is_some()
-}
-
 pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launch> {
     if let Some(c) = custom {
         let mut parts = c.split_whitespace().map(String::from);
@@ -663,6 +659,9 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
             args: parts.collect(),
             source: Source::Override,
         });
+    }
+    if !e.needs.is_empty() && find(e.needs, path).is_none() {
+        return None;
     }
     let args: Vec<String> = e.args.iter().map(|s| s.to_string()).collect();
     if let Some(p) = find(e.bin, path) {
@@ -925,8 +924,11 @@ mod tests {
         assert_eq!(get("pi-acp").unwrap().needs, "pi");
         assert!(install_hint(get("pi-acp").unwrap()).contains("@earendil-works/pi-coding-agent"));
         assert!(install_hint(get("amp").unwrap()).contains("amp login"));
-        let p = tmp("needs", &["pi"]);
-        assert!(on_path("pi", &p.to_string_lossy()));
-        assert!(!on_path("pi", "/nonexistent"));
+        let e = get("pi-acp").unwrap();
+        let without = tmp("needs-no", &["npx", "pi-acp"]);
+        assert!(resolve_with(e, &without.to_string_lossy(), None).is_none());
+        let with = tmp("needs-yes", &["pi", "pi-acp"]);
+        assert!(resolve_with(e, &with.to_string_lossy(), None).is_some());
+        assert!(resolve_with(e, &without.to_string_lossy(), Some("my-pi-acp")).is_some());
     }
 }

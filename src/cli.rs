@@ -77,6 +77,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--load-fails",
                 "--load-only-fails",
                 "--auth-on-prompt",
+                "--auth-on-prompt-no-methods",
                 "--need-vt-env",
                 "--future",
                 "--noise-first",

@@ -612,6 +612,40 @@ fn an_auth_error_on_the_first_prompt_turns_the_session_into_auth_required() {
 }
 
 #[test]
+fn signing_in_after_a_late_auth_error_keeps_the_live_session() {
+    let app = app("acp-auth-late2", &[("QWEN", "--auth-on-prompt --no-load")]);
+    let id = start(&app, "qwen");
+    let before = until(&app, &id, "ready")["acpSessionId"].clone();
+    say(&app, &id, "hi");
+    until(&app, &id, "auth_required");
+    let (code, _) = app.req(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "nope"}),
+    );
+    assert_eq!(code, 400);
+    until(&app, &id, "auth_required");
+    app.ok(
+        "POST",
+        &path(&id, "/authenticate"),
+        json!({"methodId": "key"}),
+    );
+    let s = until(&app, &id, "ready");
+    assert_eq!(s["acpSessionId"], before);
+    assert_eq!(say(&app, &id, "again")["text"], "echo: again");
+    assert!(!events(&app, &id).iter().any(|e| e["t"] == "notice"));
+}
+
+#[test]
+fn an_auth_error_without_auth_methods_leaves_the_session_ready() {
+    let app = app("acp-auth-late3", &[("QWEN", "--auth-on-prompt-no-methods")]);
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    assert_eq!(say(&app, &id, "hi")["stopReason"], "error");
+    assert_eq!(state(&app, &id)["state"], "ready");
+}
+
+#[test]
 fn agents_that_need_an_env_switch_get_it_from_the_catalog() {
     let app = app("acp-env", &[("VTCODE", "--need-vt-env")]);
     let id = start(&app, "vtcode");

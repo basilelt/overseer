@@ -292,7 +292,7 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     let mut authed = !flag("--auth");
-    let mut prompt_authed = !flag("--auth-on-prompt");
+    let mut prompt_authed = !(flag("--auth-on-prompt") || flag("--auth-on-prompt-no-methods"));
     let mut sessions = 0;
     while let Some(m) = s.pump(Duration::from_secs(3600)) {
         let id = m["id"].clone();
