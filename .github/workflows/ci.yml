@@ -174,7 +174,7 @@ jobs:
 
       - run: echo "$HOME/.local/wasmtime" >>"$GITHUB_PATH"
 
-      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml && cargo fetch --locked --manifest-path ext/examples/hello/Cargo.toml
+      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml && cargo fetch --manifest-path ext/examples/hello/Cargo.toml
 
       - run: cargo fmt --check && cargo fmt --check --manifest-path api/Cargo.toml
 
