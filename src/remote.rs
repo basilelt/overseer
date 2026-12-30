@@ -450,7 +450,7 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(10));
         let silent = peer(|_| {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(600));
             Err(ErrorKind::Other.into())
         });
         assert_eq!(
