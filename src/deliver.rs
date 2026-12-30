@@ -11,6 +11,7 @@ pub const SILENCE_MS: i64 = 1500;
 pub const PASTE_SETTLE: Duration = Duration::from_millis(300);
 const ANSWER_GAP: Duration = Duration::from_millis(200);
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
+const CLAIM_WAIT: Duration = Duration::from_millis(500);
 const LAND_WAIT: Duration = Duration::from_secs(3);
 const HEAD: usize = 24;
 
@@ -345,10 +346,19 @@ pub struct Claim {
 
 impl Claim {
     pub fn take(ch: &Channel) -> Result<Claim, SendError> {
-        Ok(Claim {
-            ch: ch.clone(),
-            _busy: Busy::claim(ch).ok_or(SendError::NotReady(SENDING))?,
-        })
+        let begin = Instant::now();
+        loop {
+            if let Some(busy) = Busy::claim(ch) {
+                return Ok(Claim {
+                    ch: ch.clone(),
+                    _busy: busy,
+                });
+            }
+            if begin.elapsed() >= CLAIM_WAIT {
+                return Err(SendError::NotReady(SENDING));
+            }
+            std::thread::sleep(CLAIM_WAIT / 10);
+        }
     }
 
     pub fn send(&self, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
@@ -476,14 +486,22 @@ fn startup_answer(screen: &[u8]) -> Option<&'static [u8]> {
         .find_map(|p| trust_answer(screen, p))
 }
 
+fn claim_when_free(t: &Term, ch: &Channel) -> Option<Busy> {
+    loop {
+        if let Some(b) = Busy::claim(ch) {
+            return Some(b);
+        }
+        if t.exited() {
+            return None;
+        }
+        std::thread::sleep(CONFIRM_POLL);
+    }
+}
+
 pub fn when_started(t: &Arc<Term>, text: &str, startup: StartupPrompt) {
     let ch = Channel::Term(t.clone());
-    let _busy = loop {
-        match Busy::claim(&ch) {
-            Some(b) => break b,
-            None if t.exited() => return,
-            None => std::thread::sleep(CONFIRM_POLL),
-        }
+    let Some(mut busy) = claim_when_free(t, &ch) else {
+        return;
     };
     if !settle(t, Duration::from_secs(30), Duration::from_millis(100)) {
         return;
@@ -518,9 +536,13 @@ pub fn when_started(t: &Arc<Term>, text: &str, startup: StartupPrompt) {
                 break;
             }
         }
-        match submit(t, who, text, READY_WAIT, CONFIRM_POLL, CONFIRM_AFTER) {
+        match submit(t, who, text, busy, READY_WAIT, CONFIRM_POLL, CONFIRM_AFTER) {
             Err(SendError::NotReady(_)) if begin.elapsed() < PROMPT_WAIT && !t.exited() => {
-                std::thread::sleep(CONFIRM_AFTER)
+                std::thread::sleep(CONFIRM_AFTER);
+                match claim_when_free(t, &ch) {
+                    Some(b) => busy = b,
+                    None => return,
+                }
             }
             _ => return,
         }
@@ -601,6 +623,7 @@ fn submit(
     t: &Arc<Term>,
     who: Option<&'static Agent>,
     text: &str,
+    busy: Busy,
     ready_wait: Duration,
     poll: Duration,
     confirm: Duration,
@@ -610,6 +633,7 @@ fn submit(
         return Ok(());
     }
     type_in(&Channel::Term(t.clone()), who, text, None, "")?;
+    drop(busy);
     let watch = match ready {
         true => confirm * RESENDS as u32,
         false => ready_wait * 3,
@@ -689,6 +713,10 @@ impl Default for Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn claimed(t: &Arc<Term>) -> Busy {
+        Busy::claim(&Channel::Term(t.clone())).unwrap()
+    }
 
     #[test]
     fn a_target_that_is_being_typed_in_refuses_a_second_sender_without_blocking() {
@@ -776,7 +804,16 @@ mod tests {
             r#"{RULE}sleep 0.3; printf '%s\n❯ ' "$r"; read a; printf '%s\n❯ %s\n%s\n' "$r" "$a" "$r"; read b; echo "got: $a"; sleep 30"#
         ));
         let ms = Duration::from_millis;
-        submit(&t, None, "Fix it\n\nnow", ms(3000), ms(20), ms(200)).unwrap();
+        submit(
+            &t,
+            None,
+            "Fix it\n\nnow",
+            claimed(&t),
+            ms(3000),
+            ms(20),
+            ms(200),
+        )
+        .unwrap();
         let s = wait_screen(&t, "got:");
         t.kill().unwrap();
         term::remove(&t.info().id);
@@ -790,7 +827,7 @@ mod tests {
             r#"{RULE}read a; printf '%s\n❯ %s\n%s\n' "$r" "$a" "$r"; read b; echo "got: $a"; sleep 30"#
         ));
         let ms = Duration::from_millis;
-        submit(&t, None, "Fix it", ms(300), ms(20), ms(200)).unwrap();
+        submit(&t, None, "Fix it", claimed(&t), ms(300), ms(20), ms(200)).unwrap();
         let s = wait_screen(&t, "got:");
         t.kill().unwrap();
         term::remove(&t.info().id);
@@ -804,7 +841,7 @@ mod tests {
             r#"{RULE}printf '%s\n❯ ' "$r"; read a; echo "got: $a"; printf '%s\n❯ \n%s\n' "$r" "$r"; read b; echo "extra: $b"; sleep 30"#
         ));
         let ms = Duration::from_millis;
-        submit(&t, None, "Fix it", ms(3000), ms(20), ms(500)).unwrap();
+        submit(&t, None, "Fix it", claimed(&t), ms(3000), ms(20), ms(500)).unwrap();
         std::thread::sleep(ms(300));
         let s = t.grid().text();
         t.kill().unwrap();
@@ -819,7 +856,7 @@ mod tests {
             r#"{RULE}printf '%s\n❯ ' "$r"; read a; printf 'Proceed?\n❯ 1. Yes\n  2. No\n'; read b; echo "answered: $b"; sleep 30"#
         ));
         let ms = Duration::from_millis;
-        submit(&t, None, "Fix it", ms(3000), ms(20), ms(500)).unwrap();
+        submit(&t, None, "Fix it", claimed(&t), ms(3000), ms(20), ms(500)).unwrap();
         std::thread::sleep(ms(300));
         let s = t.grid().text();
         t.kill().unwrap();
