@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, unmount, untrack } from 'svelte';
 import { app } from '../state.svelte';
 import '../i18n/parts/settings.use';
 import { t } from '../i18n.svelte';
@@ -46,7 +46,7 @@ function syncPill() {
       .then(({ default: VoicePill }) => {
         if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
       })
-      .catch(() => {})
+      .catch(() => app.notify(t('settings.voice.pillFailed'), 'error', { label: t('settings.voice.retry'), run: syncPill }))
       .finally(() => (mounting = false));
   }
 }
@@ -56,6 +56,7 @@ function publish(s: TurnState) {
   vstate.muted = s.muted;
   vstate.suspended = s.suspended;
   vstate.error = s.error;
+  if (s.phase === 'off') voice.release();
   syncPill();
 }
 
@@ -71,6 +72,7 @@ class Voice {
     onState: publish,
   });
   private off: (() => void) | null = null;
+  private watch: (() => void) | null = null;
 
   get on() {
     return this.session.state.phase !== 'off';
@@ -112,11 +114,23 @@ class Voice {
   private bind() {
     if (this.off) return;
     this.off = onPresence(() => this.sync());
+    this.watch = $effect.root(() => {
+      $effect(() => {
+        void settings.voiceBackground;
+        untrack(() => this.sync());
+      });
+    });
+  }
+
+  release() {
+    this.unbind();
   }
 
   private unbind() {
     this.off?.();
     this.off = null;
+    this.watch?.();
+    this.watch = null;
   }
 }
 
