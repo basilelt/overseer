@@ -182,6 +182,26 @@ pub async fn create_webhook(
     )
 }
 
+pub async fn list_webhooks(State(app): State<Arc<App>>, h: HeaderMap) -> Reply {
+    app.admin(&h)?;
+    let db = app.db();
+    let rows: Vec<Value> = db
+        .prepare("SELECT id, url, types, created_at FROM webhooks ORDER BY id")
+        .and_then(|mut s| {
+            s.query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "url": r.get::<_, String>(1)?,
+                    "types": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or(json!([])),
+                    "createdAt": r.get::<_, String>(3)?,
+                }))
+            })?
+            .collect()
+        })
+        .map_err(dberr)?;
+    reply(StatusCode::OK, json!(rows))
+}
+
 pub async fn delete_webhook(
     State(app): State<Arc<App>>,
     h: HeaderMap,

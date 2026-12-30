@@ -351,6 +351,8 @@ Command line only. Run `overseer-api` on `127.0.0.1` with a throwaway `OVERSEER_
 - **Q4** `overseer enroll` and `login` with `http://<another machine>` → refused, naming `ssh -L` and `--insecure`; with `--insecure` accepted; `127.0.0.1` needs no flag. A `sync.json` of an older version still syncs and prints one warning.
 - **Q5** Stop a station's `sync` with `kill -STOP`, send it a command, wait 6 minutes, `kill -CONT` → the command ends as `refused` or `failed` and nothing runs; a new one runs. Stop it again, send a command, revoke the user (then, in another round, the station), `kill -9` the `sync` and start it → the command is `failed` and does not run. Send a command to a stopped `sync` and `kill -9` the API, then start both → the command is `failed` within a minute.
 - **Q6** `kill -9` the API and start it again on the same database → both stations reconnect, lines and owners are as before.
+- **Q7** While `sync` runs, enrol the station with a second API (or revoke its token, enrol it again on the same API and run `overseer enroll` with the new token) → within 15 seconds `sync` prints that it connects to the new one, the lines are listed there, and the first API shows the station offline within a minute. Delete `sync.json` → `sync` stops and says how to enrol.
+- **Q8** As admin, `GET /v1/users` and `GET /v1/webhooks` → names, dates and revoked users, no token or secret; as `bob` → 403.
 
 ## Keeping the path current
 

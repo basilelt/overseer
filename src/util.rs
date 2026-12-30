@@ -28,6 +28,19 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     h
 }
 
+const TEXT_OVERRIDES: [char; 2] = ['\u{202d}', '\u{202e}'];
+
+pub fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !TEXT_OVERRIDES.contains(c))
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => char::REPLACEMENT_CHARACTER,
+            c => c,
+        })
+        .collect()
+}
+
 pub fn percent_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -377,6 +390,24 @@ mod tests {
         assert_eq!(n("/srv/git/x.git").as_deref(), Some("local:/srv/git/x"));
         assert_eq!(n("file:///srv/x.git").as_deref(), Some("local:/srv/x"));
         assert_eq!(n(""), None);
+    }
+
+    #[test]
+    fn printable_text_has_no_control_characters_and_keeps_every_language() {
+        assert_eq!(
+            printable("a\u{1b}[2Jb\r\nc\td\u{9b}1me\u{7f}\u{202e}f"),
+            "a\u{fffd}[2Jb  c d\u{fffd}1me\u{fffd}f"
+        );
+        for s in [
+            "été ñ",
+            "日本語",
+            "👩‍💻 ❤️",
+            "שלום עולם",
+            "مرحبا\u{200f}!",
+            "می‌خواهم",
+        ] {
+            assert_eq!(printable(s), s);
+        }
     }
 
     #[test]
