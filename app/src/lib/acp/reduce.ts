@@ -160,6 +160,17 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
           v.prompted = false;
           abandon(v, edit, e.at);
         }
+        if (e.state === 'starting' || e.state === 'stopped' || e.state === 'failed') {
+          for (const i of v.asks.values()) {
+            const b = v.blocks[i];
+            if (b?.kind === 'permission' && !b.outcome) {
+              edit(i, (x) => {
+                (x as Extract<Block, { kind: 'permission' }>).outcome = { outcome: 'cancelled' };
+                return x;
+              });
+            }
+          }
+        }
         break;
       case 'permission': {
         if (!e.reqId) break;

@@ -69,5 +69,6 @@
   :global(.phone) .opts .btn {
     min-height: 44px;
     flex: 1 1 40%;
+    justify-content: center;
   }
 </style>
