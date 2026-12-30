@@ -4,7 +4,7 @@ mod common;
 use common::{wait, App};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn script_ext(app: &App, body: &str, edit: impl Fn(&mut Value)) {
     let src = app.fx.base.join("src-script");
@@ -181,10 +181,18 @@ fn build_wasm_hello() -> Option<std::path::PathBuf> {
 #[test]
 fn the_hello_example_runs_sandboxed_under_the_real_wasmtime() {
     let Some(wasmtime) = real_wasmtime() else {
+        assert!(
+            std::env::var_os("OVERSEER_REQUIRE_WASMTIME").is_none(),
+            "OVERSEER_REQUIRE_WASMTIME is set but no wasmtime is on PATH"
+        );
         eprintln!("skipped: no wasmtime on PATH");
         return;
     };
     let Some(wasm) = build_wasm_hello() else {
+        assert!(
+            std::env::var_os("OVERSEER_REQUIRE_WASMTIME").is_none(),
+            "OVERSEER_REQUIRE_WASMTIME is set but the wasm build failed"
+        );
         eprintln!("skipped: the wasm32-wasip1 target is not installed");
         return;
     };
@@ -223,8 +231,6 @@ fn the_hello_example_runs_sandboxed_under_the_real_wasmtime() {
 
 const GRACEFUL: &str = "read l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile read l; do :; done\necho bye > \"$OVERSEER_EXT_DATA/graceful\"\nexit 0\n";
 
-const STUBBORN: &str = "trap '' TERM HUP\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile :; do sleep 1; done\n";
-
 #[test]
 fn a_hot_upgrade_lets_an_extension_exit_gracefully_and_kills_only_stragglers() {
     let app = App::new("ext-upgrade", json!({"autoConcurrency": 0}));
@@ -244,20 +250,192 @@ fn a_hot_upgrade_lets_an_extension_exit_gracefully_and_kills_only_stragglers() {
     assert!(marker.exists(), "extension was killed instead of stopped");
 }
 
-#[test]
-fn a_hot_upgrade_kills_an_extension_that_ignores_the_stop_after_a_bounded_wait() {
-    let app = App::new("ext-upgrade-stuck", json!({"autoConcurrency": 0}));
-    script_ext(&app, STUBBORN, |m| m["events"] = json!([]));
-    app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
-    let kids = children(app.daemon_pid());
-    assert_eq!(kids.len(), 1, "{kids:?}");
-    let start = std::time::Instant::now();
+fn named_ext(app: &App, id: &str, body: &str, events: Value) {
+    let src = app.fx.base.join(format!("src-{id}"));
+    std::fs::create_dir_all(&src).unwrap();
+    let m = json!({
+        "id": id, "name": id, "version": "0.1.0", "api": 1,
+        "runtime": "native", "entry": "run.sh", "capabilities": [],
+        "commands": [{"id": "go", "title": "Go"}], "events": events,
+    });
+    std::fs::write(src.join("overseer-extension.json"), m.to_string()).unwrap();
+    let bin = src.join("run.sh");
+    std::fs::write(&bin, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    app.ok("POST", "/v1/extensions/install", json!({"path": src}));
+    app.ok("POST", &format!("/v1/extensions/{id}/enable"), Value::Null);
+}
+
+fn taken_over(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|b| String::from_utf8_lossy(&b).contains("--takeover"))
+        .unwrap_or(false)
+}
+
+fn lines(app: &App, id: &str, f: &str) -> usize {
+    std::fs::read_to_string(app.fx.state.join(format!("extension-data/{id}/{f}")))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+const GRACE: &str = "echo s >> \"$OVERSEER_EXT_DATA/starts\"\nwhile read l; do case \"$l\" in *initialize*) echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}';; *command/run*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}';; esac; done\necho bye >> \"$OVERSEER_EXT_DATA/byes\"\nexit 0\n";
+const STUBBORN_NAMED: &str = "trap '' TERM HUP\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nread l\necho '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}'\nwhile :; do sleep 1; done\n";
+
+fn do_upgrade(app: &App) {
     let (code, r) = app.req(
         "POST",
         "/v1/upgrade",
         json!({"path": common::bin(), "force": true}),
     );
     assert_eq!(code, 202, "{r}");
-    wait(|| !alive(kids[0]));
-    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn upgrade_a_command_during_the_grace_respawns_an_extension_that_exec_then_kills() {
+    let app = App::new("brk-respawn", json!({"autoConcurrency": 0}));
+    named_ext(&app, "grace", GRACE, json!([]));
+    named_ext(&app, "stub", STUBBORN_NAMED, json!([]));
+    app.ok("POST", "/v1/extensions/grace/commands/go", json!({}));
+    app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
+    let pid = app.daemon_pid();
+    do_upgrade(&app);
+    std::thread::sleep(Duration::from_millis(800));
+    let (code, r) = app.req("POST", "/v1/extensions/grace/commands/go", json!({}));
+    eprintln!(
+        "call during grace: {code} {r} taken_over={}",
+        taken_over(pid)
+    );
+    wait(|| taken_over(pid));
+    std::thread::sleep(Duration::from_millis(1500));
+    let (s, b) = (lines(&app, "grace", "starts"), lines(&app, "grace", "byes"));
+    eprintln!("starts={s} byes={b}");
+    assert_eq!(
+        s, b,
+        "an instance started during the grace was killed, not stopped"
+    );
+}
+
+#[test]
+fn upgrade_an_event_during_the_grace_spawns_an_extension_that_exec_then_kills() {
+    let app = App::new("brk-event", json!({"autoConcurrency": 0}));
+    named_ext(&app, "grace", GRACE, json!(["workspace.deleted"]));
+    named_ext(&app, "stub", STUBBORN_NAMED, json!([]));
+    app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
+    let dir = app.fx.base.join("w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = app.ok("POST", "/v1/workspaces", json!({"name": "w", "path": dir}));
+    let id = w["id"].as_str().unwrap().to_string();
+    let pid = app.daemon_pid();
+    do_upgrade(&app);
+    std::thread::sleep(Duration::from_millis(500));
+    let (code, r) = app.req("DELETE", &format!("/v1/workspaces/{id}"), Value::Null);
+    eprintln!(
+        "delete during grace: {code} {r} taken_over={}",
+        taken_over(pid)
+    );
+    wait(|| taken_over(pid));
+    std::thread::sleep(Duration::from_millis(1500));
+    let (s, b) = (lines(&app, "grace", "starts"), lines(&app, "grace", "byes"));
+    eprintln!("starts={s} byes={b}");
+    assert_eq!(
+        s, b,
+        "an instance started by an event during the grace was killed"
+    );
+}
+
+#[test]
+fn upgrade_an_extension_stuck_in_initialize_delays_the_upgrade_past_the_bound() {
+    let app = App::new("brk-init", json!({"autoConcurrency": 0}));
+    named_ext(&app, "hang", "sleep 60\n", json!([]));
+    named_ext(&app, "grace", GRACE, json!([]));
+    app.ok("POST", "/v1/extensions/grace/commands/go", json!({}));
+    let sock = app.fx.sock.clone();
+    let t = std::thread::spawn(move || {
+        let s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        common::exchange(s, "POST", "/v1/extensions/hang/commands/go", "{}", "unix")
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let pid = app.daemon_pid();
+    let start = Instant::now();
+    do_upgrade(&app);
+    wait(|| taken_over(pid));
+    let took = start.elapsed();
+    eprintln!("upgrade took {took:?}");
+    let _ = t.join();
+    assert!(took < Duration::from_secs(5), "upgrade took {took:?}");
+}
+
+const SLOW_READER: &str = "read l\necho '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"api\":1}}'\nsleep 1.5\nwhile read l; do :; done\necho bye > \"$OVERSEER_EXT_DATA/graceful\"\nexit 0\n";
+
+#[test]
+fn upgrade_a_stop_while_a_large_line_is_being_written_never_closes_stdin() {
+    let app = App::new("brk-writer", json!({"autoConcurrency": 0}));
+    named_ext(&app, "slow", SLOW_READER, json!([]));
+    let sock = app.fx.sock.clone();
+    let big = json!({"args": {"x": "y".repeat(300_000)}}).to_string();
+    let t = std::thread::spawn(move || {
+        let s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+        common::exchange(s, "POST", "/v1/extensions/slow/commands/go", &big, "unix")
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let pid = app.daemon_pid();
+    do_upgrade(&app);
+    let r = t.join().unwrap();
+    eprintln!("pending call: {} {}", r.0, &r.1[..r.1.len().min(120)]);
+    wait(|| taken_over(pid));
+    assert!(
+        app.fx.state.join("extension-data/slow/graceful").exists(),
+        "extension never saw EOF and was killed"
+    );
+}
+
+#[test]
+fn a_hot_upgrade_kills_a_stubborn_extension_within_the_bound_while_a_graceful_one_exits_cleanly() {
+    let app = App::new("ext-upgrade-mixed", json!({"autoConcurrency": 0}));
+    named_ext(&app, "grace", GRACE, json!([]));
+    named_ext(&app, "stub", STUBBORN_NAMED, json!([]));
+    app.ok("POST", "/v1/extensions/grace/commands/go", json!({}));
+    app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
+    let pid = app.daemon_pid();
+    let kids = children(pid);
+    assert_eq!(kids.len(), 2, "{kids:?}");
+    let start = Instant::now();
+    do_upgrade(&app);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        kids.iter().any(|k| alive(*k)),
+        "the stubborn one must be given time before it is killed"
+    );
+    wait(|| taken_over(pid));
+    assert!(start.elapsed() < Duration::from_secs(6));
+    assert!(kids.iter().all(|k| !alive(*k)));
+    assert_eq!(lines(&app, "grace", "byes"), 1);
+}
+
+#[test]
+fn extensions_work_again_after_an_upgrade_that_could_not_exec() {
+    let app = App::new("ext-upgrade-fail", json!({"autoConcurrency": 0}));
+    named_ext(&app, "grace", GRACE, json!([]));
+    app.ok("POST", "/v1/extensions/grace/commands/go", json!({}));
+    let wrapper = app.fx.base.join("overseer-wrapper");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--takeover*) echo x >> \"$0.n\"; [ \"$(wc -l < \"$0.n\")\" -ge 2 ] && chmod -x \"$0\";; esac\nexec {} \"$@\"\n",
+        common::bin()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, r) = app.req(
+        "POST",
+        "/v1/upgrade",
+        json!({"path": wrapper, "force": true}),
+    );
+    assert_eq!(code, 202, "{r}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!taken_over(app.daemon_pid()));
+    wait(|| {
+        app.req("POST", "/v1/extensions/grace/commands/go", json!({}))
+            .0
+            == 200
+    });
 }

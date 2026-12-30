@@ -1049,7 +1049,13 @@ fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Rec
         {
             break;
         }
-        if !open.load(Ordering::SeqCst) && rx.try_recv().is_err() {
+        if !open.load(Ordering::SeqCst) {
+            while let Ok(l) = rx.try_recv() {
+                if l.is_empty() || stdin.write_all(l.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            let _ = stdin.flush();
             break;
         }
     }
@@ -1198,10 +1204,17 @@ fn with_proc(
     id: &str,
     f: impl FnOnce(&Arc<Proc>) -> Result<Value, (u16, String)>,
 ) -> Result<Value, (u16, String)> {
+    let upgrading = || (503, "daemon is upgrading".to_string());
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err(upgrading());
+    }
     let s = slot(id);
     let p = {
         let mut g = s.proc.lock().unwrap_or_else(|e| e.into_inner());
         let (m, dir) = find_enabled(state, id)?;
+        if STOPPING.load(Ordering::SeqCst) {
+            return Err(upgrading());
+        }
         match g.as_ref().filter(|p| !p.dead.load(Ordering::SeqCst)) {
             Some(p) => p.clone(),
             None => {
@@ -1217,6 +1230,11 @@ fn with_proc(
                 match start(state, &m, &dir, &s) {
                     Ok(p) => {
                         *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = (0, None);
+                        if STOPPING.load(Ordering::SeqCst) {
+                            drop(g);
+                            p.shutdown();
+                            return Err(upgrading());
+                        }
                         *g = Some(p.clone());
                         p
                     }
@@ -1249,21 +1267,52 @@ pub fn stop(id: &str) {
 }
 
 pub fn stop_all(grace: Duration) {
-    let slots: Vec<(String, Arc<Slot>)> = {
-        let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-        g.as_ref()
-            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    let until = Instant::now() + grace;
+    STOPPING.store(true, Ordering::SeqCst);
+    let flags: Vec<Arc<AtomicBool>> = {
+        let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_mut()
+            .map(|m| m.drain().map(|(_, f)| f).collect())
             .unwrap_or_default()
     };
+    for f in flags {
+        f.store(true, Ordering::SeqCst);
+    }
+    let slots: Vec<Arc<Slot>> = {
+        let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        g.as_ref()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    };
+    let mut pending = slots;
     let mut procs = vec![];
-    for (id, s) in &slots {
-        stop_worker(id);
-        if let Some(p) = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            p.begin_stop();
-            procs.push(p);
+    while !pending.is_empty() {
+        pending.retain(|s| match s.proc.try_lock() {
+            Ok(mut g) => {
+                if let Some(p) = g.take() {
+                    if p.begin_stop() {
+                        procs.push(p);
+                    }
+                }
+                false
+            }
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                if let Some(p) = e.into_inner().take() {
+                    if p.begin_stop() {
+                        procs.push(p);
+                    }
+                }
+                false
+            }
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        });
+        if Instant::now() >= until {
+            break;
+        }
+        if !pending.is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
-    let until = Instant::now() + grace;
     for p in &procs {
         p.finish_stop(until);
     }
@@ -1626,8 +1675,10 @@ fn ensure_worker(state: &Path, m: &Manifest) {
 }
 
 static STATE: Mutex<Option<PathBuf>> = Mutex::new(None);
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 pub fn resume_workers() {
+    STOPPING.store(false, Ordering::SeqCst);
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(state) = state {
         for (m, _) in enabled_manifests(&state) {

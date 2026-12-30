@@ -167,20 +167,22 @@ jobs:
 
       - if: steps.wasmtime.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasmtime-v52.0.1-x86_64-linux.tar.xz
           echo "d9ba28a44c5eef07c6ca9290264433087895a601aef48ba7ea37d92922fdca9b  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
           mkdir -p ~/.local/wasmtime
           tar -xJf "$RUNNER_TEMP/wasmtime.tar.xz" -C ~/.local/wasmtime --strip-components=1
 
       - run: echo "$HOME/.local/wasmtime" >>"$GITHUB_PATH"
 
-      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml && cargo fetch --manifest-path ext/examples/hello/Cargo.toml
+      - run: cargo fetch --locked && cargo fetch --locked --manifest-path api/Cargo.toml && cargo fetch --locked --manifest-path ext/examples/hello/Cargo.toml
 
       - run: cargo fmt --check && cargo fmt --check --manifest-path api/Cargo.toml
 
       - run: make lint
 
       - run: timeout 1500 make test
+        env:
+          OVERSEER_REQUIRE_WASMTIME: "1"
 
 
   app:

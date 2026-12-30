@@ -60,7 +60,7 @@ Overseer to the extension, requests unless noted:
 | `panel/action` | `{panel, action, value, inputs}` | a UI tree, or `null` for no change |
 | `tool/call` | `{name, arguments}` | any JSON (an object is best for agents) |
 | `event` (notification) | `{type, data}` | none |
-| `shutdown` (notification) | `{}` | exit |
+| `shutdown` (notification) | `{}` | exit; a daemon upgrade sends it, then closes stdin, and gives the extension about 3 s to exit before killing it |
 
 The extension to Overseer, gated by capabilities (a refused call gets error `-32001`):
 
