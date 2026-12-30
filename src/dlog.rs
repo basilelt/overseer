@@ -9,14 +9,21 @@ pub const MAX_BYTES: u64 = 5 * 1024 * 1024;
 pub const KEEP: usize = 5;
 const WINDOW: u64 = 1 << 20;
 const MASK: &str = "***";
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 14] = [
     "authorization",
     "password",
     "passwd",
     "secret",
+    "passphrase",
     "api_key",
+    "api-key",
     "apikey",
+    "access_key",
+    "access-key",
+    "private_key",
+    "private-key",
     "token",
+    "cookie",
 ];
 const PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
 
@@ -191,13 +198,19 @@ fn userinfo(s: &str) -> String {
             .unwrap_or(after.len());
         let auth = &after[..end];
         let at = auth.rfind('@').unwrap_or(0);
+        let scheme = head[..i].to_ascii_lowercase();
+        let web = scheme.ends_with("http") || scheme.ends_with("https");
         match auth[..at].find(':') {
-            Some(c) => {
+            Some(c) if !web => {
                 out.push_str(&auth[..=c]);
                 out.push_str(MASK);
                 out.push_str(&auth[at..]);
             }
-            None => out.push_str(auth),
+            _ if web && at > 0 => {
+                out.push_str(MASK);
+                out.push_str(&auth[at..]);
+            }
+            _ => out.push_str(auth),
         }
         rest = &after[end..];
     }
@@ -231,13 +244,24 @@ fn bearer(s: &str) -> String {
 }
 
 fn scheme_word(b: &[u8], j: usize) -> usize {
-    for w in ["bearer ", "basic "] {
+    for w in ["bearer ", "basic ", "digest ", "token "] {
         let e = j + w.len();
         if e <= b.len() && b[j..e].eq_ignore_ascii_case(w.as_bytes()) {
             return skip_spaces(b, e);
         }
     }
     j
+}
+
+fn cookie_end(b: &[u8], key: usize, value: usize) -> usize {
+    let name = b[..key]
+        .iter()
+        .rposition(|c| !c.is_ascii_alphabetic() && *c != b'-');
+    let quote = name.map(|i| b[i]).filter(|c| matches!(c, b'"' | b'\''));
+    b[value..]
+        .iter()
+        .position(|c| *c == b'\n' || Some(*c) == quote)
+        .map_or(b.len(), |n| value + n)
 }
 
 fn key_at(b: &[u8], i: usize) -> Option<usize> {
@@ -273,11 +297,12 @@ fn keyed(s: &str) -> String {
         let (start, end) = match b.get(j) {
             Some(&q @ (b'"' | b'\'')) => {
                 let mut e = j + 1;
-                while e < b.len() && b[e] != q {
+                while e < b.len() && b[e] != q && b[e] != b'\n' {
                     e += if b[e] == b'\\' { 2 } else { 1 };
                 }
                 (j + 1, e.min(b.len()))
             }
+            _ if b[i..i + k].eq_ignore_ascii_case(b"cookie") => (j, cookie_end(b, i, j)),
             _ => {
                 let v = scheme_word(b, j);
                 (v, value_end(b, v))
@@ -442,8 +467,30 @@ AKIA short and xAKIAIOSFODNN7EXAMPLE stay => AKIA short and xAKIAIOSFODNN7EXAMPL
 pat github_pat_11AB_cd => pat ***
 key sk-abcdefghijklmnop-123 end => key *** end
 sk-short stays => sk-short stays
-clone https://user:pa55@github.com/a/b.git => clone https://user:***@github.com/a/b.git
+clone https://user:pa55@github.com/a/b.git => clone https://***@github.com/a/b.git
 http://host:8080/x and ssh://git@h/r => http://host:8080/x and ssh://git@h/r"#;
+
+    #[test]
+    fn redaction_covers_the_table_shared_with_the_apps() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/redact.json")).unwrap();
+        let list =
+            |v: &serde_json::Value| -> Vec<String> { serde_json::from_value(v.clone()).unwrap() };
+        for c in table["masked"].as_array().unwrap() {
+            let input = c["in"].as_str().unwrap();
+            let got = redact(input);
+            for s in list(&c["gone"]) {
+                assert!(!got.contains(&s), "{input} => {got}");
+            }
+            for s in list(&c["kept"]) {
+                assert!(got.contains(&s), "{input} => {got}");
+            }
+            assert_eq!(redact(&got), got);
+        }
+        for s in list(&table["plain"]) {
+            assert_eq!(redact(&s), s);
+        }
+    }
 
     #[test]
     fn redacts_secrets() {

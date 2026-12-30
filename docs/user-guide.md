@@ -876,8 +876,9 @@ phone More > Send feedback, and **Report this crash** on the "Previous session e
 unexpectedly" dialog) opens the feedback sheet: type (Bug, Idea, Other), an optional title, a
 description and attachments (paste a screenshot, drop files or browse; they are uploaded to the
 active host). **Include diagnostics** adds the app and server versions, OS and architecture, the
-connection mode, the last 200 app and 100 server log lines, secrets masked; **Preview what will
-be sent** shows the exact text. **Let the agent investigate first** asks the agent to read the
+connection mode, the last 200 app and 100 server log lines, secrets masked and your hosts, users
+and addresses replaced by labels (`host-1`, `user-1`, `address-1`); once you switch it off it stays
+off for later reports. **Preview what will be sent** shows the exact text. **Let the agent investigate first** asks the agent to read the
 logs and code, read-only, and add a likely cause.
 
 **Send with <agent>** opens a new tab on the active host running the CLI you chose for feedback
@@ -1597,6 +1598,15 @@ request, the event stream, every terminal and every forwarded port over that one
   phone to its last host) and shows the connecting state; the connect dialog opens only if that
   fails. **Disconnect** is remembered: after it, the next launch stays local (the phone shows the
   host list) until you connect again.
+- **SSH agent forwarding**: the app connects with your ssh config but does not forward your SSH
+  agent to the host, even when the config has `ForwardAgent`. The first time that happens, a
+  notice says so and offers **Forward it**; the **Forward SSH agent** switch of the host in
+  Settings → Connection → Hosts changes it later, and reconnects (sessions keep running). A
+  forwarded agent lasts as long as the connection, and Overseer terminals never inherit its
+  temporary socket (14.1), so to use it there, link it to a fixed path from `~/.ssh/rc` on
+  the host and set `SSH_AUTH_SOCK` to that path in the shell's rc file. A key of its own on the
+  host, or `ssh -A` from another terminal, needs none of this. The agents that `ProxyJump` and
+  `ProxyCommand` use to reach the host are not affected.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.

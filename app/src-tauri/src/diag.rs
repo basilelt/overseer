@@ -151,7 +151,7 @@ fn run_until(b: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
     i
 }
 
-const SECRET_KEYS: [&str; 11] = [
+const SECRET_KEYS: [&str; 16] = [
     "access_token",
     "refresh_token",
     "token",
@@ -160,11 +160,41 @@ const SECRET_KEYS: [&str; 11] = [
     "passphrase",
     "secret",
     "api_key",
+    "api-key",
     "apikey",
+    "access_key",
+    "access-key",
+    "private_key",
+    "private-key",
     "authorization",
     "cookie",
 ];
 const TOKEN_PREFIXES: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+
+fn after_scheme(b: &[u8], j: usize) -> usize {
+    ["bearer ", "basic ", "digest ", "token "]
+        .iter()
+        .find(|w| {
+            b.get(j..j + w.len())
+                .is_some_and(|x| x.eq_ignore_ascii_case(w.as_bytes()))
+        })
+        .map_or(j, |w| run_until(b, j + w.len(), |c| c == b' '))
+}
+
+fn quoted_end(b: &[u8], mut j: usize, quote: u8) -> usize {
+    while j < b.len() && b[j] != quote && b[j] != b'\n' {
+        j += if b[j] == b'\\' { 2 } else { 1 };
+    }
+    j.min(b.len())
+}
+
+fn cookie_end(b: &[u8], key: usize, value: usize) -> usize {
+    let name = b[..key]
+        .iter()
+        .rposition(|c| !c.is_ascii_alphabetic() && *c != b'-');
+    let quote = name.map(|i| b[i]).filter(|c| matches!(c, b'"' | b'\''));
+    run_until(b, value, |c| c != b'\n' && Some(c) != quote)
+}
 
 pub fn redact(s: &str) -> String {
     let lower = s.to_ascii_lowercase();
@@ -212,14 +242,16 @@ pub fn redact(s: &str) -> String {
             }
             j = run_until(b, j + 1, |c| c == b' ');
             let (start, end) = match b.get(j) {
-                Some(&q) if q == b'"' || q == b'\'' => (j + 1, run_until(b, j + 1, |c| c != q)),
-                _ => (
-                    j,
-                    run_until(b, j, |c| {
+                Some(&q) if q == b'"' || q == b'\'' => (j + 1, quoted_end(b, j + 1, q)),
+                _ if key == "cookie" => (j, cookie_end(b, i, j)),
+                _ => {
+                    let j = after_scheme(b, j);
+                    let end = run_until(b, j, |c| {
                         !c.is_ascii_whitespace()
                             && !matches!(c, b'&' | b',' | b';' | b'}' | b'"' | b'\'')
-                    }),
-                ),
+                    });
+                    (j, end)
+                }
             };
             if end > start && &s[start..end] != "***" {
                 spans.push((start, end));
@@ -229,11 +261,13 @@ pub fn redact(s: &str) -> String {
     for (i, _) in s.match_indices("://") {
         let start = i + 3;
         let end = run_until(b, start, |c| {
-            !c.is_ascii_whitespace() && !matches!(c, b'/' | b'"' | b'\'')
+            !c.is_ascii_whitespace() && !matches!(c, b'/' | b'?' | b'#' | b'"' | b'\'')
         });
         let auth = &s[start..end];
         if let Some(at) = auth.rfind('@') {
-            if let Some(colon) = auth[..at].find(':') {
+            if lower[..i].ends_with("http") || lower[..i].ends_with("https") {
+                spans.push((start, start + at));
+            } else if let Some(colon) = auth[..at].find(':') {
                 spans.push((start + colon + 1, start + at));
             }
         }
@@ -1273,12 +1307,34 @@ mod tests {
     }
 
     #[test]
+    fn redaction_covers_the_table_shared_with_the_app_and_the_server() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/redact.json")).unwrap();
+        let list =
+            |v: &serde_json::Value| -> Vec<String> { serde_json::from_value(v.clone()).unwrap() };
+        for c in table["masked"].as_array().unwrap() {
+            let input = c["in"].as_str().unwrap();
+            let got = redact(input);
+            for s in list(&c["gone"]) {
+                assert!(!got.contains(&s), "{input} => {got}");
+            }
+            for s in list(&c["kept"]) {
+                assert!(got.contains(&s), "{input} => {got}");
+            }
+            assert_eq!(redact(&got), got);
+        }
+        for s in list(&table["plain"]) {
+            assert_eq!(redact(&s), s);
+        }
+    }
+
+    #[test]
     fn redaction_masks_secrets_and_keeps_the_rest() {
         let plain = "GET /v1/terms took 2.3 s (attempt 2, host w)";
         assert_eq!(redact(plain), plain);
         assert_eq!(
             redact("Authorization: Bearer abc.def-ghi"),
-            "Authorization: *** ***"
+            "Authorization: Bearer ***"
         );
         assert_eq!(redact("curl -H 'bearer xyz123'"), "curl -H 'bearer ***'");
         assert_eq!(redact("url?token=s3cr3t&x=1"), "url?token=***&x=1");
