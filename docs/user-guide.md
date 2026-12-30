@@ -1712,6 +1712,8 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
 is detected). The choice is remembered.
@@ -2369,7 +2371,7 @@ choice is remembered per tab. Other agents always show the terminal.
   shows the current plan step (`Step 2/6` with one segment per step), the running tool, how many
   sub-agents run and for how long. Click it to open the plan and a tree of the sub-agents with their
   state, elapsed time, tokens and latest step; click a sub-agent to jump to its card. It hides when
-  nothing runs. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
+  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
 - The view follows new messages unless you scrolled up ("N new" pill). "Load earlier" fetches
   older entries; only a window of entries is kept on screen.
 - **Composer**: Enter sends on desktop (Shift+Enter for a new line), the send button on phone.
@@ -2416,6 +2418,67 @@ exits: Resume then reopens the session it was last in (`lines.session_now`). Two
   `GET /v1/lines/<id>/screen`, `POST /v1/lines/<id>/keys`, `GET /v1/lines/<id>/commands`
   (contract §6b). The daemon parses a chat only after someone opened it, incrementally, and
   forgets it after 15 minutes without readers.
+
+## 15. Web app and `overseer relay`
+
+The web app at <https://basilelt.github.io/overseer/app/> (built from `app/` with
+`vite build --mode web`, published by `.github/workflows/pages.yml` next to the showreel) runs the
+mobile connect flow in a browser tab: saved servers, a browser key, host key prompts, then the
+same views as the apps. Nothing is installed on the device and nothing is sent to GitHub: Pages only
+serves the static files.
+
+### How it connects
+
+A browser cannot open a TCP socket, so the page speaks SSH-2 itself (WebCrypto, no dependency:
+`curve25519-sha256`, `aes256-gcm@openssh.com`, Ed25519 or ECDSA P-256 user keys) through a
+WebSocket to TCP relay, runs the server's `overseer proxy` as an exec channel, and talks to the
+daemon over the multiplexer of the app/daemon contract (section 8a). The relay only ever sees
+SSH ciphertext.
+
+```sh
+overseer relay --listen 127.0.0.1:8022
+```
+
+- `--allow HOST:PORT` (repeatable, default `127.0.0.1:22`): the only targets the relay will connect
+  to. Anything else is refused with 403.
+- `--origin ORIGIN` (repeatable; default `https://basilelt.github.io` and localhost): the page
+  origins it serves. A request without an `Origin` header is refused, so only browsers get in.
+- `--max-conns N` (default 16). A request head not complete within 10 s is cut off; writes to a client that stops reading time out after 60 s.
+
+Run it on the server (or any machine that reaches the server's sshd) and make it reachable with
+TLS, because a page served over HTTPS may only open `wss://` (or `ws://127.0.0.1`):
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:8022
+ssh -L 8022:127.0.0.1:8022 server
+```
+
+The server needs the `overseer` program (`~/.overseer/server/*/overseer` from the desktop app's
+first connection, or `overseer` on the `PATH`); the web app starts the daemon through it.
+
+### Add a server
+
+1. **Add server**: the SSH host and port exactly as the relay reaches them (`127.0.0.1` and `22` when the relay runs on the server itself, the default), the user, and the relay address. The relay refuses any `host:port` not given to `--allow`; the page can only report that the relay could not be reached.
+2. The first connection shows the server's key fingerprint: compare it with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server, then trust it.
+3. If the server does not know this browser yet the connection stops with a hint: **Device key**
+   shows the browser's public key and a command to append it to `~/.ssh/authorized_keys`. An existing
+   unencrypted OpenSSH ed25519 key can be imported instead (it is imported without the ability to
+   read it back).
+4. After that, reloads, sleep and network changes reconnect on their own.
+
+### Security model
+
+- The private key is a non-extractable WebCrypto key in this browser's IndexedDB: script on the
+  page can ask it to sign while the page is open, but cannot export it. Clearing site data removes it.
+- Host keys are pinned per `host:port` (trust on first use); a changed key stops the connection.
+- The relay is not trusted: it holds no key, password or token, and cannot read or change the
+  session. Its allowlist and origin checks only keep it from being used as an open proxy.
+- GitHub Pages serves every project of the account from one origin, so browser storage is shared with other pages under `basilelt.github.io`: do not host untrusted pages there. The meta CSP cannot forbid framing (`frame-ancestors`); the host key prompt and other screens could be framed by another site.
+- The page ships a strict Content-Security-Policy (no inline script, no third-party origins) and
+  no analytics. Passwords are not supported.
+- Not available in the browser: port forwarding, local file paths, restarting the server, notifications
+  from the OS. Use the desktop or phone app for those.
 
 ## Uninstall
 

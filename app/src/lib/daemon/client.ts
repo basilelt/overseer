@@ -15,7 +15,7 @@ export interface ConnectOptions {
 }
 
 export interface DaemonClient {
-  readonly kind: 'tauri' | 'mock';
+  readonly kind: 'tauri' | 'mock' | 'web';
   request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
   fetchBytes(path: string): Promise<ArrayBuffer>;
   // A client that receives events in bursts hands each burst to onBatch, when given, instead of
@@ -50,6 +50,7 @@ export interface DaemonClient {
   uploadFile(path: string, onProgress?: (p: UploadProgress) => void): Promise<UploadResult>;
   savePaste(name: string, bytes: Uint8Array): Promise<string>;
   saveDownload(name: string, bytes: Uint8Array): Promise<string>;
+  importDeviceKey?(pem: string): Promise<DeviceKey>;
 }
 
 export class DaemonError extends Error {
@@ -62,12 +63,18 @@ export class DaemonError extends Error {
   }
 }
 
+export const isWebBuild = (): boolean => import.meta.env.VITE_WEB === '1';
+
 export function mockSelected(): boolean {
-  return isDemo() || import.meta.env.VITE_MOCK === '1' || !isTauri();
+  return isDemo() || import.meta.env.VITE_MOCK === '1' || (!isTauri() && !isWebBuild());
 }
 
 export function isMockClient(c: Pick<DaemonClient, 'kind'> | null | undefined): boolean {
   return c?.kind === 'mock';
+}
+
+export function isWebClient(c: Pick<DaemonClient, 'kind'> | null | undefined): boolean {
+  return c?.kind === 'web';
 }
 
 let current: DaemonClient | undefined;
@@ -87,6 +94,7 @@ async function demoClient(): Promise<DaemonClient> {
 export async function getClient(): Promise<DaemonClient> {
   if (current) return current;
   if (isDemo()) return (current = await demoClient());
+  if (import.meta.env.VITE_WEB === '1' && !mockSelected()) return (current = new (await import('../web/daemon')).WebDaemon());
   current = mockSelected() ? new (await import('./mock')).MockDaemon() : new (await import('./tauri-client')).TauriDaemon();
   return current;
 }

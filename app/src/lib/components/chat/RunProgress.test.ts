@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { clearProgressOpen, setProgressOpen } from '../../chat/progress-open';
 import { render } from 'svelte/server';
 import type { ChatEntry } from '../../types';
 import { deriveProgress } from '../../chat/progress';
@@ -12,7 +13,12 @@ const entries: ChatEntry[] = [
   e(4, { tool: { name: 'Task', kind: 'task', label: 'Task', state: 'failed', agent: { agentId: 'b', type: 'Plan', description: 'Review', state: 'failed', background: false, startedAt: null, endedAt: null, tokens: 0, toolCount: 0, lastActivity: null } } }),
 ];
 
-const html = (open: boolean, list = entries) => render(RunProgress, { props: { progress: deriveProgress(list), agent: 'claude', model: 'opus', onreveal: () => {}, open } }).body;
+const html = (open: boolean, list = entries) => {
+  setProgressOpen('ln', open);
+  return render(RunProgress, { props: { progress: deriveProgress(list), lineId: 'ln', onreveal: () => {} } }).body;
+};
+
+afterEach(clearProgressOpen);
 
 describe('RunProgress', () => {
   it('collapsed shows the current step, the segment bar, agent count and tool', () => {
@@ -28,7 +34,7 @@ describe('RunProgress', () => {
 
   it('expanded lists the plan and every sub-agent with its activity', () => {
     const h = html(true);
-    expect(h).toContain('opus');
+    expect(h).not.toContain('node root');
     expect(h).toContain('Add tests');
     expect(h).toContain('Map tokens');
     expect(h).toContain('Grep refresh');

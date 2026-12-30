@@ -149,7 +149,7 @@ export const more = [
   { id: 'group-new', icon: Users, label: label('palette.groupFromSelection'), available: () => app.connected && app.multi.size > 0, run: () => createGroup([...app.multi]) },
   { id: 'sel-broadcast', icon: Megaphone, label: label('palette.broadcastSelection'), available: () => app.connected && app.multi.size > 0, run: () => broadcastTo({ kind: 'items', keys: [...app.multi] }) },
   { id: 'ports', icon: EthernetPort, label: label('palette.ports'), available: connected, run: () => app.open('ports') },
-  { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local', run: () => app.open('ports', 'forward') },
+  { id: 'forward-port', icon: EthernetPort, label: label('palette.forwardPort'), available: () => app.connected && app.conn.target.kind !== 'local' && app.os !== 'web', run: () => app.open('ports', 'forward') },
   { id: 'updates', icon: RefreshCw, label: () => ut('check'), available: () => updater.enabled && !app.mobile, run: () => updater.check(true) },
   { id: 'voice', icon: Mic, label: () => t(vstate.phase === 'off' ? 'settings.voice.palette' : 'settings.voice.paletteStop'), available: connected, run: async () => (await voiceModule()).toggle() },
   { id: 'voice-mute', icon: MicOff, label: () => t(vstate.muted ? 'settings.voice.paletteUnmute' : 'settings.voice.paletteMute'), available: () => vstate.phase !== 'off', run: async () => (await voiceModule()).toggleMute() },

@@ -131,6 +131,10 @@ describe('availability', () => {
     expect(command('forward-port').available()).toBe(false);
     vi.spyOn(app, 'conn', 'get').mockReturnValue({ ...app.conn, target: { kind: 'ssh', host: 'h' } } as never);
     expect(command('forward-port').available()).toBe(true);
+    const os = app.os;
+    app.os = 'web';
+    expect(command('forward-port').available()).toBe(false);
+    app.os = os;
   });
 });
 
