@@ -39,8 +39,8 @@
     min-width: 0;
     min-height: 26px;
     padding: 2px 6px;
-    border-radius: 6px;
-    font-size: 12px;
+    border-radius: var(--radius);
+    font-size: var(--fs-sm);
     text-align: left;
   }
   .row:hover {
@@ -56,7 +56,7 @@
   .state,
   .usd {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-sm);
   }
   .in_progress {
     color: var(--st-working);
