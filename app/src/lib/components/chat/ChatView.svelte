@@ -631,4 +631,10 @@
     max-width: 280px;
     min-height: 32px;
   }
+  @media (max-height: 500px) and (orientation: landscape) {
+    :global(:root.kb) .phone .head,
+    :global(:root.kb) .phone .agents {
+      display: none;
+    }
+  }
 </style>

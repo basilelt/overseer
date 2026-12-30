@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { declOf } from '../../../test/css';
 import shell from './MobileShell.svelte?raw';
+import chips from './MobileChips.svelte?raw';
 
 const SHORT = '@media (max-height: 500px) and (orientation: landscape)';
 
@@ -12,6 +13,14 @@ describe('CSS guard: phone shell in a short landscape viewport', () => {
 
   it('drops the workspace subtitle there to give the chat the height', () => {
     expect(declOf(shell, '.subtitle', 'display', SHORT)).toBe('none');
+  });
+
+  it('hides the title bar there while the keyboard is open so the composer stays on screen', () => {
+    expect(declOf(shell, ':global(:root.kb) .top', 'display', SHORT)).toBe('none');
+  });
+
+  it('hides the session chips there while the keyboard is open', () => {
+    expect(declOf(chips, ':global(:root.kb) .chips', 'display', SHORT)).toBe('none');
   });
 
   it('keeps the portrait nav at 56 px', () => {

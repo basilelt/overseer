@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isPhone, isPhoneOr, onResume, startLayout, ui } from './ui.svelte';
 
-type Handlers = Map<string, Set<() => void>>;
+type Handlers = Map<string, Set<(e?: unknown) => void>>;
 
 function target() {
   const handlers: Handlers = new Map();
   return {
     handlers,
-    addEventListener: (t: string, fn: () => void) => {
+    addEventListener: (t: string, fn: (e?: unknown) => void) => {
       if (!handlers.has(t)) handlers.set(t, new Set());
       handlers.get(t)!.add(fn);
     },
-    removeEventListener: (t: string, fn: () => void) => void handlers.get(t)?.delete(fn),
-    fire: (t: string) => [...(handlers.get(t) ?? [])].forEach((f) => f()),
+    removeEventListener: (t: string, fn: (e?: unknown) => void) => void handlers.get(t)?.delete(fn),
+    fire: (t: string, e?: unknown) => [...(handlers.get(t) ?? [])].forEach((f) => f(e)),
     count: () => [...handlers.values()].reduce((n, s) => n + s.size, 0),
   };
 }
@@ -256,6 +256,37 @@ describe('mobile layout', () => {
       vv.offsetTop = 200;
       vv.fire('scroll');
       expect(globalThis.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it('follows the native keyboard event of the Android shell', () => {
+      page.activeElement = el('body');
+      const stop = startLayout();
+      win.fire('overseer:keyboard', { detail: { open: true } });
+      expect(doc.classes.has('kb')).toBe(true);
+      expect(doc.props.get('--kb')).toBe('0px');
+      win.fire('overseer:keyboard', { detail: { open: false } });
+      expect(doc.classes.has('kb')).toBe(false);
+      stop();
+    });
+
+    it('keeps the page at the top when the native keyboard opens', () => {
+      const stop = startLayout();
+      vi.mocked(globalThis.scrollTo).mockClear();
+      vv.offsetTop = 120;
+      win.fire('overseer:keyboard', { detail: { open: true } });
+      expect(globalThis.scrollTo).toHaveBeenCalledWith(0, 0);
+      stop();
+    });
+
+    it('leaves the keyboard to the native shell once it reported', () => {
+      const stop = startLayout();
+      win.fire('overseer:keyboard', { detail: { open: true } });
+      vv.height = 500;
+      vv.fire('resize');
+      flushFrames();
+      expect(doc.props.get('--kb')).toBe('0px');
+      expect(doc.classes.has('kb')).toBe(true);
+      stop();
     });
 
     it('accounts for pinch zoom', () => {

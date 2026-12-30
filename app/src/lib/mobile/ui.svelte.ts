@@ -31,8 +31,10 @@ function trackKeyboard(): () => void {
   if (!vv || !root) return () => {};
   let frame = 0;
   let last = -1;
+  let native = false;
   const apply = () => {
     frame = 0;
+    if (native) return;
     const kb = document.activeElement?.matches('input,textarea') ? keyboardInset(globalThis.innerHeight, vv.height, vv.scale || 1) : 0;
     if (kb === last) return;
     last = kb;
@@ -44,9 +46,17 @@ function trackKeyboard(): () => void {
     if (!frame) frame = requestAnimationFrame(apply);
   };
   const pin = () => {
-    if (last > 0 && vv.offsetTop > 0) globalThis.scrollTo?.(0, 0);
+    if ((native || last > 0) && vv.offsetTop > 0) globalThis.scrollTo?.(0, 0);
+  };
+  const shell = (e: Event) => {
+    const open = !!(e as CustomEvent<{ open?: boolean }>).detail?.open;
+    native = true;
+    root.style.setProperty('--kb', '0px');
+    root.classList.toggle('kb', open);
+    if (open) globalThis.scrollTo?.(0, 0);
   };
   apply();
+  addEventListener('overseer:keyboard', shell);
   vv.addEventListener('resize', schedule);
   vv.addEventListener('scroll', pin);
   addEventListener('resize', schedule);
@@ -55,6 +65,7 @@ function trackKeyboard(): () => void {
     vv.removeEventListener('resize', schedule);
     vv.removeEventListener('scroll', pin);
     removeEventListener('resize', schedule);
+    removeEventListener('overseer:keyboard', shell);
     stopResume();
     if (frame) cancelAnimationFrame(frame);
     root.style.removeProperty('--kb');

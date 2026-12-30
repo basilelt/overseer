@@ -397,6 +397,11 @@
   :global(.phone) textarea {
     font-size: 16px;
   }
+  @media (max-height: 500px) and (orientation: landscape) {
+    :global(:root.phone) textarea {
+      min-height: 44px;
+    }
+  }
   .ask {
     display: flex;
     align-items: center;

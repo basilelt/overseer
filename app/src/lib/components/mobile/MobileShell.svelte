@@ -455,5 +455,8 @@
       padding-top: calc(var(--safe-top) + 2px);
       padding-bottom: 2px;
     }
+    :global(:root.kb) .top {
+      display: none;
+    }
   }
 </style>

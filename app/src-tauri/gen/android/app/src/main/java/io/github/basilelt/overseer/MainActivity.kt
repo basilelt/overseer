@@ -2,19 +2,41 @@ package io.github.basilelt.overseer
 
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.View
+import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
   private var night: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
+  private var imeOpen = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+    fitKeyboard(findViewById(android.R.id.content))
+  }
+
+  // Edge-to-edge windows are neither resized nor panned by the keyboard, so the page stays
+  // full height behind it and the composer is hidden: shrink the content by the keyboard inset.
+  private fun fitKeyboard(content: View) {
+    ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+      val open = insets.isVisible(WindowInsetsCompat.Type.ime())
+      val bottom = if (open) insets.getInsets(WindowInsetsCompat.Type.ime()).bottom else 0
+      if (view.paddingBottom != bottom) view.setPadding(0, 0, 0, bottom)
+      if (open != imeOpen) {
+        imeOpen = open
+        webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:keyboard',{detail:{open:$open}}))", null)
+      }
+      insets
+    }
   }
 
   override fun onWebViewCreate(webView: WebView) {

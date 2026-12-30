@@ -149,4 +149,9 @@
     width: 44px;
     height: 44px;
   }
+  @media (max-height: 500px) and (orientation: landscape) {
+    :global(:root.kb) .chips {
+      display: none;
+    }
+  }
 </style>
