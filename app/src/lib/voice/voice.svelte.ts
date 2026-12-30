@@ -9,10 +9,13 @@ import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
 import { awaitReply, sendTo, type AgentPort } from './agent';
 import { VoiceSession, type VoiceConfig } from './core';
+import { keptStore } from './kept-store';
 import { openMic, type MicHandlers } from './mic';
 import { pickStt } from './stt';
 import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
+import type { HeardBack } from './vad';
+import { KEY_VOICE_ECHO, readJson, writeJson } from '../storage';
 import { vstate } from './voice-state.svelte';
 
 export const port: AgentPort = {
@@ -92,6 +95,8 @@ function publish(s: TurnState) {
   syncPill();
 }
 
+const saved = keptStore();
+
 const CLICKS = ['pointerup', 'keydown'];
 
 class Voice {
@@ -108,6 +113,16 @@ class Voice {
       appendDraft(to, text);
       if (tell) app.notify(t('settings.voice.drafted'), 'info');
       return true;
+    },
+    host: () => app.data.host,
+    takes: (id) => app.data.lines.some((l) => l.line.id === id && l.line.state !== 'held' && l.line.state !== 'hung-up'),
+    saved,
+    heardBack: {
+      load: () => {
+        const h = readJson(KEY_VOICE_ECHO) as Partial<HeardBack> | null;
+        return typeof h?.silent === 'boolean' && typeof h.known === 'number' ? { silent: h.silent, known: h.known } : null;
+      },
+      save: (h) => void writeJson(KEY_VOICE_ECHO, h),
     },
     config,
     words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
@@ -144,6 +159,10 @@ class Voice {
 
   toggleMute() {
     this.session.dispatch({ type: this.session.state.muted ? 'unmute' : 'mute' });
+  }
+
+  async restoreKept() {
+    this.session.restore(await saved.load());
   }
 
   retry() {

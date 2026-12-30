@@ -6,6 +6,8 @@ export interface Snapshot {
   terms: Term[];
   tasks: Task[];
   activity: Record<string, Activity>;
+  /** The computer the lines were read from: not the one being dialed. */
+  host?: string;
 }
 
 export const EMPTY_SNAPSHOT: Snapshot = { lines: [], terms: [], tasks: [], activity: {} };

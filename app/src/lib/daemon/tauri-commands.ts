@@ -80,3 +80,4 @@ export const clipboardReadText = 'plugin:clipboard-manager|read_text';
 export const clipboardReadImage = 'plugin:clipboard-manager|read_image';
 export const voicePost = 'voice_post';
 export const voiceProbe = 'voice_probe';
+export const voiceEchoFree = 'voice_echo_free';

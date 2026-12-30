@@ -1,11 +1,12 @@
-import { cutsIn, EchoGuard, OPENING_MS, silly, type Judged } from './echo';
+import { cutsIn, EchoGuard, OPENING_MS, silly, type Over } from './echo';
+import type { KeptStore } from './kept-store';
 import type { MicHandlers, Mic, MicOpener } from './mic';
 import { toSpeech, type SpokenWords } from './speech-text';
 import type { Stt, SttError, SttSession, Utterance } from './stt';
 import { INITIAL, step, type Effect, type SttFailure, type TurnEvent, type TurnState, type Unsent } from './turn';
 import { errorText } from '../error-text';
 import type { Speaker } from './tts';
-import { FRAME_MS, Vad } from './vad';
+import { FRAME_MS, Vad, type HeardBack } from './vad';
 
 export interface Ticket {
   lineId: string;
@@ -22,17 +23,21 @@ export interface Reply {
   text: string;
 }
 
-interface Job {
+export interface Job {
+  /** Given by the store that keeps it across a reload. */
+  id?: string;
   to: string | null;
   text?: string;
   sound?: Utterance;
   draft?: boolean;
-  /** Tells the words of the user from the reply that played when it was recorded. */
-  judge?: (text: string) => Judged;
+  /** The reply that played when it was recorded. */
+  over?: Over;
+  /** The computer its session runs on. */
+  host?: string;
   /** Sounded like the reply: the user decides whether to send it. */
   echo?: boolean;
-  /** Its session was closed: only the user can say where it goes. */
-  gone?: boolean;
+  /** The session it was for, which could not take it: only the user can send it again. */
+  gone?: string;
 }
 
 export class NoSession extends Error {}
@@ -54,6 +59,13 @@ export interface VoiceDeps {
   reply: (t: Ticket, signal: AbortSignal, more: (r: Reply) => void) => Promise<Reply | null>;
   /** Puts the text in the message box of the session; false when that session is gone or has none. */
   draft: (text: string, to: string, tell: boolean) => boolean;
+  /** The computer whose sessions are on screen, once known. */
+  host?: () => string | undefined;
+  /** Whether the session is open. */
+  takes?: (to: string) => boolean;
+  saved?: KeptStore;
+  /** Keeps how the speakers were heard for the next time. */
+  heardBack?: { load(): HeardBack | null; save(h: HeardBack): void };
   config: () => VoiceConfig;
   words: () => SpokenWords;
   onState: (s: TurnState) => void;
@@ -126,6 +138,8 @@ export class VoiceSession {
 
   constructor(private d: VoiceDeps) {
     this.echo = new EchoGuard(d.now);
+    const heard = d.heardBack?.load();
+    if (heard) this.vad.heardBack = heard;
   }
 
   dispatch(e: TurnEvent) {
@@ -142,9 +156,39 @@ export class VoiceSession {
     } finally {
       this.draining = false;
     }
-    this.vad.setStrict(this.state.phase === 'speaking');
+    this.listened(() => this.vad.setStrict(this.state.phase === 'speaking'));
     if (this.early && this.state.phase !== 'listening') this.dropEarly();
     if (this.state !== before) this.d.onState(this.state);
+  }
+
+  /** Where each session spoken to runs: the user can look at another computer by the time its words are sent. */
+  private hosts = new Map<string, string>();
+
+  /** The session on screen. */
+  private target(): string | null {
+    const to = this.d.target();
+    const host = this.d.host?.();
+    if (to && host) this.hosts.set(to, host);
+    return to;
+  }
+
+  private away({ host, to, gone }: Pick<Job, 'host' | 'to' | 'gone'>): boolean {
+    const now = this.d.host?.();
+    const id = to ?? gone;
+    return !!host && !!now && host !== now && !(id && this.d.takes?.(id));
+  }
+
+  /** Why words for this session are kept. */
+  private unsent(to: string | null | undefined): Unsent {
+    return !to ? 'no-session' : this.away({ to, host: this.hosts.get(to) }) ? 'other-host' : 'not-sent';
+  }
+
+  /** Saves how the speakers were heard once a reply is over. */
+  private listened<T>(f: () => T): T {
+    const over = this.vad.guarded;
+    const out = f();
+    if (over && !this.vad.guarded) this.d.heardBack?.save(this.vad.heardBack);
+    return out;
   }
 
   private handlers: MicHandlers = {
@@ -155,7 +199,7 @@ export class VoiceSession {
   frame(rms: number[]) {
     this.vad.setHang(this.d.config().silenceMs);
     for (const r of rms) {
-      const ev = this.vad.push(r);
+      const ev = this.listened(() => this.vad.push(r));
       if (this.vad.speaking) this.frames++;
       if (ev === 'pre') this.warmUp();
       else if (ev === 'drop') this.dropEarly();
@@ -217,11 +261,12 @@ export class VoiceSession {
         this.mic = null;
         this.dropEarly();
         this.vad.reset(true);
+        this.d.heardBack?.save(this.vad.heardBack);
         return;
       case 'startCapture': {
         if (!this.early) this.stt = this.d.stt();
         if (!this.stt) return this.dispatch({ type: 'sttFailed', error: 'stt-unsupported' });
-        if (!f.more) this.to = this.d.target();
+        if (!f.more) this.to = this.target();
         this.sess = this.early ?? this.stt.start();
         this.early = null;
         this.mic?.startCapture(f.more ? 0 : this.back);
@@ -236,6 +281,7 @@ export class VoiceSession {
         this.waits.clear();
         return;
       case 'dropKept':
+        this.d.saved?.drop(this.kept);
         this.kept = [];
         this.drops++;
         return;
@@ -318,7 +364,7 @@ export class VoiceSession {
     this.sess = null;
     if (!sess || !mic || !stt) return this.dispatch({ type: 'noSpeech' });
     const heard = { from: this.heardAt, after: Math.max(0, this.frames * FRAME_MS - this.vad.gapMs) };
-    const judge = this.echo.hold(heard);
+    const over = this.echo.over(heard);
     const split = this.split > 0;
     const { turn } = this;
     const got = mic.stopCapture().then(async (sound) => {
@@ -333,15 +379,18 @@ export class VoiceSession {
     this.chain = this.chain.then(async () => {
       try {
         const { text } = await got;
-        if (this.kept.length) await this.deliverKept(false);
-        const { text: own, ignored } = judge(text);
-        if (own && (heard.after > OPENING_MS || cutsIn(own))) this.vad.wasUser();
+        if (this.kept.length && (await this.deliverKept(false)) === 'other-host') this.dispatch({ type: 'unsent', error: 'other-host' });
+        const { text: own, ignored } = EchoGuard.judge(over, text);
+        if (own && (heard.after > OPENING_MS || cutsIn(own))) {
+          this.vad.wasUser();
+          this.d.heardBack?.save(this.vad.heardBack);
+        }
         const noise = split && silly(text) && turn === this.turn && this.state.phase === 'hearing';
         if (noise) this.vad.relearn();
         this.dispatch(ignored ? { type: 'ignored', text: ignored, to } : { type: 'transcript', text: own, to, draft });
         if (noise) this.dispatch({ type: 'speechEnd' });
       } catch (e) {
-        this.failed(e, stt, (e as Lost).sound, to, draft, judge);
+        this.failed(e, stt, (e as Lost).sound, to, draft, over);
       }
     });
   }
@@ -359,18 +408,21 @@ export class VoiceSession {
     }
   }
 
-  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, judge: (text: string) => Judged) {
+  private failed(e: unknown, stt: Stt, sound: Utterance | undefined, to: string | null, draft: boolean, over: Over) {
     const { code, partial } = e as Lost;
     if (stt.kind === 'endpoint' && sound) {
-      this.keep({ to, sound, draft, judge });
+      this.keep({ to, sound, draft, over });
       return this.dispatch({ type: 'sttFailed', error: code });
     }
-    const drafted = !partial || this.draft(partial, to, false, !!judge(partial).ignored);
+    const drafted = !partial || this.draft(partial, to, false, !!EchoGuard.judge(over, partial).ignored);
     if (!drafted) return this.dispatch({ type: 'noSpeech' });
     this.dispatch({ type: 'sttFailed', error: code === 'stt-unsupported' ? code : partial ? 'stt-partial' : 'stt-lost' });
   }
 
   private keep(job: Job) {
+    const to = job.to ?? job.gone;
+    if (to) job.host = this.hosts.get(to);
+    this.d.saved?.save(job);
     this.kept.push(job);
     this.dispatch({ type: 'kept', n: this.kept.length });
     const ms = this.kept.reduce((n, j) => n + (j.sound ? (j.sound.pcm.length / j.sound.rate) * 1000 : 0), 0);
@@ -384,37 +436,65 @@ export class VoiceSession {
     this.kept = [];
     const left: Job[] = [];
     for (const job of jobs) {
+      if (this.away(job)) {
+        left.push(job);
+        failure = 'other-host';
+        continue;
+      }
       if (job.gone && !asked) {
         left.push(job);
         continue;
       }
+      const free = this.d.saved ? await this.d.saved.claim(job) : () => {};
+      if (!free) continue;
+      let done = true;
+      const leave = () => ((done = false), left.push(job));
       try {
-        const to = job.to ?? this.d.target();
+        if (this.drops !== drops) continue;
+        if (this.away(job)) {
+          leave();
+          failure = 'other-host';
+          continue;
+        }
+        const to = job.to ?? (job.gone && this.d.takes?.(job.gone) ? job.gone : job.host && !this.d.host?.() ? null : this.target());
         if (job.text !== undefined) {
-          if (!to) (left.push(job), (failure = 'no-session'));
+          if (!to) (leave(), (failure = 'no-session'));
           else if (job.echo) this.dispatch({ type: 'ignored', text: job.text, to, late: true });
           else this.dispatch({ type: 'recovered', text: job.text, to, draft: job.draft && !asked, send: asked });
           continue;
         }
         const stt = this.d.stt();
         if (stt?.kind !== 'endpoint') {
-          left.push(job);
+          leave();
           failure = 'stt-offline';
           continue;
         }
         const text = await this.transcribe(stt.start(), job.sound!);
         if (this.drops !== drops) continue;
-        const { text: own, ignored } = job.judge?.(text) ?? { text, ignored: '' };
+        const { text: own, ignored } = job.over ? EchoGuard.judge(job.over, text) : { text, ignored: '' };
         if (ignored) this.dispatch({ type: 'ignored', text: ignored, to, late: true });
         else this.dispatch({ type: 'recovered', text: own, to, draft: job.draft, send: asked && !job.draft });
       } catch (e) {
-        left.push(job);
+        leave();
         failure = (e as Lost).code ?? 'stt-offline';
+      } finally {
+        free(done || this.drops !== drops);
       }
     }
-    this.kept = [...(this.drops === drops ? left : []), ...this.kept];
+    if (this.drops === drops) this.kept = [...left, ...this.kept];
+    else this.d.saved?.drop(left);
     this.dispatch({ type: 'kept', n: this.kept.length });
     return this.kept.length ? failure : null;
+  }
+
+  /** Takes back what was kept before a reload. */
+  restore(jobs: Job[]) {
+    if (!jobs.length) return;
+    for (const { to, gone, host } of jobs) if (host) this.hosts.set((to ?? gone)!, host);
+    this.kept = [...jobs, ...this.kept];
+    this.dispatch({ type: 'kept', n: this.kept.length });
+    const { sound, gone } = jobs[0];
+    this.dispatch({ type: 'unsent', error: this.away(jobs[0]) ? 'other-host' : sound ? 'stt-offline' : this.unsent(gone) });
   }
 
   /** Tries again what could not be transcribed or had no session to go to. */
@@ -437,8 +517,8 @@ export class VoiceSession {
 
   private draft(text: string, to: string | null, tell: boolean, echo?: boolean): boolean {
     if (to && this.put(text, to, tell)) return true;
-    this.keep({ to: null, text, draft: true, echo, gone: !!to });
-    this.dispatch({ type: 'unsent', error: to ? 'not-sent' : 'no-session' });
+    this.keep({ to: null, text, draft: true, echo, gone: to ?? undefined });
+    this.dispatch({ type: 'unsent', error: this.unsent(to) });
     return false;
   }
 
@@ -470,8 +550,8 @@ export class VoiceSession {
       return await sent;
     } catch (e) {
       const drafted = !!to && !(e instanceof NoSession) && this.put(text, to, false);
-      if (!drafted) this.keep({ to: null, text, gone: !!to });
-      this.dispatch({ type: 'sendFailed', reason: !drafted ? (to ? 'not-sent' : 'no-session') : e instanceof Unsure ? 'send-unsure' : undefined });
+      if (!drafted) this.keep({ to: null, text, gone: to ?? undefined });
+      this.dispatch({ type: 'sendFailed', reason: !drafted ? this.unsent(to) : e instanceof Unsure ? 'send-unsure' : undefined });
       return null;
     }
   }
