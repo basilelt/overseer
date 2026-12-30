@@ -5,8 +5,8 @@ import type { UiNode } from './types';
 describe('safeUrl', () => {
   it('accepts http and https only', () => {
     expect(safeUrl('https://example.com/a')).toBe('https://example.com/a');
-    expect(safeUrl('HTTP://example.com')).toBe('HTTP://example.com');
-    for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', '//evil.com', '', null, 3]) expect(safeUrl(bad)).toBeNull();
+    expect(safeUrl('HTTP://example.com')).toBe('http://example.com/');
+    for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', '//evil.com', 'https://', 'http://a b/', '', null, 3]) expect(safeUrl(bad)).toBeNull();
   });
 });
 
