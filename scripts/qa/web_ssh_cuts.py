@@ -104,6 +104,16 @@ def term(title):
     return api("POST", "/v1/terms", {"cwd": HOME, "cmd": ["sh"], "title": title})["id"]
 
 
+def remove(id):
+    api("POST", f"/v1/terms/{id}/kill", {"confirm": True})
+    for _ in range(100):
+        try:
+            return api("DELETE", f"/v1/terms/{id}")
+        except RuntimeError:
+            time.sleep(0.1)
+    raise RuntimeError(f"session {id} never ended")
+
+
 def shows(pg, name, there=True, timeout=30):
     end = time.time() + timeout
     while time.time() < end:
@@ -166,8 +176,7 @@ def main():
         wait_text(pg, "Reconnecting", 5000)
         shot(pg, "cuts-1-reconnecting")
         new = term("during-cut")
-        api("POST", f"/v1/terms/{old}/kill", {"confirm": True})
-        api("DELETE", f"/v1/terms/{old}")
+        remove(old)
         for i in range(300):
             api("PUT", f"/v1/terms/{new}/title", {"title": f"during-cut {i}"})
         link.mode = "pass"
