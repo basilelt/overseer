@@ -1,4 +1,4 @@
-import { capPayload, clip, isObj, KEEP_BLOCKS, MAX_BLOCKS, MAX_LOCATIONS, MAX_PARTS, MAX_PLAN, MAX_PLAN_TEXT, MAX_TEXT } from './limits';
+import { CALL_BUDGET, capPayload, clip, isObj, KEEP_BLOCKS, MAX_BLOCKS, MAX_LOCATIONS, MAX_PARTS, MAX_PATH, MAX_PLAN, MAX_PLAN_TEXT, MAX_TEXT, PART_TEXT } from './limits';
 import type { AcpCommand, AcpEvent, AcpPlanEntry, AcpToolCall, PermissionOption } from './types';
 
 export type Block =
@@ -79,9 +79,6 @@ function todosPlan(todos: unknown[]): AcpPlanEntry[] {
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? clip(v, MAX_TEXT) : undefined);
 
-const PART_TEXT = 20_000;
-const CALL_BUDGET = 200_000;
-
 function cleanContent(v: unknown): AcpToolCall['content'] {
   if (!Array.isArray(v)) return undefined;
   const out: unknown[] = [];
@@ -94,9 +91,10 @@ function cleanContent(v: unknown): AcpToolCall['content'] {
   };
   for (const p of v) {
     if (!isObj(p)) continue;
-    if (p.type === 'diff') out.push({ type: 'diff', path: clip(typeof p.path === 'string' ? p.path : '', 4000), oldText: str(p.oldText) ?? null, newText: str(p.newText) ?? '' });
+    if (p.type === 'diff') out.push({ type: 'diff', path: clip(typeof p.path === 'string' ? p.path : '', MAX_PATH), oldText: str(p.oldText) ?? null, newText: str(p.newText) ?? '' });
     else if (p.type === 'content' && isObj(p.content)) out.push({ type: 'content', content: { type: clip(typeof p.content.type === 'string' ? p.content.type : '', 40), text: str(p.content.text) } });
     else if (p.type === 'terminal') out.push({ type: 'terminal', terminalId: clip(typeof p.terminalId === 'string' ? p.terminalId : '', 200) });
+    else out.push({ type: 'other', name: clip(String(p.type), 40) });
     if (out.length >= MAX_PARTS) break;
   }
   return out as AcpToolCall['content'];
@@ -107,7 +105,7 @@ function cleanLocations(v: unknown): AcpToolCall['locations'] {
   const out: { path: string; line?: number }[] = [];
   for (const l of v) {
     if (!isObj(l) || typeof l.path !== 'string') continue;
-    out.push({ path: clip(l.path, 4000), line: typeof l.line === 'number' ? l.line : undefined });
+    out.push({ path: clip(l.path, MAX_PATH), line: typeof l.line === 'number' ? l.line : undefined });
     if (out.length >= MAX_LOCATIONS) break;
   }
   return out;
@@ -135,8 +133,7 @@ function optionsOf(v: unknown): PermissionOption[] {
   for (const o of v) {
     if (!isObj(o) || typeof o.optionId !== 'string' || seen.has(o.optionId)) continue;
     seen.add(o.optionId);
-    out.push({ optionId: clip(o.optionId, 200), name: clip(typeof o.name === 'string' ? o.name : o.optionId, 200), kind: clip(typeof o.kind === 'string' ? o.kind : 'allow_once', 40) });
-    if (out.length >= 20) break;
+    out.push({ optionId: o.optionId, name: typeof o.name === 'string' && o.name ? o.name : o.optionId, kind: clip(typeof o.kind === 'string' ? o.kind : 'allow_once', 40) });
   }
   return out;
 }

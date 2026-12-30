@@ -76,6 +76,27 @@ pub fn scaffold(dir: &Path, name: &str) -> Result<(), String> {
     w(".gitignore", "target/\n".into())
 }
 
+fn strings(v: &Value) -> Vec<&str> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn access(e: &Value) -> String {
+    let events = strings(&e["events"]);
+    let mut caps = strings(&e["capabilities"]);
+    if caps.is_empty() {
+        caps.push("no capabilities");
+    }
+    let mut out = caps.join(", ");
+    if !events.is_empty() {
+        out.push_str(&format!("; receives events: {}", events.join(", ")));
+    }
+    out
+}
+
 fn table(list: &Value) -> String {
     let mut out = String::new();
     for e in list.as_array().into_iter().flatten() {
@@ -92,15 +113,11 @@ fn table(list: &Value) -> String {
         } else {
             "off"
         };
-        let caps = e["capabilities"]
-            .as_array()
-            .map(|c| {
-                c.iter()
-                    .filter_map(|c| c.as_str())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
+        let mut caps = strings(&e["capabilities"]).join(",");
+        let more = strings(&e["newAccess"]);
+        if state == "needs approval" && !more.is_empty() {
+            caps.push_str(&format!(" (new: {})", more.join(",")));
+        }
         out.push_str(&format!(
             "{:<20} {:<10} {:<8} {:<15} {}\n",
             e["id"].as_str().unwrap_or(""),
@@ -155,6 +172,10 @@ pub fn run(args: &[String]) -> ExitCode {
             match extensions::read_manifest(&dir) {
                 Ok(m) => {
                     println!("{} {} is valid (API {})", m.id, m.version, m.api);
+                    println!(
+                        "it asks for: {}",
+                        access(&json!({"capabilities": m.capabilities, "events": m.events}))
+                    );
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -167,12 +188,12 @@ pub fn run(args: &[String]) -> ExitCode {
                 Some(&json!({"path": abs(dir)})),
             ) {
                 Ok(v) => {
-                    let caps = v["capabilities"].as_array().map(Vec::len).unwrap_or(0);
                     println!(
-                        "installed {} {}; it stays off until `overseer ext enable {}` ({caps} capabilities)",
+                        "installed {} {}; it stays off until `overseer ext enable {}`\nit asks for: {}",
                         v["id"].as_str().unwrap_or(""),
                         v["version"].as_str().unwrap_or(""),
                         v["id"].as_str().unwrap_or(""),
+                        access(&v),
                     );
                     ExitCode::SUCCESS
                 }
@@ -183,20 +204,7 @@ pub fn run(args: &[String]) -> ExitCode {
             match ask("POST", &format!("/v1/extensions/{id}/{c}"), None) {
                 Ok(v) => {
                     if c == "enable" {
-                        let caps: Vec<&str> = v["capabilities"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect();
-                        println!(
-                            "{id} enabled with: {}",
-                            if caps.is_empty() {
-                                "no capabilities".into()
-                            } else {
-                                caps.join(", ")
-                            }
-                        );
+                        println!("{id} enabled with: {}", access(&v));
                     } else {
                         println!("{id} disabled");
                     }
@@ -279,10 +287,21 @@ mod tests {
         let t = table(&json!([
             {"id": "a", "version": "1", "runtime": "native", "enabled": true, "running": true, "capabilities": ["notify"]},
             {"id": "b", "enabled": false, "error": "invalid manifest"},
-            {"id": "c", "version": "2", "runtime": "wasi", "enabled": false, "needsApproval": true, "capabilities": []},
+            {"id": "c", "version": "2", "runtime": "wasi", "enabled": false, "needsApproval": true, "capabilities": ["events.read"], "newAccess": ["events.read"]},
         ]));
         assert!(t.contains("running") && t.contains("notify"));
         assert!(t.contains("invalid") && t.contains("invalid manifest"));
-        assert!(t.contains("needs approval"));
+        assert!(t.contains("needs approval") && t.contains("(new: events.read)"));
+    }
+
+    #[test]
+    fn the_access_line_names_the_capabilities_and_the_events() {
+        assert_eq!(access(&json!({"capabilities": []})), "no capabilities");
+        assert_eq!(
+            access(
+                &json!({"capabilities": ["notify", "events.read"], "events": ["task.*", "workspace.*"]})
+            ),
+            "notify, events.read; receives events: task.*, workspace.*"
+        );
     }
 }

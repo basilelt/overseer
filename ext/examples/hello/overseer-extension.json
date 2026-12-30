@@ -6,7 +6,7 @@
   "description": "Example extension: a command, a panel, an agent tool and an event counter.",
   "runtime": "native",
   "entry": "hello",
-  "capabilities": ["notify", "lines.read"],
+  "capabilities": ["notify", "lines.read", "events.read"],
   "commands": [{ "id": "greet", "title": "Say hello" }],
   "panels": [{ "id": "main", "title": "Hello panel" }],
   "tools": [

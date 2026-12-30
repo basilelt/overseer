@@ -147,6 +147,8 @@ export const core = {
   'chat.images': '{n} image{s}',
   'chat.prompt.title': 'The agent is waiting for you',
   'chat.prompt.refresh': 'Read the screen again',
+  'chat.prompt.changed': 'The prompt changed. Read it again before you answer.',
+  'chat.prompt.cut': 'The beginning is off the screen. Open the terminal to read all of it.',
   'chat.prompt.unknown': 'No choices recognised on the screen.',
   'chat.openTerminal': 'Open terminal',
   'chat.commands': 'Commands',

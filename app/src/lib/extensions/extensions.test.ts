@@ -16,7 +16,7 @@ describe('extensions api', () => {
     const { calls, c } = capture();
     const a = extensionsApi(c);
     await a.install('/home/me/my ext');
-    await a.enable('a b');
+    await a.enable('a b', ['notify']);
     await a.disable('x');
     await a.remove('x');
     await a.log('x');
@@ -25,7 +25,7 @@ describe('extensions api', () => {
     await a.action('x', 'p', 'add', 1, { note: 'n' });
     expect(calls).toEqual([
       ['POST', '/v1/extensions/install', { path: '/home/me/my ext' }],
-      ['POST', '/v1/extensions/a%20b/enable'],
+      ['POST', '/v1/extensions/a%20b/enable', { capabilities: ['notify'] }],
       ['POST', '/v1/extensions/x/disable'],
       ['DELETE', '/v1/extensions/x'],
       ['GET', '/v1/extensions/x/log'],
@@ -59,6 +59,12 @@ describe('extension store', () => {
     extensions.list = [{ id: 'x', name: 'x', enabled: true, running: false }];
     await reloadExtensions({ request: async () => Promise.reject(new DaemonError(404, 'no route')) });
     expect(extensions.list).toEqual([]);
+  });
+
+  it('keeps the list when a reload fails', async () => {
+    extensions.list = [{ id: 'x', name: 'x', enabled: true, running: false }];
+    await reloadExtensions({ request: async () => Promise.reject(new Error('unreachable')) });
+    expect(extensions.active.map((e) => e.id)).toEqual(['x']);
   });
 
   it('drops the answer of a load that a newer request replaced', async () => {

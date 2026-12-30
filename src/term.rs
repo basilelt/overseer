@@ -137,13 +137,16 @@ impl Out {
             return;
         };
         let seen = s.fed().saturating_sub(*trimmed) as usize;
+        if seen >= to {
+            return;
+        }
         let (a, b) = ring.as_slices();
         if seen < a.len() {
             s.advance(&a[seen..to.min(a.len())]);
             if to > a.len() {
                 s.advance(&b[..to - a.len()]);
             }
-        } else if seen < to {
+        } else {
             s.advance(&b[seen - a.len()..to - a.len()]);
         }
     }
@@ -2064,6 +2067,28 @@ mod tests {
             o.screen.as_ref().unwrap().fed(),
             o.trimmed + o.ring.len() as u64
         );
+    }
+
+    #[test]
+    fn output_after_a_screen_read_is_kept_once_when_the_ring_is_full() {
+        let mut o = Out {
+            screen: Some(crate::screen::Screen::new(40, 6, 0)),
+            ..Default::default()
+        };
+        o.ring.extend(vec![b'x'; RING]);
+        o.ring.make_contiguous();
+        o.catch_up(RING);
+        for more in ["\r\nfirst", "\r\nsecond"] {
+            o.ring.extend(more.as_bytes());
+            o.trim(o.ring.len() - RING);
+            o.catch_up(RING);
+            assert_eq!(o.ring.len(), RING);
+            assert_eq!(o.screen.as_ref().unwrap().fed(), o.trimmed + RING as u64);
+        }
+        let text = o.screen.as_ref().unwrap().grid().text();
+        assert_eq!(text.matches("first").count(), 1, "{text}");
+        assert_eq!(text.matches("second").count(), 1, "{text}");
+        assert!(o.replay().ends_with(b"x\r\nfirst\r\nsecond"));
     }
 
     #[test]

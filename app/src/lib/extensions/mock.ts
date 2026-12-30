@@ -20,12 +20,14 @@ function hello(): Entry {
       version: '0.1.0',
       description: 'Example extension: a command, a panel, an agent tool and an event counter.',
       runtime: 'native',
-      capabilities: ['notify', 'lines.read'],
+      capabilities: ['notify', 'lines.read', 'events.read'],
       commands: [{ id: 'greet', title: 'Say hello' }],
       panels: [{ id: 'main', title: 'Hello panel' }],
       tools: [{ name: 'echo', description: 'Return the given text, upper-cased.' }],
       events: ['workspace.*'],
       enabled: false,
+      needsApproval: false,
+      newAccess: [],
       running: false,
       log: false,
     },
@@ -68,7 +70,11 @@ export class MockExtensions {
     if (kind === 'log') return { log: '' };
     if (!e) throw new DaemonError(404, `no extension ${id}`);
     if (method === 'DELETE') return this.remove(e);
-    if (kind === 'enable') return this.set(e, true);
+    if (kind === 'enable') {
+      const shown = body?.capabilities;
+      if (Array.isArray(shown) && [...shown].sort().join() !== [...(e.info.capabilities ?? [])].sort().join()) throw new DaemonError(409, `the access extension ${id} asks for has changed; review it again`);
+      return this.set(e, true);
+    }
     if (kind === 'disable') return this.set(e, false);
     if (kind === 'commands') return this.command(e, segs[2]);
     if (kind === 'panels') return this.panel(e, segs[2], segs[3], body);
@@ -103,6 +109,8 @@ export class MockExtensions {
 
   private set(e: Entry, on: boolean): ExtInfo {
     e.info.enabled = on;
+    e.info.needsApproval = false;
+    e.info.newAccess = [];
     e.info.running = false;
     e.granted = on ? [...(e.info.capabilities ?? [])].sort() : [];
     this.changed(e.info.id);

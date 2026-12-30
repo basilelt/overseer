@@ -7,64 +7,108 @@
   import { t } from '../../i18n.svelte';
   import { app } from '../../state.svelte';
   import { enterAction } from '../../chat/composer';
-  import { parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
+  import { cardKey, parsePicker, parsePrompt, PICKER_PROBES_MS, type PromptCard, type PromptOption } from '../../chat/prompt';
+  import { visible } from '../../chat/visible';
   import { errorText } from '../../error-text';
 
-  let { lineId, agent, waiting, probe = 0, onterminal }: { lineId: string; agent: string; waiting: boolean; probe?: number; onterminal: () => void } = $props();
+  let { lineId, agent, waiting, probe = 0, command = '', onterminal }: { lineId: string; agent: string; waiting: boolean; probe?: number; command?: string; onterminal: () => void } = $props();
 
   const SETTLE_MS = 450;
+  const REREADS = 3;
 
   let root = $state<HTMLDivElement>();
   let card = $state<PromptCard | null>(null);
   let excerpt = $state('');
   let loading = $state(false);
-  let sending = $state(false);
+  let posting = $state(false);
+  let settling = $state(false);
   let hidden = $state(false);
   let answer = $state('');
   let picker = $state(false);
+  let changed = $state(false);
+  let ask = $state<HTMLPreElement>();
+  let bound = '';
+  let turn = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const sending = $derived(posting || settling);
   const multi = $derived(!!card?.submit);
   const open = $derived((waiting || picker) && !hidden);
 
+  type Screen = { text: string; rows?: number };
+  const read = (s: Screen) => (waiting ? parsePrompt : parsePicker)(s.text, agent, s.rows);
+
+  function show(next: PromptCard | null, text: string) {
+    card = next;
+    excerpt = next ? '' : visible(text).trim().replace(/\n\s*\n+/g, '\n\n');
+  }
+
   async function refresh(settle = false) {
+    const mine = ++turn;
     loading = true;
     try {
       const s = await app.api.screen(lineId);
-      card = waiting ? parsePrompt(s.text, agent) : parsePicker(s.text, agent);
-      excerpt = card ? '' : s.text.split('\n').filter((l) => l.trim()).slice(-8).join('\n');
+      if (mine !== turn) return;
+      changed = false;
+      show(read(s), s.text);
       if (settle && !card) hidden = true;
       if (!card) picker = false;
     } catch {
-      card = null;
-      excerpt = '';
+      if (mine === turn) show(null, '');
     } finally {
       loading = false;
     }
   }
 
-  function later() {
+  async function unchanged(id: string): Promise<boolean> {
+    const seen = cardKey(card);
+    const mine = ++turn;
+    const s = await app.api.screen(id);
+    if (mine !== turn) return false;
+    const now = read(s);
+    if (now && cardKey(now) === seen) return true;
+    show(now, s.text);
+    if (now || waiting) changed = true;
+    else picker = false;
+    return false;
+  }
+
+  function later(answered = cardKey(card), left = REREADS) {
     clearTimeout(timer);
-    timer = setTimeout(() => void refresh(true), SETTLE_MS);
+    const id = lineId;
+    settling = true;
+    timer = setTimeout(async () => {
+      await refresh(true);
+      if (id !== lineId) return;
+      if (left > 1 && card && cardKey(card) === answered) later(answered, left - 1);
+      else settling = false;
+    }, SETTLE_MS);
   }
 
   $effect(() => {
-    if (!waiting) {
-      hidden = false;
-      return;
-    }
+    const id = lineId;
+    const wait = waiting;
     untrack(() => {
+      if (id !== bound) {
+        bound = id;
+        turn++;
+        clearTimeout(timer);
+        show(null, '');
+        answer = '';
+        picker = false;
+        posting = settling = false;
+        changed = false;
+      }
       hidden = false;
-      void refresh();
+      if (wait) void refresh();
     });
   });
 
-  $effect(() => () => clearTimeout(timer));
-
   $effect(() => {
-    lineId;
-    picker = false;
+    if (ask && (card ? card.open : excerpt)) ask.scrollTop = ask.scrollHeight;
   });
+
+  $effect(() => () => clearTimeout(timer));
 
   $effect(() => {
     if (!probe) return;
@@ -77,11 +121,13 @@
       if (step >= PICKER_PROBES_MS.length) return;
       probeTimer = setTimeout(async () => {
         try {
-          const found = parsePicker((await app.api.screen(id)).text, kind);
+          const s = await app.api.screen(id);
+          const found = parsePicker(s.text, kind, s.rows);
           if (!live || id !== lineId) return;
           if (found) {
-            card = found;
-            excerpt = '';
+            turn++;
+            show(found, '');
+            changed = false;
             hidden = false;
             picker = true;
             return;
@@ -99,25 +145,28 @@
     };
   });
 
-  async function press(keys: string[], text?: string) {
-    if (text !== undefined) await app.api.keys(lineId, keys, text);
-    else if (keys.length) await app.api.keys(lineId, keys);
+  async function press(id: string, keys: string[], text?: string) {
+    if (text !== undefined) await app.api.keys(id, keys, text);
+    else if (keys.length) await app.api.keys(id, keys);
   }
 
-  async function run(fn: () => Promise<void>) {
-    sending = true;
+  async function run(fn: (id: string) => Promise<void>) {
+    const id = lineId;
+    if (sending) return;
+    posting = true;
     try {
-      await fn();
+      if (await unchanged(id)) await fn(id);
     } catch (e) {
       app.notify(errorText(e), 'error');
     } finally {
-      sending = false;
+      if (id === lineId) posting = false;
     }
   }
 
   function choose(o: PromptOption) {
-    return run(async () => {
-      await press(o.keys);
+    return run(async (id) => {
+      await press(id, o.keys);
+      if (id !== lineId) return;
       if (o.chat) {
         hidden = true;
         root?.closest('.chat')?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus();
@@ -130,9 +179,11 @@
   function type(o: PromptOption) {
     const text = answer.trim();
     if (!text) return;
-    return run(async () => {
-      await press(o.keys, text);
-      if (!multi) await press(['enter']);
+    const form = multi;
+    return run(async (id) => {
+      await press(id, o.keys, text);
+      if (!form) await press(id, ['enter']);
+      if (id !== lineId) return;
       answer = '';
       later();
     });
@@ -145,9 +196,9 @@
   }
 
   function cancel() {
-    return run(async () => {
-      await press(['esc']);
-      later();
+    return run(async (id) => {
+      await press(id, ['esc']);
+      if (id === lineId) later();
     });
   }
 </script>
@@ -159,6 +210,7 @@
       <span class="title">{t('chat.prompt.title')}</span>
       <button class="icon-btn" title={t('chat.prompt.refresh')} aria-label={t('chat.prompt.refresh')} disabled={loading} onclick={() => refresh()}><RefreshCw size={13} /></button>
     </div>
+    {#if changed}<p class="note" role="status">{t('chat.prompt.changed')}</p>{/if}
     {#if card}
       {#if card.tabs}
         <div class="tabs">
@@ -169,7 +221,11 @@
           {/each}
         </div>
       {/if}
-      {#if card.question}<pre class="q">{card.question}</pre>{/if}
+      {#if card.cut}
+        <p class="note">{t('chat.prompt.cut')}</p>
+        {#if command}<pre class="q">{command}</pre>{/if}
+      {/if}
+      {#if card.question}<pre class="q" class:long={card.question.split('\n').length > 4} bind:this={ask}>{card.question}</pre>{/if}
       <div class="opts" class:column={!!card.tabs || card.options.some((o) => o.description || o.input)}>
         {#each card.options as o, i (i)}
           {#if o.input}
@@ -197,7 +253,7 @@
         </div>
       {/if}
     {:else if excerpt}
-      <pre class="q">{excerpt}</pre>
+      <pre class="q" bind:this={ask}>{excerpt}</pre>
     {:else if !loading}
       <p class="faint">{t('chat.prompt.unknown')}</p>
     {/if}
@@ -247,6 +303,13 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--text-2);
+  }
+  .card > .q.long {
+    flex-shrink: 1;
+    min-height: 6em;
+  }
+  .note {
+    color: var(--attention-ink);
   }
   .opts {
     display: flex;

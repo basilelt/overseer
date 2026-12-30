@@ -16,6 +16,7 @@ export interface ExtInfo {
   events?: string[];
   enabled: boolean;
   needsApproval?: boolean;
+  newAccess?: string[];
   running: boolean;
   log?: boolean;
   error?: string;
