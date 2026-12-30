@@ -958,6 +958,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
             format!("task #{} still runs in term {}", t.number, term.info().id),
         ));
     }
+    crate::delegation::stop_acp_children(&[id.to_string()]);
     let dependents = remove(&reg, id)?;
     let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
     crate::proof::purge(ctx, id);

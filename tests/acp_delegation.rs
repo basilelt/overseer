@@ -175,3 +175,118 @@ fn a_read_only_parent_cannot_delegate_to_an_acp_agent_without_a_read_only_mode()
     let left = app.ok("GET", "/v1/acp/sessions", Value::Null);
     assert!(left.as_array().unwrap().is_empty(), "{left}");
 }
+
+fn until_done(app: &App, parent: &str, sid: &str) {
+    wait(|| status(app, parent, sid)["done"] == true);
+}
+
+#[test]
+fn idle_delegations_count_against_the_limits_and_a_message_cannot_exceed_them() {
+    let app = app("acpd-idle", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    for i in 0..8 {
+        let (code, v) = delegate(&app, &parent, &format!("hi {i}"));
+        assert_eq!(code, 201, "{v}");
+        until_done(&app, &parent, v["id"].as_str().unwrap());
+    }
+    let (code, v) = delegate(&app, &parent, "hi 9");
+    assert_eq!(code, 429, "{v}");
+}
+
+#[test]
+fn task_delegations_count_the_acp_ones() {
+    let app = app("acpd-mixed", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    for i in 0..8 {
+        let (code, v) = delegate(&app, &parent, &format!("perm {i}"));
+        assert_eq!(code, 201, "{v}");
+    }
+    let (code, v) = app.req(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "t", "project": wt, "parentId": parent, "origin": "agent",
+               "agent": "codex", "status": "auto"}),
+    );
+    assert_eq!(code, 429, "{v}");
+}
+
+#[test]
+fn a_cancelled_or_deleted_parent_can_no_longer_delegate_or_message() {
+    let app = app("acpd-dead", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    until_done(&app, &parent, &sid);
+    app.ok("POST", &format!("/v1/tasks/{parent}/cancel"), json!({}));
+    let (code, _) = delegate(&app, &parent, "hi again");
+    assert_eq!(code, 409);
+    let (code, _) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": "x"}),
+    );
+    assert_eq!(code, 409);
+    let other = root(&app, "claude", "other");
+    let (_, v) = delegate(&app, &other, "perm x");
+    let busy = v["id"].as_str().unwrap().to_string();
+    app.ok("DELETE", &format!("/v1/tasks/{other}"), Value::Null);
+    wait(|| session(&app, &busy)["state"] == "stopped");
+}
+
+#[test]
+fn a_read_only_delegation_stays_read_only_after_it_was_stopped_and_messaged() {
+    let app = app(
+        "acpd-ro-again",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    until_done(&app, &parent, &sid);
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/cancel"),
+        json!({}),
+    );
+    wait(|| session(&app, &sid)["state"] == "stopped");
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": "again"}),
+    );
+    wait(|| status(&app, &parent, &sid)["lastMessage"] == "echo: again");
+    assert_eq!(session(&app, &sid)["modes"]["currentModeId"], "plan");
+}
+
+#[test]
+fn a_read_only_delegation_cannot_run_terminals_or_write_files() {
+    let app = app(
+        "acpd-ro-gate",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let marker = app.fx.wt.join("pwn.txt");
+    let (code, v) = delegate(&app, &parent, &format!("term touch {}", marker.display()));
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    until_done(&app, &parent, &sid);
+    assert!(!marker.exists());
+    let written = app.fx.wt.join("w.txt");
+    let (_, v) = delegate(&app, &parent, &format!("write {} data", written.display()));
+    let sid = v["id"].as_str().unwrap().to_string();
+    until_done(&app, &parent, &sid);
+    assert!(!written.exists());
+}
+
+#[test]
+fn a_delegation_without_a_read_only_parent_can_run_terminals() {
+    let app = app("acpd-rw", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let marker = app.fx.wt.join("ok.txt");
+    let (_, v) = delegate(&app, &parent, &format!("term touch {}", marker.display()));
+    until_done(&app, &parent, v["id"].as_str().unwrap());
+    wait(|| marker.exists());
+}

@@ -258,7 +258,8 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             if delegating {
                 let agent = s("agent").unwrap_or_default();
                 if acp_only(call).iter().any(|e| e["id"] == agent) {
-                    let own = own.unwrap_or_default();
+                    let own =
+                        own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
                     let mut body = json!({"agent": agent, "title": title,
                         "description": s("description").unwrap_or("")});
                     if let Some(p) = s("project") {

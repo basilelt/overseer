@@ -46,16 +46,7 @@ pub fn depth(all: &[Task], t: &Task) -> usize {
 }
 
 pub fn check_spawn(all: &[Task], parent: &Task, project: &str) -> Res<()> {
-    check_spawn_with(all, parent, project, 0, 0)
-}
-
-pub fn check_spawn_with(
-    all: &[Task],
-    parent: &Task,
-    project: &str,
-    acp_children: usize,
-    acp_project: usize,
-) -> Res<()> {
+    let (acp_children, acp_project) = acp_counts(parent, project);
     if depth(all, parent) + 1 > MAX_DEPTH {
         return Err((
             429,
@@ -271,7 +262,7 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len() + acp_stopped}))
 }
 
-fn stop_acp_children(parents: &[String]) -> usize {
+pub fn stop_acp_children(parents: &[String]) -> usize {
     let mut n = 0;
     for s in crate::acp::delegated() {
         if s.parent().is_some_and(|p| parents.iter().any(|x| x == p)) {
@@ -287,22 +278,64 @@ fn stop_acp_children(parents: &[String]) -> usize {
 
 const ACP_BOOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn same_dir(a: &str, b: &str) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
 fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
     let mine = crate::acp::delegated()
         .into_iter()
-        .filter(|s| s.working())
+        .filter(|s| !s.is_stopped())
         .collect::<Vec<_>>();
     let children = mine
         .iter()
         .filter(|s| s.parent() == Some(parent.id.as_str()))
         .count();
-    let in_project = mine.iter().filter(|s| s.cwd_str() == project).count();
+    let in_project = mine
+        .iter()
+        .filter(|s| same_dir(&s.cwd_str(), project))
+        .count();
     (children, in_project)
+}
+
+fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
+    let probe = Task {
+        parent_id: Some(parent.id.clone()),
+        origin: Some("agent".into()),
+        quorum: None,
+        ..parent.clone()
+    };
+    Ok(cap(ctx, reg, &probe).map_err(|e| (500, e))? == Cap::ReadOnly)
+}
+
+fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
+    s.set_read_only(true);
+    let Some(mode) = s.read_only_mode() else {
+        return Err((
+            409,
+            format!("{name} has no read-only mode and the delegating agent runs read-only"),
+        ));
+    };
+    s.configure(&json!({"modeId": mode}))
+        .map(|_| ())
+        .map_err(|(_, e)| (409, format!("cannot make {name} read-only: {e}")))
+}
+
+fn live_parent(reg: &Registry, id: &str) -> Res<Task> {
+    let t = tasks::get(reg, id)?;
+    if !live(&t) {
+        return Err((
+            409,
+            format!("task #{} is finished: it can no longer delegate", t.number),
+        ));
+    }
+    Ok(t)
 }
 
 pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
     let reg = db(ctx)?;
-    let parent = tasks::get(&reg, parent_id)?;
+    let parent = live_parent(&reg, parent_id)?;
     let agent = b["agent"].as_str().unwrap_or_default();
     let entry =
         crate::acp_catalog::get(agent).ok_or_else(|| bad(format!("unknown ACP agent {agent}")))?;
@@ -327,31 +360,27 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
             parent.project
         )));
     }
-    let _spawn = spawn_lock();
-    let all = tasks::all(&reg)?;
-    let (children, in_project) = acp_counts(&parent, &parent.project);
-    check_spawn_with(&all, &parent, &parent.project, children, in_project)?;
-    let probe = Task {
-        parent_id: Some(parent.id.clone()),
-        origin: Some("agent".into()),
-        quorum: None,
-        ..parent.clone()
+    let read_only = read_only_cap(ctx, &reg, &parent)?;
+    let s = {
+        let _spawn = spawn_lock();
+        let all = tasks::all(&reg)?;
+        check_spawn(&all, &parent, &parent.project)?;
+        crate::acp::start(
+            &ctx.state_dir,
+            crate::acp::Start {
+                agent,
+                cwd: &parent.project,
+                mcp: false,
+                parent: Some(&parent.id),
+            },
+        )?
     };
-    let read_only = cap(ctx, &reg, &probe).map_err(|e| (500, e))? == Cap::ReadOnly;
-    let s = crate::acp::start(
-        &ctx.state_dir,
-        crate::acp::Start {
-            agent,
-            cwd: &parent.project,
-            mcp: false,
-            parent: Some(&parent.id),
-        },
-    )?;
     let fail = |s: &std::sync::Arc<crate::acp::Session>, code: u16, msg: String| {
         s.stop();
         let _ = crate::acp::remove(&ctx.state_dir, &s.id);
         (code, msg)
     };
+    s.set_read_only(read_only);
     s.wait_idle(ACP_BOOT_WAIT);
     let j = s.json();
     if j["state"] != "ready" {
@@ -363,22 +392,8 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
         ));
     }
     if read_only {
-        let Some(mode) = s.read_only_mode() else {
-            return Err(fail(
-                &s,
-                409,
-                format!(
-                    "{} has no read-only mode and the delegating agent runs read-only",
-                    entry.name
-                ),
-            ));
-        };
-        if let Err((_, e)) = s.configure(&json!({"modeId": mode})) {
-            return Err(fail(
-                &s,
-                409,
-                format!("cannot make {} read-only: {e}", entry.name),
-            ));
+        if let Err((c, e)) = make_read_only(&s, entry.name) {
+            return Err(fail(&s, c, e));
         }
     }
     if let Err((c, e)) = s.prompt(vec![json!({"type": "text", "text": text})]) {
@@ -422,7 +437,7 @@ pub fn acp_status(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
 
 pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
-    let was = s.working();
+    let was = !s.is_stopped();
     let _ = s.cancel();
     s.stop();
     Ok(json!({"id": sid, "cancelled": was}))
@@ -430,6 +445,8 @@ pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
 
 pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
+    let reg = db(ctx)?;
+    let parent = live_parent(&reg, parent_id)?;
     let body = b["body"]
         .as_str()
         .map(str::trim)
@@ -437,6 +454,23 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
         .ok_or_else(|| bad("body required"))?;
     if body.chars().count() > MAX_BODY {
         return Err(bad(format!("body must be at most {MAX_BODY} characters")));
+    }
+    let read_only = read_only_cap(ctx, &reg, &parent)?;
+    s.set_read_only(read_only);
+    if s.is_stopped() {
+        {
+            let _spawn = spawn_lock();
+            let all = tasks::all(&reg)?;
+            check_spawn(&all, &parent, &parent.project)?;
+            s.revive()?;
+        }
+        s.wait_idle(ACP_BOOT_WAIT);
+        if s.json()["state"] != "ready" {
+            return Err((502, "the agent did not start again".into()));
+        }
+    }
+    if read_only {
+        make_read_only(&s, "the agent")?;
     }
     s.prompt(vec![json!({"type": "text", "text": body})])?;
     Ok(json!({"id": sid, "delivered": true}))
