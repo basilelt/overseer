@@ -337,6 +337,8 @@ impl Registry {
                 [],
             )
             .map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM kv WHERE key = 'agentMessaging'", [])
+                .map_err(|e| e.to_string())?;
             done.push(path.clone());
         }
         drop(done);
@@ -968,5 +970,24 @@ mod column_tests {
             })
             .unwrap();
         assert_eq!(got, (None, 9.0));
+    }
+
+    #[test]
+    fn the_retired_agent_messaging_switch_is_purged_once_on_upgrade() {
+        let dir = std::env::temp_dir().join(format!("sb-reg-msg-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = Connection::open(dir.join("overseer.db")).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute(
+            "INSERT INTO kv (key, value) VALUES ('agentMessaging', 'false'), ('agentTasks', 'false')",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let r = Registry::open(&dir).unwrap();
+        assert_eq!(r.get("agentMessaging").unwrap(), None);
+        assert_eq!(r.get("agentTasks").unwrap().as_deref(), Some("false"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

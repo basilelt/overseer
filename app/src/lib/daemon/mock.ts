@@ -398,7 +398,7 @@ function seedTasks(now: number): Task[] {
     if (q) [t.urgent, t.important] = q;
     t.dependsOn = deps[t.id] ?? [];
   }
-  return own.concat(seedAgentTasks(now), seedSessionTasks(now), seedQuorumTasks(now));
+  return own.concat(seedAgentTasks(now), seedDelegatedTasks(now), seedSessionTasks(now), seedQuorumTasks(now));
 }
 
 const AGENT_TASK_SEEDS: [string, string, string, boolean | null, boolean | null][] = [
@@ -427,6 +427,31 @@ function seedAgentTasks(now: number): Task[] {
     createdAt: iso(40 - i * 7, now),
     updatedAt: iso(40 - i * 7, now),
   }));
+}
+
+function seedDelegatedTasks(now: number): Task[] {
+  const base = (id: string, n: number, title: string, agent: Agent, model: string, extra: Partial<Task>): Task => ({
+    id,
+    number: n,
+    title,
+    description: '',
+    project: repoPath('overseer'),
+    status: 'in_progress',
+    agent,
+    model,
+    effort: 'medium',
+    rank: 300 + n,
+    station: 'atlas',
+    origin: 'agent',
+    parentId: 'tk_07',
+    createdAt: iso(20, now),
+    updatedAt: iso(3, now),
+    ...extra,
+  });
+  return [
+    base('tk_d1', 130, 'Sidebar drag tests', 'codex', 'gpt-5-codex', { progress: { done: 2, total: 4, note: 'Writing tests' }, cost: taskCost(mockCost('codex', 1)) }),
+    base('tk_d2', 131, 'Review the sidebar markup', 'gemini', 'gemini-2.5-pro', { status: 'completed', cost: taskCost(mockCost('gemini', 2)) }),
+  ];
 }
 
 function seedQuorumTasks(now: number): Task[] {
@@ -813,7 +838,6 @@ export class MockDaemon implements DaemonClient {
   terms: Term[];
   tasks: Task[];
   autoOrganize = false;
-  agentMessaging = true;
   agentTasks = true;
   autoConcurrencyValue = 2;
   lidPower = { enabled: false, active: false, supported: true, error: null as string | null };
@@ -1023,12 +1047,6 @@ export class MockDaemon implements DaemonClient {
       if (typeof body?.enabled !== 'boolean') throw new DaemonError(400, 'enabled must be a boolean');
       this.agentTasks = body.enabled;
       return { enabled: this.agentTasks };
-    }
-    if (method === 'GET' && path === '/v1/tasks/agent-messaging') return { enabled: this.agentMessaging };
-    if (method === 'PUT' && path === '/v1/tasks/agent-messaging') {
-      if (typeof body?.enabled !== 'boolean') throw new DaemonError(400, 'enabled must be a boolean');
-      this.agentMessaging = body.enabled;
-      return { enabled: this.agentMessaging };
     }
     if (method === 'POST' && path === '/v1/tasks/organize') return this.organize(body);
     if (path.startsWith('/v1/organize/')) return this.organizeRoute(method, path, body);
@@ -1931,7 +1949,6 @@ export class MockDaemon implements DaemonClient {
     if (!text || text.length > 8000) throw new DaemonError(400, 'body must be 1 to 8000 characters');
     const sender = body?.from ? this.findTask(body.from) : null;
     if (sender && sender.project !== t.project) throw new DaemonError(403, `task ${t.id} belongs to another project (${t.project}): agents may only message tasks of their own project. Do not retry.`);
-    if (sender && !this.agentMessaging && sender.parentId !== t.id && t.parentId !== sender.id) throw new DaemonError(403, "messages between agents are turned off in Overseer's settings. Do not retry; carry on without them.");
     const live = isRunning(t.status) && !!t.termId;
     const m: TaskMessage = {
       id: `msg_${Math.random().toString(36).slice(2, 8)}`,
