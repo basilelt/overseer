@@ -162,7 +162,7 @@
     gap: 6px;
   }
   label > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -174,7 +174,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font: 13px var(--font);
+    font: var(--fs-md) var(--font);
   }
   .mono {
     font-family: var(--mono);
@@ -212,9 +212,9 @@
     font-weight: 500;
   }
   .tag {
-    font-size: 11px;
+    font-size: var(--fs-sm);
     padding: 0 6px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface-active);
   }
   .tag.bad {
@@ -225,11 +225,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
   .sessions {

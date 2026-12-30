@@ -33,7 +33,7 @@
   .plan {
     border-top: 1px solid var(--border);
     background: var(--bg);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .head {
     display: flex;

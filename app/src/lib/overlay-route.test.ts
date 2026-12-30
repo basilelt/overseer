@@ -50,7 +50,7 @@ describe('mainOverlay', () => {
   });
 
   it('maps the plain overlays to themselves', () => {
-    for (const o of ['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall']) expect(at(o)).toBe(o);
+    for (const o of ['palette', 'settings', 'task', 'taskDetail', 'project', 'review', 'broadcast', 'holdAll', 'name', 'workspaceNew', 'profiles', 'ports', 'system', 'usage', 'notifications', 'switchboardImport', 'uninstall', 'acp']) expect(at(o)).toBe(o);
   });
 
   it('opens the phone connect screen on a phone and the dialog elsewhere', () => {

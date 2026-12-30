@@ -62,7 +62,7 @@ function mergeCall(base: AcpToolCall | undefined, u: Partial<AcpToolCall> & { to
   const out: AcpToolCall = { ...(base ?? {}), toolCallId: u.toolCallId };
   for (const k of ['title', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
     const v = u[k];
-    if (v !== undefined && v !== null) (out as Record<string, unknown>)[k] = v;
+    if (v !== undefined && v !== null) (out as unknown as Record<string, unknown>)[k] = v;
   }
   return out;
 }

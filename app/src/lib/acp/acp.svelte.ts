@@ -41,7 +41,7 @@ export class AcpFeed {
   gone = $state(false);
 
   private users = 0;
-  private running: Promise<void> | null = null;
+  private running = false;
   private failures = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private wake_: (() => void) | undefined;
@@ -84,7 +84,8 @@ export class AcpFeed {
   wake() {
     if (this.wake_) return void this.wake_();
     if (this.running || !this.wanted()) return;
-    this.running = this.run().finally(() => (this.running = null));
+    this.running = true;
+    void this.run();
   }
 
   pause() {
@@ -107,6 +108,14 @@ export class AcpFeed {
   }
 
   private async run() {
+    try {
+      await this.loop();
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async loop() {
     let first = true;
     while (this.wanted()) {
       const api = this.api();
@@ -154,23 +163,30 @@ export class AcpFeed {
       this.again = true;
       return this.refreshing;
     }
+    let settled = false;
     const go = async () => {
-      do {
-        this.again = false;
-        const api = this.api();
-        if (!api) return;
-        try {
-          const s = await api.acpSession(this.id);
-          if (this.disposed) return;
-          this.session = s;
-          acpTitles.set(this.id, titleOf(s));
-        } catch (e) {
-          if (e instanceof DaemonError && e.status === 404) this.gone = true;
-        }
-      } while (this.again);
+      try {
+        do {
+          this.again = false;
+          const api = this.api();
+          if (!api) return;
+          try {
+            const s = await api.acpSession(this.id);
+            if (this.disposed) return;
+            this.session = s;
+            acpTitles.set(this.id, titleOf(s));
+          } catch (e) {
+            if (e instanceof DaemonError && e.status === 404) this.gone = true;
+          }
+        } while (this.again);
+      } finally {
+        settled = true;
+        this.refreshing = null;
+      }
     };
-    this.refreshing = go().finally(() => (this.refreshing = null));
-    return this.refreshing;
+    const p = go();
+    if (!settled) this.refreshing = p;
+    return p;
   }
 
   private need(): AcpApi {

@@ -75,6 +75,24 @@ describe('review commands', () => {
   });
 });
 
+describe('ACP commands', () => {
+  it('opens the new and open dialogs with their mode', () => {
+    const open = vi.spyOn(app, 'open');
+    command('acp-new').run();
+    command('acp-open').run();
+    expect(open.mock.calls).toEqual([['acp', 'new'], ['acp', 'open']]);
+  });
+
+  it('is available only when connected and labeled for the palette', () => {
+    vi.spyOn(app, 'connected', 'get').mockReturnValue(false);
+    expect(command('acp-new').available()).toBe(false);
+    vi.spyOn(app, 'connected', 'get').mockReturnValue(true);
+    expect(command('acp-open').available()).toBe(true);
+    expect(command('acp-new').label!()).toBe('New ACP agent session');
+    expect(command('acp-open').label!()).toBe('Open ACP session');
+  });
+});
+
 describe('host commands', () => {
   it('opens the connect dialog to switch, to add a host and to disconnect', () => {
     const open = vi.spyOn(app, 'open');

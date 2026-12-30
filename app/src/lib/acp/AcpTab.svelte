@@ -49,18 +49,18 @@
   const feed = $derived(acpFeed(id, acpApi));
   const session = $derived(feed.session);
   const view = $derived(feed.view);
-  const state = $derived(session?.state ?? 'starting');
+  const phaseOf = $derived(session?.state ?? 'starting');
   const name = $derived(session ? (session.name ?? session.agent) : '');
   const title = $derived(session ? titleOf({ title: view.title ?? session.title, name: session.name, agent: session.agent }) : t('acp.tab'));
   const asks = $derived(pendingAsks(view));
-  const busy = $derived(state === 'busy' || view.busy);
-  const canSend = $derived(state === 'ready' || state === 'busy' || state === 'stopped');
+  const busy = $derived(phaseOf === 'busy' || view.busy);
+  const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
   const plan = $derived(view.plan ?? session?.plan ?? null);
   const modes = $derived(session?.modes?.availableModes ?? []);
   const mode = $derived(view.mode ?? session?.modes?.currentModeId ?? '');
   const visible = $derived(view.blocks.slice(Math.max(0, view.blocks.length - shown)));
   const hidden = $derived(view.blocks.length - visible.length);
-  const dot = $derived(asks.length ? 'input' : state === 'busy' ? 'busy' : state === 'ready' ? 'idle' : state === 'failed' ? 'failed' : state === 'starting' ? 'paused' : 'ended');
+  const dot = $derived(asks.length ? 'input' : phaseOf === 'busy' ? 'busy' : phaseOf === 'ready' ? 'idle' : phaseOf === 'failed' ? 'failed' : phaseOf === 'starting' ? 'paused' : 'ended');
 
   $effect(() => feed.attach());
 
@@ -222,16 +222,16 @@
 
 <div class="chat acp" class:phone data-acp={id}>
   <header class="head">
-    <span class="state {dot}" title={t(`acp.state.${state}` as Key)}></span>
-    <span class="status">{asks.length ? t('acp.state.needsInput') : t(`acp.state.${state}` as Key)}</span>
+    <span class="state {dot}" title={t(`acp.state.${phaseOf}` as Key)}></span>
+    <span class="status">{asks.length ? t('acp.state.needsInput') : t(`acp.state.${phaseOf}` as Key)}</span>
     {#if session}<span class="name faint" title={session.cwd}>{title}</span>{/if}
     <span class="grow"></span>
     {#if modes.length > 1}
-      <select class="mode" aria-label={t('acp.mode')} value={mode} disabled={acting || state !== 'ready'} onchange={(e) => run(() => feed.setMode((e.currentTarget as HTMLSelectElement).value))}>
+      <select class="mode" aria-label={t('acp.mode')} value={mode} disabled={acting || phaseOf !== 'ready'} onchange={(e) => run(() => feed.setMode((e.currentTarget as HTMLSelectElement).value))}>
         {#each modes as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
       </select>
     {/if}
-    {#if session && state !== 'stopped' && state !== 'failed'}
+    {#if session && phaseOf !== 'stopped' && phaseOf !== 'failed'}
       <button class="icon-btn" title={t('acp.stopAgent')} aria-label={t('acp.stopAgent')} disabled={acting} onclick={() => run(() => feed.stop())}><OctagonX size={14} /></button>
     {/if}
   </header>
@@ -243,7 +243,7 @@
       {#if hidden > 0}<button class="earlier" onclick={earlier}>{t('acp.earlier')}</button>{/if}
       {#if !feed.loaded && !feed.offline}
         <p class="note faint">{t('acp.loading')}</p>
-      {:else if !view.blocks.length && state === 'starting'}
+      {:else if !view.blocks.length && phaseOf === 'starting'}
         <p class="note faint">{t('acp.starting', { name: name || t('acp.tab') })}</p>
       {:else if !view.blocks.length}
         <p class="note faint">{t('acp.empty')}</p>
@@ -327,7 +327,7 @@
     min-height: 36px;
     padding: 2px 8px 2px 12px;
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .state {
     flex-shrink: 0;
@@ -376,7 +376,7 @@
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font: 12px var(--font);
+    font: var(--fs-sm) var(--font);
   }
   .phone .head :global(.icon-btn),
   .phone .mode {
@@ -406,7 +406,7 @@
   }
   .thought {
     color: var(--text-3);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
   }
   .thought summary {
     display: flex;
@@ -420,7 +420,7 @@
   }
   .note {
     margin: 12px auto;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     text-align: center;
   }
   .err {
@@ -431,10 +431,10 @@
     min-height: 30px;
     padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: pointer;
   }
   .jump {
@@ -446,7 +446,7 @@
     width: 32px;
     height: 32px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow);
@@ -469,7 +469,7 @@
     gap: 8px;
     padding: 8px 12px;
     border-top: 1px solid var(--border);
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .banner p {
@@ -486,7 +486,7 @@
     overflow: auto;
     border-radius: var(--radius);
     background: var(--bg-subtle);
-    font: 11px/1.4 var(--mono);
+    font: var(--fs-sm)/1.4 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
@@ -524,7 +524,7 @@
     resize: none;
     background: none;
     color: var(--text);
-    font: 14px/1.45 var(--font);
+    font: var(--fs-lg)/1.45 var(--font);
   }
   .send {
     flex-shrink: 0;
@@ -534,7 +534,7 @@
     height: 32px;
     border: 0;
     border-radius: var(--radius);
-    background: var(--accent);
+    background: var(--accent-solid);
     color: var(--accent-fg);
     cursor: pointer;
   }
@@ -551,6 +551,6 @@
     height: 44px;
   }
   .phone textarea {
-    font-size: 16px;
+    font-size: var(--fs-xl);
   }
 </style>

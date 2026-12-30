@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tour } from './tour.svelte';
 import { saveSettings, settings } from '../settings/settings.svelte';
-import { TOUR_VERSION } from './steps';
+import { STEPS, TOUR_VERSION } from './steps';
 import { ui } from '../mobile/ui.svelte';
 
 const all = () => true;
@@ -77,7 +77,7 @@ describe('tour store', () => {
   });
 
   it('offers only the new steps to a user who saw an older release', async () => {
-    saveSettings({ tourSeen: '0.39' });
+    saveSettings({ tourSeen: '0.40' });
     ui.layout = 'phone';
     vi.stubGlobal('document', { querySelectorAll: () => [{ getBoundingClientRect: () => ({ width: 10, height: 10 }) }] });
     tour.setReady(true);
@@ -94,13 +94,19 @@ describe('tour store', () => {
     ui.layout = 'phone';
     saveSettings({ tourSeen: '0.38' });
     await tour.start('whatsNew', all);
-    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['deviceKey', 'acp']);
     ui.layout = layout;
   });
 
   it('marks the release seen without opening a tour when every new step is phone only and the user is on a desktop', async () => {
     saveSettings({ tourSeen: '0.39' });
-    await tour.start('whatsNew', all);
+    const at = STEPS.findIndex((s) => s.id === 'acp');
+    const [acp] = STEPS.splice(at, 1);
+    try {
+      await tour.start('whatsNew', all);
+    } finally {
+      STEPS.splice(at, 0, acp);
+    }
     expect(tour.phase).toBeNull();
     expect(settings.tourSeen).toBe(TOUR_VERSION);
   });
@@ -129,7 +135,7 @@ describe('tour store', () => {
 
   it('only keeps steps whose target is on screen', async () => {
     await tour.start('full', (n) => n === 'host' || n === 'kanban');
-    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit']);
+    expect(tour.steps.map((s) => s.id)).toEqual(['host', 'demo', 'kanban', 'palette', 'paletteKey', 'worktreeCleanup', 'merged', 'recordBug', 'quorum', 'taskType', 'quorumAnyAgent', 'taskEdit', 'acp']);
   });
 
   it('upgrades an old numeric version to the current release when finished', () => {

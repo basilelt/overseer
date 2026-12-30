@@ -47,12 +47,12 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    color: var(--state-attention);
-    font-size: 12px;
+    color: var(--attention-ink);
+    font-size: var(--fs-sm);
     font-weight: 600;
   }
   .what {
-    font-size: 13px;
+    font-size: var(--fs-md);
     overflow-wrap: anywhere;
     color: var(--text);
   }
@@ -62,7 +62,7 @@
     gap: 6px;
   }
   .done {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     text-align: center;
   }
   :global(.phone) .opts .btn {
