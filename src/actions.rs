@@ -1015,8 +1015,7 @@ impl ResumePlan {
 
     pub fn shell(&self) -> Result<String, String> {
         let ps = crate::util::uses_powershell();
-        let line = crate::util::shell_line(Some(&self.cwd), &self.argv, ps)?;
-        crate::util::with_env(&self.env(), &line, ps)
+        crate::util::shell_line_with(&self.env(), &self.cwd, &self.argv, ps)
     }
 
     fn env(&self) -> Vec<(String, String)> {
