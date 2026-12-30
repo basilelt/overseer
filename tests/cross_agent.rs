@@ -703,3 +703,145 @@ fn a_task_an_agent_filed_can_still_be_queued_after_its_parent_is_deleted() {
     );
     assert_eq!(code, 200, "{v}");
 }
+
+fn strict_root(app: &App, wt: &str, agent: &str) -> Value {
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": agent, "autoApprove": false}),
+    );
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt, "agent": agent}),
+    );
+    app.ok("POST", &format!("/v1/tasks/{}/start", id(&root)), json!({}));
+    root
+}
+
+#[test]
+fn equivalent_permissive_switches_do_not_escape_the_cap() {
+    let cases: [&[&str]; 6] = [
+        &["--permission-mode", "bypassPermissions"],
+        &["--permission-mode=auto"],
+        &["--dangerously-skip-permissions"],
+        &[
+            "--allow-dangerously-skip-permissions",
+            "--allowedTools",
+            "Bash",
+            "Edit",
+        ],
+        &["--allowed-tools=Bash"],
+        &["--permission-mode", "acceptEdits"],
+    ];
+    for (n, flags) in cases.iter().enumerate() {
+        let start: Vec<Value> = flags.iter().map(|f| json!(f)).collect();
+        let app = App::new(
+            &format!("xa-equiv-{n}"),
+            json!({"autoConcurrency": 4, "startArgs": start}),
+        );
+        let wt = app.fx.wt.to_string_lossy().into_owned();
+        let root = strict_root(&app, &wt, "codex");
+        let cmd = started_child(&app, &wt, &root, "claude");
+        let joined = cmd.join(" ");
+        for bad in [
+            "bypassPermissions",
+            "acceptEdits",
+            "--dangerously-skip-permissions",
+            "--permission-mode=auto",
+            "Bash",
+            "Edit",
+        ] {
+            assert!(!joined.contains(bad), "{flags:?}: {joined}");
+        }
+        assert!(
+            !cmd.windows(2).any(|w| w == ["--permission-mode", "auto"]),
+            "{joined}"
+        );
+    }
+}
+
+#[test]
+fn a_child_keeps_its_own_stricter_approval_flag_under_an_ask_cap() {
+    let app = App::new(
+        "xa-keep-strict",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "codex");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_parent_that_only_accepts_edits_is_not_treated_as_permissive() {
+    let app = App::new(
+        "xa-accept-edits",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "dontAsk"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "gemini");
+    assert!(!cmd.iter().any(|s| s == "--approval-mode=yolo"), "{cmd:?}");
+}
+
+#[test]
+fn a_read_only_parent_gives_its_children_the_closest_read_only_mode() {
+    let app = App::new(
+        "xa-readonly",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let cmd = started_child(&app, &wt, &root, "codex");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--sandbox", "read-only"]),
+        "{cmd:?}"
+    );
+    assert!(!cmd.iter().any(|s| s == "never"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "gemini");
+    assert!(cmd.iter().any(|s| s == "--approval-mode=plan"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "agy");
+    assert!(cmd.iter().any(|s| s == "--mode=plan"), "{cmd:?}");
+    let cmd = started_child(&app, &wt, &root, "claude");
+    assert!(
+        cmd.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+        "{cmd:?}"
+    );
+}
+
+#[test]
+fn a_read_only_parent_cannot_delegate_to_an_agent_without_a_read_only_mode() {
+    let app = App::new(
+        "xa-readonly-closed",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let (code, v) = child(&app, &wt, &id(&root), "part", "opencode");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("read-only"), "{v}");
+}
+
+#[test]
+fn a_read_only_cap_reaches_grandchildren() {
+    let app = App::new(
+        "xa-readonly-deep",
+        json!({"autoConcurrency": 4, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let root = strict_root(&app, &wt, "claude");
+    let (code, c) = child(&app, &wt, &id(&root), "mid", "codex");
+    assert_eq!(code, 201, "{c}");
+    let mid = wait_for(|| {
+        let t = task(&app, &id(&c));
+        t["termId"].is_string().then_some(t)
+    });
+    let cmd = started_child(&app, &wt, &mid, "gemini");
+    assert!(cmd.iter().any(|s| s == "--approval-mode=plan"), "{cmd:?}");
+}

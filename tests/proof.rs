@@ -316,6 +316,352 @@ fn agents_capture_through_mcp_and_approval_asks_for_the_markdown() {
         .contains("**login**"));
 }
 
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn app_with_remote(tag: &str, browser: &Path, remote: bool) -> (App, String, String, PathBuf) {
+    let d = tempfile_dir(&format!("{tag}-remote"));
+    let bare = d.join("remote.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    let app = App::with_env(
+        tag,
+        json!({"autoConcurrency": 0}),
+        &[
+            ("OVERSEER_PROOF_BROWSER", browser.to_str().unwrap()),
+            ("OVERSEER_PROOF_RAW_BASE", "https://raw.example/ov"),
+        ],
+    );
+    let wt = app.fx.base.join("proj");
+    std::fs::create_dir_all(&wt).unwrap();
+    git(&wt, &["init", "-q"]);
+    if remote {
+        git(&wt, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    }
+    let id = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Ship it", "project": wt}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let url = format!("/v1/tasks/{id}/proofs");
+    (app, id, url, bare)
+}
+
+#[test]
+fn proof_images_stay_off_the_forge_until_the_user_opts_in() {
+    let d = tempfile_dir("proof-pr-off");
+    let (app, _id, base, bare) = app_with_remote("proof-pr-off", &shooter(&d), true);
+    assert_eq!(
+        app.ok("GET", "/v1/proofs/pr-images", Value::Null)["value"],
+        false
+    );
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(!v["markdown"].as_str().unwrap().contains("!["), "{v}");
+    assert!(v["proofs"][0].get("rawUrl").is_none());
+    assert!(git(&bare, &["branch", "--list"]).trim().is_empty());
+}
+
+#[test]
+fn opted_in_proof_images_are_pushed_to_the_orphan_branch_and_embedded() {
+    let d = tempfile_dir("proof-pr-on");
+    let (app, id, base, bare) = app_with_remote("proof-pr-on", &shooter(&d), true);
+    let (c, v) = app.req("PUT", "/v1/proofs/pr-images", json!({"value": "yes"}));
+    assert_eq!(
+        (c, v["error"].as_str()),
+        (400, Some("value must be a boolean"))
+    );
+    assert_eq!(
+        app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}))["value"],
+        true
+    );
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let first = app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let plain = app.ok("GET", &base, Value::Null);
+    assert!(!plain["markdown"].as_str().unwrap().contains("!["));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    let file = first["file"].as_str().unwrap();
+    let raw = format!("https://raw.example/ov/{id}/{file}");
+    assert!(
+        v["markdown"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("![home]({raw})")),
+        "{v}"
+    );
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert!(
+        git(&bare, &["ls-tree", "-r", "--name-only", "overseer-proofs"])
+            .lines()
+            .any(|l| l == format!("{id}/{file}"))
+    );
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+    assert_eq!(
+        git(&bare, &["log", "-1", "--format=%P", "overseer-proofs"]).trim(),
+        ""
+    );
+
+    app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+
+    let second = app.ok("POST", &base, json!({"path": f, "name": "again"}));
+    app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "2"
+    );
+    let tree = git(&bare, &["ls-tree", "-r", "--name-only", "overseer-proofs"]);
+    assert!(
+        tree.contains(file) && tree.contains(second["file"].as_str().unwrap()),
+        "{tree}"
+    );
+}
+
+#[test]
+fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
+    let d = tempfile_dir("proof-pr-again");
+    let (app, id, base, bare) = app_with_remote("proof-pr-again", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let p = app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let meta = app
+        .fx
+        .state
+        .join("proofs")
+        .join(&id)
+        .join(format!("{}.json", p["id"].as_str().unwrap()));
+    let url = format!("{base}?pr=1");
+    app.ok("GET", &url, Value::Null);
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    m.as_object_mut().unwrap().remove("published");
+    std::fs::write(&meta, m.to_string()).unwrap();
+    let v = app.ok("GET", &url, Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert!(v["markdown"].as_str().unwrap().contains("!["));
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+
+    app.ok("POST", &base, json!({"path": f, "name": "next"}));
+    let outs: Vec<Value> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| app.ok("GET", &url, Value::Null)))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for v in outs {
+        assert!(v.get("imageError").is_none(), "{v}");
+        assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
+    }
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "2"
+    );
+}
+
+#[test]
+fn publishing_uses_the_git_config_of_the_task_repository() {
+    let d = tempfile_dir("proof-pr-cfg");
+    let (app, _id, base, bare) = app_with_remote("proof-pr-cfg", &shooter(&d), true);
+    let proj = app.fx.base.join("proj");
+    git(
+        &proj,
+        &["remote", "set-url", "origin", "fake://remote/x.git"],
+    );
+    git(
+        &proj,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.display()),
+            "fake://remote/x.git",
+        ],
+    );
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    assert_eq!(
+        git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
+        "1"
+    );
+    assert!(git(&proj, &["for-each-ref", "refs/overseer"])
+        .trim()
+        .is_empty());
+}
+
+#[test]
+fn a_remote_that_cannot_host_images_leaves_a_text_only_markdown_and_says_why() {
+    let d = tempfile_dir("proof-pr-bad");
+    let (app, _id, base, _bare) = app_with_remote("proof-pr-bad", &shooter(&d), false);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(
+        v["imageError"].as_str().unwrap().contains("origin remote"),
+        "{v}"
+    );
+    assert!(v["markdown"].as_str().unwrap().contains("- **home**"));
+    assert!(!v["markdown"].as_str().unwrap().contains("!["));
+}
+
+#[test]
+fn thumbnails_are_small_and_the_strip_never_loads_a_full_file() {
+    let d = tempfile_dir("proof-thumb");
+    let (app, _id, base) = app("proof-thumb", &shooter(&d));
+    let big = d.join("big.png");
+    std::fs::write(&big, vec![7u8; 1024 * 1024]).unwrap();
+    let mut thumbs = 0usize;
+    for i in 0..5 {
+        let v = app.ok("POST", &base, json!({"path": big, "name": format!("p{i}")}));
+        assert_eq!(v["thumb"], true, "{v}");
+        let pid = v["id"].as_str().unwrap();
+        let t = app.ok("GET", &format!("{base}/{pid}/thumb"), Value::Null);
+        assert_eq!(t["mime"], "image/png");
+        thumbs += t["data"].as_str().unwrap().len();
+    }
+    assert!(thumbs < 5 * 2048, "thumbnails cost {thumbs} bytes");
+    assert!(
+        thumbs * 100 < 5 * 1024 * 1024,
+        "strip transfers {thumbs} bytes"
+    );
+}
+
+#[test]
+fn without_a_thumbnail_small_files_serve_themselves_and_big_ones_have_none() {
+    let d = tempfile_dir("proof-nothumb");
+    let (app, _id, base) = app("proof-nothumb", &d.join("absent"));
+    let small = d.join("s.png");
+    std::fs::write(&small, b"tiny").unwrap();
+    let big = d.join("b.png");
+    std::fs::write(&big, vec![1u8; 200 * 1024]).unwrap();
+    let clip = d.join("c.webm");
+    std::fs::write(&clip, b"v").unwrap();
+    let s = app.ok("POST", &base, json!({"path": small}));
+    let b = app.ok("POST", &base, json!({"path": big}));
+    let c = app.ok("POST", &base, json!({"path": clip}));
+    assert!(s.get("thumb").is_none());
+    let t = app.ok(
+        "GET",
+        &format!("{base}/{}/thumb", s["id"].as_str().unwrap()),
+        Value::Null,
+    );
+    assert_eq!(t["data"], "dGlueQ==");
+    for p in [&b, &c] {
+        let t = app.ok(
+            "GET",
+            &format!("{base}/{}/thumb", p["id"].as_str().unwrap()),
+            Value::Null,
+        );
+        assert_eq!(t["none"], true);
+        assert!(t.get("data").is_none());
+    }
+    assert_eq!(
+        app.req("GET", &format!("{base}/nope/thumb"), Value::Null).0,
+        404
+    );
+    let pid = s["id"].as_str().unwrap();
+    app.ok("DELETE", &format!("{base}/{pid}"), Value::Null);
+    assert_eq!(
+        app.req("GET", &format!("{base}/{pid}/thumb"), Value::Null)
+            .0,
+        404
+    );
+}
+
+#[test]
+fn the_sweep_keeps_the_proofs_of_live_tasks_however_old() {
+    let d = tempfile_dir("proof-sweep");
+    let (app, id, base) = app("proof-sweep", &shooter(&d));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    app.ok("POST", &base, json!({"path": f}));
+    let root = app.fx.state.join("proofs");
+    let orphan = root.join("gone-task");
+    std::fs::create_dir_all(&orphan).unwrap();
+    let year = std::time::SystemTime::now() + std::time::Duration::from_secs(400 * 24 * 3600);
+    overseer::proof::sweep(&app.fx.state, year);
+    assert!(root.join(&id).join("..").join(&id).is_dir());
+    assert_eq!(
+        app.ok("GET", &base, Value::Null)["proofs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!orphan.exists());
+}
+
+#[test]
+fn every_task_deletion_goes_through_the_shared_helper_that_purges_files() {
+    let mut hits = vec![];
+    for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))
+        .unwrap()
+        .flatten()
+    {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "rs") {
+            let body = std::fs::read_to_string(&p).unwrap();
+            let sql = body.matches("DELETE FROM tasks WHERE").count();
+            if sql > 0 {
+                hits.push((p.file_name().unwrap().to_string_lossy().into_owned(), sql));
+            }
+        }
+    }
+    assert_eq!(hits, vec![("tasks.rs".to_string(), 2)], "{hits:?}");
+}
+
+#[test]
+fn the_daemon_rejects_every_shared_validation_case_with_the_exact_message() {
+    let d = tempfile_dir("proof-fixture");
+    let (app, _id, base) = app("proof-fixture", &shooter(&d));
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/proof-validation.json")).unwrap();
+    for (route, target) in [
+        ("attach", base.clone()),
+        ("capture", format!("{base}/capture")),
+    ] {
+        for c in cases[route].as_array().unwrap() {
+            let (code, v) = app.req("POST", &target, c["body"].clone());
+            assert_eq!(
+                code,
+                c["status"].as_u64().unwrap() as u16,
+                "{route} {c}: {v}"
+            );
+            assert_eq!(v["error"], c["error"], "{route} {c}");
+        }
+    }
+}
+
 fn tempfile_dir(tag: &str) -> PathBuf {
     let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
@@ -377,4 +723,12 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
         json!({"url": url, "width": 400, "height": 300}),
     );
     assert!(v["size"].as_u64().unwrap() > 200, "{v}");
+    assert_eq!(v["thumb"], true, "{v}");
+    let t = app.ok(
+        "GET",
+        &format!("/v1/tasks/{id}/proofs/{}/thumb", v["id"].as_str().unwrap()),
+        Value::Null,
+    );
+    assert!(t["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+    assert!(t["data"].as_str().unwrap().len() < 150_000);
 }

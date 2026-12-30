@@ -95,6 +95,54 @@ fn idle_term_sockets_sleep_and_release_their_threads() {
     wait(|| tasks(pid).len() <= before);
 }
 
+const WINSZ: &str = "python3 -c 'import fcntl,termios,struct;print(\"px\",*struct.unpack(\"HHHH\",fcntl.ioctl(0,termios.TIOCGWINSZ,bytes(8))))'\n";
+
+#[test]
+fn terms_report_the_cell_size_in_pixels_for_kitty_icat() {
+    let app = App::new("termpx", json!({}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh"], "cols": 80, "rows": 24}),
+    );
+    let id = t["id"].as_str().unwrap().to_string();
+    let mut a = app.ws(&id);
+    send(&mut a, WINSZ);
+    read_until(&mut a, "px 24 80 0 0");
+    a.send(Message::text(
+        r#"{"resize":{"cols":100,"rows":30,"cellWidth":9,"cellHeight":18},"client":"desktop"}"#,
+    ))
+    .unwrap();
+    wait(|| app.ok("GET", &format!("/v1/terms/{id}"), Value::Null)["cols"] == 100);
+    send(&mut a, WINSZ);
+    read_until(&mut a, "px 30 100 900 540");
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{id}/resize"),
+        json!({"cols": 90, "rows": 20, "cellWidth": 8, "cellHeight": 16}),
+    );
+    send(&mut a, WINSZ);
+    read_until(&mut a, "px 20 90 720 320");
+}
+
+const PROBE: &str = "python3 -c 'import os,select,termios,tty;fd=os.open(\"/dev/tty\",os.O_RDWR);old=termios.tcgetattr(fd);tty.setraw(fd);os.write(fd,b\"\\x1b_Gi=1,a=q,t=d,s=1,v=1,f=24;AAAA\\x1b\\\\\\x1b[c\");r=select.select([fd],[],[],1.5)[0];b=os.read(fd,64) if r else b\"\";termios.tcsetattr(fd,termios.TCSADRAIN,old);print(\"probe\",len(b))'\n";
+
+#[test]
+fn the_daemon_answers_da1_late_after_a_graphics_query_nobody_answered() {
+    let app = App::new("termgfx", json!({}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh"], "cols": 80, "rows": 24}),
+    );
+    let id = t["id"].as_str().unwrap().to_string();
+    let mut a = app.ws(&id);
+    send(&mut a, PROBE);
+    read_until(&mut a, "probe 9");
+}
+
 #[test]
 fn terms_roundtrip_replay_resize_and_lifecycle() {
     let app = App::new("terms", json!({}));

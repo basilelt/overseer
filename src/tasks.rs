@@ -724,6 +724,7 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
                     return Err(bad(format!("agent {agent} is not installed")));
                 }
                 crate::delegation::check_spawn(&all(&reg)?, p, &project)?;
+                crate::delegation::check_child(ctx, &reg, p, agent)?;
             }
         }
     }
@@ -939,6 +940,17 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     Ok(t)
 }
 
+pub fn purge_files(ctx: &Ctx, id: &str) {
+    let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
+    crate::proof::purge(ctx, id);
+}
+
+pub fn discard(ctx: &Ctx, reg: &Registry, id: &str) {
+    let _ = reg.conn.execute("DELETE FROM tasks WHERE id = ?1", [id]);
+    purge_files(ctx, id);
+    publish("task.deleted", json!({"id": id}));
+}
+
 pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
     let reg = db(ctx)?;
     let t = get(&reg, id)?;
@@ -958,8 +970,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
         ));
     }
     let dependents = remove(&reg, id)?;
-    let _ = std::fs::remove_dir_all(crate::uploads::task_dir(id));
-    crate::proof::purge(ctx, id);
+    purge_files(ctx, id);
     publish("task.deleted", json!({"id": id}));
     for d in dependents {
         publish(
@@ -1057,7 +1068,7 @@ pub fn argv(
     session: &str,
     prompt: Option<&str>,
     auto_approve: bool,
-    capped: bool,
+    cap: crate::delegation::Cap,
 ) -> Vec<String> {
     let a = crate::agents::get(&t.agent).unwrap_or(&crate::agents::AGENTS[0]);
     let mut extra: Vec<String> = if a.start_args {
@@ -1065,8 +1076,8 @@ pub fn argv(
     } else {
         vec![]
     };
-    if capped {
-        extra = crate::agents::without_approval_overrides(a.id, &extra);
+    if cap != crate::delegation::Cap::None {
+        extra = crate::agents::capped_args(a.id, &extra, cap == crate::delegation::Cap::ReadOnly);
     }
     extra.extend(p.extra.iter().cloned());
     a.launch(&crate::agents::Launch {
@@ -1191,7 +1202,8 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
-    let capped = !crate::delegation::may_auto_approve(ctx, &reg, &t).map_err(|e| (500, e))?;
+    let cap = crate::delegation::check_cap(ctx, &reg, &t)?;
+    let capped = cap != crate::delegation::Cap::None;
     let auto_approve = auto_approve && !capped;
     let wt = if here {
         in_place(&mut t)
@@ -1226,7 +1238,9 @@ fn launch(
     let by_flag = agent.prompt.is_some();
     let mut p = applied(ctx, &t);
     if capped {
-        p.extra = crate::agents::without_approval_overrides(agent.id, &p.extra);
+        p.extra =
+            crate::agents::capped_args(agent.id, &p.extra, cap == crate::delegation::Cap::ReadOnly);
+        p.env = crate::agents::capped_env(agent.id, p.env);
     }
     let injected = match agent.mcp {
         crate::agents::Mcp::Codex => crate::codex::overseer_mcp(
@@ -1244,6 +1258,15 @@ fn launch(
     };
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
+    let read_only: Vec<String> = match cap {
+        crate::delegation::Cap::ReadOnly => crate::agents::read_only_args(agent.id)
+            .unwrap_or_default()
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect(),
+        _ => vec![],
+    };
+    launch.extra.extend(read_only.iter().cloned());
     launch.extra.extend(extra.iter().cloned());
     let cmd = argv(
         ctx,
@@ -1252,18 +1275,19 @@ fn launch(
         &session,
         by_flag.then_some(prompt.as_str()),
         auto_approve,
-        capped,
+        cap,
     );
     let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
     flags.extend(p.extra.iter().cloned());
+    flags.extend(read_only);
     if auto_approve {
         let mut set = launch.extra.clone();
         if agent.start_args {
             set.extend(ctx.config.start_args.iter().cloned());
         }
         let set = if capped {
-            crate::agents::without_approval_overrides(agent.id, &set)
+            crate::agents::capped_args(agent.id, &set, cap == crate::delegation::Cap::ReadOnly)
         } else {
             set
         };

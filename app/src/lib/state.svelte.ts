@@ -256,7 +256,7 @@ class AppState {
     } catch (err) {
       if (this.client !== c) return;
       const error = this.conn.phase === 'error' && this.conn.error ? this.conn.error : String((err as Error)?.message ?? err);
-      this.conn = { phase: 'error', target, error, resolved: this.conn.resolved };
+      this.conn = { phase: 'error', target, error, errorCode: this.conn.phase === 'error' ? this.conn.errorCode : undefined, resolved: this.conn.resolved };
       if (target.kind === 'ssh' && isNoRoute(error)) this.localNet = await this.probeLocalNetwork(target.host);
     }
   }

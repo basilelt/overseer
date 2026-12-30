@@ -1,5 +1,9 @@
 export const MARKER = 0x10fffc;
 
+export function blankMarkers(text: string): string {
+  return text.replace(/\u{10fffc}/gu, ' ');
+}
+
 export function markerKey(cell: { fg_r: number; fg_g: number; fg_b: number }): number {
   return (cell.fg_r << 16) | (cell.fg_g << 8) | cell.fg_b;
 }

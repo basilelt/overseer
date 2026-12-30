@@ -144,6 +144,7 @@ pub struct Agent {
     pub resume: Option<&'static [&'static str]>,
     pub cont: Option<&'static [&'static str]>,
     pub startup_prompt: Option<StartupPrompt>,
+    pub await_prompt: bool,
 }
 
 const NONE: Agent = Agent {
@@ -183,6 +184,7 @@ const NONE: Agent = Agent {
     resume: None,
     cont: None,
     startup_prompt: None,
+    await_prompt: false,
 };
 
 pub static AGENTS: &[Agent] = &[
@@ -245,6 +247,7 @@ pub static AGENTS: &[Agent] = &[
         profile: ProfileKind::Codex,
         repair: Repair::Codex,
         positional_prompt: true,
+        await_prompt: true,
         auto_approve: Some(&["--ask-for-approval", "never"]),
         approval_overrides: &[
             "--ask-for-approval",
@@ -252,6 +255,7 @@ pub static AGENTS: &[Agent] = &[
             "--full-auto",
             "--yolo",
             "--dangerously-bypass-approvals-and-sandbox",
+            "--approve-for-me",
         ],
         config: Some(ConfigDir {
             env: Some("CODEX_HOME"),
@@ -281,7 +285,7 @@ pub static AGENTS: &[Agent] = &[
         hooks_need_cli: true,
         profile: ProfileKind::MarkdownSubagents,
         auto_approve: Some(&["--approval-mode=yolo"]),
-        approval_overrides: &["--approval-mode", "--yolo", "-y"],
+        approval_overrides: &["--approval-mode", "--approvalMode", "--yolo", "-y"],
         config: Some(ConfigDir {
             env: None,
             default: ".gemini",
@@ -304,7 +308,7 @@ pub static AGENTS: &[Agent] = &[
         profile: ProfileKind::MarkdownSubagents,
         effort_levels: AGY_EFFORTS,
         auto_approve: Some(&["--mode=auto"]),
-        approval_overrides: &["--mode"],
+        approval_overrides: &["--mode", "--dangerously-skip-permissions"],
         name: "Antigravity",
         bin: "agy",
         install: Install::Manual("see https://antigravity.google/download"),
@@ -509,49 +513,251 @@ pub fn auto_approve_args(id: &str) -> Option<&'static [&'static str]> {
     get(id)?.auto_approve
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Level {
+    ReadOnly,
+    Ask,
+    Permissive,
+}
+
+struct Hit {
+    start: usize,
+    len: usize,
+    approval: bool,
+    level: Option<Level>,
+}
+
+const STRIP_ONLY: &[(&str, &[&str])] = &[
+    ("claude", &["--allowedTools", "--allowed-tools"]),
+    ("gemini", &["--allowed-tools"]),
+    ("copilot", &["--allow-tool"]),
+];
+
+fn takes_value(id: &str, name: &str) -> bool {
+    match id {
+        "claude" => name == "--permission-mode",
+        "codex" => matches!(
+            name,
+            "--ask-for-approval" | "-a" | "--sandbox" | "-s" | "--config" | "-c"
+        ),
+        "gemini" => matches!(name, "--approval-mode" | "--approvalMode"),
+        "agy" => name == "--mode",
+        "vibe" => name == "--agent",
+        _ => false,
+    }
+}
+
+fn clean(v: &str) -> String {
+    v.trim().trim_matches(['"', '\'']).to_ascii_lowercase()
+}
+
+fn codex_sandbox(v: &str) -> Option<Level> {
+    (v == "read-only").then_some(Level::ReadOnly)
+}
+
+fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
+    let v = clean(value);
+    Some(match id {
+        "claude" if name == "--permission-mode" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "auto" | "bypasspermissions" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "codex" => {
+            if !takes_value(id, name) {
+                return Some(Level::Permissive);
+            }
+            let (key, val) = match name {
+                "-c" | "--config" => {
+                    let (k, val) = value.split_once('=').unwrap_or((value, ""));
+                    (clean(k), clean(val))
+                }
+                "-s" | "--sandbox" => ("sandbox_mode".to_string(), v),
+                _ => ("approval_policy".to_string(), v),
+            };
+            if key == "sandbox_mode" {
+                return codex_sandbox(&val);
+            }
+            if val == "never" {
+                Level::Permissive
+            } else {
+                Level::Ask
+            }
+        }
+        "gemini" if matches!(name, "--approval-mode" | "--approvalMode") => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "yolo" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "agy" if name == "--mode" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "auto" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "vibe" if name == "--agent" => match v.as_str() {
+            "plan" => Level::ReadOnly,
+            "auto-approve" => Level::Permissive,
+            _ => Level::Ask,
+        },
+        "claude" if name == "--allow-dangerously-skip-permissions" => Level::Ask,
+        _ => Level::Permissive,
+    })
+}
+
+fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
+    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
+    let strip_only = STRIP_ONLY
+        .iter()
+        .find(|(a, _)| *a == id)
+        .map_or(&[][..], |(_, f)| *f);
+    let mut hits = vec![];
+    let mut i = 0;
+    while i < extra.len() {
+        let arg = &extra[i];
+        let attached = id == "codex"
+            && arg.len() > 2
+            && !arg.starts_with("--")
+            && matches!(arg.get(..2), Some("-a" | "-s" | "-c"));
+        let (name, inline) = if attached {
+            (&arg[..2], Some(arg[2..].trim_start_matches('=')))
+        } else {
+            arg.split_once('=')
+                .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)))
+        };
+        let config = id == "codex" && matches!(name, "-c" | "--config");
+        let sandbox = id == "codex" && matches!(name, "-s" | "--sandbox");
+        if strip_only.contains(&name) {
+            let mut len = 1;
+            if inline.is_none() {
+                while extra.get(i + len).is_some_and(|n| !n.starts_with('-')) {
+                    len += 1;
+                }
+            }
+            hits.push(Hit {
+                start: i,
+                len,
+                approval: false,
+                level: None,
+            });
+            i += len;
+            continue;
+        }
+        if !(overrides.contains(&name) || config || sandbox) {
+            i += 1;
+            continue;
+        }
+        let mut len = 1;
+        let value = match inline {
+            Some(v) => Some(v.to_string()),
+            None if takes_value(id, name) => extra
+                .get(i + 1)
+                .filter(|n| !n.starts_with('-'))
+                .inspect(|_| len = 2)
+                .cloned(),
+            None => None,
+        };
+        let key = value
+            .as_deref()
+            .and_then(|v| v.split_once('=').map(|(k, _)| clean(k)));
+        let relevant =
+            !config || matches!(key.as_deref(), Some("approval_policy" | "sandbox_mode"));
+        if relevant {
+            let sandbox_only = sandbox || (config && key.as_deref() == Some("sandbox_mode"));
+            hits.push(Hit {
+                start: i,
+                len,
+                approval: !sandbox_only,
+                level: level_of(id, name, value.as_deref().unwrap_or("")),
+            });
+        }
+        i += len;
+    }
+    hits
+}
+
 pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     let Some(flags) = auto_approve_args(id) else {
         return vec![];
     };
-    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
-    let set = extra.iter().any(|arg| {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(n, _)| n);
-        overrides.contains(&name)
-    });
-    if set {
+    if scan(id, extra).iter().any(|h| h.approval) {
         vec![]
     } else {
         flags.iter().map(|f| (*f).to_string()).collect()
     }
 }
 
-const TAKES_VALUE: [&str; 5] = [
-    "--ask-for-approval",
-    "--approval-mode",
-    "--mode",
-    "--agent",
-    "--permission-mode",
-];
+fn strip(id: &str, extra: &[String], keep: Option<Level>) -> Vec<String> {
+    let hits = scan(id, extra);
+    extra
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| {
+            !hits.iter().any(|h| {
+                (h.start..h.start + h.len).contains(i)
+                    && !keep.is_some_and(|k| h.level.is_some_and(|l| l <= k))
+            })
+        })
+        .map(|(_, a)| a.clone())
+        .collect()
+}
 
 pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
-    let overrides = get(id).map_or(&[][..], |a| a.approval_overrides);
-    let mut out = vec![];
-    let mut skip_value = false;
-    for arg in extra {
-        if skip_value {
-            skip_value = false;
-            if !arg.starts_with('-') {
-                continue;
+    strip(id, extra, None)
+}
+
+pub fn capped_args(id: &str, extra: &[String], read_only: bool) -> Vec<String> {
+    strip(id, extra, (!read_only).then_some(Level::ReadOnly))
+}
+
+pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
+    let hits = scan(id, extra);
+    let mut level = hits
+        .iter()
+        .filter(|h| h.approval)
+        .filter_map(|h| h.level)
+        .min()
+        .unwrap_or(
+            if auto && auto_approve_args(id).is_some() && !hits.iter().any(|h| h.approval) {
+                Level::Permissive
+            } else {
+                Level::Ask
+            },
+        );
+    if hits.iter().any(|h| h.level == Some(Level::ReadOnly)) {
+        level = Level::ReadOnly;
+    }
+    level
+}
+
+pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        "claude" => Some(&["--permission-mode", "plan"]),
+        "codex" => Some(&["--sandbox", "read-only", "--ask-for-approval", "on-request"]),
+        "gemini" => Some(&["--approval-mode=plan"]),
+        "agy" => Some(&["--mode=plan"]),
+        _ => None,
+    }
+}
+
+const NEUTRAL_PERMISSION_ENV: &[(&str, &str)] = &[("opencode", "OPENCODE_PERMISSION")];
+
+pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = env
+        .into_iter()
+        .filter_map(|(k, v)| {
+            if id == "opencode" && k == "OPENCODE_CONFIG_CONTENT" {
+                let mut cfg: Value = serde_json::from_str(&v).ok()?;
+                cfg.as_object_mut()?.remove("permission");
+                return Some((k, cfg.to_string()));
             }
+            Some((k, v))
+        })
+        .collect();
+    for (agent, key) in NEUTRAL_PERMISSION_ENV {
+        if *agent == id {
+            out.retain(|(k, _)| k != key);
+            out.push(((*key).to_string(), "{\"*\":\"ask\"}".to_string()));
         }
-        let (name, inline) = arg
-            .split_once('=')
-            .map_or((arg.as_str(), false), |(n, _)| (n, true));
-        if overrides.contains(&name) {
-            skip_value = !inline && TAKES_VALUE.contains(&name);
-            continue;
-        }
-        out.push(arg.clone());
     }
     out
 }
@@ -1284,5 +1490,224 @@ mod tests {
         assert!(of_launch_argv(&s(&["bash"])).is_none());
         assert_eq!(id_of("nope"), "other");
         assert!(!task_agent("shell"));
+    }
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn levels_come_from_every_equivalent_switch() {
+        let cases: &[(&str, &[&str], bool, Level)] = &[
+            (
+                "claude",
+                &["--permission-mode", "acceptEdits"],
+                true,
+                Level::Ask,
+            ),
+            (
+                "claude",
+                &["--permission-mode", "dontAsk"],
+                true,
+                Level::Ask,
+            ),
+            (
+                "claude",
+                &["--allow-dangerously-skip-permissions"],
+                true,
+                Level::Ask,
+            ),
+            ("gemini", &["--approval-mode=auto_edit"], true, Level::Ask),
+            (
+                "gemini",
+                &["--approvalMode", "yolo"],
+                false,
+                Level::Permissive,
+            ),
+            ("codex", &["-anever"], false, Level::Permissive),
+            ("codex", &["-sread-only"], false, Level::ReadOnly),
+            ("codex", &["--approve-for-me"], false, Level::Permissive),
+            (
+                "codex",
+                &["-c", "approval_policy=\"never\""],
+                false,
+                Level::Permissive,
+            ),
+            ("codex", &["--full-auto"], false, Level::Permissive),
+            ("codex", &["-a", "on-request"], true, Level::Ask),
+            ("codex", &["-s", "read-only"], true, Level::ReadOnly),
+            (
+                "codex",
+                &["-c", "sandbox_mode=read-only"],
+                false,
+                Level::ReadOnly,
+            ),
+            ("codex", &["-c", "model=x"], false, Level::Ask),
+            ("codex", &["-s", "workspace-write"], true, Level::Permissive),
+            (
+                "claude",
+                &["--permission-mode", "bypassPermissions"],
+                false,
+                Level::Permissive,
+            ),
+            ("claude", &["--permission-mode=plan"], true, Level::ReadOnly),
+            (
+                "claude",
+                &["--permission-mode", "default"],
+                true,
+                Level::Ask,
+            ),
+            ("gemini", &["--yolo"], false, Level::Permissive),
+            (
+                "gemini",
+                &["--approval-mode", "plan"],
+                false,
+                Level::ReadOnly,
+            ),
+            (
+                "agy",
+                &["--dangerously-skip-permissions"],
+                false,
+                Level::Permissive,
+            ),
+            ("opencode", &[], true, Level::Permissive),
+        ];
+        for &(id, a, auto, want) in cases {
+            assert_eq!(approval_level(id, &args(a), auto), want, "{id} {a:?}");
+        }
+    }
+
+    #[test]
+    fn strip_removes_config_sandbox_and_tool_allowlists_but_keeps_the_rest() {
+        assert_eq!(
+            without_approval_overrides(
+                "codex",
+                &args(&[
+                    "-c",
+                    "approval_policy=never",
+                    "-c",
+                    "model=x",
+                    "-s",
+                    "danger-full-access",
+                    "--full-auto"
+                ])
+            ),
+            args(&["-c", "model=x"])
+        );
+        assert_eq!(
+            without_approval_overrides(
+                "claude",
+                &args(&["--allowedTools", "Bash", "Edit", "--model", "x"])
+            ),
+            args(&["--model", "x"])
+        );
+        assert_eq!(
+            without_approval_overrides(
+                "codex",
+                &args(&["--config=sandbox_mode=read-only", "-m", "y"])
+            ),
+            args(&["-m", "y"])
+        );
+    }
+
+    #[test]
+    fn an_ask_cap_keeps_stricter_flags_and_a_read_only_cap_keeps_none() {
+        let a = args(&[
+            "--permission-mode",
+            "plan",
+            "--dangerously-skip-permissions",
+            "--model",
+            "x",
+        ]);
+        assert_eq!(
+            capped_args("claude", &a, false),
+            args(&["--permission-mode", "plan", "--model", "x"])
+        );
+        assert_eq!(capped_args("claude", &a, true), args(&["--model", "x"]));
+        assert_eq!(
+            capped_args(
+                "codex",
+                &args(&["-anever", "-capproval_policy=never", "-m", "y"]),
+                false
+            ),
+            args(&["-m", "y"])
+        );
+    }
+
+    #[test]
+    fn an_ask_cap_keeps_a_read_only_flag_and_drops_the_rest() {
+        let a = args(&[
+            "--permission-mode",
+            "plan",
+            "--dangerously-skip-permissions",
+            "--model",
+            "x",
+        ]);
+        assert_eq!(
+            capped_args("claude", &a, false),
+            args(&["--permission-mode", "plan", "--model", "x"])
+        );
+        assert_eq!(capped_args("claude", &a, true), args(&["--model", "x"]));
+        assert_eq!(
+            capped_args(
+                "codex",
+                &args(&["-anever", "-capproval_policy=never", "-m", "y"]),
+                false
+            ),
+            args(&["-m", "y"])
+        );
+    }
+
+    #[test]
+    fn multibyte_codex_args_never_panic_the_scan() {
+        for a in ["/été", "日本語", "–yolo", "où"] {
+            let v = args(&["--cd", a]);
+            assert_eq!(without_approval_overrides("codex", &v), v);
+            assert_eq!(approval_level("codex", &v, false), Level::Ask);
+        }
+    }
+
+    #[test]
+    fn a_sandbox_flag_alone_keeps_auto_approval_but_a_policy_does_not() {
+        assert!(!auto_approve_flags("codex", &args(&["--sandbox", "workspace-write"])).is_empty());
+        assert!(
+            auto_approve_flags("codex", &args(&["-c", "approval_policy=untrusted"])).is_empty()
+        );
+        assert!(!auto_approve_flags("claude", &args(&["--allowedTools", "Bash"])).is_empty());
+    }
+
+    #[test]
+    fn read_only_modes_exist_only_where_the_cli_has_one() {
+        for id in ["claude", "codex", "gemini", "agy"] {
+            assert!(read_only_args(id).is_some(), "{id}");
+        }
+        for id in ["opencode", "copilot", "cursor", "vibe", "amp"] {
+            assert!(read_only_args(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_capped_opencode_loses_its_permission_grants() {
+        let env = capped_env(
+            "opencode",
+            vec![(
+                "OPENCODE_CONFIG_CONTENT".into(),
+                r#"{"model":"a","permission":{"bash":"allow"}}"#.into(),
+            )],
+        );
+        let cfg = env
+            .iter()
+            .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+            .unwrap();
+        assert!(!cfg.1.contains("permission") && cfg.1.contains("model"));
+        assert!(env
+            .iter()
+            .any(|(k, v)| k == "OPENCODE_PERMISSION" && v.contains("ask")));
+        assert!(capped_env("claude", vec![]).is_empty());
     }
 }

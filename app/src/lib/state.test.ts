@@ -196,6 +196,15 @@ describe('connecting', () => {
     expect(app.connected).toBe(false);
   });
 
+  it('keeps the stable error code the client reported next to the message', async () => {
+    m.connectWith = async (target, onState) => {
+      onState({ phase: 'error', target, error: 'x did not accept this', errorCode: 'deviceKey' });
+      throw new Error('x did not accept this');
+    };
+    await app.connect(ssh);
+    expect(app.conn).toMatchObject({ phase: 'error', errorCode: 'deviceKey' });
+  });
+
   it('keeps the thrown message when the client did not report an error state', async () => {
     m.connectWith = async () => {
       throw new Error('spawn failed');

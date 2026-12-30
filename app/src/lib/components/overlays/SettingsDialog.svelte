@@ -188,6 +188,10 @@
         .agentTasks()
         .then((r) => saveSettings({ agentTasks: r.enabled }))
         .catch(() => {});
+      app.api
+        .proofImagesInPr()
+        .then((r) => saveSettings({ proofImagesInPr: r.value }))
+        .catch(() => {});
       pullAutoConcurrency(app.api).catch(() => {});
     });
   });
@@ -196,6 +200,16 @@
       await pushAutoConcurrency(app.api, v);
     } catch (e) {
       el.value = String(settings.autoConcurrency);
+      app.notify(String((e as Error)?.message ?? e), 'error');
+    }
+  }
+  async function setProofImages(el: HTMLInputElement) {
+    const on = el.checked;
+    try {
+      const r = await app.api.setProofImagesInPr(on);
+      saveSettings({ proofImagesInPr: r.value });
+    } catch (e) {
+      el.checked = !on;
       app.notify(String((e as Error)?.message ?? e), 'error');
     }
   }
@@ -598,6 +612,12 @@
             <label class="row" class:hit={hit('defaults', 'agentTasks')}>
               <span>{t('settings.agentTasks')}<small>{t('settings.agentTasksHint')}</small></span>
               <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget)} />
+            </label>
+          {/if}
+          {#if row('defaults', 'proofImages')}
+            <label class="row" class:hit={hit('defaults', 'proofImages')}>
+              <span>{t('settings.proofImages')}<small>{t('settings.proofImagesHint')}</small></span>
+              <input type="checkbox" class="switch" data-tour="proof-images" checked={settings.proofImagesInPr} onchange={(e) => setProofImages(e.currentTarget)} />
             </label>
           {/if}
         </section>

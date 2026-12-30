@@ -3,6 +3,8 @@ import { MockDaemon } from '../daemon/mock';
 import { DaemonError } from '../daemon/client';
 import type { Proof, ProofFile } from '../types';
 import { dataUrl, seen } from './proof';
+import { checkAttach, checkCapture, cleanText, loopbackTarget } from './validate';
+import cases from '../../../../tests/fixtures/proof-validation.json';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -85,5 +87,81 @@ describe('proof routes of the mock daemon', () => {
     const bare = m.tasks.find((t) => !m.proofs.has(t.id))!;
     expect((await api.taskProofs(bare.id)).proofs).toEqual([]);
     await expect(api.taskProofs('missing')).rejects.toBeInstanceOf(DaemonError);
+  });
+});
+
+describe('proof writes of the mock daemon', () => {
+  const setup = () => {
+    const m = new MockDaemon({ live: false, delayMs: 0 });
+    const task = m.tasks.find((t) => m.proofs.has(t.id))!;
+    const base = `/v1/tasks/${task.id}/proofs`;
+    return { m, task, base };
+  };
+
+  it.each(cases.attach)('refuses attach $body exactly as the daemon does', async (c) => {
+    const { m, base } = setup();
+    await expect(m.request('POST', base, c.body)).rejects.toMatchObject({ status: c.status, message: c.error });
+  });
+
+  it.each(cases.capture)('refuses capture $body exactly as the daemon does', async (c) => {
+    const { m, base } = setup();
+    await expect(m.request('POST', `${base}/capture`, c.body)).rejects.toMatchObject({ status: c.status, message: c.error });
+  });
+
+  it('answers an unknown task like the daemon', async () => {
+    const m = new MockDaemon({ live: false, delayMs: 0 });
+    await expect(m.request('POST', '/v1/tasks/nope/proofs/capture', { url: 'http://localhost:5173' })).rejects.toMatchObject({ status: 404, message: 'no task nope' });
+  });
+
+  it('refuses a listening-less port, empty and oversized files', async () => {
+    const { m, base } = setup();
+    await expect(m.request('POST', `${base}/capture`, { url: 'http://localhost:9' })).rejects.toMatchObject({ status: 424, message: 'nothing is listening on localhost:9: start the dev server first' });
+    await expect(m.request('POST', base, { path: '/tmp/e2e/empty.png' })).rejects.toMatchObject({ status: 400, message: 'the file is empty' });
+    await expect(m.request('POST', base, { path: '/tmp/e2e/huge.png' })).rejects.toMatchObject({ status: 413, message: 'a proof file may not exceed 8 MB' });
+  });
+
+  it('stores a capture and an attached video, and evicts past twenty', async () => {
+    const { m, task, base } = setup();
+    const cap = await m.request<Proof>('POST', `${base}/capture`, { url: ' http://localhost:5173/a ', theme: 'dark', name: 'x'.repeat(100) });
+    expect(cap).toMatchObject({ kind: 'image', source: 'capture', url: 'http://localhost:5173/a' });
+    expect(cap.name.length).toBe(80);
+    const clip = await m.request<Proof>('POST', base, { path: '/tmp/e2e/clip.webm', note: ' ok ' });
+    expect(clip).toMatchObject({ kind: 'video', source: 'attach', name: 'clip', note: 'ok' });
+    expect(await m.request('GET', `${base}/${clip.id}/thumb`)).toEqual({ id: clip.id, none: true });
+    for (let i = 0; i < 25; i++) await m.request('POST', base, { path: '/tmp/e2e/run.png' });
+    expect((m.proofs.get(task.id) ?? []).length).toBe(20);
+  });
+
+  it('serves a thumbnail and keeps the setting off until asked', async () => {
+    const { m, base } = setup();
+    const [first] = (await m.request<{ proofs: Proof[] }>('GET', base)).proofs;
+    expect((await m.request<ProofFile>('GET', `${base}/${first.id}/thumb`)).data.startsWith('iVBORw0KGgo')).toBe(true);
+    await expect(m.request('GET', `${base}/..%2Fx/thumb`)).rejects.toMatchObject({ status: 404 });
+    expect(await m.request('GET', '/v1/proofs/pr-images')).toEqual({ value: false });
+    await expect(m.request('PUT', '/v1/proofs/pr-images', { value: 'yes' })).rejects.toMatchObject({ status: 400, message: 'value must be a boolean' });
+    expect((await m.request<{ markdown: string }>('GET', `${base}?pr=1`)).markdown).not.toContain('![');
+    expect(await m.request('PUT', '/v1/proofs/pr-images', { value: true })).toEqual({ value: true });
+    expect((await m.request<{ markdown: string }>('GET', base)).markdown).not.toContain('![');
+    const on = await m.request<{ markdown: string; proofs: Proof[] }>('GET', `${base}?pr=1`);
+    expect(on.markdown).toMatch(/!\[Settings page\]\(https:\/\/raw\.githubusercontent\.com\/example\/app\/overseer-proofs\//);
+  });
+});
+
+describe('proof validation helpers', () => {
+  it('reads hosts, ports and schemes like the daemon', () => {
+    expect(loopbackTarget('http://localhost:5173/a?b=1')).toEqual({ host: 'localhost', port: 5173 });
+    expect(loopbackTarget('https://127.0.0.1/')).toEqual({ host: '127.0.0.1', port: 443 });
+    expect(loopbackTarget('http://[::1]:3000')).toEqual({ host: '::1', port: 3000 });
+    expect(loopbackTarget('http://app.localhost:80').port).toBe(80);
+    expect(() => loopbackTarget('http://[::1')).toThrow('invalid url');
+    expect(() => loopbackTarget('http://evil.com\\.localhost:8080/')).toThrow();
+  });
+
+  it('trims and bounds text, and names attachments by their stem', () => {
+    expect(cleanText('  a  ', 5)).toBe('a');
+    expect(cleanText('   ', 5)).toBeUndefined();
+    expect(cleanText(4, 5)).toBeUndefined();
+    expect(checkAttach({ path: '/a/b.c.PNG' }, { '/a/b.c.PNG': 5 })).toMatchObject({ name: 'b.c', ext: 'png' });
+    expect(checkCapture({ url: 'http://localhost', theme: 3 }).dark).toBe(false);
   });
 });
