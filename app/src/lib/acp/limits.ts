@@ -12,7 +12,9 @@ export const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 
 
 export const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 
-const MAX_STR = 20_000;
+export const MAX_STR = 20_000;
+export const PART_TEXT = 20_000;
+export const CALL_BUDGET = 200_000;
 
 function trim(v: unknown, depth: number): unknown {
   if (typeof v === 'string') return clip(v, MAX_STR);

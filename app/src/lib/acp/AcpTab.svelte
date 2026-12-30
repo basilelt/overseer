@@ -40,6 +40,7 @@
   import { delegations, live as liveDelegations } from '../panel/delegations';
   import { visibleClock } from '../visible-clock';
   import { pendingAsks, type Block } from './reduce';
+  import type { AcpToolCall } from './types';
 
   let { tabKey, tab, focused }: { tabKey: string; tab: TabInfo; focused: boolean } = $props();
 
@@ -121,12 +122,12 @@
       });
   });
 
-  const askTitle = (a: Extract<Block, { kind: 'permission' }>): string => {
-    if (a.toolCall?.title) return a.toolCall.title;
+  const askCall = (a: Extract<Block, { kind: 'permission' }>): AcpToolCall | undefined => {
     const at = a.toolCall ? view.tools.get(a.toolCall.toolCallId) : undefined;
     const b = at === undefined ? undefined : view.blocks[at];
-    return b?.kind === 'tool' ? (b.call.title ?? '') : '';
+    return b?.kind === 'tool' ? b.call : undefined;
   };
+  const askTitle = (a: Extract<Block, { kind: 'permission' }>): string => a.toolCall?.title || askCall(a)?.title || '';
 
   $effect(() => {
     const f = feed;
@@ -316,9 +317,13 @@
 
     {#if showProgress}{#key tabKey}<RunProgress {progress} lineId={tabKey} onreveal={reveal} />{/key}{/if}
 
-    {#each asks as a (a.reqId)}
-      <div class="dock"><AcpAsk ask={a} title={askTitle(a)} busy={answering} onanswer={(o) => answer(a.reqId, o)} /></div>
-    {/each}
+    {#if asks.length}
+      <div class="asks" class:many={asks.length > 1}>
+        {#each asks as a (a.reqId)}
+          <div class="dock"><AcpAsk ask={a} title={askTitle(a)} known={askCall(a)} busy={answering} onanswer={(o) => answer(a.reqId, o)} /></div>
+        {/each}
+      </div>
+    {/if}
 
     {#if feed.offline}
       <div class="banner" role="status">{t('acp.offline')}</div>
@@ -509,9 +514,23 @@
     display: grid;
     place-items: center;
   }
+  .asks {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: 75%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
   .dock {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding: 8px 12px 0;
     border-top: 1px solid var(--border);
+  }
+  .many .dock {
+    flex-shrink: 0;
   }
   .banner {
     display: flex;

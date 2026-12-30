@@ -13,6 +13,13 @@ describe('acp entries', () => {
     expect(t).toMatchObject({ kind: 'edit', path: '/a.ts', diff: { old: '', new: 'x' }, state: 'running' });
   });
 
+  it('keeps every file of an edit that spans several', () => {
+    const t = toolOf({ toolCallId: 'c', kind: 'edit', content: [{ type: 'diff', path: '/a.ts', oldText: 'a', newText: 'b' }, { type: 'diff', path: '/b.ts', newText: 'c' }], locations: [{ path: '/a.ts' }, { path: '/c.ts' }] });
+    expect(t.path).toBe('/a.ts');
+    expect(t.more).toEqual([{ path: '/b.ts', diff: { old: '', new: 'c' } }, { path: '/c.ts' }]);
+    expect(toolOf({ toolCallId: 'c', kind: 'read', locations: [{ path: '/a.ts' }] }).more).toBeUndefined();
+  });
+
   it('shows failed state, array commands and raw output fallbacks', () => {
     const t = toolOf({ toolCallId: 'c', kind: 'execute', status: 'failed', rawInput: { cmd: ['git', 'status'] }, rawOutput: { code: 1 } });
     expect(t).toMatchObject({ state: 'failed', command: 'git status' });

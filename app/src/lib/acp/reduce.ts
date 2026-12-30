@@ -1,4 +1,4 @@
-import { capPayload, clip, isObj, KEEP_BLOCKS, MAX_BLOCKS, MAX_LOCATIONS, MAX_PARTS, MAX_PLAN, MAX_PLAN_TEXT, MAX_TEXT } from './limits';
+import { CALL_BUDGET, capPayload, clip, isObj, KEEP_BLOCKS, MAX_BLOCKS, MAX_LOCATIONS, MAX_PARTS, MAX_PLAN, MAX_PLAN_TEXT, MAX_TEXT, PART_TEXT } from './limits';
 import type { AcpCommand, AcpEvent, AcpPlanEntry, AcpToolCall, PermissionOption } from './types';
 
 export type Block =
@@ -78,9 +78,6 @@ function todosPlan(todos: unknown[]): AcpPlanEntry[] {
 }
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? clip(v, MAX_TEXT) : undefined);
-
-const PART_TEXT = 20_000;
-const CALL_BUDGET = 200_000;
 
 function cleanContent(v: unknown): AcpToolCall['content'] {
   if (!Array.isArray(v)) return undefined;

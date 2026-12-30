@@ -71,6 +71,12 @@ while IFS= read -r line; do
         '  3. [ ] Type something' '     Submit' '────────────────────────' '  4. Chat about this' '' 'Enter to select · ↑/↓ to navigate · Esc to cancel'
       hook PermissionRequest
       continue ;;
+    permit|permit2)
+      printf '%s\n' '────────────────────────────────────────' ' Bash command' '' "   rm -rf build/$line && \\"
+      i=0; while [ $i -lt 12 ]; do printf '%s\n' "     rm -rf build/output/package-$i && \\"; i=$((i + 1)); done
+      printf '%s\n' '     echo removed' '   Remove the build output' '' ' Do you want to proceed?' ' ❯ 1. Yes' "   2. Yes, and don't ask again for rm commands in" '      /srv/project' '   3. No' '' ' Esc to cancel'
+      hook PermissionRequest
+      continue ;;
     approved) hook PostToolUse ;;
     sub) hook SubagentStart ;;
     unsub) hook SubagentStop ;;

@@ -122,9 +122,20 @@ impl Stub {
                 self.say("planned");
             }
             "perm" => {
+                let call = if a == "full" {
+                    let lines = |w: &str| (0..40).map(|i| format!("{w} {i}\n")).collect::<String>();
+                    json!({"toolCallId": "c2", "title": "Tidy up", "kind": "execute",
+                        "rawInput": {"command": format!("rm -rf {}", (0..60).map(|i| format!("build/output/package-{i}")).collect::<Vec<_>>().join(" ")), "cwd": "/srv/project", "timeout": 60},
+                        "content": [
+                            {"type": "diff", "path": "/srv/project/src/one.ts", "oldText": "const a = 1;\n", "newText": "const a = 2;\n"},
+                            {"type": "diff", "path": "/srv/project/src/two.ts", "oldText": null, "newText": lines("added line")}],
+                        "locations": [{"path": "/srv/project/src/three.ts"}]})
+                } else {
+                    json!({"toolCallId": "c2", "title": "Edit file"})
+                };
                 let r = self.ask(
                     "session/request_permission",
-                    json!({"sessionId": self.sid, "toolCall": {"toolCallId": "c2", "title": "Edit file"}, "options": [
+                    json!({"sessionId": self.sid, "toolCall": call, "options": [
                         {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
                         {"optionId": "deny", "name": "Deny", "kind": "reject_once"}]}),
                 );

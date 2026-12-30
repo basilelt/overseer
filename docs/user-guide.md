@@ -2553,7 +2553,10 @@ choice is remembered per tab. Other agents always show the terminal.
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
-  `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback.
+  `3 No`; `y`/`n` for Codex; arrows + Enter for menus), and **Open terminal** as a fallback. The
+  whole request is shown and scrolls inside the card; a line says so when its beginning is no
+  longer on the terminal screen. Each answer reads the screen again first: if the prompt changed
+  in the meantime, the card shows the new one and sends nothing.
 - **Hold / Close** in the header stop the agent through the daemon with the usual checks
   (section 4, `hold`). A held or stopped line shows its conversation read-only with **Resume**.
 - **Which conversation**: a running line is one Claude process. Its chat and activity read the
@@ -2585,7 +2588,9 @@ chat tab.
 - **In the tab**: the conversation (reusing the chat view's messages, tool rows and diffs), a plan
   that updates as the agent works, a mode switch when the agent offers modes, **Stop** while a turn
   runs (Esc in the box does the same), and a permission card above the box whenever the agent
-  asks: one button per option it offers plus **Cancel**. A request also lands in the notification
+  asks: what the agent says it wants to do, then the full command, its folder, every file with its
+  change and the other arguments (they scroll inside the card), and one button per option it offers
+  plus **Cancel**. A request also lands in the notification
   center while the window is in the background.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button

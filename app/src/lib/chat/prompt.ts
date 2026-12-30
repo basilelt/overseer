@@ -1,3 +1,5 @@
+import type { ChatEntry } from '../types';
+
 export interface PromptOption {
   label: string;
   keys: string[];
@@ -16,6 +18,8 @@ export interface PromptTab {
 export interface PromptCard {
   question: string;
   options: PromptOption[];
+  cut?: boolean;
+  open?: boolean;
   tabs?: PromptTab[];
   submit?: PromptOption;
   cancel?: boolean;
@@ -28,6 +32,10 @@ const SHORTCUT = /\s*\((y|n|a|p|esc|enter)\)\s*$/i;
 const RULE = /^[─━═╌\-\s]+$/;
 const TABS = /^\s*←.*→\s*$/;
 const TAB = /([☐□◻☒■◼✔✓])\s+(.+?)(?=\s+[☐□◻☒■◼✔✓]\s|\s*→|$)/g;
+const EDGE = /^[─━═]{8,}\s*$/;
+const TURN = /^[•●⏺✻✽✢›❯>]\s/;
+const HEADER = /^\s*[☐□◻☒■◼]\s/;
+const OPENER = /^ {0,2}(Would you like|Do you want|Allow) /;
 const CHECK = /^\[([ ✔✓x×])\]\s*/;
 const SUBMIT = /^(?:[❯›>▶]\s*)?(Submit|Next)$/;
 const TYPE = /^Type something\.?$/;
@@ -45,16 +53,38 @@ function label(text: string): string {
   return text.replace(SHORTCUT, '').trim();
 }
 
-function questionAbove(lines: string[], first: number): string {
-  const out: string[] = [];
-  let i = first - 1;
-  while (i >= 0 && !lines[i].trim()) i--;
-  for (; i >= 0 && out.length < 6; i--) {
-    const t = lines[i].trim();
-    if (!t || RULE.test(t) || TABS.test(t)) break;
-    out.unshift(t);
-  }
-  return out.join('\n');
+type Above = Pick<PromptCard, 'question' | 'cut' | 'open'>;
+type Reader = (first: number, form?: boolean) => Above;
+
+function dedent(lines: string[]): string {
+  const text = lines.filter((l) => !/^\s*[─━═╌]+\s*$/.test(l));
+  const pad = Math.min(...text.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return text.map((l) => l.slice(pad).trimEnd()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function reader(lines: string[], from: number, agent: string, rows: number): Reader {
+  return (first, form = false) => {
+    const end = from + first;
+    let i = end - 1;
+    while (i >= 0 && !lines[i].trim()) i--;
+    const last = i;
+    while (i >= 0 && !EDGE.test(lines[i]) && !TABS.test(lines[i]) && !(i < last && TURN.test(lines[i])) && !(form && HEADER.test(lines[i]))) i--;
+    let top = i + 1;
+    let bounded = i >= 0;
+    if (agent === 'codex') {
+      const opener = lines.findIndex((l, j) => j >= top && j < end && OPENER.test(l));
+      if (opener >= 0) {
+        top = opener;
+        bounded = true;
+      }
+    }
+    const out: Above = { question: dedent(lines.slice(top, end)) };
+    if (!bounded) {
+      out.open = true;
+      if (rows && lines.length >= rows - 2) out.cut = true;
+    }
+    return out;
+  };
 }
 
 function moves(from: number, to: number): string[] {
@@ -91,7 +121,14 @@ function details(lines: string[], from: number, to: number): string | undefined 
   return out.length ? out.join(' ') : undefined;
 }
 
-function numbered(lines: string[], agent: string): PromptCard | null {
+function wrapped(lines: string[], from: number, to: number): string {
+  const col = lines[from].match(/^\s*(?:[❯›>▶●◉]\s*)?\d{1,2}[.)]\s+/)?.[0].length ?? 0;
+  const out: string[] = [];
+  for (let i = from + 1; i < to && lines[i].trim() && lines[i].search(/\S/) >= col && !RULE.test(lines[i].trim()); i++) out.push(lines[i].trim());
+  return out.map((l) => ` ${l}`).join('');
+}
+
+function numbered(lines: string[], agent: string, read: Reader): PromptCard | null {
   const hits: { i: number; n: number; text: string; cursor: boolean }[] = [];
   lines.forEach((l, i) => {
     const t = l.trim();
@@ -125,11 +162,12 @@ function numbered(lines: string[], agent: string): PromptCard | null {
   const cursor = at ? pos(at) : submitAt >= 0 && MARK.test(lines[submitAt].trim()) ? submitN : group[0].n;
   const cursorIdx = Math.max(0, group.findIndex((g) => g.cursor));
   const options = group.map((g, j) => {
-    const box = g.text.match(CHECK);
-    const text = g.text.replace(CHECK, '');
     const next = j + 1 < group.length ? group[j + 1].i : submitAt >= 0 ? submitAt : lines.length;
+    const whole = ask ? g.text : g.text + wrapped(lines, g.i, next);
+    const box = whole.match(CHECK);
+    const text = whole.replace(CHECK, '');
     const o: PromptOption = { label: `${g.n}. ${label(text)}`, keys: [] };
-    const sc = shortcut(g.text);
+    const sc = shortcut(whole);
     if (ask) {
       o.keys = g === field ? moves(cursor, g.n) : g === chat ? arrows(cursor, pos(g)) : multi ? [...moves(cursor, g.n), 'space'] : arrows(cursor, g.n);
       const d = details(lines, g.i, next);
@@ -140,15 +178,15 @@ function numbered(lines: string[], agent: string): PromptCard | null {
     } else o.keys = agent === 'codex' && sc ? [sc] : agent === 'codex' && !sc ? arrows(cursorIdx, j) : [String(g.n)];
     return o;
   });
-  const question = review >= 0 ? lines.slice(review, group[0].i).map((l) => l.trim()).filter((t) => t && !RULE.test(t)).join('\n') : questionAbove(lines, group[0].i);
-  const card: PromptCard = { question, options };
+  const top: Above = review >= 0 ? { question: lines.slice(review, group[0].i).map((l) => l.trim()).filter((t) => t && !RULE.test(t)).join('\n') } : read(group[0].i, ask);
+  const card: PromptCard = { ...top, options };
   if (head) card.tabs = head;
   if (submitAt >= 0) card.submit = { label: lines[submitAt].trim().match(SUBMIT)![1], keys: arrows(cursor, submitN) };
   if (ask && lines.slice(last.i).some((l) => /esc to cancel/i.test(l))) card.cancel = true;
   return card;
 }
 
-function cursorMenu(lines: string[]): PromptCard | null {
+function cursorMenu(lines: string[], read: Reader): PromptCard | null {
   for (let i = lines.length - 1; i >= 0; i--) {
     const raw = lines[i];
     const m = raw.match(/^(\s*)([❯›▶])\s+(\S.*)$/);
@@ -161,12 +199,12 @@ function cursorMenu(lines: string[]): PromptCard | null {
     while (sibling(lines[b + 1])) b++;
     if (a === b) return null;
     const options = lines.slice(a, b + 1).map((l, j) => ({ label: label(j + a === i ? m[3] : l.trim()), keys: arrows(i - a, j) }));
-    return { question: questionAbove(lines, a), options };
+    return { ...read(a), options };
   }
   return null;
 }
 
-function letters(lines: string[]): PromptCard | null {
+function letters(lines: string[], read: Reader): PromptCard | null {
   const opts: { i: number; label: string; key: string }[] = [];
   lines.forEach((l, i) => {
     const t = l.trim().replace(MARK, '');
@@ -176,16 +214,16 @@ function letters(lines: string[]): PromptCard | null {
   if (opts.length < 2) return null;
   const last = opts.filter((o) => o.i >= opts[opts.length - 1].i - 6);
   if (last.length < 2) return null;
-  return { question: questionAbove(lines, last[0].i), options: last.map((o) => ({ label: o.label, keys: [o.key] })) };
+  return { ...read(last[0].i), options: last.map((o) => ({ label: o.label, keys: [o.key] })) };
 }
 
-function yesNo(lines: string[]): PromptCard | null {
+function yesNo(lines: string[], read: Reader): PromptCard | null {
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 4); i--) {
     const t = lines[i].trim();
     if (!t) continue;
     if (/[[(]\s*y(es)?\s*\/\s*n(o)?\s*[\])]/i.test(t))
       return {
-        question: t,
+        ...read(i + 1),
         options: [
           { label: 'Yes', keys: ['y', 'enter'] },
           { label: 'No', keys: ['n', 'enter'] },
@@ -196,11 +234,13 @@ function yesNo(lines: string[]): PromptCard | null {
   return null;
 }
 
-export function parsePrompt(screen: string, agent: string): PromptCard | null {
+export function parsePrompt(screen: string, agent: string, rows = 0): PromptCard | null {
   const lines = screen.replace(/\r/g, '').split('\n').map(clean);
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const tail = lines.slice(-40);
-  return numbered(tail, agent) ?? letters(tail) ?? cursorMenu(tail) ?? yesNo(tail);
+  const from = Math.max(0, lines.length - 40);
+  const tail = lines.slice(from);
+  const read = reader(lines, from, agent, rows);
+  return numbered(tail, agent, read) ?? letters(tail, read) ?? cursorMenu(tail, read) ?? yesNo(tail, read);
 }
 
 export const PICKER_PROBES_MS = [400, 800, 1300];
@@ -209,7 +249,21 @@ export function isPickerCommand(text: string): boolean {
   return /^\/[\w:.-]+$/.test(text.trim());
 }
 
-export function parsePicker(screen: string, agent: string): PromptCard | null {
+export function parsePicker(screen: string, agent: string, rows = 0): PromptCard | null {
   const tail = screen.replace(/\r/g, '').split('\n').filter((l) => l.trim()).slice(-3).join('\n');
-  return /esc to (cancel|go back|close|exit)/i.test(tail) ? parsePrompt(screen, agent) : null;
+  return /esc to (cancel|go back|close|exit)/i.test(tail) ? parsePrompt(screen, agent, rows) : null;
+}
+
+// The daemon cuts tool commands at 8 KiB on a character boundary without saying so.
+const DAEMON_CAP = (8 << 10) - 3;
+
+export function pendingCommand(entries: ChatEntry[]): string {
+  let found = '';
+  for (let i = entries.length - 1; i >= 0 && entries[i].kind === 'tool'; i--) {
+    const tool = entries[i].tool;
+    if (tool?.state !== 'running') continue;
+    if (found || !tool.command || tool.truncated || new TextEncoder().encode(tool.command).length >= DAEMON_CAP) return '';
+    found = tool.command;
+  }
+  return found;
 }
