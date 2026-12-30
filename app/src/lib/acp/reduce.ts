@@ -30,6 +30,7 @@ export interface AcpView {
   turn: number;
   tools: Map<string, number>;
   asks: Map<string, number>;
+  dropped: ReadonlySet<string>;
   prompted: boolean;
 }
 
@@ -45,6 +46,7 @@ export const EMPTY_VIEW: AcpView = {
   turn: 0,
   tools: new Map(),
   asks: new Map(),
+  dropped: new Set(),
   prompted: false,
 };
 
@@ -146,11 +148,20 @@ function compact(v: AcpView) {
     if (b?.kind === 'permission' && !b.outcome && i < drop) drop = i;
   }
   v.blocks.splice(0, drop);
+  const gone = new Set(v.dropped);
   for (const m of [v.tools, v.asks])
     for (const [k, i] of m) {
       if (i >= drop) m.set(k, i - drop);
-      else m.delete(k);
+      else {
+        m.delete(k);
+        if (m === v.tools) gone.add(k);
+      }
     }
+  for (const k of gone) {
+    if (gone.size <= MAX_BLOCKS) break;
+    gone.delete(k);
+  }
+  v.dropped = gone;
 }
 
 function abandon(v: AcpView, edit: (i: number, f: (b: Block) => Block) => void, at: number | undefined, status = 'failed') {
@@ -336,6 +347,7 @@ function applyUpdate(
       if (Array.isArray(todos) && /^todo[ _-]?write$/i.test(title)) v.plan = todosPlan(todos);
       const at = known;
       if (at === undefined) {
+        if (u.sessionUpdate === 'tool_call_update' && v.dropped.has(id)) return;
         const call = mergeCall(undefined, u as never);
         push({ id: `tool-${id}`, seq: e.seq, kind: 'tool', call, at: e.at, endAt: closed(call) ? e.at : undefined });
         v.tools.set(id, v.blocks.length - 1);
