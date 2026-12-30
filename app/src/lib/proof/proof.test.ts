@@ -18,6 +18,10 @@ describe('dataUrl', () => {
   it('builds a data url from the daemon reply', () => {
     expect(dataUrl({ mime: 'image/png', data: 'AAAA' })).toBe('data:image/png;base64,AAAA');
   });
+
+  it('builds a data url from a jpeg thumbnail reply', () => {
+    expect(dataUrl({ mime: 'image/jpeg', data: '/9j/' })).toBe('data:image/jpeg;base64,/9j/');
+  });
 });
 
 describe('seen', () => {
