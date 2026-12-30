@@ -1,10 +1,9 @@
 use crate::install::{hook_file, MARKER};
 use crate::sys::PermissionsExt;
-use crate::{actions, daemon, scan, Ctx};
+use crate::{actions, agents, daemon, scan, Ctx};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 pub struct Item {
     pub level: &'static str,
@@ -18,22 +17,6 @@ fn item(level: &'static str, name: &'static str, detail: impl Into<String>) -> I
         name,
         detail: detail.into(),
     }
-}
-
-fn version(cmd: &str) -> Option<String> {
-    let out = crate::exec::output_within(
-        Command::new(cmd).arg("--version"),
-        crate::exec::PROBE_TIMEOUT,
-    )
-    .ok()?;
-    out.status.success().then(|| {
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    })
 }
 
 fn hooks_check(path: &Path, events: &[&str]) -> (usize, usize) {
@@ -240,7 +223,7 @@ fn codex_trust_item(hooks: &Path, config: &Path, events: &[&str]) -> Item {
 }
 
 fn agent_bin(id: &str) -> &'static str {
-    crate::agents::get(id).map_or("", |a| a.bin)
+    agents::get(id).map_or("", |a| a.bin)
 }
 
 pub fn run(ctx: &Ctx) -> Vec<Item> {
@@ -322,11 +305,11 @@ pub fn run(ctx: &Ctx) -> Vec<Item> {
             ));
         }
     }
-    out.push(match version(agent_bin("claude")) {
+    out.push(match agents::version(agent_bin("claude")) {
         Some(v) => item("ok", "claude", v),
         None => item("warn", "claude", "not on PATH"),
     });
-    out.push(match version(agent_bin("codex")) {
+    out.push(match agents::version(agent_bin("codex")) {
         Some(v) => item("ok", "codex", v),
         None => item("warn", "codex", "not runnable on this station"),
     });
@@ -474,7 +457,7 @@ fn private_tmux_toolkit(ctx: &Ctx, claude_settings: &Path, out: &mut Vec<Item>) 
 
 fn runner(ctx: &Ctx) -> Item {
     let mut missing = vec![];
-    if version(agent_bin("claude")).is_none() {
+    if agents::version(agent_bin("claude")).is_none() {
         missing.push("claude not on PATH".to_string());
     }
     if ctx.tmux.as_ref().and_then(|t| t.version()).is_none() {

@@ -1036,9 +1036,9 @@ pub fn handle(ctx: &Ctx, r: &Request) -> (u16, Value) {
             Ok(lines) => {
                 let filter = crate::LineFilter::new(
                     r.is_true("all"),
-                    q(r, "ticketKey"),
-                    q(r, "repo"),
-                    q(r, "state"),
+                    r.param("ticketKey").as_deref(),
+                    r.param("repo").as_deref(),
+                    r.param("state").as_deref(),
                 );
                 let v: Vec<Value> = lines
                     .iter()
