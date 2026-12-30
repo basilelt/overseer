@@ -416,7 +416,7 @@
     min-height: 36px;
     padding: 2px 8px 2px 12px;
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .state {
     width: 8px;
@@ -449,7 +449,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .grow {
     flex: 1;
@@ -472,7 +472,7 @@
     gap: 10px;
   }
   .phone .list {
-    padding: 10px 10px 12px;
+    padding: 10px 16px 12px;
   }
   .list :global(button) {
     user-select: none;
@@ -494,10 +494,10 @@
     min-height: 30px;
     padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: pointer;
   }
   .starting {
@@ -508,11 +508,11 @@
     margin: 16px auto 0;
     max-width: 420px;
     text-align: center;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .note {
     margin: 24px auto;
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   .error {
     color: var(--st-failed);
@@ -528,11 +528,11 @@
     min-height: 32px;
     padding: 0 12px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: pointer;
     z-index: 4;
   }
@@ -555,6 +555,6 @@
     margin: 0;
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

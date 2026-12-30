@@ -23,7 +23,7 @@
     height: 30px;
     padding: 0 8px 0 4px;
     color: var(--text-2);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;

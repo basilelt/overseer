@@ -11,16 +11,12 @@
 
 <style>
   .bar {
-    --use-warn: #b45309;
     position: relative;
     display: block;
     height: 6px;
     background: var(--surface-2);
-    border-radius: 3px;
+    border-radius: var(--radius-sm);
     overflow: hidden;
-  }
-  :global(:root[data-theme='dark']) .bar {
-    --use-warn: #f59e0b;
   }
   .fill {
     display: block;
@@ -28,7 +24,7 @@
     background: var(--text-3);
   }
   .fill.warn {
-    background: var(--use-warn);
+    background: var(--warn);
   }
   .fill.crit {
     background: var(--st-failed);

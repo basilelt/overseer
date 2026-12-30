@@ -124,7 +124,7 @@
     width: 100%;
     padding: 6px 10px;
     text-align: left;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     border-bottom: 1px solid var(--border);
     background: var(--bg-subtle);
   }
@@ -133,7 +133,7 @@
   }
   .where {
     color: var(--text-2);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .spacer {
     flex: 1;
@@ -144,8 +144,8 @@
     gap: 5px;
     height: 18px;
     padding: 0 7px;
-    border-radius: 9px;
-    font-size: 10.5px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-xs);
     font-weight: 500;
     border: 1px solid var(--border);
     color: var(--text-2);
@@ -157,12 +157,9 @@
     background: var(--accent-soft);
   }
   .chip.warn {
-    color: #b45309;
-    border-color: color-mix(in srgb, #d97706 35%, transparent);
-    background: color-mix(in srgb, #f59e0b 10%, transparent);
-  }
-  :global([data-theme='dark']) .chip.warn {
-    color: #fbbf24;
+    color: var(--note-ink);
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
   }
   .chip.ok {
     color: var(--diff-add);
@@ -179,13 +176,13 @@
     background: currentColor;
   }
   .count {
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   .orig {
     padding: 8px 12px 0;
   }
   .olabel {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     margin-bottom: 4px;
   }
   .orig pre {
@@ -194,7 +191,7 @@
     border-radius: var(--radius);
     background: var(--bg-subtle);
     border: 1px solid var(--border);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     overflow-x: auto;
     color: var(--text-2);
   }
@@ -205,14 +202,14 @@
     border-top: 1px solid var(--border);
   }
   .comment.pending {
-    background: color-mix(in srgb, #f59e0b 4%, transparent);
+    background: color-mix(in srgb, var(--warn) 4%, transparent);
   }
   .who {
     display: flex;
     align-items: center;
     gap: 7px;
     margin-bottom: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .avatar {
     display: inline-grid;
@@ -222,7 +219,7 @@
     border-radius: 50%;
     background: var(--surface-active);
     color: var(--text-2);
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     font-weight: 600;
   }
   .avatar.agent {
@@ -255,11 +252,11 @@
     border-radius: var(--radius);
     color: var(--text-3);
     background: var(--surface);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     cursor: text;
   }
   .small {
     height: 28px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

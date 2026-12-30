@@ -152,11 +152,11 @@
     align-items: center;
     gap: 8px;
     margin: 0;
-    font-size: 16px;
+    font-size: var(--fs-xl);
     font-weight: 600;
   }
   .small {
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   section {
     margin-bottom: 18px;
@@ -166,13 +166,13 @@
     align-items: center;
     gap: 8px;
     margin: 0 0 6px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--text-2);
   }
   .count {
     padding: 0 6px;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     background: var(--surface-hover);
     color: var(--text-3);
     font-weight: 500;
@@ -224,7 +224,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 10px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .size.xs,
   .size.s {
@@ -237,8 +237,8 @@
   .badge,
   .local {
     padding: 1px 7px;
-    border-radius: 9px;
-    font-size: 11px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-xs);
     font-weight: 500;
     background: var(--surface-hover);
     color: var(--text-2);
@@ -279,7 +279,7 @@
   }
   code {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     padding: 6px 10px;
     border-radius: var(--radius);
     background: var(--surface-hover);

@@ -78,7 +78,7 @@
     width: 100%;
     padding: 5px 8px;
     background: var(--surface-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     text-align: left;
   }
   .chev {
@@ -104,7 +104,7 @@
     color: var(--diff-del);
   }
   .body {
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     line-height: 1.55;
     overflow-x: auto;
   }

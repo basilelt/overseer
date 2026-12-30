@@ -47,7 +47,7 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -60,7 +60,7 @@
   .gl {
     flex: none;
     min-width: 96px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   :global(.phone) .gl {
@@ -69,8 +69,8 @@
   .chip {
     padding: 1px 8px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
     line-height: 18px;
     color: var(--text-2);
   }
@@ -81,6 +81,6 @@
   }
   .hint {
     margin: 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 </style>

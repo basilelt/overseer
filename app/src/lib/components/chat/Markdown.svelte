@@ -88,7 +88,7 @@
   }
   .md :global(code) {
     padding: 1px 4px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
     font: 0.9em var(--mono);
   }
