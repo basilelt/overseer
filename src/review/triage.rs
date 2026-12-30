@@ -1428,7 +1428,7 @@ mod tests {
             );
         }
         let define = "static int f(int a) {\n  return look_up_the_thing(a);\n}\n#define FAST 1";
-        assert!(moved("a.c", define, define).get("logic").is_some());
+        assert!(moved("a.c", define, define).contains_key("logic"));
         let guard = "@permission_required(\"billing.delete_invoice\")";
         let a = file("a.py", &format!("@@ -1,1 +1,0 @@\n-{guard}\n"));
         let b = file("b.py", &format!("@@ -1,0 +1,1 @@\n+{guard}\n"));
