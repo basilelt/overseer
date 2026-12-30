@@ -385,7 +385,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         }
         "list_proofs" => {
             let id = id()?;
-            daemon(call, "GET", &format!("/v1/tasks/{id}/proofs"), None)
+            daemon(call, "GET", &format!("/v1/tasks/{id}/proofs?pr=1"), None)
         }
         "update_task_progress" => {
             let id = id()?;
