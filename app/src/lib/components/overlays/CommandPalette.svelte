@@ -178,7 +178,7 @@
   });
 </script>
 
-<div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
+<div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && (e.preventDefault(), onclose())}>
   <div class="palette" role="dialog" aria-modal="true" aria-label={t('title.palette')} bind:this={palette}>
     <label class="search">
       <Search size={15} />

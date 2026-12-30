@@ -62,7 +62,7 @@
 
 <svelte:window onkeydowncapture={adopt} />
 
-<div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && onclose()}>
+<div class="backdrop" role="presentation" onmousedown={(e) => e.target === e.currentTarget && (e.preventDefault(), onclose())}>
   <div class="modal" class:fill role="dialog" aria-modal="true" aria-label={title} tabindex="-1" bind:this={modal} onkeydown={trap} style:width="{width}px">
     <header>
       <h2>{title}</h2>

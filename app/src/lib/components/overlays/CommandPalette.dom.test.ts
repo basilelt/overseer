@@ -43,6 +43,13 @@ describe('command palette focus', () => {
     expect(document.activeElement).toBe(url);
   });
 
+  it('closes on a click outside without the click taking the focus away', () => {
+    show(CommandPalette);
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    document.querySelector('.backdrop')!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
   it('is opened by the title bar without taking the focus from the terminal first', () => {
     show(TitleBar);
     const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });

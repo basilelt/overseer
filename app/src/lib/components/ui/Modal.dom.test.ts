@@ -114,3 +114,23 @@ describe('Modal closeOnEscape', () => {
     expect(onclose).not.toHaveBeenCalled();
   });
 });
+
+describe('Modal closed by a click outside', () => {
+  const click = (on: Element) => {
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    on.dispatchEvent(down);
+    return down.defaultPrevented;
+  };
+
+  it('closes without the click taking the focus away from what gets it back', () => {
+    const onclose = show();
+    expect(click(document.querySelector('.backdrop')!)).toBe(true);
+    expect(onclose).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the clicks inside alone', () => {
+    const onclose = show();
+    expect(click(document.querySelector('.inside')!)).toBe(false);
+    expect(onclose).not.toHaveBeenCalled();
+  });
+});
