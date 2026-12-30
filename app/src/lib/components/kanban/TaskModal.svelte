@@ -315,7 +315,7 @@
   }
   label > span,
   .field > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
@@ -347,7 +347,7 @@
     padding: 8px 10px;
     border: 1px dashed var(--border);
     border-radius: var(--radius);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .drop.on {
     border-color: var(--accent);
@@ -368,8 +368,8 @@
     max-width: 100%;
     padding: 1px 2px 1px 8px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-pill);
+    font-size: var(--fs-xs);
   }
   .files li .mono {
     overflow: hidden;
@@ -378,11 +378,11 @@
   }
   .hint {
     margin: -6px 0 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
   input[aria-invalid='true'] {

@@ -208,7 +208,7 @@
     color: var(--text-3);
   }
   .ver {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     max-width: 12em;
     overflow: hidden;
@@ -247,8 +247,8 @@
     align-items: center;
     gap: 5px;
     padding: 2px 6px;
-    border-radius: 4px;
-    font-size: 11.5px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-sm);
     color: var(--text-2);
   }
   .rescan:hover:not(:disabled) {
@@ -277,7 +277,7 @@
     align-items: center;
     gap: 10px;
     padding: 5px 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     cursor: pointer;
     color: var(--text);
   }
@@ -292,7 +292,7 @@
     cursor: pointer;
   }
   .act {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--accent);
     flex: none;
   }
@@ -301,7 +301,7 @@
     place-items: center;
     width: 22px;
     height: 22px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: var(--text-2);
     flex: none;
@@ -320,7 +320,7 @@
     line-height: 17px;
   }
   .sub {
-    font-size: 11px;
+    font-size: var(--fs-xs);
     line-height: 15px;
     color: var(--text-3);
     overflow: hidden;
@@ -328,7 +328,7 @@
     white-space: nowrap;
   }
   .sub.mono {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
   }
   li > :global(svg) {
     color: var(--accent);

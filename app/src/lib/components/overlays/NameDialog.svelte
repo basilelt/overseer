@@ -57,13 +57,13 @@
     gap: 6px;
   }
   label > span {
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     color: var(--text-2);
   }
   .err {
     font-style: normal;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--st-failed);
   }
 </style>

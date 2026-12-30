@@ -319,7 +319,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     min-width: 0;
     flex-wrap: wrap;
@@ -341,7 +341,7 @@
   }
   .num,
   .ticket {
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .quad,
@@ -354,8 +354,8 @@
     gap: 3px;
     flex: none;
     padding: 0 6px;
-    border-radius: 4px;
-    font-size: 10.5px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-xs);
     line-height: 16px;
     white-space: nowrap;
   }
@@ -418,7 +418,7 @@
     color: var(--text);
     background: var(--bg);
     border: 1px solid var(--accent);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     padding: 1px 5px;
     margin: -2px -6px;
     outline: none;
@@ -427,7 +427,7 @@
   }
   .desc {
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;
@@ -438,7 +438,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     min-width: 0;
   }
@@ -449,7 +449,7 @@
     color: var(--st-working);
   }
   .status.input {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .status.input .dot {
     width: 6px;
@@ -495,7 +495,7 @@
     flex: 0 0 36px;
     width: 36px;
     height: 4px;
-    border-radius: 2px;
+    border-radius: var(--radius-xs);
     background: var(--surface-active);
     overflow: hidden;
   }
@@ -506,7 +506,7 @@
   }
   .pct {
     flex: none;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .note {
@@ -520,7 +520,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-2);
     min-height: 22px;
     min-width: 0;
@@ -541,7 +541,7 @@
     min-width: 6em;
     max-width: 100%;
     flex: 1 1 6em;
-    font-size: 10.5px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .ref > span {
@@ -562,7 +562,7 @@
   }
   .cost {
     flex: none;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
   }
   .effort {
@@ -570,7 +570,7 @@
     white-space: nowrap;
     padding: 0 6px;
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     line-height: 16px;
   }
   .actions {
@@ -596,7 +596,7 @@
     min-width: 22px;
     padding: 0 4px;
     justify-content: center;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     transition:
       background var(--ease),
@@ -612,7 +612,7 @@
   }
   .act.confirm {
     background: var(--diff-del-bg);
-    font-size: 11px;
+    font-size: var(--fs-xs);
   }
   :global(.phone) .card {
     padding: 12px 12px 8px;
@@ -639,6 +639,6 @@
     padding: 0 8px;
   }
   :global(.phone) .title {
-    font-size: 14px;
+    font-size: var(--fs-lg);
   }
 </style>

@@ -71,7 +71,7 @@
     justify-content: space-between;
     padding: 2px 4px 2px 10px;
     border-bottom: 1px solid var(--border);
-    font-size: 11px;
+    font-size: var(--fs-xs);
     color: var(--text-3);
     user-select: none;
     -webkit-user-select: none;
@@ -96,22 +96,6 @@
     overflow-x: auto;
     font: 12px/1.5 var(--mono);
     color: var(--text);
-  }
-  .code {
-    --hl-keyword: #a626a4;
-    --hl-string: #2f7a3a;
-    --hl-number: #b45309;
-    --hl-comment: #8b8b94;
-    --hl-title: #2557c7;
-    --hl-type: #0e7490;
-  }
-  :global([data-theme='dark']) .code {
-    --hl-keyword: #d19bf0;
-    --hl-string: #9fd59a;
-    --hl-number: #f0b471;
-    --hl-comment: #6e6e78;
-    --hl-title: #8fb4ff;
-    --hl-type: #73cfe0;
   }
   .hljs :global(.hljs-keyword),
   .hljs :global(.hljs-built_in),

@@ -22,10 +22,10 @@
     height: 22px;
     padding: 0 9px;
     border: 1px solid var(--border);
-    border-radius: 11px;
+    border-radius: var(--radius-xl);
     background: var(--surface);
     color: var(--text);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

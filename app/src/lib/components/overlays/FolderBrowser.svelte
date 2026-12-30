@@ -150,14 +150,14 @@
     gap: 1px;
     overflow-x: auto;
     scrollbar-width: none;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
     color: var(--text-3);
     white-space: nowrap;
   }
   .crumb {
     flex: none;
     padding: 3px 4px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
   }
   .crumb:hover {
@@ -189,7 +189,7 @@
     gap: 8px;
     min-height: 28px;
     padding: 0 8px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     color: var(--text-2);
     text-align: left;
   }
@@ -207,7 +207,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text);
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .git {
     display: inline-grid;
@@ -216,7 +216,7 @@
   .empty,
   .err {
     padding: 8px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .err {
     font-style: normal;
@@ -235,7 +235,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   :global(.phone) .list {
     height: 36dvh;
@@ -244,10 +244,10 @@
     min-height: var(--touch);
   }
   :global(.phone) .name {
-    font-size: 15px;
+    font-size: var(--fs-xl);
   }
   :global(.phone) .crumbs {
-    font-size: 13px;
+    font-size: var(--fs-md);
   }
   :global(.phone) .crumb {
     padding: 8px 6px;

@@ -82,18 +82,18 @@
     margin-bottom: 10px;
   }
   .title {
-    font-size: 14px;
+    font-size: var(--fs-lg);
     font-weight: 600;
   }
   .meta {
     display: flex;
     align-items: center;
     gap: 12px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .small {
     height: 24px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .frame {
     display: flex;
@@ -120,7 +120,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--text-2);
     white-space: nowrap;
   }

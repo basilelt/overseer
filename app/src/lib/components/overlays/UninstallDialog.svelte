@@ -78,7 +78,7 @@
   .note,
   .err {
     margin: 0 0 8px;
-    font-size: 12.5px;
+    font-size: var(--fs-md);
   }
   .err,
   .bad {
@@ -86,7 +86,7 @@
   }
   h4 {
     margin: 12px 0 4px;
-    font-size: 11px;
+    font-size: var(--fs-xs);
     font-weight: 600;
     color: var(--text-3);
     text-transform: uppercase;
@@ -105,7 +105,7 @@
     align-items: baseline;
     gap: 2px 8px;
     padding: 3px 0;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .kind {
     flex: none;
@@ -115,7 +115,7 @@
   code {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   small {
     flex-basis: 100%;

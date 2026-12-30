@@ -119,10 +119,10 @@
     min-height: 36px;
     padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 18px;
+    border-radius: var(--radius-2xl);
     background: var(--surface);
     color: var(--text-2);
-    font-size: 13px;
+    font-size: var(--fs-md);
     scroll-snap-align: center;
     -webkit-touch-callout: none;
     user-select: none;
