@@ -114,7 +114,6 @@ fn line_id(app: &App, sid: &str) -> String {
 fn task_lines(app: &App) -> Vec<String> {
     app.ok("GET", "/v1/tasks", Value::Null)
         .as_array()
-        .or_else(|| None)
         .cloned()
         .unwrap_or_default()
         .iter()
@@ -225,16 +224,16 @@ fn a_headless_run_overseer_started_stays_listed_after_its_terminal_ends() {
     let term = app.ok(
         "POST",
         "/v1/terms",
-        json!({"cwd": cwd(&app), "cmd": ["claude", "-p"], "cols": 100, "rows": 30}),
+        json!({"cwd": cwd(&app), "cmd": ["sh", "-c", "SB_STUB_SESSION=own exec claude -p"], "cols": 100, "rows": 30}),
     );
-    wait_until(|| sessions(&app).len() == 1);
-    let id = lines(&app)[0]["line"]["id"].clone();
+    shows(&app, &["own"]);
+    let id = line_id(&app, "own");
     let path = format!("/v1/terms/{}", term["id"].as_str().unwrap());
     app.ok("POST", &format!("{path}/kill"), Value::Null);
     wait_until(|| app.req("DELETE", &path, Value::Null).0 == 200);
     wait_until(|| lines(&app).iter().all(|l| l["local"]["pid"].is_null()));
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(lines(&app)[0]["line"]["id"], id);
+    assert_eq!(line_id(&app, "own"), id);
 }
 
 #[test]
