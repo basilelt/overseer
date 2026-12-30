@@ -114,6 +114,10 @@
     flex: 1;
     color: var(--text);
   }
+  .what b {
+    flex: none;
+    white-space: nowrap;
+  }
   .txt {
     min-width: 0;
     overflow: hidden;
