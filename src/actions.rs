@@ -4,7 +4,7 @@ use crate::procs::mem_bytes;
 use crate::registry::Registry;
 use crate::sys::CommandExt;
 use crate::sys::OpenOptionsExt;
-use crate::util::{format_rfc3339, shell_quote, ticket_exact};
+use crate::util::{format_rfc3339, printable, shell_quote, ticket_exact};
 use crate::{scan, Ctx, Line};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -1012,9 +1012,8 @@ impl ResumePlan {
         json!({"lineId": self.line_id, "argv": self.argv, "cwd": self.cwd, "where": self.r#where, "pane": self.pane, "session": self.session})
     }
 
-    pub fn shell(&self) -> String {
-        let argv: Vec<String> = self.argv.iter().map(|a| shell_quote(a)).collect();
-        format!("cd {} && {}", shell_quote(&self.cwd), argv.join(" "))
+    pub fn shell(&self) -> Result<String, String> {
+        crate::util::shell_line(Some(&self.cwd), &self.argv, crate::util::uses_powershell())
     }
 }
 
@@ -1219,8 +1218,10 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
         }
     });
     println!(
-        "\n  held — {label} — {}\n  {}\n\n  press Enter to resume (Ctrl-C for a shell)",
-        l.agent, l.cwd
+        "\n  held — {} — {}\n  {}\n\n  press Enter to resume (Ctrl-C for a shell)",
+        printable(&label),
+        l.agent,
+        printable(&l.cwd)
     );
     let mut s = String::new();
     if std::io::stdin()
