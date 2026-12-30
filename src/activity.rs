@@ -854,9 +854,12 @@ impl State {
                 return;
             }
             "TaskCreate" | "TaskUpdate" => {
-                self.tasks
-                    .apply(c["id"].as_str().unwrap_or(""), name, input);
-                self.todos = self.tasks.items();
+                if self
+                    .tasks
+                    .apply(c["id"].as_str().unwrap_or(""), name, input)
+                {
+                    self.todos = self.tasks.items();
+                }
                 return;
             }
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
@@ -1067,12 +1070,25 @@ mod tests {
             "TaskUpdate",
             json!({"taskId": "9", "status": "completed"}),
         );
-        std::fs::write(&p, s).unwrap();
+        std::fs::write(&p, &s).unwrap();
         let v = activity("claude", &p, None).unwrap();
-        assert_eq!(
-            v["todos"],
-            json!([{"text": "Explore", "state": "in_progress"}, {"text": "Wrap up", "state": "pending"}])
+        let want = json!([{"text": "Explore", "state": "in_progress"}, {"text": "Wrap up", "state": "pending"}]);
+        assert_eq!(v["todos"], want);
+        let mut more = call(
+            "w1",
+            "TodoWrite",
+            json!({"todos": [{"content": "Old", "status": "pending"}]}),
         );
+        more += &call(
+            "u3",
+            "TaskUpdate",
+            json!({"taskId": "99", "status": "completed"}),
+        );
+        more += &call("c4", "TaskCreate", json!({"description": "no subject"}));
+        let p2 = d.join("t2.jsonl");
+        std::fs::write(&p2, s + &more).unwrap();
+        let v = activity("claude", &p2, None).unwrap();
+        assert_eq!(v["todos"], json!([{"text": "Old", "state": "pending"}]));
     }
 
     #[test]

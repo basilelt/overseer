@@ -2006,12 +2006,17 @@ fn transcript_growth_emits_line_activity() {
         (
             "toolu_tu1",
             "TaskUpdate",
-            json!({"taskId": "1", "status": "in_progress"}),
+            json!({"taskId": "5", "status": "in_progress"}),
         ),
     ] {
         let e = json!({"type": "assistant", "sessionId": sid, "timestamp": ts, "message": {"content": [
             {"type": "tool_use", "id": id, "name": name, "input": input}]}});
         writeln!(f, "{e}").unwrap();
+        if id == "toolu_tc1" {
+            let r = json!({"type": "user", "uuid": "tc1-res", "sessionId": sid, "timestamp": ts, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "Task #5 created successfully: Draft"}]}});
+            writeln!(f, "{r}").unwrap();
+        }
     }
     let todos = wait_for(|| {
         let a = app.ok("GET", &format!("/v1/lines/{line}/activity"), Value::Null);

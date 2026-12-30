@@ -601,8 +601,9 @@ impl Chat {
     }
 
     fn task_plan(&mut self, call: &str, name: &str, input: &Value) {
-        self.tasks.apply(call, name, input);
-        self.sync_plan();
+        if self.tasks.apply(call, name, input) {
+            self.sync_plan();
+        }
     }
 
     fn task_result(&mut self, call: &str, failed: bool, out: &str) {
