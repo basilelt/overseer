@@ -153,6 +153,28 @@ describe('projectName', () => {
 });
 
 describe('connecting', () => {
+  it('ignores the late answer of an attempt that a newer one or a disconnect replaced', async () => {
+    const pending: { state: (s: ConnState) => void; fail: (e: Error) => void }[] = [];
+    m.connectWith = (_, state) => new Promise((_ok, reject) => pending.push({ state, fail: reject }));
+    const old = app.connect(ssh);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    m.connectWith = null;
+    await app.connect(local);
+    pending[0].state({ phase: 'error', target: ssh, error: 'late' });
+    pending[0].fail(new Error('this connection was closed or replaced'));
+    await old;
+    expect(app.conn).toMatchObject({ phase: 'connected', target: local });
+    expect(app.connected).toBe(true);
+
+    m.connectWith = (_, state) => new Promise((_ok, reject) => pending.push({ state, fail: reject }));
+    const closed = app.connect(ssh);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await app.disconnect();
+    pending[1].fail(new Error('this connection was closed or replaced'));
+    await closed;
+    expect(app.conn.phase).toBe('idle');
+  });
+
   it('opens the connect dialog on a phone with no saved host', async () => {
     m.platformInfo = { os: 'android', mobile: true };
     await app.init();

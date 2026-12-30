@@ -185,6 +185,7 @@ Each step is **Do → Expect**. Check every screenshot for overlaps, clipped tex
 - **H1** In a terminal, start two servers in the background (`python3 -m http.server <port> &`) → the title-bar Ports chip counts them. The panel lists port, address, process, pid and project.
 - **H2** Stop one with **Kill process** → only that row disappears, the chip count drops, and the terminal that launched it keeps running.
 - **H3** A server started outside Overseer is not listed. `POST /v1/ports/<port>/kill` for it returns 404 and it keeps running.
+- **H4** **(desktop, SSH host)** On the host, start a server on a free port and one on 5432 → both appear in the Ports panel; the first keeps its number here, the second has another local number and opens in the browser. Forward 5432 by hand after stopping its row → it keeps 5432. Open a long download through a forward, stop the forward → the download ends.
 
 ### I. Settings
 
