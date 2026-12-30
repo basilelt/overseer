@@ -88,7 +88,7 @@
       ws.onclose = () => send(ch, []);
     });
   }
-  const serverUpdate = () => { const q = new URLSearchParams(location.search).get('qaserver'); if (!q) return undefined; const [running, installed, terms] = q.split(':'); return { running, installed, terms: Number(terms || 0), reason: 'qa' }; };
+  const serverUpdate = () => { const q = new URLSearchParams(location.search).get('qaserver'); if (!q) return undefined; const [running, installed, terms, turns, waiting] = q.split(':'); return { running, installed, terms: Number(terms || 0), turns: Number(turns || 0), ...(waiting ? { waiting: true } : {}), reason: 'qa' }; };
   const MAX_UPLOAD = 50 << 20, pastes = new Map();
   const pctDecode = (v) => { const b = new TextEncoder().encode(v), out = []; for (let i = 0; i < b.length; i++) { const hex = String.fromCharCode(b[i + 1], b[i + 2]); if (b[i] === 37 && /^[0-9a-fA-F]{2}$/.test(hex)) { out.push(parseInt(hex, 16)); i += 2; } else out.push(b[i]); } return new TextDecoder().decode(Uint8Array.from(out)); };
   const pasteName = (raw) => { const clean = [...raw.split(/[\\/]/).pop()].map((c) => (/[\p{Alphabetic}\p{N}.\-_]/u.test(c) ? c : '_')).slice(0, 80).join('').replace(/^\.+/, ''); return clean || 'paste.png'; };
