@@ -67,7 +67,11 @@ impl Stub {
     }
 
     fn hold(&mut self) -> bool {
-        for _ in 0..100 {
+        self.hold_for(100)
+    }
+
+    fn hold_for(&mut self, ticks: u32) -> bool {
+        for _ in 0..ticks {
             if self.cancelled {
                 break;
             }
@@ -204,6 +208,11 @@ impl Stub {
                 self.out.raw("this is not json");
                 self.out.raw("{\"jsonrpc\": \"2.0\", \"method\": ");
                 self.say("survived");
+            }
+            "silent" => {
+                if self.hold_for(1200) {
+                    stop = "cancelled";
+                }
             }
             "slow" => {
                 if self.hold() {

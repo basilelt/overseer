@@ -66,22 +66,25 @@ describe('acp feed', () => {
     expect(api.acpEvents).toHaveBeenCalledTimes(1);
   });
 
-  it('is not synced until a page arrived, and again not once paused, restarting the activity clock', async () => {
+  it('is synced only while the loop runs and restarts the activity clock after it stopped', async () => {
     const api = fake();
     api.acpEvents.mockResolvedValueOnce(page([chunk(1, 'a')]));
-    api.acpEvents.mockImplementation(() => new Promise(() => {}));
+    api.acpEvents.mockImplementation(() => new Promise((r) => setTimeout(() => r(page([])), 100)));
     const f = new AcpFeed('s1', () => api as never);
     expect(f.synced).toBe(false);
     f.attach();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.synced).toBe(true);
-    const first = f.activityAt;
-    expect(first).toBeGreaterThan(0);
     f.pause();
+    expect(f.synced).toBe(true);
+    setPresence({ visible: false });
+    await vi.advanceTimersByTimeAsync(500);
     expect(f.synced).toBe(false);
     vi.setSystemTime(Date.now() + 600_000);
-    f.wake();
-    await vi.advanceTimersByTimeAsync(0);
+    setPresence({ visible: true });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(f.synced).toBe(true);
+    expect(Math.abs(f.activityAt - Date.now())).toBeLessThan(1000);
   });
 
   it('stops after the in-flight request when hidden and schedules no timers', async () => {

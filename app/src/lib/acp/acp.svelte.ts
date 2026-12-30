@@ -88,7 +88,6 @@ export class AcpFeed {
   }
 
   pause() {
-    this.synced = false;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.wake_?.();
@@ -112,6 +111,7 @@ export class AcpFeed {
       await this.loop();
     } finally {
       this.running = false;
+      this.synced = false;
     }
   }
 
