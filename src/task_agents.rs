@@ -233,7 +233,8 @@ pub fn scope(ctx: &Ctx, reg: &Registry, from: Option<&str>) -> Res<Option<Scope>
     if crate::delegation::is_acp_owner(&me) {
         me.worktree_path = crate::acp::get(&ctx.state_dir, &me.id)
             .ok()
-            .map(|s| s.cwd_str());
+            .map(|s| s.cwd_str())
+            .map(|d| crate::review::top(&d).unwrap_or(d));
     }
     Ok(Some(Scope {
         me,
@@ -279,7 +280,7 @@ impl Scope {
             .is_some_and(|r| Path::new(&r).starts_with(&self.me.project))
     }
 
-    fn own_dir(&self, dir: &str) -> bool {
+    pub fn owns_dir(&self, dir: &str) -> bool {
         self.family().any(|t| {
             let own = (t.id == self.me.id).then_some(&t.project);
             t.worktree_path.as_ref().or(own).is_some_and(|place| {
@@ -319,7 +320,7 @@ impl Scope {
     }
 
     pub fn reads_dir(&self, dir: &str) -> bool {
-        self.in_project(dir) || self.own_dir(dir)
+        self.in_project(dir) || self.owns_dir(dir)
     }
 
     pub fn read_dir(&self, dir: &str) -> Res<()> {
@@ -356,16 +357,23 @@ impl Scope {
         ))
     }
 
-    pub fn owns_thread(&self, t: &crate::review::Thread) -> bool {
+    pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        crate::review::delivered_to(reg, |line, task| {
+            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+        })
+    }
+
+    pub fn owns_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> bool {
         t.task_id
             .as_deref()
             .is_some_and(|id| self.family().any(|x| x.id == id))
             || self.own_line(t.line_id.as_deref())
-            || self.own_dir(&t.worktree)
+            || self.owns_dir(&t.worktree)
+            || delivered.contains(&t.id)
     }
 
-    pub fn write_thread(&self, t: &crate::review::Thread) -> Res<()> {
-        if self.owns_thread(t) {
+    pub fn write_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> Res<()> {
+        if self.owns_thread(t, delivered) {
             return Ok(());
         }
         Err(refused(

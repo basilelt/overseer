@@ -332,6 +332,120 @@ fn an_acp_session_is_held_to_its_own_project() {
     );
 }
 
+fn delivered_thread(app: &App, worktree: &str, line: &str) -> String {
+    let edit = json!({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {
+        "id": "m1", "role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Edit",
+        "input": {"file_path": format!("{worktree}/b.txt"), "old_string": "1", "new_string": "2"}}]}});
+    let projects = app.fx.base.join("home/.claude/projects");
+    let mut found = None;
+    wait(|| {
+        found = std::fs::read_dir(&projects)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|d| d.file_name().to_string_lossy().ends_with("home-app"))
+            .flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten())
+            .map(|f| f.path())
+            .next();
+        found.is_some()
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(found.unwrap())
+        .unwrap();
+    std::io::Write::write_all(&mut f, format!("{edit}\n").as_bytes()).unwrap();
+    let mut thread = String::new();
+    wait(|| {
+        let t = app.ok(
+            "POST",
+            "/v1/review/comments",
+            json!({"worktree": worktree, "path": "b.txt", "line": 1, "body": "why?"}),
+        );
+        thread = id(&t);
+        app.ok(
+            "POST",
+            "/v1/review/submit",
+            json!({"worktree": worktree, "kind": "comment"}),
+        );
+        let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+        db.query_row(
+            "SELECT line_id FROM review_deliveries WHERE threads LIKE ?1",
+            [format!("%{thread}%")],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .unwrap()
+        .as_deref()
+            == Some(line)
+    });
+    thread
+}
+
+fn answers_what_it_was_sent(w: &World, worktree: &str) {
+    let app = &w.app;
+    let sent = delivered_thread(app, worktree, &w.near_line);
+    for args in [json!({"worktree": worktree}), json!({})] {
+        let (ok, v, text) = call(app, Some(&w.me), "list_review_comments", args);
+        assert!(ok && ids(&v["threads"]).contains(&sent.as_str()), "{text}");
+    }
+    let answer = json!({"id": sent, "note": "done"});
+    refused(app, &w.peer, &[("resolve_review_comment", answer.clone())]);
+    allowed(app, Some(&w.me), &[("resolve_review_comment", answer)]);
+}
+
+#[test]
+fn an_agent_answers_comments_on_a_sibling_worktree_that_were_sent_to_it() {
+    let w = world("scope-sibling");
+    let side = w.app.fx.base.join("side");
+    let home = std::path::Path::new(&w.home);
+    git(
+        home,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            side.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(side.join("b.txt"), "three\n").unwrap();
+    let side = side.canonicalize().unwrap();
+    answers_what_it_was_sent(&w, side.to_str().unwrap());
+}
+
+#[test]
+fn an_agent_answers_comments_on_another_repository_that_were_sent_to_it() {
+    let w = world("scope-other");
+    let other = repo(&w.app, "other-app");
+    task(&w.app, "Known", &other, None);
+    answers_what_it_was_sent(&w, &other);
+}
+
+#[test]
+fn an_acp_session_in_a_subfolder_answers_the_comments_of_its_worktree() {
+    let w = world("scope-acp-sub");
+    let app = &w.app;
+    let sub = std::path::Path::new(&w.home).join("packages/a");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sid = id(&app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": sub}),
+    ));
+    refused(app, &sid, &far_calls(&w));
+    allowed(
+        app,
+        Some(&sid),
+        &[
+            ("list_review_comments", json!({"worktree": w.home})),
+            (
+                "resolve_review_comment",
+                json!({"id": w.near_thread, "note": "done"}),
+            ),
+        ],
+    );
+}
+
 #[test]
 fn organizers_and_callers_without_a_task_see_every_project() {
     let w = world("scope-full");
