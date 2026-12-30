@@ -16,6 +16,8 @@ const LEASE_MS: i64 = 5_000;
 const LINGER: Duration = Duration::from_secs(20);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const GPU_WAIT: Duration = Duration::from_secs(1);
+/// The first sample waits for a slow GPU, then the second one is taken after a pause.
+const FIRST_WAIT: Duration = Duration::from_secs(3);
 pub const FS_EVERY_MS: i64 = 30_000;
 const TOP: usize = 10;
 
@@ -201,6 +203,7 @@ impl Hub {
             st.current_t = now;
             st.current_gpu = with_gpu;
             self.ready.notify_all();
+            let sampled = Instant::now();
             let idle = |st: &mut State| !Self::wanted(st, now_ms());
             if idle(&mut st) {
                 let (mut st, _) = self
@@ -211,10 +214,11 @@ impl Hub {
                     st.running = false;
                     return;
                 }
+                drop(st);
+                std::thread::sleep(self.prime.saturating_sub(sampled.elapsed()));
                 continue;
             }
             // Somebody who shows the GPU does not wait out the pause after a sample taken without it.
-            let paused = Instant::now();
             drop(
                 self.asked
                     .wait_timeout_while(st, self.every, |st| {
@@ -222,7 +226,7 @@ impl Hub {
                     })
                     .unwrap_or_else(|e| e.into_inner()),
             );
-            std::thread::sleep(self.prime.saturating_sub(paused.elapsed()));
+            std::thread::sleep(self.prime.saturating_sub(sampled.elapsed()));
         }
     }
 
@@ -243,7 +247,12 @@ impl Hub {
             .map(|p| if gpu { *p } else { p.without_gpu() })
             .map(Point::to_json)
             .collect();
-        let mut current = st.current.as_deref().cloned().unwrap_or(Value::Null);
+        let mut current = st
+            .current
+            .as_deref()
+            .filter(|_| now_ms() - st.current_t < 5 * fresh)
+            .cloned()
+            .unwrap_or(Value::Null);
         if !gpu && current.is_object() {
             current["gpus"] = json!([]);
             current["top"]["gpu"] = json!([]);
@@ -313,7 +322,7 @@ pub fn serve(r: &Request, s: &mut dyn Write) -> bool {
     match (r.method.as_str(), segs.as_slice()) {
         ("GET", ["v1", "system"]) => {
             let since = q(r, "since").and_then(|v| v.parse().ok());
-            let v = hub().snapshot(since, q(r, "gpu") != Some("0"), Duration::from_millis(1500));
+            let v = hub().snapshot(since, q(r, "gpu") != Some("0"), FIRST_WAIT);
             respond_raw(s, 200, "application/json", v.to_string().as_bytes());
         }
         ("GET", ["v1", "system", "stream"]) => stream(s),
@@ -1786,6 +1795,70 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         hub.snapshot(None, true, Duration::from_secs(2));
         assert!(until(|| inits.load(Ordering::SeqCst) == 1));
         assert!(until(|| !hub.running()));
+    }
+
+    struct Timed(Arc<Mutex<Vec<Instant>>>, Arc<AtomicUsize>);
+
+    impl Source for Timed {
+        fn sample(&mut self, now: i64, _gpu: bool) -> (Value, Point) {
+            std::thread::sleep(Duration::from_millis(self.1.load(Ordering::SeqCst) as u64));
+            self.0.lock().unwrap().push(Instant::now());
+            let point = Point {
+                t: now,
+                ..Point::default()
+            };
+            (json!({"t": now}), point)
+        }
+    }
+
+    fn timed_hub(
+        every: u64,
+        prime: u64,
+        linger: Duration,
+    ) -> (Arc<Hub>, Arc<Mutex<Vec<Instant>>>, Arc<AtomicUsize>) {
+        let (at, slow) = (Arc::new(Mutex::new(vec![])), Arc::new(AtomicUsize::new(0)));
+        let (a, w) = (at.clone(), slow.clone());
+        let hub = Hub::new(
+            Duration::from_millis(every),
+            Duration::from_millis(prime),
+            1,
+            linger,
+            Box::new(move || Box::new(Timed(a.clone(), w.clone())) as Box<dyn Source>),
+        );
+        (hub, at, slow)
+    }
+
+    #[test]
+    fn a_client_back_right_after_a_sample_does_not_get_one_measured_over_no_time() {
+        let (hub, at, _) = timed_hub(1000, 100, Duration::from_secs(20));
+        hub.snapshot(None, true, Duration::from_secs(5));
+        for n in 3..6 {
+            std::thread::sleep(Duration::from_millis(5));
+            hub.snapshot(None, true, Duration::from_secs(5));
+            assert!(until(|| at.lock().unwrap().len() >= n));
+        }
+        let at = at.lock().unwrap();
+        for w in at.windows(2) {
+            assert!(
+                w[1] - w[0] >= Duration::from_millis(95),
+                "{:?}",
+                w[1] - w[0]
+            );
+        }
+    }
+
+    #[test]
+    fn figures_from_long_before_the_monitor_stopped_are_not_shown_as_current() {
+        let (hub, _, slow) = timed_hub(5, 1, Duration::ZERO);
+        let ask = |ms| hub.snapshot(None, true, Duration::from_millis(ms));
+        assert!(ask(5000)["current"].is_object());
+        assert!(until(|| !hub.running()));
+        std::thread::sleep(Duration::from_millis(80));
+        slow.store(300, Ordering::SeqCst);
+        let v = ask(1);
+        assert!(v["current"].is_null(), "{v}");
+        assert!(!v["history"].as_array().unwrap().is_empty());
+        assert!(ask(5000)["current"].is_object());
     }
 
     #[test]

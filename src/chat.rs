@@ -394,6 +394,10 @@ fn user_text(s: &str) -> UserText {
     UserText::Prompt(capped(t, USER_CAP))
 }
 
+pub(crate) fn is_prompt(s: &str) -> bool {
+    matches!(user_text(s), UserText::Prompt(_))
+}
+
 pub(crate) fn output_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -546,7 +550,11 @@ impl Chat {
             }
             return;
         }
-        match user_text(text) {
+        let said = user_text(text);
+        if !matches!(said, UserText::Notice(_)) && (images > 0 || !matches!(said, UserText::Skip)) {
+            self.next_prompt(id);
+        }
+        match said {
             UserText::Prompt(t) => {
                 let mut v = json!({"kind": "user", "at": at_json(at), "text": t});
                 if images > 0 {
@@ -565,6 +573,17 @@ impl Chat {
                 self.upsert(id, v)
             }
             UserText::Skip => {}
+        }
+    }
+
+    fn next_prompt(&mut self, id: &str) {
+        if self.pos(id).is_some() {
+            return;
+        }
+        self.tasks.next_prompt();
+        let done = |p: &Value| p.as_array().is_some_and(|l| crate::plan::finished(l));
+        if self.plan.as_ref().is_some_and(done) {
+            self.plan = Some(json!([]));
         }
     }
 
@@ -2098,6 +2117,16 @@ mod tests {
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(v["plan"].as_array().unwrap().len(), 1);
         assert_eq!(v["plan"][0]["text"], "Ship");
+        append(
+            &p,
+            &(json!({"type": "user", "uuid": "u10", "timestamp": "2026-10-29T10:00:10.000Z", "message": {"role": "user", "content": "Next"}}).to_string() + "\n"),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(
+            v["plan"],
+            json!([]),
+            "a finished plan stayed after the next prompt"
+        );
     }
 
     #[test]

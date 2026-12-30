@@ -13,6 +13,7 @@ pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_COUNT: usize = 20;
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const STALE: Duration = Duration::from_secs(30 * 24 * 3600);
+const SNAP_STALE: Duration = Duration::from_secs(3600);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 const THUMB_LIMIT: Duration = Duration::from_secs(10);
@@ -1097,18 +1098,18 @@ pub fn markdown(proofs: &[Value]) -> String {
     out
 }
 
-fn is_stale(e: &std::fs::DirEntry, now: std::time::SystemTime) -> bool {
+fn is_stale(e: &std::fs::DirEntry, now: std::time::SystemTime, after: Duration) -> bool {
     e.metadata()
         .and_then(|m| m.modified())
         .ok()
         .and_then(|m| now.duration_since(m).ok())
-        .is_some_and(|age| age > STALE)
+        .is_some_and(|age| age > after)
 }
 
 fn sweep_snaps(snaps: &Path, now: std::time::SystemTime) {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
     for e in list(snaps).flat_map(|s| list(&s.path().join("common"))) {
-        if e.file_name().to_string_lossy().starts_with(SNAP_WORK) && is_stale(&e, now) {
+        if e.file_name().to_string_lossy().starts_with(SNAP_WORK) && is_stale(&e, now, SNAP_STALE) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -1123,7 +1124,7 @@ pub fn sweep(state: &Path, now: std::time::SystemTime) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        let stale = is_stale(&e, now);
+        let stale = is_stale(&e, now, STALE);
         let orphan = !name.starts_with('.')
             && reg
                 .as_ref()
@@ -1326,6 +1327,21 @@ mod tests {
             std::time::SystemTime::now() + STALE + Duration::from_secs(60),
         );
         assert!(!r.join(".capture-old").exists());
+    }
+
+    #[test]
+    fn what_a_killed_daemon_left_in_a_snap_folder_goes_within_hours() {
+        let snaps = tmp("sweep-snaps");
+        let left = snaps.join("chromium/common").join(format!("{SNAP_WORK}x"));
+        let own = snaps.join("chromium/common/chromium");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let now = std::time::SystemTime::now();
+        sweep_snaps(&snaps, now);
+        assert!(left.exists());
+        sweep_snaps(&snaps, now + Duration::from_secs(2 * 3600));
+        assert!(!left.exists());
+        assert!(own.exists());
     }
 
     #[test]

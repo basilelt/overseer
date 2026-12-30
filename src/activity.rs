@@ -704,6 +704,12 @@ impl State {
     }
 
     fn prompt(&mut self, s: &str) {
+        if crate::chat::is_prompt(s) {
+            self.tasks.next_prompt();
+            if crate::plan::finished(&self.todos) {
+                self.todos.clear();
+            }
+        }
         if self.first_prompt.is_none() {
             self.first_prompt = crate::naming::clean_prompt(s);
         }
@@ -1089,6 +1095,30 @@ mod tests {
         std::fs::write(&p2, s + &more).unwrap();
         let v = activity("claude", &p2, None).unwrap();
         assert_eq!(v["todos"], json!([{"text": "Old", "state": "pending"}]));
+    }
+
+    #[test]
+    fn a_finished_plan_ends_at_the_next_prompt() {
+        let d = tmp_dir("finished-plan");
+        let plan = |a: &str, b: &str| {
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": format!("{a}{b}"), "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": a}, {"content": "Two", "status": b}]}}]}}).to_string() + "\n"
+        };
+        let say = |t: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": t}}).to_string() + "\n"
+        };
+        let left = |name: &str, s: String| {
+            let p = d.join(name);
+            std::fs::write(&p, s).unwrap();
+            let v = activity("claude", &p, None).unwrap();
+            v["todos"].as_array().unwrap().len()
+        };
+        let done = say("Go") + &plan("completed", "completed");
+        assert_eq!(left("a.jsonl", done.clone()), 2);
+        let aside = say("<system-reminder>x</system-reminder>") + &say("[Request interrupted]");
+        assert_eq!(left("b.jsonl", done.clone() + &aside), 2);
+        assert_eq!(left("c.jsonl", done + &say("Next")), 0);
+        let open = say("Go") + &plan("completed", "pending") + &say("Next");
+        assert_eq!(left("d.jsonl", open), 2);
     }
 
     #[test]

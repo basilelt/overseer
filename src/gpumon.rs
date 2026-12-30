@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -128,8 +128,13 @@ enum Ask {
 pub struct Reader {
     ask: Sender<Ask>,
     got: Receiver<Reading>,
-    asked: bool,
+    asked: Option<Instant>,
+    last: Option<(Instant, Reading)>,
+    keep: Duration,
 }
+
+/// How long the last figures stand in for a read that takes its time.
+const KEEP: Duration = Duration::from_secs(10);
 
 impl Reader {
     pub fn new(make: impl FnOnce() -> Gpus + Send + 'static) -> Self {
@@ -153,23 +158,47 @@ impl Reader {
         Reader {
             ask,
             got,
-            asked: false,
+            asked: None,
+            last: None,
+            keep: KEEP,
         }
     }
 
     pub fn read(&mut self, wait: Duration) -> Reading {
-        let late = std::mem::replace(&mut self.asked, true);
-        if !late && self.ask.send(Ask::Read).is_err() {
-            return Reading::default();
-        }
-        let wait = if late { Duration::ZERO } else { wait };
-        match self.got.recv_timeout(wait) {
-            Err(RecvTimeoutError::Timeout) => Reading::default(),
-            r => {
-                self.asked = false;
-                r.unwrap_or_default()
+        if let Some(at) = self.asked {
+            match self.got.try_recv() {
+                Ok(r) => {
+                    self.asked = None;
+                    if at.elapsed() < self.keep {
+                        self.last = Some((at, r.clone()));
+                        return r;
+                    }
+                }
+                Err(_) => return self.recent(),
             }
         }
+        let at = Instant::now();
+        if self.ask.send(Ask::Read).is_err() {
+            return Reading::default();
+        }
+        match self.got.recv_timeout(wait) {
+            Ok(r) => {
+                self.last = Some((at, r.clone()));
+                r
+            }
+            Err(_) => {
+                self.asked = Some(at);
+                self.recent()
+            }
+        }
+    }
+
+    fn recent(&self) -> Reading {
+        self.last
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < self.keep)
+            .map(|(_, r)| r.clone())
+            .unwrap_or_default()
     }
 
     pub fn release(&self) {
@@ -199,6 +228,14 @@ pub fn runtime_asleep(dev: &Path) -> bool {
     text(&dev.join("power/runtime_status")).as_deref() == Some("suspended")
 }
 
+/// A card with a screen on stays awake whatever its power setting says.
+fn drives_display(dev: &Path) -> bool {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
+    list(&dev.join("drm"))
+        .flat_map(|card| list(&card.path()))
+        .any(|port| text(&port.path().join("enabled")).as_deref() == Some("enabled"))
+}
+
 const REST: Duration = Duration::from_secs(30);
 
 // Reading a card counts as use and holds off its power saving, so an idle card that may
@@ -223,7 +260,8 @@ impl Rests {
 
     fn note(&mut self, i: usize, dev: &Path, g: &Gpu) {
         let idle = g.util.is_none_or(|u| u < 1.0);
-        let may_sleep = text(&dev.join("power/control")).as_deref() == Some("auto");
+        let may_sleep =
+            text(&dev.join("power/control")).as_deref() == Some("auto") && !drives_display(dev);
         self.last[i] = (idle && may_sleep).then(|| (Instant::now(), g.clone()));
     }
 }
@@ -551,6 +589,7 @@ pub struct Smi {
     tool: PathBuf,
     limit: Duration,
     skip: u32,
+    skip_procs: u32,
 }
 
 impl Smi {
@@ -577,6 +616,7 @@ impl Smi {
             tool: "nvidia-smi".into(),
             limit: TOOL_LIMIT,
             skip: 0,
+            skip_procs: 0,
         };
         (!s.gpus().is_empty()).then_some(s)
     }
@@ -593,13 +633,17 @@ impl Backend for Smi {
             self.skip = RETRY_TICKS;
             return Reading::default();
         }
-        let procs = self
-            .run(&[
-                "--query-compute-apps=pid,used_memory",
-                "--format=csv,noheader,nounits",
-            ])
-            .map(|t| parse_smi_procs(&t))
-            .unwrap_or_default();
+        let mut procs = vec![];
+        if self.skip_procs > 0 {
+            self.skip_procs -= 1;
+        } else if let Some(t) = self.run(&[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ]) {
+            procs = parse_smi_procs(&t);
+        } else {
+            self.skip_procs = RETRY_TICKS;
+        }
         Reading { gpus, procs }
     }
 }
@@ -666,26 +710,36 @@ fn ioreg_vendor(class: &str, name: &str) -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-pub struct Ioreg;
+pub struct Ioreg {
+    skip: u32,
+}
 
 #[cfg(target_os = "macos")]
 impl Ioreg {
-    fn run() -> String {
+    fn run() -> Option<String> {
         let mut c = std::process::Command::new("ioreg");
         c.args(["-r", "-d", "1", "-w0", "-c", "IOAccelerator"]);
-        crate::exec::stdout_ok(&mut c, TOOL_LIMIT).unwrap_or_default()
+        crate::exec::stdout_ok(&mut c, TOOL_LIMIT)
     }
 
     pub fn detect() -> Option<Self> {
-        (!parse_ioreg(&Self::run()).is_empty()).then_some(Ioreg)
+        (!parse_ioreg(&Self::run()?).is_empty()).then_some(Ioreg { skip: 0 })
     }
 }
 
 #[cfg(target_os = "macos")]
 impl Backend for Ioreg {
     fn read(&mut self) -> Reading {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Reading::default();
+        }
+        let out = Self::run();
+        if out.is_none() {
+            self.skip = RETRY_TICKS;
+        }
         Reading {
-            gpus: parse_ioreg(&Self::run()),
+            gpus: parse_ioreg(&out.unwrap_or_default()),
             procs: vec![],
         }
     }
@@ -1610,6 +1664,7 @@ mod tests {
             tool,
             limit: Duration::from_millis(400),
             skip: 0,
+            skip_procs: 0,
         };
         let start = Instant::now();
         for _ in 0..RETRY_TICKS {
@@ -1617,6 +1672,86 @@ mod tests {
         }
         assert!(start.elapsed() < Duration::from_secs(20));
         assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_list_that_hangs_costs_no_gpu_figures_and_is_not_asked_again_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("smi-procs-hang");
+        let tool = d.join("nvidia-smi");
+        let runs = d.join("runs");
+        fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *compute*) echo x >> {}; exec sleep 60;; esac\necho '0, GTX, 5, 10, 20'\n",
+                runs.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = Smi {
+            bus: vec![],
+            tool,
+            limit: Duration::from_millis(400),
+            skip: 0,
+            skip_procs: 0,
+        };
+        for _ in 0..RETRY_TICKS {
+            assert_eq!(s.read().gpus.len(), 1);
+        }
+        assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    }
+
+    struct Steps(std::sync::mpsc::Receiver<f64>);
+
+    impl Backend for Steps {
+        fn read(&mut self) -> Reading {
+            Reading {
+                gpus: vec![Gpu {
+                    util: self.0.recv().ok(),
+                    ..Gpu::default()
+                }],
+                procs: vec![],
+            }
+        }
+    }
+
+    fn util(r: Reading) -> Option<f64> {
+        r.gpus.first().and_then(|g| g.util)
+    }
+
+    #[test]
+    fn a_slow_read_shows_the_last_figures_until_they_are_too_old() {
+        let (go, gate) = channel();
+        let mut r = Reader::new(move || Gpus::with(vec![Box::new(Steps(gate))]));
+        r.keep = Duration::from_millis(300);
+        go.send(1.0).unwrap();
+        assert_eq!(util(r.read(Duration::from_secs(5))), Some(1.0));
+        assert_eq!(util(r.read(Duration::from_millis(1))), Some(1.0));
+        assert_eq!(util(r.read(Duration::from_millis(1))), Some(1.0));
+        std::thread::sleep(Duration::from_millis(320));
+        assert_eq!(util(r.read(Duration::from_millis(1))), None);
+        go.send(2.0).unwrap();
+        go.send(3.0).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(util(r.read(Duration::from_secs(5))), Some(3.0));
+    }
+
+    #[test]
+    fn a_card_with_a_screen_on_is_read_every_time() {
+        let d = tmp("rest-screen");
+        fs::create_dir_all(d.join("power")).unwrap();
+        fs::write(d.join("power/control"), "auto\n").unwrap();
+        let port = d.join("drm/card0/card0-DP-1");
+        fs::create_dir_all(&port).unwrap();
+        fs::write(port.join("enabled"), "disabled\n").unwrap();
+        let mut rests = Rests::new(1, REST);
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_some());
+        fs::write(port.join("enabled"), "enabled\n").unwrap();
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_none());
     }
 
     #[test]
