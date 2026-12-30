@@ -165,6 +165,22 @@ fn text_typed_by_the_user_is_never_sent_along_with_a_message() {
     read_until(&mut ws, "got: [Overseer] Message from the user: hello");
 }
 
+#[test]
+fn messages_sent_one_right_after_the_other_all_arrive() {
+    let app = App::new("ready-burst", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    for i in 0..5 {
+        let m = app.ok(
+            "POST",
+            &format!("/v1/tasks/{}/messages", text(&t["id"])),
+            json!({"body": format!("part {i}"), "from": null}),
+        );
+        assert_eq!(m["delivered"], true, "{m}");
+    }
+    read_until(&mut ws, "got: [Overseer] Message from the user: part 4");
+}
+
 fn agent_message(app: &App, from: &Value, to: &Value) -> (u16, Value) {
     app.req(
         "POST",

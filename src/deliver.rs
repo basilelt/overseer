@@ -12,6 +12,7 @@ pub const PASTE_SETTLE: Duration = Duration::from_millis(300);
 const ANSWER_GAP: Duration = Duration::from_millis(200);
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
 const CLAIM_WAIT: Duration = Duration::from_millis(500);
+const REDRAW_WAIT: Duration = Duration::from_millis(700);
 const LAND_WAIT: Duration = Duration::from_secs(3);
 const HEAD: usize = 24;
 
@@ -380,11 +381,18 @@ fn type_in(
         if asking(ch) {
             return Err(SendError::NotReady(ASKING));
         }
-        let screen = shown(ch, tmux);
-        left_over =
-            a.reads_box && crate::hold::input_text(&screen).is_some_and(|t| starts_as(&t, text));
-        if let Some(why) = blocked(a, &screen).filter(|_| !left_over) {
-            return Err(SendError::NotReady(why));
+        let begin = Instant::now();
+        loop {
+            let screen = shown(ch, tmux);
+            let typed = crate::hold::input_text(&screen);
+            left_over = a.reads_box && typed.is_some_and(|t| starts_as(&t, text));
+            match blocked(a, &screen).filter(|_| !left_over) {
+                None => break,
+                Some(why) if why == ASKING || begin.elapsed() >= REDRAW_WAIT => {
+                    return Err(SendError::NotReady(why))
+                }
+                Some(_) => std::thread::sleep(REDRAW_WAIT / 10),
+            }
         }
     }
     if !left_over {
