@@ -66,7 +66,7 @@ describe('terminal URL routing', () => {
     now += 5000;
     w.open('https://a.dev/');
     press('t1');
-    w.open('/?window=w-2', '_blank');
+    w.open('mailto:a@b.dev', '_blank');
     expect(route).not.toHaveBeenCalled();
     w.open('https://a.dev/');
     expect(route).toHaveBeenCalledTimes(1);
@@ -83,7 +83,7 @@ describe('terminal URL routing', () => {
     ['http://[bad', false],
     ['notes.txt', false],
     ['//a.dev/x', false],
-    ['/?window=w-2', true],
+    ['/?window=w-2', false],
   ])('opens %s from a terminal: %s', (url, opens) => {
     const { w, open, press } = fakeWindow();
     const refused = vi.fn();

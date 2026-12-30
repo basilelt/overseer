@@ -26,9 +26,8 @@ export function pathRanges(line: CellLine): PathRange[] {
 const OPENS = new Set(['http:', 'https:', 'mailto:']);
 const HELD_MS = 1500;
 
-/** `/?` is the app opening another window of its own. */
 function opens(url: string): boolean {
-  if (!url || url.startsWith('/?')) return true;
+  if (!url) return true;
   try {
     return OPENS.has(new URL(url).protocol);
   } catch {

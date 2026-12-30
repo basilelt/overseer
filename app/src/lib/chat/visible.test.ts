@@ -13,13 +13,15 @@ describe('characters that do not show', () => {
     ['é\u200dx', 'é\\u200dx'],
     ['a\u180eb\u034fc', 'a\\u180eb\\u034fc'],
     ['a\ufe0fb', 'a\\ufe0fb'],
+    ['a\u{e0100}\u{e0101}', 'a\\ue0100\\ue0101'],
+    ['😀\u{e0100}\u{e0101}\u{e0102}', '😀\u{e0100}\\ue0101\\ue0102'],
     ['a\u{e0061}', 'a\\ue0061'],
   ])('spells out %j', (s, out) => {
     expect(visible(s)).toBe(out);
     expect(hidden(s)).toBe(true);
   });
 
-  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️ ❤️‍🔥 1️⃣ 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'می‌خواهم'])('leaves %j alone', (s) => {
+  it.each(['plain text\twith a tab', 'CRLF line\r', 'é 日本語 👩‍💻 ❤️ ❤️‍🔥 1️⃣ 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}', 'می‌خواهم', 'PDF\u200cها 5\u200cام', 'ᠬᠠᠷ\u180eᠠ', 'לַ\u034fיְ', '葛\u{e0100}城'])('leaves %j alone', (s) => {
     expect(visible(s)).toBe(s);
     expect(hidden(s)).toBe(false);
   });
