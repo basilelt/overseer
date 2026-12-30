@@ -607,6 +607,59 @@
         </section>
       {/if}
 
+      {#if vis('voice')}
+        <section data-tour="voice">
+          <h3>{t('settings.voice')}</h3>
+          <p class="faint hint">{t('settings.voiceHint')}</p>
+          {#if row('voice', 'voiceAutostart')}
+            <label class="row" class:hit={hit('voice', 'voiceAutostart')}>
+              <span>{t('settings.voiceAutostart')}</span>
+              <input type="checkbox" class="switch" checked={settings.voiceAutostart} onchange={(e) => saveSettings({ voiceAutostart: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceBackground')}
+            <label class="row" class:hit={hit('voice', 'voiceBackground')}>
+              <span>{t('settings.voiceBackground')}<small>{t('settings.voiceBackgroundHint')}</small></span>
+              <input type="checkbox" class="switch" checked={settings.voiceBackground} onchange={(e) => saveSettings({ voiceBackground: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceSpeak')}
+            <label class="row" class:hit={hit('voice', 'voiceSpeak')}>
+              <span>{t('settings.voiceSpeak')}<small>{t('settings.voiceSpeakHint')}</small></span>
+              <input type="checkbox" class="switch" checked={settings.voiceSpeak} onchange={(e) => saveSettings({ voiceSpeak: e.currentTarget.checked })} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceSilence')}
+            <label class="row" class:hit={hit('voice', 'voiceSilence')}>
+              <span>{t('settings.voiceSilence')}</span>
+              <input type="number" min="400" max="3000" step="100" value={settings.voiceSilenceMs} onchange={(e) => commitNumber(e.currentTarget, (v) => clampFinite(v, 400, 3000), (voiceSilenceMs) => saveSettings({ voiceSilenceMs }))} />
+            </label>
+          {/if}
+          {#if row('voice', 'voiceStt')}
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceStt')}</span>
+              <select class="ctl" value={settings.voiceStt} onchange={(e) => saveSettings({ voiceStt: e.currentTarget.value as 'auto' | 'browser' | 'endpoint' })}>
+                <option value="auto">{t('settings.voiceStt.auto')}</option>
+                <option value="browser">{t('settings.voiceStt.browser')}</option>
+                <option value="endpoint">{t('settings.voiceStt.endpoint')}</option>
+              </select>
+            </label>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttUrl')}<small>{t('settings.voiceSttUrlHint')}</small></span>
+              <input class="ctl" type="url" placeholder="http://127.0.0.1:8080/v1/audio/transcriptions" value={settings.voiceSttUrl} onchange={(e) => saveSettings({ voiceSttUrl: e.currentTarget.value.trim() })} />
+            </label>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttModel')}</span>
+              <input class="ctl" type="text" value={settings.voiceSttModel} onchange={(e) => saveSettings({ voiceSttModel: e.currentTarget.value.trim() })} />
+            </label>
+            <label class="row" class:hit={hit('voice', 'voiceStt')}>
+              <span>{t('settings.voiceSttKey')}</span>
+              <input class="ctl" type="password" autocomplete="off" value={settings.voiceSttKey} onchange={(e) => saveSettings({ voiceSttKey: e.currentTarget.value.trim() })} />
+            </label>
+          {/if}
+        </section>
+      {/if}
+
       {#if vis('profiles') && app.profiles}
         <section>
           <h3>{t('profile.title')}</h3>

@@ -85,7 +85,7 @@
     ...listed('kanban', 'agents', 'connect'),
     ...(desktop ? listed('add-host') : []),
     ...app.others.map((l): Cmd => ({ id: `host:${l.key}`, label: t('palette.showHost', { name: hostName(l.target) }), icon: Server, section: 'actions', run: () => app.switchHost(l.key) })),
-    ...listed('disconnect', 'theme', 'panel', 'live-review', 'source-control', 'split-right', 'split-down', 'settings', 'skills', 'logs', 'feedback', 'record', 'tour', 'organize', 'ws-new', 'folder-new', 'rescan-folders'),
+    ...listed('disconnect', 'theme', 'panel', 'live-review', 'source-control', 'split-right', 'split-down', 'settings', 'skills', 'logs', 'feedback', 'record', 'tour', 'organize', 'voice', 'voice-mute', 'ws-new', 'folder-new', 'rescan-folders'),
     ...subjectAction(),
     ...listed('ws-broadcast', 'ws-hold', 'ws-resume', 'group-new', 'sel-broadcast'),
     ...app.ws.groups.map((g): Cmd => ({ id: `group-bc-${g.id}`, label: t('palette.broadcastGroup', { name: g.name }), icon: Megaphone, section: 'actions', run: () => broadcastTo({ kind: 'group', id: g.id }) })),

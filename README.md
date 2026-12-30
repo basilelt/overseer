@@ -172,6 +172,11 @@ connect.
 - **Demo mode**: no server yet? **Try the demo** on the connect screen runs the whole app on sample
   sessions, tasks, reviews and chats, on the desktop or a phone, with nothing installed. A **Demo
   mode** pill stays in the title bar; **Exit demo** returns to your own hosts and settings, untouched.
+- **Hands-free voice**: opt in from the palette and talk to the open session like in a
+  conversation. Overseer waits for you to pause, sends what you said, then reads a short summary
+  of the agent's reply (never the code) and lets you interrupt it by speaking. A pill shows when
+  it is listening, with an instant mute, and the microphone closes when the window is hidden.
+  Recognition uses the browser's or your own OpenAI-compatible transcription server.
 - **Notifications** when an agent needs input or finishes, from agent hooks Overseer can
   install for you.
 - **Agent profiles**: save each CLI's supported model and effort choices, plus named subagent models

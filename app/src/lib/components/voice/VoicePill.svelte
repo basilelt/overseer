@@ -1,0 +1,98 @@
+<script lang="ts">
+  import Mic from '@lucide/svelte/icons/mic';
+  import MicOff from '@lucide/svelte/icons/mic-off';
+  import X from '@lucide/svelte/icons/x';
+  import Check from '@lucide/svelte/icons/check';
+  import { t, type Key } from '../../i18n.svelte';
+  import { phoneOrMobile } from '../../mobile/phone.svelte';
+  import { rec } from '../../record/record-state.svelte';
+  import { vstate } from '../../voice/voice-state.svelte';
+  import { voice } from '../../voice/voice.svelte';
+
+  const label = $derived<Key>(vstate.error ? `voice.error.${vstate.error}` : vstate.muted ? 'voice.muted' : vstate.suspended ? 'voice.paused' : `voice.${vstate.phase as 'listening'}`);
+  const live = $derived(!vstate.muted && !vstate.suspended && (vstate.phase === 'hearing' || vstate.phase === 'speaking'));
+</script>
+
+<div class="pill" class:phone={phoneOrMobile()} class:lifted={rec.phase === 'recording'} class:err={!!vstate.error} data-voice-pill role="status" aria-live="polite">
+  <span class="dot" class:live class:muted={vstate.muted || vstate.suspended} class:speak={vstate.phase === 'speaking'} aria-hidden="true"></span>
+  <span class="text">{t(label)}</span>
+  {#if vstate.phase !== 'off'}
+    <button class="icon-btn" aria-pressed={vstate.muted} aria-label={t(vstate.muted ? 'voice.unmute' : 'voice.mute')} title={t(vstate.muted ? 'voice.unmute' : 'voice.mute')} onclick={() => voice.toggleMute()}>
+      {#if vstate.muted}<MicOff size={14} />{:else}<Mic size={14} />{/if}
+    </button>
+    <button class="icon-btn" aria-label={t('voice.stop')} title={t('voice.stop')} onclick={() => voice.stop()}><X size={14} /></button>
+  {/if}
+  {#if vstate.error}
+    <button class="icon-btn" aria-label={t('voice.dismiss')} title={t('voice.dismiss')} onclick={() => voice.dismissError()}><Check size={14} /></button>
+  {/if}
+</div>
+
+<style>
+  .pill {
+    position: fixed;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    z-index: var(--z-record);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 12px;
+    max-width: calc(100vw - 32px);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+    font-size: 12px;
+  }
+  .pill.phone {
+    bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  }
+  .pill.lifted {
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+  }
+  .pill.phone.lifted {
+    bottom: calc(116px + env(safe-area-inset-bottom, 0px));
+  }
+  .pill.err {
+    border-color: var(--st-failed);
+  }
+  .text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pill.err .text {
+    white-space: normal;
+    max-width: 52ch;
+  }
+  .pill:not(.err) .text {
+    white-space: nowrap;
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .dot.speak {
+    background: var(--st-done, var(--accent));
+  }
+  .dot.muted {
+    background: var(--text-2);
+  }
+  .dot.live {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      transform: scale(1.5);
+      opacity: 0.6;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.live {
+      animation: none;
+    }
+  }
+</style>

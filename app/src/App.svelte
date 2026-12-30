@@ -114,6 +114,7 @@
         stopLayout = startLayout(true);
       }
       openReviewFromHash();
+      if (settings.voiceAutostart && isMainWindow()) void import('./lib/voice/voice.svelte').then((m) => m.voice.start());
       if (!ui.mobileOs) void import('./lib/git/live-actions').then((m) => m.restoreLiveReview());
       if (app.mobile && __SELF_UPDATE__) void import('./lib/mobile/apk-update.svelte').then((m) => stops.push(m.startApkUpdater(app.os, onResume)));
     });

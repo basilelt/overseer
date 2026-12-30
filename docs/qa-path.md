@@ -269,6 +269,20 @@ Run in `android` and `iphone` at least, and in `web`. Start from a fresh browser
 - **N5** **Exit demo** on the pill → the app reloads on the real connect flow: the real daemon's sessions (or the connect screen on a phone), the real theme, and no **Demo mode** pill. `localStorage` holds no `overseer.demo` key and the real `overseer.settings` is byte for byte what it was before **N2**.
 - **N6** Enter the demo again, open the connect screen → **Exit demo** is offered there, and not **Try the demo**. Connect to a real host that fails (outside the demo; open the app with `?qafail=1`, which makes the shim reject every connection to a host that is not local) → **Try the demo** is offered next to **Retry**.
 
+### O. Hands-free voice
+
+Run in `web` with a fake microphone (`QA_FAKE_AUDIO=<wav>` makes `drive.py` start Chromium with `--use-fake-ui-for-media-stream --use-fake-device-for-media-stream --use-file-for-fake-audio-capture=<wav>` and grant the microphone), then in `android` (phone layout). The fake `wav` is a few seconds of speech followed by silence. Recognition needs a transcription endpoint in the sandbox: `scripts/qa/voice.py` serves one on loopback and sets it in the settings.
+
+- **O1** Palette → **Start hands-free voice** → a pill shows **Listening** with a **Mute** and a **Stop** button; the browser asked for the microphone once. Palette now offers **Stop hands-free voice** and **Mute the microphone**.
+- **O2** With a session open, play speech then silence → the pill goes **Hearing you**, **Transcribing**, **Agent is working**; the stub session receives the transcript (`stub.log`, the terminal echoes `got: …`); type `done` in the terminal → the pill shows **Speaking** (`speechSynthesis.speak` is called, see `window.__qaSpoken`) and returns to **Listening**.
+- **O3** Idle for 60 s listening → no recognition request reaches the endpoint, no DOM change besides the pill, `getUserMedia` called once.
+- **O4** **Mute** → the pill reads **Muted** at once, the microphone track is stopped (`window.__qaTracks`), playing speech sends nothing; **Unmute** → **Listening** again with a new track. Reload the app: voice is off.
+- **O5** While **Speaking**, play speech again → speech is cancelled at once and the pill goes **Hearing you**.
+- **O6** Deny the microphone (new context without the permission) → the pill shows "Microphone access was denied…" with a dismiss button, voice is off, and nothing else breaks. Stop the endpoint → "The transcription server did not answer", and voice keeps listening.
+- **O7** Hide the page (`document.visibilityState` hidden, or lock the phone) → the pill reads **Paused while the app is hidden** and the track stops; show it → **Listening**. With **Keep listening while the app is hidden** on, it keeps listening.
+- **O8** No session selected → saying something shows "Open a session first". Settings → Agents → **Voice** shows the switches, pause length, recognition mode and server fields; the choices survive a reload. Check the pill in light and dark and on a phone viewport (it clears the tab bar and the record pill).
+- **O9** `sandbox.sh crash`, then `start` while voice is on → the app reconnects, voice keeps listening and the next sentence reaches the session.
+
 ## Keeping the path current
 
 The path describes the app as it ships, so it changes with the app. A PR that changes what the user can do updates this file in the same PR.
