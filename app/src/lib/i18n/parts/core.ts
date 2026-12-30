@@ -956,6 +956,7 @@ export const core = {
   'nb.kind.updates': 'App and server updates',
   'nb.kind.uploads': 'Uploads',
   'nb.kind.errors': 'Errors',
+  'nb.kind.extensions': 'Extensions',
   'nb.d.os': 'System',
   'nb.d.app': 'In-app only',
   'nb.d.off': 'Off',
