@@ -30,6 +30,19 @@ describe('permission card', () => {
     expect(h).not.toMatch(/class="btn[^"]* primary[^"]*"[^>]*data-option="(deny|always)"/);
   });
 
+  it('shows the plan the agent asks to approve', () => {
+    const a = { ...ask(), toolCall: { toolCallId: 'c', kind: 'switch_mode', title: 'Approve Plan', content: [{ type: 'content' as const, content: { type: 'text', text: '# The plan\n\n1. Do it' } }] } };
+    const h = html(a);
+    expect(h).toContain('data-plan');
+    expect(h).toContain('The plan');
+  });
+
+  it('falls back to the plan in the raw input and shows none for other requests', () => {
+    expect(html({ ...ask(), toolCall: { toolCallId: 'c', kind: 'switch_mode', rawInput: { plan: 'Raw plan' } } })).toContain('Raw plan');
+    expect(html({ ...ask(), toolCall: { toolCallId: 'c', kind: 'edit', content: [{ type: 'content', content: { type: 'text', text: 'x' } }] } })).not.toContain('data-plan');
+    expect(html(ask())).not.toContain('data-plan');
+  });
+
   it('disables the buttons while an answer is in flight', () => {
     expect(html(ask(), true)).toMatch(/disabled[^>]*data-option="allow"/);
   });

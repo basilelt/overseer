@@ -27,6 +27,14 @@ describe('chat markdown', () => {
     expect(parseMarkdown('<div onclick="x">hi</div>')[0]).toEqual({ type: 'p', html: '&lt;div onclick=&quot;x&quot;&gt;hi&lt;/div&gt;' });
   });
 
+  it('bolds and italicises around inline code spans', () => {
+    expect(inline('1. **`git status`:** on main')).toBe('1. <strong><code>git status</code>:</strong> on main');
+    expect(inline('**bold `a` and `b` end**')).toBe('<strong>bold <code>a</code> and <code>b</code> end</strong>');
+    expect(inline('_see `x`_')).toBe('<em>see <code>x</code></em>');
+    expect(inline('`**not bold**`')).toBe('<code>**not bold**</code>');
+    expect(inline('\u0001 `a`')).toBe('\u0001 <code>a</code>');
+  });
+
   it('only links http(s) and mailto urls', () => {
     expect(inline('[docs](https://a.b/c?x=1&y=2)')).toBe('<a href="https://a.b/c?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">docs</a>');
     expect(inline('[x](javascript:alert(1))')).not.toContain('href');

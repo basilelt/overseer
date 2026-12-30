@@ -385,7 +385,11 @@ pub fn run(args: &[String]) -> i32 {
             Some("session/set_mode") => {
                 s.mode = p["modeId"].as_str().unwrap_or("").to_string();
                 let mode = s.mode.clone();
-                s.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}));
+                if !flag("--silent-set-mode") {
+                    s.update(
+                        json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}),
+                    );
+                }
                 s.reply(id, json!({}));
             }
             Some("session/set_model") => s.reply(id, json!({})),

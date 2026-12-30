@@ -406,6 +406,7 @@
     background: var(--surface);
     color: var(--text);
     font: var(--fs-sm) var(--font);
+    text-overflow: ellipsis;
   }
   .phone .head :global(.icon-btn),
   .phone .mode {

@@ -277,7 +277,7 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
         break;
       case 'permission': {
         if (typeof e.reqId !== 'string' || !e.reqId) break;
-        push({ id: `perm-${e.reqId}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: isObj(e.toolCall) ? e.toolCall : undefined, options: optionsOf(e.options) });
+        push({ id: `perm-${e.reqId}-${e.seq}`, seq: e.seq, kind: 'permission', reqId: e.reqId, toolCall: isObj(e.toolCall) ? e.toolCall : undefined, options: optionsOf(e.options) });
         v.asks.set(e.reqId, v.blocks.length - 1);
         break;
       }

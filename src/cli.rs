@@ -85,6 +85,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--hang-load",
                 "--trickle-load",
                 "--chatty-init",
+                "--silent-set-mode",
             ],
             max: 2,
             ..NONE

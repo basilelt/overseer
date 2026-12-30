@@ -122,6 +122,18 @@ describe('acp reducer', () => {
     expect(v.blocks[0]).toMatchObject({ kind: 'permission', outcome: { outcome: 'selected', optionId: 'allow' } });
   });
 
+  it('gives every permission block its own id when a restarted agent reuses a request id', () => {
+    seq = 0;
+    const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }];
+    const v = reduce(EMPTY_VIEW, [
+      ev({ t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'a' }, options }),
+      ev({ t: 'permission_resolved', reqId: 'p1', outcome: { outcome: 'selected', optionId: 'allow' } }),
+      ev({ t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'b' }, options }),
+    ]);
+    expect(new Set(v.blocks.map((b) => b.id)).size).toBe(2);
+    expect(pendingAsks(v).map((a) => a.toolCall?.toolCallId)).toEqual(['b']);
+  });
+
   it.each(['starting', 'stopped', 'failed'])('cancels a permission the agent can no longer answer when the session goes %s', (state) => {
     seq = 0;
     const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }];

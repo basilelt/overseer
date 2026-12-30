@@ -726,6 +726,19 @@ fn unknown_sessions_and_bad_ids_are_404_and_400() {
 }
 
 #[test]
+fn a_mode_change_the_agent_does_not_announce_still_reaches_the_event_stream() {
+    let app = app("acp-config-silent", &[("GOOSE", "--silent-set-mode")]);
+    let id = ready(&app);
+    app.ok("POST", &path(&id, "/config"), json!({"modeId": "plan"}));
+    let modes: Vec<String> = events(&app, &id)
+        .iter()
+        .filter(|e| e["update"]["sessionUpdate"] == "current_mode_update")
+        .filter_map(|e| e["update"]["currentModeId"].as_str().map(String::from))
+        .collect();
+    assert_eq!(modes.last().map(String::as_str), Some("plan"));
+}
+
+#[test]
 fn mode_changes_go_through_set_mode_and_unknown_fields_are_400() {
     let app = app("acp-config", &[]);
     let id = ready(&app);
