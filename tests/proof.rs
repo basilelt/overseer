@@ -543,6 +543,152 @@ fn listing_proofs_publishes_nothing_and_approving_the_pr_does() {
 }
 
 #[test]
+fn a_file_swapped_while_it_is_attached_is_never_read_from_elsewhere() {
+    let d = tempfile_dir("proof-swap");
+    let app = App::with_env(
+        "proof-swap",
+        json!({"autoConcurrency": 0}),
+        &[
+            ("OVERSEER_PROOF_BROWSER", d.join("absent").to_str().unwrap()),
+            ("TMPDIR", d.to_str().unwrap()),
+        ],
+    );
+    let wt = app.fx.base.join("proj");
+    std::fs::create_dir_all(&wt).unwrap();
+    git(&wt, &["init", "-q"]);
+    let t = app.ok("POST", "/v1/tasks", json!({"title": "t", "project": wt}));
+    let base = format!("/v1/tasks/{}/proofs", t["id"].as_str().unwrap());
+    let shot = wt.join("shot.png");
+    let good = media("png", 32);
+    let mut other = media("png", 32);
+    other[31] = 1;
+    let outside = app.fx.base.join("outside.png");
+    std::fs::write(&outside, &other).unwrap();
+    let place = |n: usize| {
+        let next = wt.join("next");
+        match n % 4 {
+            1 => std::os::unix::fs::symlink(&outside, &next).unwrap(),
+            3 => {
+                let ok = std::process::Command::new("mkfifo").arg(&next).status();
+                assert!(ok.unwrap().success());
+            }
+            _ => std::fs::write(&next, &good).unwrap(),
+        }
+        std::fs::rename(&next, &shot).unwrap();
+    };
+    for (n, code) in [(1, 403), (3, 400), (0, 201)] {
+        place(n);
+        assert_eq!(app.req("POST", &base, json!({"path": shot})).0, code);
+    }
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for n in 0.. {
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                place(n);
+            }
+        });
+        let end = std::time::Instant::now() + Duration::from_secs(4);
+        while std::time::Instant::now() < end {
+            let (code, v) = app.req("POST", &base, json!({"path": shot}));
+            if code == 201 {
+                let dir = app
+                    .fx
+                    .state
+                    .join("proofs")
+                    .join(v["taskId"].as_str().unwrap());
+                let kept = std::fs::read(dir.join(v["file"].as_str().unwrap())).unwrap();
+                assert!(kept == good);
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+}
+
+#[test]
+fn publishing_reads_no_old_image_and_leaves_the_repository_as_it_was() {
+    let d = tempfile_dir("proof-pr-light");
+    script(
+        &d.join("bin"),
+        "git",
+        "case \" $* \" in *\" fetch \"*overseer-proofs*) /usr/bin/git \"$@\"; r=$?; du -sk \"$GIT_DIR/objects\" | cut -f1 >> \"$0.size\"; exit $r;; esac\nexec /usr/bin/git \"$@\"",
+    );
+    let path = format!(
+        "{}:{}/tests/stubs:/usr/bin:/bin",
+        d.join("bin").display(),
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (app, id, base, bare) =
+        app_with_env("proof-pr-light", &shooter(&d), true, &[("PATH", &path)]);
+    git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    start_in_place(&app, &id);
+    let big = d.join("big.png");
+    let mut bytes = media("png", 16);
+    bytes.extend(noise_png(1200, 800));
+    assert!(bytes.len() > 2_000_000, "{}", bytes.len());
+    std::fs::write(&big, bytes).unwrap();
+    app.ok("POST", &base, json!({"path": big, "name": "big"}));
+    let proj = app.fx.base.join("proj");
+    let state = || {
+        [
+            git(&proj, &["config", "--local", "--list"]),
+            git(&proj, &["count-objects", "-v"]),
+            git(&proj, &["for-each-ref"]),
+            git(&proj, &["rev-parse", "--is-shallow-repository"]),
+        ]
+    };
+    let before = state();
+    approve(&app, &id);
+    let small = d.join("small.png");
+    std::fs::write(&small, media("png", 16)).unwrap();
+    app.ok("POST", &base, json!({"path": small, "name": "small"}));
+    approve(&app, &id);
+    assert_eq!(state(), before);
+    let sizes = std::fs::read_to_string(d.join("bin/git.size")).unwrap();
+    let last: u64 = sizes.lines().last().unwrap().parse().unwrap();
+    assert!(last < 500, "{sizes}");
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert_eq!(v["markdown"].as_str().unwrap().matches("![").count(), 2);
+    let tree = git(&bare, &["ls-tree", "-r", "--name-only", "overseer-proofs"]);
+    assert_eq!(tree.lines().count(), 2, "{tree}");
+    git(&bare, &["fsck", "--strict"]);
+}
+
+#[test]
+fn a_failed_publication_is_explained_until_one_succeeds() {
+    let d = tempfile_dir("proof-pr-fail");
+    let (app, id, base, bare) = app_with_remote("proof-pr-fail", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, media("png", 16)).unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    let hidden = "refs/heads/overseer-proofs";
+    git(&bare, &["config", "receive.hideRefs", hidden]);
+    let review = || {
+        app.ok(
+            "POST",
+            &format!("/v1/tasks/{id}/review"),
+            json!({"action": "approve", "approvePr": true, "merge": false}),
+        )
+    };
+    let listed = || app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    let r = review();
+    assert_eq!(r["task"]["status"], "completed");
+    for v in [&r, &listed()] {
+        let said = v["imageError"].as_str().unwrap();
+        assert!(said.contains("hidden ref"), "{said}");
+        assert!(!said.contains("when the reviewer approves"), "{said}");
+    }
+    git(&bare, &["config", "--unset", "receive.hideRefs"]);
+    assert!(review().get("imageError").is_none());
+    assert!(listed().get("imageError").is_none());
+}
+
+#[test]
 fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile() {
     let d = tempfile_dir("proof-slow-git");
     script(
@@ -592,11 +738,9 @@ fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile
         assert!(!Path::new("/proc").join(p).exists(), "{p} still runs");
     }
     assert_eq!(branches(&bare), "");
-    let refs = git(
-        &app.fx.base.join("proj"),
-        &["for-each-ref", "refs/overseer"],
-    );
-    assert_eq!(refs, "");
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    let said = v["imageError"].as_str().unwrap();
+    assert!(said.contains("longer than 15 s"), "{said}");
 }
 
 #[test]

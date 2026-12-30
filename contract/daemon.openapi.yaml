@@ -1322,6 +1322,7 @@ paths:
                 properties:
                   task: { $ref: "#/components/schemas/Task" }
                   commit: { type: string }
+                  imageError: { type: string, description: "Why the proof images were not published; the approval went through" }
         "400": { description: Invalid }
         "404": { description: Unknown task }
         "409": { description: "No worktree, nothing to commit, term not running, or an approval of this task is already running" }

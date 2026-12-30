@@ -2,6 +2,7 @@ use crate::http::{bad, Res};
 use crate::util::{format_rfc3339, now_ms, ulid};
 use crate::Ctx;
 use serde_json::{json, Value};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
@@ -83,9 +84,66 @@ fn is_of_type(ext: &str, head: &[u8]) -> bool {
     }
 }
 
-fn attachable(ctx: &Ctx, t: &crate::tasks::Task, path: &Path) -> Res<PathBuf> {
-    let missing = |e: std::io::Error| bad(format!("{}: {e}", path.display()));
-    let real = path.canonicalize().map_err(missing)?;
+#[cfg(unix)]
+const NO_FOLLOW: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+
+fn open_plain(path: &Path) -> std::io::Result<File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, NO_FOLLOW);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(
+        &mut o,
+        windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+    );
+    let f = o.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    Ok(f)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn location(f: &File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", f.as_raw_fd()))
+}
+
+#[cfg(target_vendor = "apple")]
+fn location(f: &File) -> std::io::Result<PathBuf> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStringExt};
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    buf.truncate(buf.iter().position(|b| *b == 0).unwrap_or(buf.len()));
+    Ok(std::ffi::OsString::from_vec(buf).into())
+}
+
+#[cfg(windows)]
+fn location(f: &File) -> std::io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    let mut buf = vec![0u16; 32_768];
+    let n = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW(
+            f.as_raw_handle(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            0,
+        )
+    } as usize;
+    if n == 0 || n > buf.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&buf[..n]).into())
+}
+
+fn open_attachable(ctx: &Ctx, t: &crate::tasks::Task, path: &Path) -> Res<File> {
+    let unreadable = |e: std::io::Error| bad(format!("{}: {e}", path.display()));
+    let real = path.canonicalize().map_err(unreadable)?;
+    let f = open_plain(&real).map_err(unreadable)?;
+    let real = location(&f).map_err(unreadable)?;
     let home = crate::quorum::reviewer_cwd(&crate::registry::db(ctx)?, t)
         .or_else(|| t.worktree_path.clone())
         .unwrap_or_else(|| t.project.clone());
@@ -106,7 +164,7 @@ fn attachable(ctx: &Ctx, t: &crate::tasks::Task, path: &Path) -> Res<PathBuf> {
             ),
         ));
     }
-    Ok(real)
+    Ok(f)
 }
 
 fn clean_text(v: &Value, max: usize) -> Option<String> {
@@ -171,9 +229,13 @@ pub fn list_for(ctx: &Ctx, task: &str, pr: bool) -> Res<Value> {
             .iter()
             .any(|p| p["kind"] == "image" && p["rawUrl"].is_null())
     {
-        out["imageError"] = json!(match known {
-            Some(_) => UNPUBLISHED_TEXT,
-            None => CHECKING_TEXT,
+        let failed = std::fs::read_to_string(task_dir(ctx, task).join(FAILED_FILE)).ok();
+        out["imageError"] = json!(match (failed, known) {
+            (Some(e), _) => format!(
+                "some proof images are not published, the last approval could not publish them: {e}"
+            ),
+            (None, Some(_)) => UNPUBLISHED_TEXT.to_string(),
+            (None, None) => CHECKING_TEXT.to_string(),
         });
     }
     out["markdown"] = json!(markdown(&proofs));
@@ -192,14 +254,21 @@ pub fn publish_approved(ctx: &Ctx, task: &str) -> Option<String> {
         return None;
     }
     let until = Instant::now() + PUBLISH_LIMIT;
-    let (_, e) = publish_images(ctx, task, until).err()?;
-    if left(until).is_none() {
-        return Some(format!(
-            "publishing them took longer than {} s and was stopped",
-            PUBLISH_LIMIT.as_secs()
-        ));
+    let failed = publish_images(ctx, task, until).err();
+    let late = failed.is_some() && left(until).is_none();
+    let note = task_dir(ctx, task).join(FAILED_FILE);
+    let _ = std::fs::remove_file(&note);
+    let (code, e) = failed?;
+    let e = if late {
+        let secs = PUBLISH_LIMIT.as_secs();
+        format!("publishing them took longer than {secs} s and was stopped")
+    } else {
+        e.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    if code != PRIVATE_CODE {
+        let _ = std::fs::write(&note, &e);
     }
-    Some(e.split_whitespace().collect::<Vec<_>>().join(" "))
+    Some(e)
 }
 
 pub fn count(ctx: &Ctx, task: &str) -> usize {
@@ -257,10 +326,9 @@ fn too_big() -> (u16, String) {
     (413, "a proof file may not exceed 8 MB".into())
 }
 
-fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
+fn record(ctx: &Ctx, n: New, mut input: File) -> Res<Value> {
     let (mime, kind) = mime_of(n.ext).ok_or_else(|| bad("unsupported file type"))?;
-    let unreadable = |e: std::io::Error| (400, format!("{}: {e}", from.display()));
-    let mut input = std::fs::File::open(from).map_err(unreadable)?;
+    let unreadable = |e: std::io::Error| (400, format!("{}: {e}", n.name));
     let size = input.metadata().map_err(unreadable)?.len();
     if size == 0 {
         return Err(bad("the file is empty"));
@@ -289,7 +357,10 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
             let mut all = head.as_slice().chain(input).take(MAX_FILE + 1);
             std::io::copy(&mut all, &mut out)
         })
-        .map_err(|e| (500, format!("{}: {e}", dest.display())))?;
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&dest);
+            (500, format!("{}: {e}", dest.display()))
+        })?;
     if size > MAX_FILE {
         let _ = std::fs::remove_file(&dest);
         return Err(too_big());
@@ -483,7 +554,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
     if !path.is_file() {
         return Err(bad(format!("{raw}: no such file")));
     }
-    let real = attachable(ctx, &t, path)?;
+    let input = open_attachable(ctx, &t, path)?;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -500,7 +571,7 @@ pub fn attach(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
             source: "attach",
             url: None,
         },
-        &real,
+        input,
     )
 }
 
@@ -686,18 +757,22 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
                 crate::dlog::redact(&format!("the browser failed: {first}")),
             ))
         }
-        Ok(_) => record(
-            ctx,
-            New {
-                task: &t,
-                name: name_of(body, url),
-                note: clean_text(&body["note"], 500),
-                ext: "png",
-                source: "capture",
-                url: Some(url.to_string()),
-            },
-            &shot,
-        ),
+        Ok(_) => File::open(&shot)
+            .map_err(|e| (500, e.to_string()))
+            .and_then(|f| {
+                record(
+                    ctx,
+                    New {
+                        task: &t,
+                        name: name_of(body, url),
+                        note: clean_text(&body["note"], 500),
+                        ext: "png",
+                        source: "capture",
+                        url: Some(url.to_string()),
+                    },
+                    f,
+                )
+            }),
     };
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -778,7 +853,6 @@ pub fn purge(ctx: &Ctx, task: &str) {
 const PR_IMAGES_KEY: &str = "proofImagesInPr";
 pub const PROOF_BRANCH: &str = "overseer-proofs";
 const PUBLISH_LIMIT: Duration = Duration::from_secs(15);
-const CLEANUP_LIMIT: Duration = Duration::from_secs(2);
 
 fn left(until: Instant) -> Option<Duration> {
     until
@@ -890,6 +964,8 @@ fn write_meta(dir: &Path, v: &Value) -> bool {
 
 static PUBLISH: Mutex<()> = Mutex::new(());
 
+const FAILED_FILE: &str = "publish-error";
+const PRIVATE_CODE: u16 = 423;
 const PRIVATE_TEXT: &str = "the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only";
 const UNPUBLISHED_TEXT: &str = "some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR";
 const CHECKING_TEXT: &str = "Overseer is still checking whether the repository is private, which decides if the proof images can be published: list the proofs again in a few seconds";
@@ -1017,7 +1093,7 @@ fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
         )
     })?;
     if repo_private(&repo, until) == Some(true) {
-        return Err((423, PRIVATE_TEXT.to_string()));
+        return Err((PRIVATE_CODE, PRIVATE_TEXT.to_string()));
     }
     let dir = task_dir(ctx, task);
     let _g = lock_until(&PUBLISH, until)
@@ -1048,18 +1124,74 @@ fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
     Ok(())
 }
 
-fn git_env_in(repo: &Path, index: &Path, args: &[&str], until: Instant) -> Result<String, String> {
-    let mut c = git_command(repo, args);
-    crate::git::git_env(&mut c)
-        .env("GIT_INDEX_FILE", index)
-        .env("GIT_AUTHOR_NAME", "Overseer")
-        .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
-        .env("GIT_COMMITTER_NAME", "Overseer")
-        .env("GIT_COMMITTER_EMAIL", "overseer@localhost");
-    let out = crate::exec::output_within(&mut c, left(until).ok_or("no time left")?)?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    } else {
+fn copied_settings(list: &str) -> String {
+    let quoted = |v: &str| {
+        let v = v.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{}\"", v.replace('\n', "\\n").replace('\t', "\\t"))
+    };
+    let mut out = String::new();
+    for entry in list.split('\0').filter(|e| !e.is_empty()) {
+        let (key, value) = match entry.split_once('\n') {
+            Some((k, v)) => (k, Some(v)),
+            None => (entry, None),
+        };
+        let (Some((section, _)), Some((group, name))) = (key.split_once('.'), key.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let tied = matches!(section, "include" | "includeif" | "extensions")
+            || matches!(
+                key,
+                "core.bare" | "core.worktree" | "core.repositoryformatversion"
+            )
+            || matches!(name, "promisor" | "partialclonefilter");
+        if tied {
+            continue;
+        }
+        match group.get(section.len() + 1..) {
+            Some(sub) => out.push_str(&format!("[{section} {}]\n", quoted(sub))),
+            None => out.push_str(&format!("[{section}]\n")),
+        }
+        match value {
+            Some(v) => out.push_str(&format!("{name} = {}\n", quoted(v))),
+            None => out.push_str(&format!("{name}\n")),
+        }
+    }
+    out + "[gc]\nauto = 0\n[maintenance]\nauto = false\n"
+}
+
+// A filtered fetch marks the repository it runs in as partial, so it runs in a throwaway one with the settings of the project.
+struct Scratch<'a> {
+    repo: &'a Path,
+    work: &'a Path,
+    until: Instant,
+}
+
+impl Scratch<'_> {
+    fn new<'a>(repo: &'a Path, work: &'a Path, until: Instant) -> Result<Scratch<'a>, String> {
+        let list = git_in(repo, &["config", "--list", "-z"], until)?;
+        std::fs::write(work.join("config"), copied_settings(&list)).map_err(|e| e.to_string())?;
+        let s = Scratch { repo, work, until };
+        s.git(&["init", "-q", "--bare"])?;
+        Ok(s)
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let mut c = git_command(self.repo, args);
+        crate::git::git_env(&mut c)
+            .env("GIT_DIR", self.work.join("repo"))
+            .env("GIT_INDEX_FILE", self.work.join("index"))
+            .env("GIT_CONFIG_GLOBAL", self.work.join("config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Overseer")
+            .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
+            .env("GIT_COMMITTER_NAME", "Overseer")
+            .env("GIT_COMMITTER_EMAIL", "overseer@localhost");
+        let left = left(self.until).ok_or("no time left")?;
+        let out = crate::exec::output_within(&mut c, left)?;
+        if out.status.success() {
+            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
+        }
         let e = crate::dlog::redact(String::from_utf8_lossy(&out.stderr).trim());
         Err(if e.is_empty() {
             format!("git {} failed", args.first().unwrap_or(&""))
@@ -1078,35 +1210,32 @@ fn push_images(
     fresh: &[usize],
     until: Instant,
 ) -> Result<(), String> {
-    let index = work.join("index");
-    let tmp_ref = format!("refs/overseer/proofs-{}", ulid(now_ms()));
     let files = fresh
         .iter()
         .map(|&i| proofs[i]["file"].as_str().filter(|f| plain_name(f)))
         .collect::<Option<Vec<_>>>()
         .ok_or("a proof has no file")?;
+    let scratch = Scratch::new(repo, work, until)?;
+    let git = |args: &[&str]| scratch.git(args);
+    let spec = format!("+refs/heads/{PROOF_BRANCH}:refs/proofs");
     let push = || {
-        let git = |args: &[&str]| git_env_in(repo, &index, args, until);
-        let spec = format!("+refs/heads/{PROOF_BRANCH}:{tmp_ref}");
-        let parent = git(&["fetch", "-q", "--no-tags", "origin", &spec])
-            .and_then(|_| git(&["rev-parse", "--verify", &tmp_ref]))
+        let fetch = ["fetch", "-q", "--no-tags", "--depth=1"];
+        let from = ["--filter=blob:none", "origin", &spec];
+        let parent = git(&[&fetch[..], &from[..]].concat())
+            .and_then(|_| git(&["rev-parse", "--verify", "refs/proofs"]))
             .ok();
-        let _ = std::fs::remove_file(&index);
+        let _ = std::fs::remove_file(work.join("index"));
         if let Some(p) = &parent {
             git(&["read-tree", p])?;
         }
         for f in &files {
-            let sha = git(&[
-                "hash-object",
-                "-w",
-                "--no-filters",
-                "--",
-                &dir.join(f).to_string_lossy(),
-            ])?;
+            let path = dir.join(f);
+            let path = path.to_string_lossy();
+            let sha = git(&["hash-object", "-w", "--no-filters", "--", &path])?;
             let entry = format!("100644,{sha},{task}/{f}");
             git(&["update-index", "--add", "--cacheinfo", &entry])?;
         }
-        let tree = git(&["write-tree"])?;
+        let tree = git(&["write-tree", "--missing-ok"])?;
         if let Some(p) = &parent {
             if git(&["rev-parse", &format!("{p}^{{tree}}")])? == tree {
                 return Ok(());
@@ -1121,14 +1250,7 @@ fn push_images(
         let to = format!("{commit}:refs/heads/{PROOF_BRANCH}");
         git(&["push", "-q", "--no-verify", "origin", &to]).map(|_| ())
     };
-    let pushed = push().or_else(|_| push());
-    let _ = git_env_in(
-        repo,
-        &index,
-        &["update-ref", "-d", &tmp_ref],
-        Instant::now() + CLEANUP_LIMIT,
-    );
-    pushed
+    push().or_else(|_| push())
 }
 
 pub fn markdown(proofs: &[Value]) -> String {
@@ -1203,6 +1325,21 @@ pub fn base64(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_of_a_project_are_copied_without_what_ties_them_to_it() {
+        let list = "core.bare\nfalse\0include.path\n/x\0extensions.partialclone\norigin\0\
+                    remote.origin.promisor\ntrue\0remote.origin.url\ngit@github.com:o/r.git\0\
+                    url.ssh://a.b/.insteadof\nhttps://a.b/\0credential.helper\n!f() { echo \"a\\b\"; }; f\0\
+                    http.sslverify\0";
+        assert_eq!(
+            copied_settings(list),
+            "[remote \"origin\"]\nurl = \"git@github.com:o/r.git\"\n\
+             [url \"ssh://a.b/\"]\ninsteadof = \"https://a.b/\"\n\
+             [credential]\nhelper = \"!f() { echo \\\"a\\\\b\\\"; }; f\"\n\
+             [http]\nsslverify\n[gc]\nauto = 0\n[maintenance]\nauto = false\n"
+        );
+    }
 
     #[test]
     fn a_thumbnail_is_read_from_the_dumped_page() {

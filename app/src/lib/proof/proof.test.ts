@@ -182,7 +182,11 @@ describe('proof writes of the mock daemon', () => {
     const listed = await m.request<{ markdown: string; imageError: string }>('GET', `${base}?pr=1`);
     expect(listed.markdown).not.toContain('![');
     expect(listed.imageError).toContain('not published');
-    await approvePr();
+    m.proofPublishError = 'quota reached';
+    expect(await approvePr()).toMatchObject({ imageError: 'quota reached', task: { status: 'completed' } });
+    expect((await m.request<{ imageError: string }>('GET', `${base}?pr=1`)).imageError).toContain('quota reached');
+    m.proofPublishError = null;
+    expect(await approvePr()).not.toHaveProperty('imageError');
     const on = await m.request<{ markdown: string; proofs: Proof[] }>('GET', `${base}?pr=1`);
     expect(on.markdown).toMatch(/!\[Settings page\]\(https:\/\/raw\.githubusercontent\.com\/example\/app\/overseer-proofs\//);
   });

@@ -192,7 +192,7 @@
       const action = moveAction(prev.status, status, isSession(task));
       let next: Task | null = null;
       if (action === 'start') next = await app.api.startTask(task.id);
-      else if (action === 'reject') next = await app.api.reviewTask(task.id, 'reject');
+      else if (action === 'reject') next = (await app.api.reviewTask(task.id, 'reject')).task;
       if (next && reranked && next.rank !== rank) next = await app.api.patchTask(task.id, { rank });
       else if (!next) next = await app.api.patchTask(task.id, action === 'patch' || action === 'complete' ? { status, ...(reranked ? { rank } : {}) } : { rank });
       replaceTask(next);

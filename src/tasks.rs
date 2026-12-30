@@ -1432,6 +1432,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 t.live_term().ok_or_else(stopped)?;
                 if let Some(e) = crate::proof::publish_approved(ctx, id) {
                     text.push_str(&format!(" The proof images are not published: {e}."));
+                    out["imageError"] = json!(e);
                 }
                 t = get(&reg, id)?;
                 was = t.status.clone();
