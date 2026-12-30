@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import '../../i18n/parts/delegation.use';
   import { ensureSprite } from '../../icons/sprite';
   import { formatCost } from '../../usage/format';
 
@@ -205,7 +206,7 @@
     {:else if status.kind === 'starting'}
       <div class="status working"><LoaderCircle size={12} class="spin" />{t('kanban.starting')}</div>
     {:else if status.kind === 'blocked'}
-      <div class="status waiting"><span class="note">{t('kanban.waitingOn', { list: (status.waiting ?? []).map((n) => `#${n}`).join(', ') })}</span></div>
+      <div class="status waiting"><span class="note">{status.cancelled ? t('delegation.blockedCancelled', { list: status.cancelled.map((n) => `#${n}`).join(', ') }) : t('kanban.waitingOn', { list: (status.waiting ?? []).map((n) => `#${n}`).join(', ') })}</span></div>
     {:else if status.kind === 'next'}
       <div class="status next"><span class="dot"></span>{t('kanban.nextUp')}</div>
     {/if}

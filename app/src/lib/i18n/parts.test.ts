@@ -6,6 +6,7 @@ import { tourEn } from './parts/tour';
 import { extEn } from './parts/ext';
 import { websshEn } from './parts/webssh';
 import { localnetEn } from './parts/localnet';
+import { delegationEn } from './parts/delegation';
 import { reviewEn } from './parts/review';
 import { mobileEn } from './parts/mobile';
 import { dialogsEn } from './parts/dialogs';
@@ -18,6 +19,7 @@ const LAZY: Record<string, Part> = {
   ext: { ns: ['ext.'], dict: extEn, use: 'ext.use' },
   webssh: { ns: ['webssh.'], dict: websshEn, use: 'webssh.use' },
   localnet: { ns: ['localnet.'], dict: localnetEn, use: 'localnet.use' },
+  delegation: { ns: ['delegation.'], dict: delegationEn, use: 'delegation.use' },
   review: { ns: ['review.', 'git.', 'map.', 'panel.', 'live.'], keep: ['review.failed', 'review.thread', 'review.thread_deleted', 'review.unresolved', 'git.changed', 'git.button'], dict: reviewEn, use: 'review.use' },
   mobile: { ns: ['mobile.', 'connect.', 'demo.', 'apk.'], keep: ['mobile.term.'], dict: mobileEn, use: 'mobile.use' },
   dialogs: {

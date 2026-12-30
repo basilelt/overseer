@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+beforeAll(async () => {
+  await Promise.all([import('svelte/server'), import('../../state.svelte'), import('./MobileConnect.svelte'), import('../overlays/ConnectDialog.svelte')]);
+}, 120_000);
 
 const store = new Map<string, string>();
 

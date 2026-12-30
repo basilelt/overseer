@@ -54,6 +54,7 @@ columns!(
     task_type
 );
 
+pub const CANCELLED: &str = "cancelled";
 pub const TITLE_USER: &str = "user";
 pub const TITLE_AUTO: &str = "auto";
 
@@ -215,6 +216,10 @@ impl Task {
             v["cost"] = c;
         }
         v
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.status == status::COMPLETED && self.error.as_deref() == Some(CANCELLED)
     }
 
     pub fn from_session(&self) -> bool {
@@ -493,7 +498,7 @@ pub fn blockers<'a>(t: &Task, tasks: &'a [Task]) -> Vec<&'a Task> {
     t.depends_on
         .iter()
         .filter_map(|d| tasks.iter().find(|x| &x.id == d))
-        .filter(|x| !is_done(&x.status))
+        .filter(|x| !is_done(&x.status) || x.cancelled())
         .collect()
 }
 
@@ -645,6 +650,7 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
 }
 
 pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
+    let _spawn = crate::delegation::spawn_lock();
     let title = b["title"]
         .as_str()
         .map(str::trim)
@@ -705,6 +711,22 @@ pub fn create(ctx: &Ctx, b: &Value) -> Res<Task> {
         _ => return Err(bad("model must be a string")),
     };
     let origin = pick(b, "origin", &["user", "agent"], "user")?;
+    if origin == "agent" {
+        if let Some(p) = parent.as_ref() {
+            if status == status::AUTO && p.quorum.is_none() {
+                if p.project != project {
+                    return Err(bad(format!(
+                        "a delegated task must run in your own project ({})",
+                        p.project
+                    )));
+                }
+                if !crate::agents::get(agent).is_some_and(crate::agents::is_installed) {
+                    return Err(bad(format!("agent {agent} is not installed")));
+                }
+                crate::delegation::check_spawn(&all(&reg)?, p, &project)?;
+            }
+        }
+    }
     let parent_id = parent.map(|p| p.id);
     let depends_on = deps_of(&reg, "", &project, &b["dependsOn"])?;
     let now = crate::util::now_ms();
@@ -824,6 +846,7 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let mut t = get(&reg, id)?;
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let was = t.status.clone();
+    let mut _spawn = None;
     for (k, v) in obj {
         let s = || {
             v.as_str()
@@ -861,7 +884,24 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                 seen_busy(|s| s.remove(&t.id));
             }
             "status" if v == status::IN_PROGRESS => {}
-            "status" => t.status = pick(b, k, &status::TASK_PATCH_SETTABLE, "")?.into(),
+            "status" => {
+                let next = pick(b, k, &status::TASK_PATCH_SETTABLE, "")?;
+                if next == status::AUTO
+                    && t.status != status::AUTO
+                    && t.origin.as_deref() == Some("agent")
+                {
+                    _spawn = Some(crate::delegation::spawn_lock());
+                    if let Some(p) = t.parent_id.as_deref().and_then(|p| get(&reg, p).ok()) {
+                        if p.quorum.is_none() {
+                            crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
+                        }
+                    }
+                }
+                if t.cancelled() && next != status::COMPLETED {
+                    t.error = None;
+                }
+                t.status = next.into();
+            }
             "agent" => {
                 t.agent = agent_of(b, k)?
                     .ok_or_else(|| bad("agent must not be null"))?
@@ -1016,6 +1056,7 @@ pub fn argv(
     session: &str,
     prompt: Option<&str>,
     auto_approve: bool,
+    capped: bool,
 ) -> Vec<String> {
     let a = crate::agents::get(&t.agent).unwrap_or(&crate::agents::AGENTS[0]);
     let mut extra: Vec<String> = if a.start_args {
@@ -1023,6 +1064,9 @@ pub fn argv(
     } else {
         vec![]
     };
+    if capped {
+        extra = crate::agents::without_approval_overrides(a.id, &extra);
+    }
     extra.extend(p.extra.iter().cloned());
     a.launch(&crate::agents::Launch {
         model: &p.model,
@@ -1082,7 +1126,7 @@ pub(crate) fn start_with_args(
     here: bool,
     extra: &[String],
 ) -> Res<Task> {
-    launch(ctx, id, size, here, extra, None)
+    launch(ctx, id, size, here, extra, None, false)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1103,7 +1147,7 @@ pub fn restart_unstarted(ctx: &Ctx, u: &Unstarted) -> Res<Task> {
         ));
     }
     let here = t.worktree_path.as_deref() == Some(t.project.as_str());
-    launch(ctx, &u.task_id, Some(u.size), here, &[], Some(u))
+    launch(ctx, &u.task_id, Some(u.size), here, &[], Some(u), false)
 }
 
 fn launch(
@@ -1113,10 +1157,14 @@ fn launch(
     here: bool,
     extra: &[String],
     reuse: Option<&Unstarted>,
+    queued: bool,
 ) -> Res<Task> {
     let _g = start_lock();
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if queued && t.status != status::AUTO {
+        return Err((409, format!("task #{} is no longer queued", t.number)));
+    }
     if t.from_session() {
         return Err((
             409,
@@ -1142,6 +1190,8 @@ fn launch(
         ));
     }
     let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
+    let capped = !crate::delegation::may_auto_approve(ctx, &reg, &t).map_err(|e| (500, e))?;
+    let auto_approve = auto_approve && !capped;
     let wt = if here {
         in_place(&mut t)
     } else if let Some(cwd) = crate::quorum::reviewer_cwd(&reg, &t) {
@@ -1173,7 +1223,10 @@ fn launch(
         prompt.push_str(&crate::task_agents::backlog(&waiting));
     }
     let by_flag = agent.prompt.is_some();
-    let p = applied(ctx, &t);
+    let mut p = applied(ctx, &t);
+    if capped {
+        p.extra = crate::agents::without_approval_overrides(agent.id, &p.extra);
+    }
     let injected = match agent.mcp {
         crate::agents::Mcp::Codex => crate::codex::overseer_mcp(
             &crate::actions::self_exe(),
@@ -1198,6 +1251,7 @@ fn launch(
         &session,
         by_flag.then_some(prompt.as_str()),
         auto_approve,
+        capped,
     );
     let env = agent_env(&t.id, p.env.clone());
     let mut flags = agent.flags(&p.model, &p.effort);
@@ -1207,6 +1261,11 @@ fn launch(
         if agent.start_args {
             set.extend(ctx.config.start_args.iter().cloned());
         }
+        let set = if capped {
+            crate::agents::without_approval_overrides(agent.id, &set)
+        } else {
+            set
+        };
         flags.extend(crate::agents::auto_approve_flags(agent.id, &set));
     }
     flags.extend(injected);
@@ -1447,6 +1506,9 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             changed = true;
         }
         if changed {
+            if !get(&reg, &t.id).is_ok_and(|f| f.status == status::IN_PROGRESS) {
+                continue;
+            }
             seen_busy(|s| s.remove(&t.id));
             let _ = task_transition::enter(ctx, &reg, &mut t, IN_PROGRESS, Origin::Reconcile);
             if turn && one_shot {
@@ -1490,7 +1552,10 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         let running = tasks
             .iter()
             .filter(|t| {
-                t.is_running() && !crate::task_agents::is_organizer(t) && t.quorum.is_none()
+                t.is_running()
+                    && !crate::task_agents::is_organizer(t)
+                    && t.quorum.is_none()
+                    && !crate::delegation::waits_on_delegates(&tasks, t)
             })
             .count();
         if running >= crate::task_agents::auto_concurrency(&reg, ctx.config.auto_concurrency) {
@@ -1509,7 +1574,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
         else {
             return;
         };
-        if let Err((_, e)) = start(ctx, &next.id, None) {
+        if let Err((_, e)) = launch(ctx, &next.id, None, false, &[], None, true) {
             let _g = start_lock();
             let Ok(mut n) = get(&reg, &next.id) else {
                 return;
@@ -1941,6 +2006,17 @@ mod tests {
         tasks[0].status = "merged".into();
         tasks[1].status = "merged".into();
         assert!(ids(&tasks).is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_dependency_keeps_blocking() {
+        let mut tasks = vec![dep("a", "completed", &[]), dep("c", "auto", &["a"])];
+        assert!(blockers(&tasks[1], &tasks).is_empty());
+        tasks[0].error = Some(CANCELLED.into());
+        assert!(tasks[0].cancelled());
+        assert_eq!(blockers(&tasks[1], &tasks).len(), 1);
+        tasks[0].status = "merged".into();
+        assert!(blockers(&tasks[1], &tasks).is_empty());
     }
 
     #[test]
