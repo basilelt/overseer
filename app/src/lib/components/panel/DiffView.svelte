@@ -107,6 +107,8 @@
     font-size: var(--fs-sm);
     line-height: 1.55;
     overflow-x: auto;
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr);
   }
   .hunk {
     padding: 2px 8px;

@@ -66,18 +66,6 @@ fn tools(file_tasks: bool) -> Value {
         tool("find_overlaps", "List other running tasks of the project that changed the same files as a task (defaults to your own task).",
             json!({"id": s("Task id, defaults to your own task")}),
             json!([])),
-        tool("capture_proof", "Take a screenshot of your running app (a localhost url, for example the dev server) with a headless browser and keep it as visual proof on your task. The reviewer sees it in the review. Capture the screen that shows your change working.",
-            json!({"url": s("Localhost url of the page to capture"), "name": s("Short caption, for example the screen or state shown"),
-                   "note": s("What the screenshot proves"), "width": n("Viewport width in pixels (default 1280)"),
-                   "height": n("Viewport height in pixels (default 800)"), "theme": {"type": "string", "enum": ["light", "dark"]},
-                   "waitMs": n("Extra time the page may take to settle, in milliseconds (default 1000)")}),
-            json!(["url"])),
-        tool("attach_proof", "Keep an image or video file you made yourself (a png, jpg, gif, webp, webm or mp4 of at most 8 MB, for example a test run's screenshot or a screen recording) as visual proof on your task.",
-            json!({"path": s("Absolute path of the file"), "name": s("Short caption"), "note": s("What it proves")}),
-            json!(["path"])),
-        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description.",
-            json!({"id": s("Task id, defaults to your own task")}),
-            json!([])),
         tool("update_task_progress", "Report progress on a task (defaults to your own task).",
             json!({"id": s("Task id, defaults to your own task"), "done": n("Steps done"),
                    "total": n("Total steps"), "note": s("Short note")}),
@@ -320,35 +308,6 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             daemon(call, "GET", &format!("/v1/tasks/{id}/overlaps"), None)
                 .map(|v| json!({"overlaps": v}))
         }
-        "capture_proof" | "attach_proof" => {
-            let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
-            let mut body = json!({});
-            for k in ["url", "path", "name", "note", "theme"] {
-                if let Some(v) = s(k) {
-                    body[k] = json!(v);
-                }
-            }
-            for k in ["width", "height", "waitMs"] {
-                if !a[k].is_null() {
-                    body[k] = a[k].clone();
-                }
-            }
-            let route = if name == "capture_proof" {
-                "/capture"
-            } else {
-                ""
-            };
-            daemon(
-                call,
-                "POST",
-                &format!("/v1/tasks/{}/proofs{route}", encode(own)),
-                Some(&body),
-            )
-        }
-        "list_proofs" => {
-            let id = id()?;
-            daemon(call, "GET", &format!("/v1/tasks/{id}/proofs"), None)
-        }
         "update_task_progress" => {
             let id = id()?;
             let (Some(done), Some(total)) = (a["done"].as_u64(), a["total"].as_u64()) else {
@@ -505,35 +464,41 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
 
 fn call_tool(id: &Value, params: &Value, own: Option<&str>, call: &mut Call) -> Value {
     let name = params["name"].as_str().unwrap_or("");
-    if ![
-        "list_tasks",
-        "get_task",
-        "create_task",
-        "cast_vote",
-        "set_task_dependencies",
-        "prioritize_task",
-        "send_message",
-        "read_messages",
-        "find_overlaps",
-        "capture_proof",
-        "attach_proof",
-        "list_proofs",
-        "update_task_progress",
-        "set_task_status",
-        "list_review_comments",
-        "resolve_review_comment",
-        "list_sessions",
-        "get_session_brief",
-        "list_projects",
-        "list_worktrees",
-        "list_layout",
-        "propose_organization",
-    ]
-    .contains(&name)
+    let ext = crate::extensions::split_qualified(name);
+    if ext.is_none()
+        && ![
+            "list_tasks",
+            "get_task",
+            "create_task",
+            "cast_vote",
+            "set_task_dependencies",
+            "prioritize_task",
+            "send_message",
+            "read_messages",
+            "find_overlaps",
+            "capture_proof",
+            "attach_proof",
+            "list_proofs",
+            "update_task_progress",
+            "set_task_status",
+            "list_review_comments",
+            "resolve_review_comment",
+            "list_sessions",
+            "get_session_brief",
+            "list_projects",
+            "list_worktrees",
+            "list_layout",
+            "propose_organization",
+        ]
+        .contains(&name)
     {
         return error(id, -32602, &format!("unknown tool: {name}"));
     }
-    let result = match run_tool(name, &params["arguments"], own, call) {
+    let outcome = match ext {
+        Some((e, t)) => run_ext_tool(e, t, &params["arguments"], call),
+        None => run_tool(name, &params["arguments"], own, call),
+    };
+    let result = match outcome {
         Ok(v) => {
             let text = serde_json::to_string_pretty(&v).unwrap_or_default();
             let structured = match v {
@@ -560,6 +525,37 @@ fn instructions(file_tasks: bool) -> String {
     format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
 }
 
+fn all_tools(file_tasks: bool, call: &mut Call) -> Value {
+    let mut list = tools(file_tasks);
+    if let Ok((200, Value::Array(ext))) = call("GET", "/v1/extensions/tools", None) {
+        let more = ext.iter().filter_map(|t| {
+            Some(
+                json!({"name": t["name"].as_str()?, "description": t["description"],
+                        "inputSchema": t["inputSchema"]}),
+            )
+        });
+        if let Some(l) = list.as_array_mut() {
+            l.extend(more);
+        }
+    }
+    list
+}
+
+fn run_ext_tool(ext: &str, tool: &str, args: &Value, call: &mut Call) -> Result<Value, String> {
+    let body = json!({"arguments": if args.is_null() { json!({}) } else { args.clone() }});
+    let v = daemon(
+        call,
+        "POST",
+        &format!("/v1/extensions/{ext}/tools/{tool}"),
+        Some(&body),
+    )?;
+    Ok(if v.is_object() {
+        v
+    } else {
+        json!({"result": v})
+    })
+}
+
 fn file_tasks(call: &mut Call) -> bool {
     !matches!(call("GET", "/v1/tasks/agent-tasks", None), Ok((200, v)) if v["enabled"] == false)
 }
@@ -583,7 +579,7 @@ pub fn handle(msg: &Value, own_task: Option<&str>, call: &mut Call) -> Option<Va
             }),
         ),
         "ping" => reply(id, json!({})),
-        "tools/list" => reply(id, json!({"tools": tools(file_tasks(call))})),
+        "tools/list" => reply(id, json!({"tools": all_tools(file_tasks(call), call)})),
         "tools/call" => call_tool(id, &msg["params"], own_task, call),
         _ => error(id, -32601, &format!("method not found: {method}")),
     })
@@ -878,9 +874,6 @@ mod tests {
                 "send_message",
                 "read_messages",
                 "find_overlaps",
-                "capture_proof",
-                "attach_proof",
-                "list_proofs",
                 "update_task_progress",
                 "set_task_status",
                 "list_review_comments",

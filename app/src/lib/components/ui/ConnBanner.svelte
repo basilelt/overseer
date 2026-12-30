@@ -123,8 +123,8 @@
   .msg.wrap {
     white-space: normal;
     display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
   }
   .msg strong {
@@ -133,5 +133,18 @@
   .btn {
     height: 24px;
     font-size: var(--fs-sm);
+  }
+  :global(:root.phone) .banner {
+    gap: 8px;
+    padding: 4px 8px;
+  }
+  :global(:root.phone) .msg.wrap {
+    display: block;
+    -webkit-line-clamp: none;
+    line-clamp: none;
+  }
+  :global(:root.phone) .btn {
+    min-height: 36px;
+    padding: 0 10px;
   }
 </style>

@@ -659,6 +659,7 @@ dependencies = [
  "libc",
  "notify",
  "overseer-api",
+ "overseer-ext",
  "portable-pty",
  "rusqlite",
  "serde",
@@ -679,6 +680,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "overseer-ext"
+version = "1.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

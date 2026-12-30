@@ -612,6 +612,20 @@ describe('daemon events', () => {
     await vi.waitFor(() => expect(m.calls).toContain('GET /v1/profiles'));
   });
 
+  it('reloads the extensions when they change and shows their notices', async () => {
+    const before = m.hits(/^GET \/v1\/extensions$/).length;
+    m.emit('extensions.changed', { extension: 'hello' });
+    await vi.waitFor(() => expect(m.hits(/^GET \/v1\/extensions$/).length).toBe(before + 1));
+    m.emit('extension.notice', { extension: 'hello', name: 'Hello', title: 'Greetings', body: 'from the example' });
+    await vi.waitFor(() => expect(center.entries.some((e) => e.kind === 'extension' && e.title === 'Greetings' && e.source === 'Hello')).toBe(true));
+  });
+
+  it('asks the daemon for its extensions on every refresh, once', async () => {
+    const before = m.hits(/^GET \/v1\/extensions$/).length;
+    await app.refresh();
+    expect(m.hits(/^GET \/v1\/extensions$/).length).toBe(before + 1);
+  });
+
   it('clears the profiles when they fail to load', async () => {
     m.override['GET /v1/profiles'] = fail(500);
     await app.loadProfiles();
