@@ -7,6 +7,18 @@ afterEach(() => vi.useRealTimers());
 const CPR = '\x1b[24;1R';
 
 describe('replayGuard', () => {
+  it('reports whether a replay is in progress', () => {
+    vi.useFakeTimers();
+    const g = replayGuard(100);
+    expect(g.replaying()).toBe(false);
+    g.begin();
+    expect(g.replaying()).toBe(true);
+    vi.advanceTimersByTime(150);
+    expect(g.replaying()).toBe(false);
+    g.dispose();
+    vi.useRealTimers();
+  });
+
   it('drops the terminal reports xterm answers to replayed queries', () => {
     const g = replayGuard(100);
     g.begin();

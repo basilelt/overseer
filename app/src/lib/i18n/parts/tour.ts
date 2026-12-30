@@ -149,4 +149,7 @@ export const tourEn = {
   'tour.crossAgent.title': 'Agents call other agents',
   'tour.crossAgent.body': 'Any agent can now hand work to an agent of another CLI or provider, wait for its result, cancel it, or message another running session of the project, with no setting to change first. What it delegated, who runs it and what it cost shows in the side panel under Delegated.',
   'tour.crossAgent.phone': 'An agent can hand work to an agent of another CLI or provider by itself. Open the activity panel of a session to see what it delegated, who runs it and what it cost.',
+  'tour.kittyGraphics.title': 'Images in terminals',
+  'tour.kittyGraphics.body': 'Settings, Terminal has a new Terminal images option. Programs that draw with the kitty graphics protocol, such as kitten icat, plots and previews, now show their images inline, in the scrollback and after a reconnect. It is off by default; only direct transmission is accepted and memory is capped.',
+  'tour.kittyGraphics.phone': 'Open More, then Settings, Terminal, to turn on Terminal images. Programs that draw with the kitty graphics protocol then show their images inline. Off by default.',
 };
