@@ -1,9 +1,10 @@
 export const SLOT_TIMEOUT_MS = 3000;
 
-type Entry = { data?: string; open: boolean; timer?: ReturnType<typeof setTimeout> };
+type Entry = { data?: string; open: boolean };
 
 export class ReplyQueue {
   private line: Entry[] = [];
+  private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private write: (data: string) => unknown,
@@ -18,15 +19,34 @@ export class ReplyQueue {
   slot(): (data?: string) => void {
     const entry: Entry = { open: true };
     this.line.push(entry);
-    const settle = (data?: string) => {
+    this.arm();
+    return (data) => {
       if (!entry.open) return;
-      clearTimeout(entry.timer);
       entry.open = false;
       entry.data = data;
+      if (this.line[0] === entry) this.disarm();
       this.drain();
     };
-    entry.timer = setTimeout(() => settle(), this.timeout);
-    return settle;
+  }
+
+  dispose(): void {
+    this.disarm();
+    this.line = [];
+  }
+
+  private arm(): void {
+    if (this.timer || !this.line[0]?.open) return;
+    const head = this.line[0];
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      head.open = false;
+      this.drain();
+    }, this.timeout);
+  }
+
+  private disarm(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
   }
 
   private drain(): void {
@@ -34,6 +54,7 @@ export class ReplyQueue {
       const { data } = this.line.shift()!;
       if (data) this.emit(data);
     }
+    this.arm();
   }
 
   private emit(data: string): void {

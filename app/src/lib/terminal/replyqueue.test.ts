@@ -85,11 +85,34 @@ describe('ReplyQueue watchdog', () => {
     }
   });
 
-  it('leaves no timer behind once a slot settles', () => {
+  it('gives each slot its own timeout once it reaches the head', () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const q = new ReplyQueue((d) => void sent.push(d), 3000);
+      const a = q.slot();
+      const b = q.slot();
+      vi.advanceTimersByTime(2500);
+      a('A');
+      vi.advanceTimersByTime(1000);
+      b('B');
+      expect(sent).toEqual(['A', 'B']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs one timer however many slots are open, and none once settled or disposed', () => {
     vi.useFakeTimers();
     try {
       const q = new ReplyQueue(() => {});
-      q.slot()('x');
+      const slots = Array.from({ length: 20 }, () => q.slot());
+      expect(vi.getTimerCount()).toBe(1);
+      slots.forEach((s) => s('x'));
+      expect(vi.getTimerCount()).toBe(0);
+      q.slot();
+      expect(vi.getTimerCount()).toBe(1);
+      q.dispose();
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

@@ -473,6 +473,7 @@
       stopShown?.();
       link?.dispose();
       replay.dispose();
+      replies.dispose();
       painting.end();
       void kitty?.then((k) => k.dispose()).catch(() => {});
       kitty = null;

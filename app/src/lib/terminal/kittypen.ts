@@ -4,6 +4,12 @@ const SGR = 0x6d;
 const RIS = 0x63;
 const DECSC = 0x37;
 const DECRC = 0x38;
+const CSI_S = 0x73;
+const CSI_U = 0x75;
+const SET = 0x68;
+const RESET = 0x6c;
+const QUESTION = 0x3f;
+type Slot = [string | null, string | null];
 const MAX_CSI = 64;
 const decoder = new TextDecoder();
 
@@ -11,11 +17,13 @@ export class Pen {
   private fg: string | null = null;
   private bg: string | null = null;
   private tail: Uint8Array | null = null;
-  private saved: [string | null, string | null] = [null, null];
+  private slots: [Slot, Slot] = [[null, null], [null, null]];
+  private alt = 0;
 
   reset(): void {
     this.fg = this.bg = this.tail = null;
-    this.saved = [null, null];
+    this.slots = [[null, null], [null, null]];
+    this.alt = 0;
   }
 
   restore(): string {
@@ -36,9 +44,10 @@ export class Pen {
       if (i + 1 >= n) return void (this.tail = data.slice(i));
       if (data[i + 1] === RIS) {
         this.fg = this.bg = null;
-        this.saved = [null, null];
-      } else if (data[i + 1] === DECSC) this.saved = [this.fg, this.bg];
-      else if (data[i + 1] === DECRC) [this.fg, this.bg] = this.saved;
+        this.slots = [[null, null], [null, null]];
+        this.alt = 0;
+      } else if (data[i + 1] === DECSC) this.save();
+      else if (data[i + 1] === DECRC) this.load();
       if (data[i + 1] !== OPEN) {
         i = data.indexOf(ESC, i + 1);
         continue;
@@ -51,8 +60,36 @@ export class Pen {
         if (n - i <= MAX_CSI) this.tail = data.slice(i);
         return;
       }
+      const final = data[j];
+      if (final === CSI_S || final === CSI_U) {
+        if (j === i + 2) final === CSI_S ? this.save() : this.load();
+      } else if ((final === SET || final === RESET) && j === paramsEnd && data[i + 2] === QUESTION) this.mode(decoder.decode(data.subarray(i + 3, paramsEnd)), final === SET);
       if (data[j] === SGR && j === paramsEnd && (paramsEnd === i + 2 || data[i + 2] <= 0x3b)) this.apply(decoder.decode(data.subarray(i + 2, paramsEnd)));
       i = data.indexOf(ESC, j);
+    }
+  }
+
+  private save(): void {
+    this.slots[this.alt] = [this.fg, this.bg];
+  }
+
+  private load(): void {
+    [this.fg, this.bg] = this.slots[this.alt];
+  }
+
+  private mode(params: string, on: boolean): void {
+    for (const p of params.split(';')) {
+      if (p === '1048') on ? this.save() : this.load();
+      else if (p === '47' || p === '1047') this.alt = on ? 1 : 0;
+      else if (p === '1049') {
+        if (on) {
+          this.save();
+          this.alt = 1;
+        } else {
+          this.alt = 0;
+          this.load();
+        }
+      }
     }
   }
 

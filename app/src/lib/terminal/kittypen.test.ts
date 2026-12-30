@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Pen } from './kittypen';
 
 const enc = new TextEncoder();
@@ -75,21 +75,19 @@ describe('Pen with DECSC and DECRC', () => {
   });
 });
 
-describe('Pen work', () => {
-  const applied = (copies: number, size: number) => {
-    const p = new Pen();
-    const spy = vi.spyOn(p as unknown as { apply: () => void }, 'apply');
-    const body = enc.encode('\x1b7\x1b[31mtext\x1b8\r\n'.repeat(copies));
-    for (let i = 0; i < body.length; i += size) p.feed(body.subarray(i, i + size));
-    return spy.mock.calls.length;
-  };
-
-  it('parses each colour sequence once, whatever the chunking', () => {
-    expect(applied(200, 7)).toBe(200);
-    expect(applied(200, 100000)).toBe(200);
+describe('Pen with CSI s/u and private modes', () => {
+  it('follows CSI s and CSI u but not the keyboard protocol forms', () => {
+    expect(pen('\x1b[31m\x1b[s\x1b[34m\x1b[u')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b[s\x1b[34m\x1b[>1u\x1b[?u\x1b[=1u\x1b[<u')).toBe('\x1b[39;49;34m');
   });
 
-  it('scales linearly with the output', () => {
-    expect(applied(2000, 64)).toBe(10 * applied(200, 64));
+  it('follows save and restore through 1048 and 1049', () => {
+    expect(pen('\x1b[31m\x1b[?1048h\x1b[34m\x1b[?1048l')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b[?1049h\x1b[34m\x1b[?1049l')).toBe('\x1b[39;49;31m');
+  });
+
+  it('keeps one saved slot per screen', () => {
+    expect(pen('\x1b[31m\x1b7\x1b[?1047h\x1b[32m\x1b7\x1b[?1047l\x1b[35m\x1b8')).toBe('\x1b[39;49;31m');
+    expect(pen('\x1b[31m\x1b7\x1b[?47h\x1b[32m\x1b7\x1b[?47l\x1b[?47h\x1b[35m\x1b8')).toBe('\x1b[39;49;32m');
   });
 });

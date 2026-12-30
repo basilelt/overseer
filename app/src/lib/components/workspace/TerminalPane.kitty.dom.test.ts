@@ -7,7 +7,6 @@ const tap = vi.fn();
 const attachTerm = vi.fn(() => ({ write() {}, close() {}, resize() {} }));
 
 vi.mock('../../terminal/terminal', () => {
-  const fake = (): unknown => new Proxy(function () {}, { get: (_t, k) => (k === 'then' ? undefined : k === 'cols' || k === 'rows' ? 80 : fake()), apply: () => fake(), construct: () => fake() as object });
   const Terminal = function () {
     return new Proxy({ cols: 80, rows: 24 }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
   };
@@ -31,13 +30,13 @@ afterEach(() => {
   document.body.innerHTML = '';
   settings.kittyGraphics = false;
   tap.mockReset();
+  attachTerm.mockClear();
 });
 
 async function open() {
   comp = mount(TerminalPane, { target: document.body, props: { termId: 't1', focused: true } });
   flushSync();
-  for (let i = 0; i < 20; i++) await Promise.resolve();
-  await vi.waitFor(() => expect(true).toBe(true));
+  await vi.waitFor(() => expect(attachTerm).toHaveBeenCalled());
 }
 
 describe('TerminalPane kitty graphics option', () => {
