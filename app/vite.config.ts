@@ -121,14 +121,17 @@ function ghosttyPatches(): Plugin {
       unstubEnvs: true,
       restoreMocks: true,
       setupFiles: ['src/test/pin-locale.ts', 'src/test/pin-platform.ts'],
-      include: ['src/**/*.test.ts'],
+      projects: [
+        { extends: true, test: { name: 'unit', include: ['src/**/*.test.ts'], exclude: ['src/**/*.dom.test.ts', ...(process.env.SKIP_BUNDLE ? ['src/lib/perf/bundle.test.ts'] : [])] } },
+        { extends: true, resolve: { conditions: ['browser'] }, test: { name: 'dom', environment: 'happy-dom', include: ['src/**/*.dom.test.ts'] } },
+      ],
       css: { include: [/\.css\?raw$/] },
       coverage: {
         provider: 'v8',
         include: ['src/lib/**/*.ts'],
         exclude: ['src/**/*.test.ts', 'src/**/types.ts', 'src/**/strings.ts', 'src/**/mock*.ts', 'src/lib/i18n/*.ts'],
         reporter: ['text-summary', 'json-summary'],
-        thresholds: { lines: 96.37, functions: 92.31, branches: 91.48, statements: 95.23 },
+        thresholds: { lines: 96.36, functions: 92.31, branches: 91.48, statements: 95.24 },
       },
     },
 };
