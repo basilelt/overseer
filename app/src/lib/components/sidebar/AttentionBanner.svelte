@@ -34,7 +34,7 @@
   .head {
     font-size: var(--fs-xs);
     font-weight: 600;
-    color: var(--state-attention);
+    color: var(--attention-ink);
   }
   .item {
     display: flex;

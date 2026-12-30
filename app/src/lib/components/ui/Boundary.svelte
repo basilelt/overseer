@@ -61,7 +61,7 @@
     width: min(420px, calc(100vw - 32px));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.25);
+    box-shadow: var(--shadow-float);
   }
   p {
     margin: 0;

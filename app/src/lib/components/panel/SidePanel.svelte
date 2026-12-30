@@ -437,7 +437,7 @@
     gap: 6px;
     margin-top: 8px;
     font-size: var(--fs-sm);
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .badge::before {
     content: '';

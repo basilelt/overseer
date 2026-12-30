@@ -20,7 +20,7 @@
     padding: 0 6px;
     border-radius: var(--radius-md);
     background: var(--c);
-    color: #0b0b0c;
+    color: var(--black);
     font-size: var(--fs-xs);
     font-weight: 700;
     text-align: center;

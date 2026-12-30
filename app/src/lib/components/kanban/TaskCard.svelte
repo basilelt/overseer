@@ -449,7 +449,7 @@
     color: var(--st-working);
   }
   .status.input {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .status.input .dot {
     width: 6px;

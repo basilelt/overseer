@@ -47,7 +47,7 @@
     width: 100%;
     background: var(--text-3);
     opacity: 0.55;
-    border-radius: 2px 2px 0 0;
+    border-radius: var(--radius-xs) var(--radius-xs) 0 0;
   }
   .col.last .fill {
     background: var(--accent, var(--text-2));

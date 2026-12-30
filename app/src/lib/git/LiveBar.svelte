@@ -370,7 +370,7 @@
     justify-content: center;
   }
   .btn.danger {
-    color: #fff;
+    color: var(--white);
     background: var(--st-failed);
     border-color: var(--st-failed);
   }

@@ -42,7 +42,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-pill);
     background: var(--surface);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+    box-shadow: var(--shadow-pop);
     font-size: var(--fs-sm);
     white-space: nowrap;
   }

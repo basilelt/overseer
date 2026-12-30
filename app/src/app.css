@@ -10,13 +10,15 @@
   --border-strong: #d4d4d8;
   --text: #18181b;
   --text-2: #52525b;
-  --text-3: #6b6b74;
+  --text-3: #62626b;
   --accent: #2563eb;
   --accent-hover: color-mix(in srgb, var(--accent) 82%, black);
   --accent-fg: #ffffff;
+  --accent-solid: var(--accent);
   --accent-soft: color-mix(in srgb, var(--accent) 8%, transparent);
   --focus: color-mix(in srgb, var(--accent) 45%, transparent);
   --st-input: #16a34a;
+  --st-input-ink: #15803d;
   --st-working: #2563eb;
   --st-testing: #9333ea;
   --st-failed: #dc2626;
@@ -28,6 +30,7 @@
   --note-border: #fde68a;
   --state-running: #3fb950;
   --state-attention: #f0883e;
+  --attention-ink: #b45309;
   --state-open: #58a6ff;
   --state-paused: #a371f7;
   --state-closed: var(--st-held);
@@ -39,10 +42,10 @@
   --overlay: rgba(9, 9, 11, 0.32);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--border);
   --diff-add-bg: rgba(22, 163, 74, 0.1);
-  --diff-add: #15803d;
+  --diff-add: #166534;
   --diff-del-bg: rgba(220, 38, 38, 0.08);
   --diff-del: #b91c1c;
-  --diff-hunk: #6366f1;
+  --diff-hunk: #4f46e5;
   --term-bg: var(--bg);
   --term-fg: var(--text);
   --lane-0: #7c7c86;
@@ -66,6 +69,10 @@
   --link-out: #2563eb;
   --link-in: #c2410c;
   --link-cross: #7c3aed;
+  --white: #ffffff;
+  --black: #000000;
+  --shadow-pop: 0 8px 24px rgb(0 0 0 / 0.18);
+  --shadow-float: 0 12px 32px rgb(0 0 0 / 0.25);
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --radius-xs: 2px;
@@ -85,7 +92,7 @@
   --fs-2xl: 18px;
   --warn: #b45309;
   --hl-keyword: #a626a4;
-  --hl-string: #2f7a3a;
+  --hl-string: #276a31;
   --hl-number: #b45309;
   --hl-comment: #8b8b94;
   --hl-title: #2557c7;
@@ -127,13 +134,16 @@
   --border-strong: #2f2f34;
   --text: #ededef;
   --text-2: #a1a1aa;
-  --text-3: #63636b;
+  --text-3: #8a8a94;
   --accent: #3b82f6;
   --accent-hover: color-mix(in srgb, var(--accent) 70%, white);
   --accent-fg: #ffffff;
+  --accent-solid: color-mix(in srgb, var(--accent) 55%, #1d4ed8);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --focus: color-mix(in srgb, var(--accent) 55%, transparent);
   --st-input: #22c55e;
+  --st-input-ink: var(--st-input);
+  --attention-ink: var(--state-attention);
   --st-working: #3b82f6;
   --st-testing: #a855f7;
   --st-failed: #ef4444;
@@ -184,6 +194,7 @@
 }
 
 :root[data-palette='custom'] {
+  --accent-solid: var(--accent);
   --bg-subtle: color-mix(in srgb, var(--bg) 97%, var(--text));
   --surface-2: color-mix(in srgb, var(--surface) 98%, var(--text));
   --surface-hover: color-mix(in srgb, var(--surface) 96%, var(--text));
@@ -198,6 +209,7 @@
 }
 
 :root[data-theme='dark'][data-palette='graphite'] {
+  --accent-solid: var(--accent);
   --bg: #202124;
   --bg-subtle: #25262A;
   --surface: #292B30;
@@ -230,6 +242,7 @@
 }
 
 :root[data-theme='dark'][data-palette='solarized'] {
+  --accent-solid: var(--accent);
   --bg: #002b36;
   --bg-subtle: #04313D;
   --surface: #073642;
@@ -371,8 +384,8 @@ input.switch:focus-visible {
 }
 
 input.switch:checked {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
 }
 
 input.switch:checked::after {
@@ -456,8 +469,8 @@ input.switch:disabled {
 }
 
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
   color: var(--accent-fg);
 }
 

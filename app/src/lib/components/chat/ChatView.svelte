@@ -486,7 +486,7 @@
     gap: 10px;
   }
   .phone .list {
-    padding: 10px 10px 12px;
+    padding: 10px 16px 12px;
   }
   .list :global(button) {
     user-select: none;

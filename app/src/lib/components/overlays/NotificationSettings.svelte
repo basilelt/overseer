@@ -220,7 +220,7 @@
   .days button.on {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--accent-fg, #fff);
+    color: var(--accent-fg);
   }
   .quiet {
     margin-top: 8px;

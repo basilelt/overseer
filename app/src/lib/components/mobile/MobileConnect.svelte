@@ -430,7 +430,7 @@
   .badge {
     flex: none;
     font-size: var(--fs-sm);
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .stack {
     display: flex;
@@ -563,7 +563,7 @@
     color: var(--text-3);
   }
   .steps li.done {
-    color: var(--st-input);
+    color: var(--st-input-ink);
   }
   .steps li.active {
     color: var(--text);

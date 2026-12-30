@@ -58,7 +58,7 @@
     margin: 0;
   }
   .faint.small {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   .check {
     display: flex;
@@ -71,7 +71,7 @@
   }
   .check small {
     color: var(--text-3);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-sm);
   }
   .spacer {
     flex: 1;

@@ -377,7 +377,7 @@
     padding: 0 4px;
     border-radius: var(--radius-md);
     background: var(--st-input);
-    color: #fff;
+    color: var(--white);
     font-size: var(--fs-xs);
     font-weight: 600;
     line-height: 17px;
