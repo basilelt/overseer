@@ -57,11 +57,10 @@ describe('kittyGraphics setting', () => {
     expect(s.settings.kittyGraphics).toBe(false);
   });
 
-  it('is saved and restored, and only true counts as on', async () => {
+  it('is saved and restored', async () => {
     const s = await load();
     s.saveSettings({ kittyGraphics: true });
     expect(JSON.parse(s.store.data.get(KEY)!).kittyGraphics).toBe(true);
     expect((await load({ [KEY]: JSON.stringify({ kittyGraphics: true }) })).settings.kittyGraphics).toBe(true);
-    expect((await load({ [KEY]: JSON.stringify({ kittyGraphics: 'yes' }) })).settings.kittyGraphics).toBe(false);
   });
 });

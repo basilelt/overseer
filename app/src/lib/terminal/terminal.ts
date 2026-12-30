@@ -110,7 +110,7 @@ export interface GhosttyRuntime {
 let loading: Promise<GhosttyRuntime> | null = null;
 
 export function loadGhostty(): Promise<GhosttyRuntime> {
-  loading ??= Promise.all([import('ghostty-web'), import('./termgl'), import('./termrender'), import('./kittypaint')]).then(async ([mod, { attachOverlay, installWebglRenderer, webglMode }, render, { installKittyImages }]) => {
+  loading ??= Promise.all([import('ghostty-web'), import('./termgl'), import('./termrender')]).then(async ([mod, { attachOverlay, installWebglRenderer, webglMode }, render]) => {
     const { installBlankCellSkip, installBlankResize, installDeferredRender, installOnDemandRendering, installWholeLineViewport } = render;
     installOnDemandRendering(mod);
     installBlankResize(mod);
@@ -119,7 +119,6 @@ export function loadGhostty(): Promise<GhosttyRuntime> {
     const gl = webglMode();
     installWebglRenderer(mod, (r) => attachOverlay(r, gl === 'force'), () => gl !== 'off' || settings.gpuTerminal);
     installDeferredRender(mod);
-    installKittyImages(mod);
     return { mod, ghostty: await mod.Ghostty.load(wasmUrl), scheduler: render.scheduler };
   });
   return loading;

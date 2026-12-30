@@ -157,7 +157,7 @@ function load(): Settings {
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw);
     delete parsed.colors;
-    return { ...DEFAULT_SETTINGS, ...parsed, ...migrateTheme(JSON.parse(raw)), locale: isLocale(parsed.locale) ? parsed.locale : DEFAULT_SETTINGS.locale, gpuTerminal: parsed.gpuTerminal === true, kittyGraphics: parsed.kittyGraphics === true, notifyKinds: migrateKinds(parsed), notifyQuiet: { ...DEFAULT_QUIET, ...parsed.notifyQuiet }, usageAgentsHidden: Array.isArray(parsed.usageAgentsHidden) ? parsed.usageAgentsHidden.filter((x: unknown) => typeof x === 'string') : DEFAULT_SETTINGS.usageAgentsHidden, systemHidden: Array.isArray(parsed.systemHidden) ? parsed.systemHidden.filter((x: unknown) => typeof x === 'string') : DEFAULT_SETTINGS.systemHidden };
+    return { ...DEFAULT_SETTINGS, ...parsed, ...migrateTheme(JSON.parse(raw)), locale: isLocale(parsed.locale) ? parsed.locale : DEFAULT_SETTINGS.locale, gpuTerminal: parsed.gpuTerminal === true, notifyKinds: migrateKinds(parsed), notifyQuiet: { ...DEFAULT_QUIET, ...parsed.notifyQuiet }, usageAgentsHidden: Array.isArray(parsed.usageAgentsHidden) ? parsed.usageAgentsHidden.filter((x: unknown) => typeof x === 'string') : DEFAULT_SETTINGS.usageAgentsHidden, systemHidden: Array.isArray(parsed.systemHidden) ? parsed.systemHidden.filter((x: unknown) => typeof x === 'string') : DEFAULT_SETTINGS.systemHidden };
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

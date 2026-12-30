@@ -11,7 +11,7 @@ const MARKER_CHAR = String.fromCodePoint(0x10fffc);
 export function routeCopies(sm: CopyHost | undefined, copy: (text: string) => Promise<void>) {
   if (!sm?.copyToClipboard) return;
   sm.copyToClipboard = (text) => {
-    if (text) copy(text.includes(MARKER_CHAR) ? text.replaceAll(MARKER_CHAR, ' ').replace(/ +$/gm, '') : text).catch(() => {});
+    if (text) copy(text.replaceAll(MARKER_CHAR, ' ')).catch(() => {});
   };
 }
 
