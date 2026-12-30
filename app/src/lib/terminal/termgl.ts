@@ -1,5 +1,6 @@
 import type { GhosttyCell } from 'ghostty-web';
 import { readItem, KEY_RENDERER } from '../storage';
+import { MARKER } from './kittycells';
 
 const BOLD = 1;
 const ITALIC = 2;
@@ -121,6 +122,8 @@ export function packRow(cells: readonly GhosttyCell[], row: number, cols: number
     let br = inv ? cell.fg_r : cell.bg_r;
     let bg = inv ? cell.fg_g : cell.bg_g;
     let bb = inv ? cell.fg_b : cell.bg_b;
+    const mark = cell.codepoint === MARKER;
+    if (mark) br = bg = bb = 0;
     if (sel) [br, bg, bb] = style.selBg;
     if (sel || br || bg || bb) {
       out[o] = br;
@@ -139,7 +142,7 @@ export function packRow(cells: readonly GhosttyCell[], row: number, cols: number
     out[o + 6] = fb;
     out[o + 7] = alpha;
     const cp = cell.codepoint;
-    if (cp > 32 || cell.grapheme_len > 0) {
+    if (!mark && (cp > 32 || cell.grapheme_len > 0)) {
       const g = style.glyph(style.text(cell, c), (cell.flags & BOLD) !== 0, (cell.flags & ITALIC) !== 0, fr * 299 + fg * 587 + fb * 114 < 128000);
       if (g.slot >= 0 && g.slot < NO_GLYPH) {
         u16[c * 6 + 4] = g.slot;

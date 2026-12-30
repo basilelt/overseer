@@ -22,24 +22,44 @@ describe('replayGuard', () => {
   it('drops the terminal reports xterm answers to replayed queries', () => {
     const g = replayGuard(100);
     g.begin();
-    expect(g.allow(CPR)).toBe(false);
-    expect(g.allow('\x1b[0n')).toBe(false);
-    expect(g.allow('\x1b[?62;4c')).toBe(false);
+    expect(g.strip(CPR)).toBe('');
+    expect(g.strip('\x1b[0n')).toBe('');
+    expect(g.strip('\x1b[?62;4c')).toBe('');
+  });
+
+  it('never forwards the replies the daemon already gives', () => {
+    const g = replayGuard(100);
+    expect(g.strip('\x1b[?62;22c')).toBe('');
+    expect(g.strip('\x1b[>1;10;0c')).toBe('');
+    expect(g.strip('\x1b[0n')).toBe('');
+    expect(g.strip(CPR)).toBe(CPR);
+    expect(g.strip('\x1b[1;2R')).toBe('\x1b[1;2R');
+    expect(g.strip('c')).toBe('c');
+  });
+
+  it('strips each report out of several answered at once and keeps the rest', () => {
+    const g = replayGuard(100);
+    const all = `\x1b[?62;22c\x1b[>1;10;0c\x1b[0n${CPR}`;
+    expect(g.strip(all)).toBe(CPR);
+    g.begin();
+    expect(g.strip(all)).toBe('');
+    expect(g.strip(`a${all}b`)).toBe('ab');
   });
 
   it('lets typed input through during the replay', () => {
     const g = replayGuard(100);
     g.begin();
-    expect(g.allow('a')).toBe(true);
-    expect(g.allow('\x1b[A')).toBe(true);
-    expect(g.allow('\r')).toBe(true);
+    expect(g.strip('a')).toBe('a');
+    expect(g.strip('\x1b[A')).toBe('\x1b[A');
+    expect(g.strip('\r')).toBe('\r');
   });
 
   it('lets live reports through once the replay has gone quiet', () => {
     const g = replayGuard(100);
     g.begin();
     vi.advanceTimersByTime(100);
-    expect(g.allow(CPR)).toBe(true);
+    expect(g.strip(CPR)).toBe(CPR);
+    expect(g.strip('\x1b[?62;22c')).toBe('');
   });
 
   it('stays closed while replay chunks keep arriving', () => {
@@ -48,17 +68,17 @@ describe('replayGuard', () => {
     vi.advanceTimersByTime(80);
     g.chunk();
     vi.advanceTimersByTime(80);
-    expect(g.allow(CPR)).toBe(false);
+    expect(g.strip(CPR)).toBe('');
     vi.advanceTimersByTime(30);
-    expect(g.allow(CPR)).toBe(true);
+    expect(g.strip(CPR)).toBe(CPR);
   });
 
   it('allows everything before the first attach and after dispose', () => {
     const g = replayGuard(100);
-    expect(g.allow(CPR)).toBe(true);
+    expect(g.strip(CPR)).toBe(CPR);
     g.begin();
     g.dispose();
-    expect(g.allow(CPR)).toBe(true);
+    expect(g.strip(CPR)).toBe(CPR);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -69,7 +89,7 @@ describe('replayGuard', () => {
     expect(vi.getTimerCount()).toBe(1);
     vi.advanceTimersByTime(100);
     g.begin();
-    expect(g.allow(CPR)).toBe(false);
+    expect(g.strip(CPR)).toBe('');
   });
 });
 

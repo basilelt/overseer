@@ -122,6 +122,15 @@ describe('acp reducer', () => {
     expect(v.blocks[0]).toMatchObject({ kind: 'permission', outcome: { outcome: 'selected', optionId: 'allow' } });
   });
 
+  it.each(['starting', 'stopped', 'failed'])('cancels a permission the agent can no longer answer when the session goes %s', (state) => {
+    seq = 0;
+    const options = [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }];
+    const v = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [{ type: 'text', text: 'x' }] }), ev({ t: 'permission', reqId: 'p1', toolCall: { toolCallId: 'c' }, options }), ev({ t: 'state', state })]);
+    expect(pendingAsks(v)).toEqual([]);
+    expect(v.busy).toBe(state === 'starting');
+    expect(v.blocks[1]).toMatchObject({ kind: 'permission', outcome: { outcome: 'cancelled' } });
+  });
+
   it('ignores a resolution for an unknown request', () => {
     seq = 0;
     const v = reduce(EMPTY_VIEW, [ev({ t: 'permission_resolved', reqId: 'nope', outcome: { outcome: 'cancelled' } })]);
@@ -189,5 +198,21 @@ describe('acp reducer', () => {
     const stale = reduce(EMPTY_VIEW, [ev({ t: 'prompt', turn: 1, content: [] }), upd({ sessionUpdate: 'tool_call', toolCallId: 'a', status: 'in_progress' }), ev({ t: 'state', state: 'starting' }), ev({ t: 'state', state: 'ready' })]);
     expect(stale.busy).toBe(false);
     expect((stale.blocks[1] as { call: { status?: string } }).call.status).toBe('failed');
+  });
+});
+
+describe('acp reducer plan across turns', () => {
+  it('clears the previous turn plan when a new prompt starts', () => {
+    seq = 0;
+    const a = reduce(EMPTY_VIEW, [upd({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'completed' }] })]);
+    expect(a.plan).toHaveLength(1);
+    const b = reduce(a, [ev({ t: 'prompt', content: [{ type: 'text', text: 'next' }] })]);
+    expect(b.plan).toEqual([]);
+  });
+
+  it('keeps a plan sent during the new turn', () => {
+    seq = 0;
+    const a = reduce(EMPTY_VIEW, [ev({ t: 'prompt', content: [] }), upd({ sessionUpdate: 'plan', entries: [{ content: 'a', status: 'pending' }] })]);
+    expect(a.plan).toHaveLength(1);
   });
 });
