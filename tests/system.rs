@@ -74,3 +74,27 @@ fn system_snapshot_history_agents_and_stream() {
     assert!(buf.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"));
     assert!(buf.contains("event: system.sample\ndata: "), "{buf}");
 }
+
+#[test]
+fn system_reports_gpu_shape_and_history_fields() {
+    let app = App::new("system-gpu", json!({}));
+    let v = app.ok("GET", "/v1/system", serde_json::Value::Null);
+    let cur = &v["current"];
+    let gpus = cur["gpus"].as_array().expect("gpus is always an array");
+    for g in gpus {
+        assert!(g["id"].is_string() && g["name"].is_string());
+        assert!(["nvidia", "amd", "intel", "apple"].contains(&g["vendor"].as_str().unwrap()));
+        assert!(g["util"].is_null() || g["util"].as_f64().unwrap() <= 100.0);
+        if let (Some(u), Some(t)) = (g["vramUsed"].as_u64(), g["vramTotal"].as_u64()) {
+            assert!(u <= t, "{g}");
+        }
+    }
+    assert!(cur["top"]["gpu"].is_array());
+    let last = v["history"].as_array().unwrap().last().unwrap();
+    assert!(last.get("gpu").is_some());
+    assert!(last["vramUsed"].is_u64() && last["vramTotal"].is_u64());
+    assert_eq!(
+        last["gpu"].is_number(),
+        !gpus.is_empty() && gpus.iter().any(|g| g["util"].is_number())
+    );
+}
