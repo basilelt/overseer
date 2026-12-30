@@ -139,10 +139,25 @@ fn a_missing_slow_or_failing_browser_is_reported() {
     let (code, v) = app.req("POST", &format!("{base}/capture"), json!({"url": url}));
     assert_eq!(code, 500, "{v}");
 
+    let bin = d.join("bare-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["git", "sh", "env"] {
+        for dir in ["/usr/bin", "/bin"] {
+            let src = Path::new(dir).join(tool);
+            if src.exists() {
+                let _ = std::os::unix::fs::symlink(&src, bin.join(tool));
+                break;
+            }
+        }
+    }
     let bare = App::with_env(
         "proof-nobrowser-path",
         json!({"autoConcurrency": 0}),
-        &[("OVERSEER_PROOF_BROWSER", "")],
+        &[
+            ("OVERSEER_PROOF_BROWSER", ""),
+            ("PATH", bin.to_str().unwrap()),
+            ("PLAYWRIGHT_BROWSERS_PATH", d.to_str().unwrap()),
+        ],
     );
     let wt = bare.fx.base.join("p");
     std::fs::create_dir_all(&wt).unwrap();
