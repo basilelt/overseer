@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockDaemon } from '../daemon/mock';
 import { DaemonError } from '../daemon/client';
 import type { Proof, ProofFile } from '../types';
-import { app } from '../state.svelte';
 import { dataUrl, seen } from './proof';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -77,7 +76,7 @@ describe('proof routes of the mock daemon', () => {
     const [first] = (await api.taskProofs(task.id)).proofs;
     await api.deleteProof(task.id, first.id);
     expect((await api.taskProofs(task.id)).proofs.length).toBe(2);
-    expect(types).toContain('proof.removed');
+    expect(types).toContain('task.updated');
     await expect(api.deleteProof(task.id, first.id)).rejects.toBeInstanceOf(DaemonError);
   });
 
@@ -86,20 +85,5 @@ describe('proof routes of the mock daemon', () => {
     const bare = m.tasks.find((t) => !m.proofs.has(t.id))!;
     expect((await api.taskProofs(bare.id)).proofs).toEqual([]);
     await expect(api.taskProofs('missing')).rejects.toBeInstanceOf(DaemonError);
-  });
-});
-
-describe('proof events', () => {
-  it('reach the listeners of the task they name', () => {
-    const fn = vi.fn();
-    const off = app.onProof(fn);
-    const event = (type: string, data: object) => ({ type, data }) as never;
-    app.onEvent(event('proof.added', { taskId: 't1' }));
-    app.onEvent(event('proof.removed', { taskId: 't2', id: 'p' }));
-    app.onEvent(event('proof.added', {}));
-    expect(fn.mock.calls).toEqual([['t1'], ['t2']]);
-    off();
-    app.onEvent(event('proof.added', { taskId: 't3' }));
-    expect(fn).toHaveBeenCalledTimes(2);
   });
 });

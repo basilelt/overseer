@@ -670,11 +670,6 @@ class AppState {
         });
       return null;
     }
-    if (e.type.startsWith('proof.')) {
-      const id = e.data?.taskId;
-      if (id) after.push(() => this.proofListeners.forEach((l) => l(id)));
-      return null;
-    }
     if (e.type === 'task.message') {
       if (e.data?.message?.id)
         after.push(() => {
@@ -732,13 +727,6 @@ class AppState {
   }
 
   private chatListeners = new Set<(d: { lineId: string; cursor: number }) => void>();
-
-  private proofListeners = new Set<(taskId: string) => void>();
-
-  onProof(fn: (taskId: string) => void): () => void {
-    this.proofListeners.add(fn);
-    return () => this.proofListeners.delete(fn);
-  }
 
   private messageListeners = new Set<(m: TaskMessage) => void>();
 

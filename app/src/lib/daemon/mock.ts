@@ -1950,7 +1950,7 @@ export class MockDaemon implements DaemonClient {
     if (!hit) throw new DaemonError(404, 'no such proof');
     if (method === 'DELETE') {
       this.proofs.set(id, all.filter((p) => p !== hit));
-      this.emit('proof.removed', { taskId: id, id: proof });
+      this.emit('task.updated', { task: this.findTask(id) });
       return { deleted: proof };
     }
     return { id: proof, mime: hit.meta.mime, kind: hit.meta.kind, data: hit.data };

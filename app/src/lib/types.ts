@@ -450,8 +450,6 @@ export type EventType =
   | 'task.updated'
   | 'task.deleted'
   | 'task.message'
-  | 'proof.added'
-  | 'proof.removed'
   | 'review.failed'
   | 'profiles.changed'
   | 'station.online'

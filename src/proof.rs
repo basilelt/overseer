@@ -185,8 +185,15 @@ fn record(ctx: &Ctx, n: New, from: &Path) -> Res<Value> {
             (500, format!("{}: {e}", meta.display()))
         })?;
     evict(&dir);
-    crate::board::publish("proof.added", json!({"taskId": n.task.id, "proof": v}));
+    changed(ctx, n.task);
     Ok(v)
+}
+
+fn changed(ctx: &Ctx, t: &crate::tasks::Task) {
+    crate::board::publish(
+        "task.updated",
+        json!({"task": t.to_json(&ctx.config.station_id)}),
+    );
 }
 
 fn name_of(body: &Value, fallback: &str) -> String {
@@ -458,7 +465,9 @@ pub fn delete(ctx: &Ctx, task: &str, id: &str) -> Res<Value> {
         return Err((404, "no such proof".into()));
     }
     remove_proof(&task_dir(ctx, task), id);
-    crate::board::publish("proof.removed", json!({"taskId": task, "id": id}));
+    if let Ok(t) = task_exists(ctx, task) {
+        changed(ctx, &t);
+    }
     Ok(json!({"deleted": id}))
 }
 

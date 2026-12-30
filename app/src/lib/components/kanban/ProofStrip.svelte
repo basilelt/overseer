@@ -10,7 +10,6 @@
   import { onBack } from '../../mobile/back';
   import { t } from '../../i18n.svelte';
   import '../../i18n/parts/proof.use';
-  import { relTime } from '../../kanban/kanban';
   import { dataUrl, seen } from '../../proof/proof';
   import type { Proof, ProofFile } from '../../types';
 
@@ -71,8 +70,8 @@
     void load();
   });
 
-  const off = app.onProof((id) => {
-    if (id === taskId) void load();
+  const off = app.onChange((_, __, e) => {
+    if (e.type === 'task.updated' && (e.data?.task?.id ?? e.data?.id) === taskId) void load();
   });
   onDestroy(off);
 
@@ -109,11 +108,6 @@
     e.stopPropagation();
     e.preventDefault();
     open = null;
-  }
-
-  function ago(iso: string): string {
-    const r = relTime(iso);
-    return r.key === 'time.now' ? t(r.key) : t(r.key, { n: r.n });
   }
 
   $effect(() => (open ? holdPopup() : undefined));
@@ -155,7 +149,7 @@
       <header>
         <div class="who">
           <strong>{p.name}</strong>
-          <span class="faint">{ago(p.createdAt)}{p.commit ? ` · ${p.commit}` : ''}</span>
+          <span class="faint">{new Date(p.createdAt).toLocaleString()}{p.commit ? ` · ${p.commit}` : ''}</span>
         </div>
         <button class="btn danger small" disabled={busy} onclick={() => remove(p)}><Trash2 size={12} />{t('proofs.delete')}</button>
         <button class="icon-btn" aria-label={t('common.close')} onclick={() => (open = null)}><X size={16} /></button>
