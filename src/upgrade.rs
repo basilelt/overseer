@@ -414,6 +414,7 @@ mod unix {
                 "overseer daemon: some terminal readers did not pause before the upgrade",
             );
         }
+        crate::extensions::stop_all(Duration::from_secs(3));
         let st = snapshot(p.epoch);
         let fds = fds(&st);
         for &fd in &fds {
@@ -437,6 +438,7 @@ mod unix {
         }
         let _ = std::fs::remove_file(&p.file);
         crate::term::thaw();
+        crate::extensions::resume_workers();
         UPGRADING.store(false, Ordering::SeqCst);
         let msg = format!(
             "overseer daemon: hot upgrade to {} ({}) failed: {failed}; still serving {OWN}",

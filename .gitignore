@@ -10,4 +10,3 @@ app/src-tauri/target/
 app/src-tauri/gen/schemas/
 app/src-tauri/resources/
 __pycache__/
-ext/examples/hello/Cargo.lock
