@@ -969,6 +969,7 @@ pub fn delete(ctx: &Ctx, id: &str) -> Res<Value> {
             format!("task #{} still runs in term {}", t.number, term.info().id),
         ));
     }
+    crate::delegation::stop_acp_children(&[id.to_string()]);
     let dependents = remove(&reg, id)?;
     purge_files(ctx, id);
     publish("task.deleted", json!({"id": id}));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FRAME_MS, Vad } from './vad';
+import { ECHO_TAIL, FRAME_MS, Vad } from './vad';
 
 const feed = (v: Vad, level: number, ms: number) => {
   const out: (string | null)[] = [];
@@ -86,12 +86,111 @@ describe('Vad', () => {
     expect(feed(v, 0.3, 400)).toEqual(['start']);
   });
 
+  it('measures the playback from the moment the speech engine really starts, however late that is', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.003, 3000);
+    v.anchorEcho();
+    let events = 0;
+    for (let i = 0; i < 600; i++) if (v.push(0.04 + 0.03 * Math.abs(Math.sin(i / 7)))) events++;
+    expect(events).toBe(0);
+    expect(v.echoLevel).toBeGreaterThan(0.05);
+  });
+
+  it('takes a playback that starts late for the user when the start was not announced', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.003, 3000);
+    expect(feed(v, 0.07, 600)).toContain('start');
+  });
+
+  it('ignores an echo anchor when not speaking', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.anchorEcho();
+    expect(feed(v, 0.1, 400)).toEqual(['pre', 'start']);
+  });
+
+  it('keeps discounting the playback that is still sounding after the engine says it ended', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 1000);
+    v.setStrict(false);
+    expect(feed(v, 0.06, 900)).toEqual([]);
+  });
+
+  it('hears a clearly louder user inside the tail', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 1000);
+    v.setStrict(false);
+    expect(feed(v, 0.4, 500)).toContain('start');
+  });
+
+  it('hears a user who answers at a similar level right after the reply', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    expect(feed(v, 0.12, 600)).toContain('start');
+  });
+
+  it('does not re-arm the tail when strict is released twice', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    feed(v, 0.05, 400);
+    v.setStrict(false);
+    feed(v, 0.003, (ECHO_TAIL + 5) * FRAME_MS);
+    expect(feed(v, 0.1, 400)).toContain('start');
+  });
+
+  it('starts the next session non-strict after a recalibrating reset during the tail', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.05, 1500);
+    v.setStrict(false);
+    v.reset(true);
+    feed(v, 0.003, 600);
+    expect(feed(v, 0.1, 300)).toContain('start');
+  });
+
+  it('listens normally again once the tail has passed', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 1000);
+    v.setStrict(false);
+    feed(v, 0.003, (ECHO_TAIL + 5) * FRAME_MS);
+    expect(feed(v, 0.1, 400)).toContain('start');
+  });
+
+  it('does not delay a user who is already speaking when the playback ends', () => {
+    const v = new Vad();
+    feed(v, 0.003, 500);
+    v.setStrict(true);
+    feed(v, 0.06, 1000);
+    feed(v, 0.4, 500);
+    expect(v.speaking).toBe(true);
+    v.setStrict(false);
+    expect(v.echoLevel).toBe(0);
+  });
+
   it('forgets the playback level when the assistant stops talking', () => {
     const v = new Vad();
     feed(v, 0.003, 500);
     v.setStrict(true);
     feed(v, 0.06, 400);
     v.setStrict(false);
+    feed(v, 0.003, ECHO_TAIL * FRAME_MS + 200);
     expect(v.echoLevel).toBe(0);
     feed(v, 0.003, 300);
     expect(feed(v, 0.1, 300)).toContain('start');

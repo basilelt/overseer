@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import type { Component } from 'svelte';
+import { readFileSync } from 'node:fs';
 import type { Block } from './reduce';
 
 type Ask = Extract<Block, { kind: 'permission' }>;
@@ -39,5 +40,14 @@ describe('permission card', () => {
     const c = html(ask({ outcome: 'cancelled' }));
     expect(c).toContain('Cancelled');
     expect(c).not.toContain('data-option');
+  });
+});
+
+describe('permission card on a phone', () => {
+  it('centres the label of the stretched touch buttons', () => {
+    const src = readFileSync(new URL('./AcpAsk.svelte', import.meta.url), 'utf8');
+    const rule = src.match(/:global\(\.phone\) \.opts \.btn \{([^}]*)\}/)?.[1] ?? '';
+    expect(rule).toContain('min-height: 44px');
+    expect(rule).toContain('justify-content: center');
   });
 });

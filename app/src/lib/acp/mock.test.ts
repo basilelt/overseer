@@ -206,4 +206,12 @@ describe('mock acp daemon', () => {
     for (let i = 0; i < 16; i++) await a.acpStart({ agent: 'goose', cwd: '/w' });
     expect((await err(a.acpStart({ agent: 'goose', cwd: '/w' }))).status).toBe(429);
   });
+
+  it('refuses to resume or prompt a stopped session while the cap is full', async () => {
+    const first = await a.acpStart({ agent: 'goose', cwd: '/w' });
+    await a.acpStop(first.id);
+    for (let i = 0; i < 16; i++) await a.acpStart({ agent: 'goose', cwd: '/w' });
+    expect((await err(a.acpResume(first.id))).status).toBe(429);
+    expect((await err(a.acpPrompt(first.id, 'hi'))).status).toBe(429);
+  });
 });

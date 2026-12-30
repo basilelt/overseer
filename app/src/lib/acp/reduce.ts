@@ -252,6 +252,17 @@ export function reduce(prev: AcpView, events: AcpEvent[], stats?: Stats): AcpVie
               });
           }
         }
+        if (e.state === 'starting' || e.state === 'stopped' || e.state === 'failed') {
+          for (const i of v.asks.values()) {
+            const b = v.blocks[i];
+            if (b?.kind === 'permission' && !b.outcome) {
+              edit(i, (x) => {
+                (x as Extract<Block, { kind: 'permission' }>).outcome = { outcome: 'cancelled' };
+                return x;
+              });
+            }
+          }
+        }
         break;
       case 'permission': {
         if (typeof e.reqId !== 'string' || !e.reqId) break;

@@ -157,6 +157,8 @@ export const settingsEn = {
   'settings.voice.unmute': 'Unmute',
   'settings.voice.stop': 'Stop voice',
   'settings.voice.dismiss': 'Dismiss',
+  'settings.voice.pillFailed': 'The voice controls could not load.',
+  'settings.voice.retry': 'Retry',
   'settings.voice.error.mic-denied': 'Microphone access was denied. Allow it in your system or browser settings, then start voice again.',
   'settings.voice.error.mic-unavailable': 'No microphone can be used here.',
   'settings.voice.error.mic-lost': 'The microphone was disconnected.',

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { Ghostty } from 'ghostty-web';
 import { KittyGraphics, MARKER, markerKey, reserve, type KittyHost } from './kitty';
 
@@ -51,6 +51,25 @@ describe('kitty graphics against the real terminal', () => {
     expect([x.fg_r, x.fg_g, x.fg_b]).not.toEqual([0, 0, 7]);
     expect(row(t, 0)[2].codepoint).toBe(MARKER);
     expect(row(t, 2)[2].codepoint).toBe(MARKER);
+  });
+
+  it('keeps the pen colours after an image placed through the filter', async () => {
+    const t = await term(20, 6);
+    const g = new KittyGraphics({ cell: () => ({ width: 8, height: 16 }), cols: () => 20, cursorX: () => t.getCursor().x, write: (b) => t.write(b), reply: () => {}, replaying: () => false, changed: () => {} });
+    const through = (s: string) => g.feed(enc.encode(s), (c) => t.write(c));
+    const pixel = btoa('\x01'.repeat(16 * 16 * 4));
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 16, height: 16, close() {} }));
+    through('\x1b[38;5;196;42mA');
+    through(`\x1b_Ga=T,f=32,s=16,v=16,i=1,q=2;${pixel}\x1b\\`);
+    await vi.waitFor(() => expect(g.placements.size).toBe(1));
+    through('B');
+    t.update();
+    const cells = row(t, 0);
+    const b = cells.find((c) => c.codepoint === 'B'.codePointAt(0))!;
+    const a = cells[0];
+    expect([b.fg_r, b.fg_g, b.fg_b]).toEqual([a.fg_r, a.fg_g, a.fg_b]);
+    expect([b.bg_r, b.bg_g, b.bg_b]).toEqual([a.bg_r, a.bg_g, a.bg_b]);
+    vi.unstubAllGlobals();
   });
 
   it('scrolls the text and the rows into scrollback together', async () => {

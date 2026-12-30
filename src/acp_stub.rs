@@ -293,7 +293,7 @@ pub fn run(args: &[String]) -> i32 {
                 if !flag("--no-load") {
                     caps["loadSession"] = json!(true);
                 }
-                if flag("--resume-only") {
+                if flag("--resume-only") || flag("--load-only-fails") {
                     caps["sessionCapabilities"] = json!({"resume": {}});
                 }
                 let methods = if flag("--auth") {
@@ -319,14 +319,20 @@ pub fn run(args: &[String]) -> i32 {
                 sessions += 1;
                 s.sid = format!("stub-{sessions}");
                 let sid = s.sid.clone();
-                s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+                if flag("--no-modes") {
+                    s.reply(id, json!({"sessionId": sid}));
+                } else {
+                    s.reply(id, json!({"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]}}));
+                }
             }
             Some("session/load") | Some("session/resume") => {
                 if !authed {
                     s.fail(id, -32000, "Authentication required");
                     continue;
                 }
-                if flag("--load-fails") {
+                if flag("--load-fails")
+                    || (flag("--load-only-fails") && m["method"] == "session/load")
+                {
                     s.fail(id, -32602, "unknown session");
                     continue;
                 }

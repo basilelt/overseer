@@ -128,6 +128,12 @@ describe('packRow', () => {
     expect(at(0).slot).not.toBe(at(1).slot);
   });
 
+  it('draws a kitty marker cell as an empty cell whatever colours carry its placement', () => {
+    const { at } = packed([cell(String.fromCodePoint(0x10fffc), { bg_r: 1, bg_g: 2, bg_b: 3, fg_b: 7 })]);
+    expect(at(0).bg[3]).toBe(0);
+    expect(at(0).slot).toBe(NO_GLYPH);
+  });
+
   it('leaves default backgrounds transparent and spaces without a glyph', () => {
     const { at } = packed([cell(' '), cell('x')]);
     expect(at(0).bg[3]).toBe(0);

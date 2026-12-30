@@ -1,6 +1,6 @@
 import { CAPTURE_RATE, type Utterance } from './stt';
 import { concat } from './wav';
-import { WORKLET_NAME, WORKLET_SOURCE } from './worklet';
+import { WORKLET_NAME, WORKLET_URL } from './worklet';
 
 export type MicFailure = 'mic-denied' | 'mic-unavailable';
 
@@ -42,17 +42,12 @@ export const openMic: MicOpener = async (h) => {
     throw new MicError(micFailure(e), String((e as Error)?.message ?? e));
   }
   let ctx: AudioContext | null = null;
-  let url = '';
   try {
     ctx = new AudioContext({ sampleRate: CAPTURE_RATE });
-    url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: 'text/javascript' }));
-    await ctx.audioWorklet.addModule(url);
-    URL.revokeObjectURL(url);
-    url = '';
+    await ctx.audioWorklet.addModule(WORKLET_URL());
     await ctx.resume();
     if (ctx.state !== 'running') throw new Error('audio is blocked until you interact with the app');
   } catch (e) {
-    if (url) URL.revokeObjectURL(url);
     stream.getTracks().forEach((t) => t.stop());
     void ctx?.close().catch(() => {});
     throw new MicError('mic-unavailable', String((e as Error)?.message ?? e));
