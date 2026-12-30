@@ -1,4 +1,5 @@
 import { busy } from '../diag/busy';
+import { MARKER } from './kittycells';
 import { onPresence, presence, type Presence } from '../presence';
 
 export const tapKitty = (tm: never, host: never) => import('./kittyfeed').then((m) => m.attachKitty(tm, host));
@@ -474,6 +475,9 @@ const DECORATED = 4 | 8;
 
 export interface PaintedCell {
   codepoint: number;
+  bg_r?: number;
+  bg_g?: number;
+  bg_b?: number;
   flags: number;
   grapheme_len: number;
   hyperlink_id: number;
@@ -486,11 +490,12 @@ export interface CellPainter {
 
 export function drawsNothing(cell: PaintedCell, r: CellPainter): boolean {
   return (
-    (cell.codepoint === 0 || cell.codepoint === 32) &&
+    cell.codepoint === MARKER ||
+    ((cell.codepoint === 0 || cell.codepoint === 32) &&
     !cell.grapheme_len &&
     !(cell.flags & DECORATED) &&
     !r.hoveredLinkRange &&
-    !(cell.hyperlink_id > 0 && cell.hyperlink_id === r.hoveredHyperlinkId)
+    !(cell.hyperlink_id > 0 && cell.hyperlink_id === r.hoveredHyperlinkId))
   );
 }
 
@@ -508,5 +513,10 @@ export function installBlankCellSkip(mod: GhosttyClasses): boolean {
     if (drawsNothing(cell, this)) return;
     return text.call(this, cell, ...rest);
   };
+  const background = ren.renderCellBackground as ((...a: unknown[]) => unknown) | undefined;
+  if (typeof background === 'function')
+    ren.renderCellBackground = function (this: unknown, cell: PaintedCell, ...rest: unknown[]) {
+      return background.call(this, cell.codepoint === MARKER ? { ...cell, bg_r: 0, bg_g: 0, bg_b: 0, flags: 0 } : cell, ...rest);
+    };
   return true;
 }

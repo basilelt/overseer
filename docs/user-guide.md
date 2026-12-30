@@ -977,8 +977,10 @@ renderer.
 
 **Terminal images** (Settings > Terminal, off by default) shows images that programs draw with the kitty
 graphics protocol, such as `kitten icat`, plots and previews. Images scroll with the text, stay in the
-scrollback and are drawn again after a reconnect (the daemon keeps the last 2 MiB of output, so a very
-large image does not survive one). Only images sent in the output are accepted; files and shared memory
+scrollback and are drawn again after a reconnect. The daemon replays only the last 2 MiB of a terminal's
+output, so after a reconnect, an app restart or a second window attaching, an image that scrolled out of
+that window (a very large image, or several images followed by a lot of text) is gone and its rows come
+back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Copying a selection turns image cells into blanks.
 
@@ -1402,6 +1404,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost).
+  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode. They are not listed in the Delegated section yet.
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
   agent does with a bug or improvement it finds outside its task while working, merging or
@@ -2444,7 +2447,7 @@ choice is remembered per tab. Other agents always show the terminal.
   shows the current plan step (`Step 2/6` with one segment per step), the running tool, how many
   sub-agents run and for how long. Click it to open the plan and a tree of the sub-agents with their
   state, elapsed time, tokens and latest step; click a sub-agent to jump to its card. It hides when
-  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards.
+  nothing runs, and stays open or closed as you left it for each session. The plan survives scrolling and paging through long conversations. The elapsed time only ticks while a sub-agent runs and the window is visible. Codex and Gemini have no sub-agent cards in terminal sessions. ACP sessions (agents started through the Agent Client Protocol) show the same strip: the agent's plan with each step's status, the tool it is running and, when it delegates work to a sub-agent, that sub-agent; the tree also names the agent and its model, and tags a step `high` or `low` when the plan's priorities differ.
 - The view follows new messages unless you scrolled up ("N new" pill). "Load earlier" fetches
   older entries; only a window of entries is kept on screen.
 - **Composer**: Enter sends on desktop (Shift+Enter for a new line), the send button on phone.
@@ -2475,7 +2478,7 @@ choice is remembered per tab. Other agents always show the terminal.
   transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
   endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
   server. With speakers, echo cancellation keeps the assistant from hearing itself; headphones
-  are the most reliable. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  are the most reliable (the Linux desktop app has no echo cancellation, so use headphones there). The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,

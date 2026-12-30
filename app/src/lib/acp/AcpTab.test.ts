@@ -94,10 +94,19 @@ describe('ACP tab', () => {
     expect(show({ modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } })).not.toContain('<select');
   });
 
-  it('shows the plan with its progress', () => {
-    const h = show({}, [ev(1, { t: 'update', update: { sessionUpdate: 'plan', entries: [{ content: 'one', status: 'completed' }, { content: 'two', status: 'pending' }] } })]);
-    expect(h).toContain('1 of 2 done');
+  const plan = ev(2, { t: 'update', update: { sessionUpdate: 'plan', entries: [{ content: 'one', status: 'completed', priority: 'low' }, { content: 'two', status: 'in_progress', priority: 'high' }] } });
+  const go = ev(1, { t: 'prompt', turn: 1, content: [{ type: 'text', text: 'go' }] });
+
+  it('shows the run strip with the plan, like a Claude session, while a turn runs', () => {
+    const h = show({ state: 'busy', agentInfo: { name: 'OpenCode' } }, [go, plan]);
+    expect(h).toContain('Run progress');
+    expect(h).toContain('Step 2/2');
     expect(h).toContain('two');
+    expect(h).toContain('data-tour="run-progress"');
+  });
+
+  it('hides the strip when the agent is idle', () => {
+    expect(show({}, [go, plan, ev(3, { t: 'turn_end', turn: 1, stopReason: 'end_turn' })])).not.toContain('Run progress');
   });
 
   it('says so when the daemon is unreachable or the session is gone', () => {

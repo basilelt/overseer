@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
@@ -282,6 +282,7 @@ pub struct Term {
     holding: AtomicBool,
     killed: AtomicBool,
     thread: Mutex<Option<String>>,
+    report: Mutex<Option<(u64, Instant, Vec<u8>)>>,
 }
 
 #[derive(Default)]
@@ -708,6 +709,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
+        report: Mutex::new(None),
     });
     lock(&TERMS).insert(id, term.clone());
     publish("term.created", json!({"term": term.to_json()}));
@@ -1068,6 +1070,20 @@ impl Term {
         lock(&self.out).ring.iter().copied().collect()
     }
 
+    pub fn input_from(&self, client: u64, b: &[u8]) -> std::io::Result<()> {
+        if is_report(b) {
+            let mut last = lock(&self.report);
+            let now = Instant::now();
+            if let Some((who, at, bytes)) = last.as_ref() {
+                if *who != client && bytes == b && now.duration_since(*at) < REPORT_TWIN {
+                    return Ok(());
+                }
+            }
+            *last = Some((client, now, b.to_vec()));
+        }
+        self.input(b)
+    }
+
     pub fn input(&self, b: &[u8]) -> std::io::Result<()> {
         if b.contains(&b'\r') {
             lock(&self.out).submit_ms = now_ms();
@@ -1291,6 +1307,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
+        report: Mutex::new(None),
     });
     lock(&TERMS).insert(id, term.clone());
     if live {
@@ -1501,12 +1518,32 @@ impl Write for ReadOnly {
     }
 }
 
+static CLIENTS: AtomicU64 = AtomicU64::new(1);
+const REPORT_TWIN: Duration = Duration::from_millis(400);
+
+fn is_report(b: &[u8]) -> bool {
+    if let Some(rest) = b.strip_prefix(b"\x1b[") {
+        let Some((last, body)) = rest.split_last() else {
+            return false;
+        };
+        let mut parts = body.split(|&c| c == b';');
+        let digits =
+            |p: Option<&[u8]>| p.is_some_and(|p| !p.is_empty() && p.iter().all(u8::is_ascii_digit));
+        return *last == b'R'
+            && digits(parts.next())
+            && digits(parts.next())
+            && parts.next().is_none();
+    }
+    b.starts_with(b"\x1b_G") && b.ends_with(b"\x1b\\")
+}
+
 fn ws_input(r: Box<dyn Read + Send>, t: &Term, ctl: &Ctl, wake: &Waker) {
+    let client = CLIENTS.fetch_add(1, Ordering::Relaxed);
     let mut ws = WebSocket::from_raw_socket(ReadOnly(r), Role::Server, None);
     loop {
         match ws.read() {
             Ok(Message::Binary(b)) => {
-                let _ = t.input(&b);
+                let _ = t.input_from(client, &b);
             }
             Ok(Message::Text(m)) => {
                 let v = serde_json::from_str::<Value>(m.as_str()).unwrap_or_default();
@@ -1820,6 +1857,55 @@ mod tests {
         insert(&t, "a\x1b[201~b\x07c\u{9b}d\n\u{e9}").unwrap();
         let out = wait_for("got");
         assert!(out.contains(r"033[200~a[201~bcd\n303251033[201~"), "{out}");
+        t.kill().unwrap();
+        remove(&t.info().id);
+    }
+
+    #[test]
+    fn recognises_cursor_and_graphics_reports_only() {
+        assert!(is_report(b"\x1b[24;1R"));
+        assert!(is_report(b"\x1b_Gi=1;OK\x1b\\"));
+        for no in [
+            &b"\x1b[R"[..],
+            b"\x1b[24R",
+            b"\x1b[1;2;3R",
+            b"\x1b[a;1R",
+            b"\x1b[1;2R\r",
+            b"x",
+            b"",
+            b"\x1b[A",
+            b"\x1b[1;2",
+        ] {
+            assert!(!is_report(no), "{no:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_twice_from_two_clients_reaches_the_program_once() {
+        let t = spawn(Spec {
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cmd: vec!["/bin/sh".into(), "-c".into(), "stty raw -echo min 0 time 10; sleep 1; dd bs=64 count=1 2>/dev/null | od -An -c | tr -d ' '; sleep 30".into()],
+            cols: 80,
+            rows: 24,
+            ..Default::default()
+        })
+        .unwrap();
+        let (_, rx) = t.subscribe();
+        let rx = rx.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        t.input_from(1, b"\x1b[3;4R").unwrap();
+        t.input_from(2, b"\x1b[3;4R").unwrap();
+        t.input_from(1, b"\x1b[3;4R").unwrap();
+        let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !String::from_utf8_lossy(&seen).contains("R\n") && Instant::now() < deadline {
+            if let Ok(c) = rx.recv_timeout(Duration::from_millis(100)) {
+                seen.extend_from_slice(&c);
+            }
+        }
+        let out = String::from_utf8_lossy(&seen).into_owned();
+        assert_eq!(out.matches("033[3;4R").count(), 2, "{out}");
         t.kill().unwrap();
         remove(&t.info().id);
     }

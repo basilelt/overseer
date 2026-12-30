@@ -78,6 +78,7 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--load-only-fails",
                 "--future",
                 "--noise-first",
+                "--no-modes",
             ],
             max: 2,
             ..NONE

@@ -156,6 +156,35 @@ fn tool_calls_plans_thoughts_modes_and_titles_are_tracked() {
 }
 
 #[test]
+fn plan_and_tool_events_carry_the_fields_the_run_strip_reads() {
+    let app = app("acp-progress", &[]);
+    let id = ready(&app);
+    say(&app, &id, "task");
+    let ev = events(&app, &id);
+    let upd = |k: &str| -> Vec<Value> {
+        ev.iter()
+            .filter(|e| e["t"] == "update" && e["update"]["sessionUpdate"] == k)
+            .cloned()
+            .collect()
+    };
+    let plan = &upd("plan")[0]["update"]["entries"];
+    assert_eq!(plan[0]["status"], "completed");
+    assert_eq!(plan[0]["priority"], "high");
+    assert_eq!(plan[1]["content"], "write");
+    assert_eq!(plan[1]["status"], "in_progress");
+    let call = &upd("tool_call")[0];
+    assert!(call["at"].as_u64().unwrap() > 0);
+    assert_eq!(call["update"]["rawInput"]["subagent_type"], "Explore");
+    assert_eq!(call["update"]["kind"], "other");
+    assert_eq!(call["update"]["locations"][0]["path"], "src/a.rs");
+    let done = &upd("tool_call_update")[0];
+    assert_eq!(done["update"]["status"], "completed");
+    assert!(done["at"].as_u64().unwrap() >= call["at"].as_u64().unwrap());
+    let s = state(&app, &id);
+    assert_eq!(s["plan"][1]["priority"], "low");
+}
+
+#[test]
 fn permission_requests_wait_for_the_user_and_carry_the_choice_back() {
     let app = app("acp-perm", &[]);
     let id = ready(&app);

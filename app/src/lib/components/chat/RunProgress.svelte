@@ -18,6 +18,8 @@
   const seg = $derived(segments(progress.steps));
   const step = $derived(progress.steps[progress.current]);
   const live = $derived(progress.running > 0);
+  const mixed = $derived(new Set(progress.steps.map((s) => s.priority ?? 'medium')).size > 1);
+  const who = $derived([progress.harness, progress.model].filter(Boolean).join(' · '));
 
   $effect(() => {
     if (live) return tickWhile();
@@ -45,12 +47,14 @@
   {#if progress.activity}<div class="act mono faint">{progress.activity}</div>{/if}
   {#if open}
     <div class="tree">
+      {#if who}<div class="who faint">{who}</div>{/if}
       {#if progress.steps.length}
         <ul class="plan" aria-label={t('chat.progress.plan')}>
           {#each progress.steps as s, i (i)}
             <li class={s.state}>
               {#if s.state === 'completed'}<CircleCheck size={12} />{:else if s.state === 'in_progress'}<LoaderCircle size={12} />{:else}<Circle size={12} />{/if}
               <span>{s.text}</span>
+              {#if mixed && s.priority && s.priority !== 'medium'}<span class="prio {s.priority}">{t(`chat.progress.priority.${s.priority}`)}</span>{/if}
             </li>
           {/each}
         </ul>
@@ -61,7 +65,7 @@
             <li>
               <button class="sub {a.state}" aria-label={t('chat.progress.show', { name: `${a.name} ${a.description}, ${t(`chat.state.${a.state}`)}` })} onclick={() => onreveal(a.id)}>
                 <span class="st {a.state}"></span>
-                <b>{a.name}</b>
+                <b>{a.name}</b>{#if a.model && a.model !== progress.model}<span class="faint">{a.model}</span>{/if}
                 <span class="d">{a.description}</span>
                 <span class="m faint">{a.state === 'running' ? formatElapsed(agentElapsed(a, clock.now)) : t(`chat.state.${a.state}`)}{a.tokens ? ` · ↓ ${formatTokens(a.tokens)}` : ''}</span>
               </button>
@@ -192,10 +196,24 @@
   }
   .plan .completed {
     color: var(--text-3);
+  }
+  .plan .completed > span:not(.prio) {
     text-decoration: line-through;
   }
   .plan .in_progress {
     color: var(--st-working);
+  }
+  .who {
+    font-size: var(--fs-xs);
+  }
+  .prio {
+    flex: none;
+    margin-left: auto;
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+  }
+  .prio.high {
+    color: var(--attention-ink);
   }
   .subs {
     margin-left: 3px;

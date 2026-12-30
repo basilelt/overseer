@@ -211,7 +211,7 @@ review work as in the apps; port forwarding does not. Details and the threat mod
   sessions, tasks, reviews and chats, on the desktop or a phone, with nothing installed. A **Demo
   mode** pill stays in the title bar; **Exit demo** returns to your own hosts and settings, untouched.
 - **Run progress**: a slim strip above the chat box follows the agent's plan step by step and the
-  sub-agents it started; open it for the plan and a tree of sub-agents with their latest step.
+  sub-agents it started, in terminal and ACP sessions alike; open it for the plan and a tree of sub-agents with their latest step.
 
   ![Run progress strip open above the chat box](app/docs/screenshots/run-progress-dark.png)
 
@@ -234,7 +234,7 @@ review work as in the apps; port forwarding does not. Details and the threat mod
   opencode, Copilot CLI, Cursor Agent, Amp, Antigravity or Mistral Vibe, from Settings → Agents or the command
   palette. The install runs in a terminal you can watch.
 - **Agents call other agents**: any agent can hand work to an agent of another CLI or provider (Claude
-  Code to Codex, Gemini to Claude, and so on), wait for its result, cancel it, or message another
+  Code to Codex, Gemini to Claude, or an ACP-only agent such as goose), wait for its result, cancel it, or message another
   running session of its project, with no setting to change first. The side panel lists what a
   session delegated, who runs it and what it cost. Delegation is limited in depth and fan-out, and
   stays inside the project.

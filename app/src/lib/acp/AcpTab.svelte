@@ -20,17 +20,19 @@
   import { onMount, tick, untrack } from 'svelte';
   import { enterAction } from '../chat/composer';
   import { clearComposerHeight, reportComposerHeight } from '../chat/composer-height';
+  import { visible as progressVisible } from '../chat/progress';
   import Entry from '../components/chat/Entry.svelte';
+  import RunProgress from '../components/chat/RunProgress.svelte';
   import Markdown from '../components/chat/Markdown.svelte';
   import { t, type Key } from '../i18n.svelte';
   import { isPhone } from '../mobile/ui.svelte';
   import { app } from '../state.svelte';
   import type { TabInfo } from '../tabs/tabs';
   import AcpAsk from './AcpAsk.svelte';
-  import AcpPlan from './AcpPlan.svelte';
   import { acpFeed, message, titleOf } from './acp.svelte';
   import { acpApi } from './api';
   import { entryOf } from './entries';
+  import { acpProgress } from './progress';
   import { pendingAsks, type Block } from './reduce';
 
   let { tabKey, tab, focused }: { tabKey: string; tab: TabInfo; focused: boolean } = $props();
@@ -57,7 +59,8 @@
   const asks = $derived(live ? pendingAsks(view) : []);
   const busy = $derived(phaseOf === 'busy' || (live && view.busy));
   const canSend = $derived(phaseOf === 'ready' || phaseOf === 'busy' || phaseOf === 'stopped');
-  const plan = $derived(view.plan ?? session?.plan ?? null);
+  const progress = $derived(acpProgress(view, session));
+  const showProgress = $derived(progressVisible(progress, busy, phaseOf === 'busy' || phaseOf === 'ready'));
   const modes = $derived(session?.modes?.availableModes ?? []);
   const mode = $derived(view.mode ?? session?.modes?.currentModeId ?? '');
   const visible = $derived(view.blocks.slice(Math.max(0, view.blocks.length - shown)));
@@ -120,6 +123,15 @@
   function onscroll() {
     const el = scroller;
     if (el) following = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+  }
+
+  async function reveal(blockId: string) {
+    const find = () => scroller?.querySelector<HTMLElement>(`#agent-${CSS.escape(blockId)}`);
+    if (!find()) {
+      shown = view.blocks.length;
+      await tick();
+    }
+    find()?.dispatchEvent(new CustomEvent('reveal'));
   }
 
   function jump() {
@@ -269,7 +281,7 @@
       <button class="jump" aria-label={t('chat.toBottom')} onclick={jump}><ArrowDown size={14} /></button>
     {/if}
 
-    {#if plan?.length}<AcpPlan entries={plan} />{/if}
+    {#if showProgress}{#key tabKey}<RunProgress {progress} lineId={tabKey} onreveal={reveal} />{/key}{/if}
 
     {#each asks as a (a.reqId)}
       <div class="dock"><AcpAsk ask={a} title={askTitle(a)} busy={answering} onanswer={(o) => answer(a.reqId, o)} /></div>
