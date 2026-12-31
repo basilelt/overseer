@@ -694,7 +694,8 @@ fn members_of_an_agent_team_get_no_row_until_the_user_opens_one() {
     teammate(&app, "member");
     shows(&app, &["lead"]);
     let args = ["--agent-id", "eve@crew", "--agent-name", "eve"];
-    let _live = run_claude(&app, "running", &args, true);
+    let _early = run_claude(&app, "early", &args, true);
+    let _live = run_claude(&app, "running", &args, false);
     std::thread::sleep(Duration::from_secs(2));
     shows(&app, &["lead"]);
     let _tui = run_claude(&app, "member", &["--resume", "member"], true);

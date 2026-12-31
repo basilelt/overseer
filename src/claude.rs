@@ -122,6 +122,7 @@ pub struct Live {
     pub launch_id: Option<String>,
     pub acp: bool,
     pub headless: bool,
+    pub teammate: bool,
 }
 
 #[derive(Deserialize)]
@@ -469,6 +470,7 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             launch_id,
             acp,
             headless,
+            teammate,
         });
     }
     out
