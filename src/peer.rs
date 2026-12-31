@@ -1,6 +1,7 @@
 //! Which process answers on a loopback port, for the daemon token that Windows sends over TCP.
+//! The desktop app compiles this file too.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,6 +25,21 @@ pub fn belongs_to(listeners: &[Listener], addr: SocketAddrV4, pid: u32) -> bool 
         return exact.any(|l| l.pid == pid);
     }
     any.peek().is_none() || any.any(|l| l.pid == pid)
+}
+
+/// The caller writes the token to the stream it opened, so the listener is checked before that.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn check(
+    at: SocketAddr,
+    pid: Option<u32>,
+    belongs: fn(SocketAddrV4, u32) -> bool,
+) -> std::io::Result<()> {
+    match (at, pid) {
+        (SocketAddr::V4(v4), Some(pid)) if !belongs(v4, pid) => Err(std::io::Error::other(
+            format!("another program answers at {at}, not the daemon"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(windows)]
@@ -167,6 +183,18 @@ mod tests {
         ] {
             assert_eq!(belongs_to(&listeners, at, 7), ok, "{listeners:?}");
         }
+    }
+
+    #[test]
+    fn a_stream_is_refused_only_for_a_pid_that_does_not_match() {
+        let at: SocketAddr = "127.0.0.1:4100".parse().unwrap();
+        let err = check(at, Some(7), |_, _| false).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "another program answers at 127.0.0.1:4100, not the daemon"
+        );
+        assert!(check(at, Some(7), |_, _| true).is_ok());
+        assert!(check(at, None, |_, _| false).is_ok());
     }
 
     #[cfg(windows)]

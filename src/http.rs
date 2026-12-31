@@ -65,8 +65,9 @@ pub(crate) fn conflict(m: impl Into<String>) -> (u16, String) {
 
 pub(crate) const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n";
 
-pub(crate) fn switching_protocols(accept: &str) -> String {
-    format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")
+/// `replay` is how many bytes of history come before the live output of a terminal.
+pub(crate) fn switching_protocols(accept: &str, replay: usize) -> String {
+    format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nX-Overseer-Replay: {replay}\r\n\r\n")
 }
 
 fn reason(code: u16) -> &'static str {
@@ -172,7 +173,7 @@ mod tests {
         assert_eq!(res(201, Ok(json!(1))), (201, json!(1)));
         assert_eq!(res(201, Err(bad("x"))), (400, json!({"error": "x"})));
         assert_eq!(SSE_HEAD, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\nretry: 2000\n\n");
-        assert_eq!(switching_protocols("k="), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: k=\r\n\r\n");
+        assert_eq!(switching_protocols("k=", 12), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: k=\r\nX-Overseer-Replay: 12\r\n\r\n");
     }
 
     #[test]

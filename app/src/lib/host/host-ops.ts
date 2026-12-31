@@ -1,7 +1,8 @@
 import { newHostClient } from './host-client';
 import { HostLink } from './host-link.svelte';
-import { itemsOf, watch } from './host-watch';
-import { folderName, notificationsFor, notifyGate, prefsOf, stillDue, type Gate } from '../notify/notify';
+import { itemsOf } from './host-items';
+import { watch } from './host-watch';
+import { dueOn, folderName, notificationsFor, notifyGate, prefsOf, type Gate } from '../notify/notify';
 import { MAX_COOLDOWN_S } from '../notify/notify-prefs';
 import type { Snapshot } from '../reduce';
 import { hostName } from './hosts';
@@ -151,7 +152,7 @@ function adopt(app: App, link: HostLink) {
   app.connected = false;
   app.synced = false;
   app.attachOnReady = false;
-  if (link.data.lines.length || link.data.terms.length) {
+  if (link.data.lines.length || link.data.terms.length || link.data.acp?.length) {
     app.data = { ...link.data, activity: {} };
     app.ws = link.ws;
     app.projects = link.projects;
@@ -167,7 +168,7 @@ function follow(app: App, link: HostLink) {
 }
 
 export function pushHost(app: App, gates: Map<string, Gate>, l: HostLink, prev: Snapshot, next: Snapshot, e: DaemonEvent | undefined) {
-  if (prev.lines === next.lines && prev.terms === next.terms && prev.tasks === next.tasks) return;
+  if (prev.lines === next.lines && prev.terms === next.terms && prev.tasks === next.tasks && prev.acp === next.acp) return;
   let g = gates.get(l.key);
   if (!g) {
     g = notifyGate(
@@ -179,8 +180,10 @@ export function pushHost(app: App, gates: Map<string, Gate>, l: HostLink, prev: 
           body: n.body || undefined,
           action: n.key ? { kind: 'line', key: n.key, host: l.key } : undefined,
           target: n.target ?? n.key ?? undefined,
+          host: l.key,
+          due: n.ask ? () => dueOn(app, n) : undefined,
         }),
-      (n) => stillDue(l.data, n),
+      (n) => dueOn(app, n),
       localStore(),
       Date.now,
       () => Math.min(MAX_COOLDOWN_S, Math.max(0, settings.notifyCooldown)) * 1000,
@@ -190,7 +193,7 @@ export function pushHost(app: App, gates: Map<string, Gate>, l: HostLink, prev: 
   const at = e?.at || e?.id || String(Date.now());
   const { itemWs } = itemsOf(l);
   const place = (line: LocalLine) => l.ws.workspaces.find((w) => w.id === itemWs.get(lineKey(line.line.id)))?.name || folderName(line);
-  for (const n of notificationsFor(prev, next, prefsOf(settings), place)) g.push(n, at);
+  for (const n of notificationsFor(prev, next, prefsOf(settings), place)) g.push({ ...n, host: l.key }, at);
 }
 
 

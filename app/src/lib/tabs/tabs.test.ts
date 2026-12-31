@@ -1,7 +1,8 @@
+import { coarsePointer } from '../focus';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SidebarItem } from '../session/grouping';
 import type { Term } from '../types';
-import { applyShortcut, coarsePointer, focusSession, followTerm, newTabKey, refocusReview, rememberTerms, registerTabKind, stripScroll, TAB_KINDS, tabInfo, hidesSidePanel, tabTitle, type TabKindDef } from './tabs';
+import { applyShortcut, focusSession, followTerm, newTabKey, refocusReview, rememberTerms, registerTabKind, stripScroll, TAB_KINDS, tabInfo, hidesSidePanel, tabTitle, type TabKindDef } from './tabs';
 import { addTabs, layoutFromTabs, renameTab, reorderTab, split, switchLayout, workspace } from '../workspace/workspace.svelte';
 
 describe('tab shortcuts', () => {
