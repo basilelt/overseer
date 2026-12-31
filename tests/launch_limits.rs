@@ -560,3 +560,22 @@ fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
     assert_eq!(code, 429, "{v}");
     assert_eq!(child(33).0, 429);
 }
+
+#[test]
+fn a_change_of_the_settings_does_not_widen_the_children_of_an_agent_already_running() {
+    let app = App::new("ll-running", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let c = cmd(
+        &app,
+        &started(&app, &id(&root), "claude")["termId"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    );
+    assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
+}

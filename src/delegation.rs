@@ -171,6 +171,13 @@ fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level,
     }
     let auto = crate::agents::auto_approve_enabled(reg, &t.agent)?;
     let level = crate::agents::approval_level(agent.id, &extra, auto);
+    let running = t
+        .live_term()
+        .map(|x| x.info().cmd)
+        .filter(|c| crate::agents::of_launch_argv(c).is_some_and(|a| a.id == agent.id));
+    let level = running.map_or(level, |c| {
+        level.min(crate::agents::approval_level(agent.id, &c[1..], false))
+    });
     let cwd = t.worktree_path.as_deref().unwrap_or(&t.project);
     if level == crate::agents::Level::Ask
         && crate::approval_cfg::config_read_only(agent.id, &extra, std::path::Path::new(cwd))

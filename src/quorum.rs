@@ -318,7 +318,7 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
                     "{PREFIX}subtask #{} \"{}\" ended its turn without changing the work that was rejected, so it is not reviewed again. Its last message says why. Send it other instructions with send_message (to: {}), or ask the user to decide.",
                     w.number, w.title, w.id
                 ),
-            )
+            );
         }
         Next::Limit => {
             stop_reviewers(ctx, reg, &w.id);
