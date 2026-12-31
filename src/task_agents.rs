@@ -408,8 +408,11 @@ impl Scope {
     }
 
     pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        let ours = |id: &str| self.family().any(|x| x.id == id);
+        // A new session of the agent can have a line of its own.
+        let begun = |line: &str| matches!(tasks::of_line(reg, line), Ok(Some(t)) if ours(&t.id));
         crate::review::delivered_to(reg, |line, task| {
-            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+            self.own_line(line) || task.is_some_and(ours) || line.is_some_and(begun)
         })
     }
 
