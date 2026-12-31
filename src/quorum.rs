@@ -1,4 +1,5 @@
 use crate::http::{bad, Res};
+use crate::quote;
 use crate::registry::db;
 use crate::registry::Registry;
 use crate::status;
@@ -157,7 +158,7 @@ fn reviewer_prompt(root: &Task, w: &Task, round: u64, base: &str) -> String {
     let branch = w.branch.as_deref().unwrap_or("its branch");
     format!(
         "You are a quorum reviewer for task #{} \"{}\". Review the result of subtask #{} \"{}\" made by {} (round {round}).\n\
-Subtask description:\n{}\n\n\
+Subtask description:{}\n\n\
 Its worktree is {path} on {branch}, branched from {base}. Inspect the committed and uncommitted changes \
 (git -C {path} status, git -C {path} diff, git -C {path} log {base}..HEAD -p), run the relevant tests, and check \
 that the change does what the subtask asks without breaking anything. Never edit files.\n\
@@ -165,11 +166,11 @@ Then vote exactly once: with the cast_vote tool (approve, reason) if you have it
 overseer vote approve \"<reason>\" or overseer vote reject \"<reason>\" in a shell. \
 The reason is one or two sentences naming the concrete problems, if any. Stop after voting.",
         root.number,
-        root.title,
+        quote::line(&root.title),
         w.number,
-        w.title,
+        quote::line(&w.title),
         w.agent,
-        w.description.trim(),
+        quote::body(&w.description),
     )
 }
 
@@ -316,7 +317,7 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
                 &root.id,
                 format!(
                     "{PREFIX}subtask #{} \"{}\" ended its turn without changing the work that was rejected, so it is not reviewed again. Its last message says why. Send it other instructions with send_message (to: {}), or ask the user to decide.",
-                    w.number, w.title, w.id
+                    w.number, quote::line(&w.title), w.id
                 ),
             );
         }
@@ -334,7 +335,7 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
                 &root.id,
                 format!(
                     "{PREFIX}subtask #{} \"{}\" had {MAX_ROUNDS} review rounds without being accepted, so it gets no other one. Do not merge it and do not send it more work: tell the user what the reviewers still object to and ask them to decide.",
-                    w.number, w.title
+                    w.number, quote::line(&w.title)
                 ),
             );
         }
@@ -403,7 +404,7 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
             "{PREFIX}subtask #{} \"{}\" ({}) is ready for review, round {round}. Reviewers: {}. \
 Inspect its worktree {} and vote with cast_vote (taskId {}, approve, reason).",
             w.number,
-            w.title,
+            quote::line(&w.title),
             w.agent,
             started.join(", "),
             w.worktree_path.as_deref().unwrap_or(&w.project),
@@ -554,7 +555,7 @@ fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> Str
                 } else {
                     "reject"
                 },
-                v["reason"].as_str().unwrap_or_default()
+                quote::line(v["reason"].as_str().unwrap_or_default())
             )
         })
         .collect();
@@ -577,7 +578,7 @@ fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> Str
     format!(
         "{PREFIX}subtask #{} \"{}\" is {o} in round {round} ({yes} of {voters} approve, {} needed).\n{}\n{next}",
         w.number,
-        w.title,
+        quote::line(&w.title),
         needed(voters),
         lines.join("\n")
     )
@@ -594,8 +595,11 @@ pub fn start_failed(ctx: &Ctx, reg: &Registry, t: &Task) {
             ctx,
             &root.id,
             format!(
-                "{PREFIX}subtask #{} \"{}\" ({}) could not start: {why}",
-                t.number, t.title, t.agent
+                "{PREFIX}subtask #{} \"{}\" ({}) could not start: {}",
+                t.number,
+                quote::line(&t.title),
+                t.agent,
+                quote::line(why)
             ),
         );
     }

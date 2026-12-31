@@ -57,6 +57,7 @@ pub mod profiles;
 pub mod proof;
 pub mod proxy;
 pub mod quorum;
+pub mod quote;
 pub mod redact;
 pub mod registry;
 pub mod relay;

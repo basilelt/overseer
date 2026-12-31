@@ -873,8 +873,12 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .map(|x| format!("\nReply with the send_session_message tool (to: {x}) if needed."))
         .unwrap_or_default();
     let text = format!(
-        "[Overseer] Message from {} task #{} \"{}\" (id {}): {body}{reply}",
-        sender.agent, sender.number, sender.title, sender.id
+        "[Overseer] Message from {} task #{} \"{}\" (id {}):{}{reply}",
+        sender.agent,
+        sender.number,
+        crate::quote::line(&sender.title),
+        sender.id,
+        crate::quote::body(body)
     );
     crate::deliver::send(&ch, &text, ctx.tmux.as_ref(), "overseer-agent-msg")
         .map_err(|e| (502, e))?;
