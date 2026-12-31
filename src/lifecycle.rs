@@ -431,7 +431,7 @@ pub fn after_reboot(reg: &Registry) -> AfterReboot {
 }
 
 fn remap_codex_roots(codex_dir: &Path, state_dir: &Path, mut saved: Vec<Saved>) -> Vec<Saved> {
-    let (_, parents) = crate::codex::load(codex_dir, state_dir);
+    let (_, parents) = crate::codex::load(codex_dir, state_dir, |_, _| false);
     for s in &mut saved {
         if s.agent.as_deref() == Some(crate::agents::CODEX) {
             if let Some(sid) = s.session.clone() {

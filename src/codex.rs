@@ -43,18 +43,23 @@ fn state_db(codex_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn threads(codex_dir: &Path, state_dir: &Path) -> Vec<Thread> {
-    load(codex_dir, state_dir).0
+    load(codex_dir, state_dir, |_, _| false).0
 }
 
-pub fn load(codex_dir: &Path, state_dir: &Path) -> (Vec<Thread>, HashMap<String, String>) {
+/// `named` tells whether a deleted session still has a row to go on with, given its sub-agents.
+pub fn load(
+    codex_dir: &Path,
+    state_dir: &Path,
+    mut named: impl FnMut(&str, &[&str]) -> bool,
+) -> (Vec<Thread>, HashMap<String, String>) {
     let db = state_db(codex_dir);
     let (raw, all_read) = db
         .as_deref()
         .and_then(|db| from_db(db, state_dir))
         .unwrap_or_else(|| (from_rollouts(codex_dir), db.is_none()));
     let mut files = None;
-    resolve_roots(raw, |id| {
-        all_read && !has_rollout(codex_dir, id, Instant::now(), &mut files)
+    resolve_roots(raw, |id, subs| {
+        all_read && !has_rollout(codex_dir, id, Instant::now(), &mut files) && !named(id, subs)
     })
 }
 
@@ -170,7 +175,7 @@ fn has_rollout(codex_dir: &Path, id: &str, now: Instant, files: &mut Option<List
 
 fn resolve_roots(
     raw: Vec<Thread>,
-    mut deleted: impl FnMut(&str) -> bool,
+    mut deleted: impl FnMut(&str, &[&str]) -> bool,
 ) -> (Vec<Thread>, HashMap<String, String>) {
     let mut parent_of: HashMap<String, String> = HashMap::new();
     for t in &raw {
@@ -187,7 +192,11 @@ fn resolve_roots(
     for (r, mut group) in by_root {
         group.sort_by_key(|t| (t.id != r, std::cmp::Reverse(t.activity_ms)));
         let mut best = group.remove(0);
-        if best.id != r && deleted(&r) {
+        let subs: Vec<&str> = std::iter::once(&best)
+            .chain(&group)
+            .map(|t| t.id.as_str())
+            .collect();
+        if best.id != r && deleted(&r, &subs) {
             best.headless = true;
             best.stray = true;
             // Each one can still be resumed by its own id.
@@ -707,7 +716,7 @@ mod tests {
         write_rollout(&d, "mid-1", "11-00-00", Some("root-1"), None);
         write_rollout(&d, "leaf-1", "12-00-00", Some("mid-1"), None);
         write_rollout(&d, "other-2", "12-30-00", None, None);
-        let (ts, roots) = load(&d, &d.join("state"));
+        let (ts, roots) = load(&d, &d.join("state"), |_, _| false);
         let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
         ids.sort();
         assert_eq!(
@@ -748,11 +757,11 @@ mod tests {
         }
         let state = d.join("state");
         let reads = || HEADER_READS.with(|c| c.get());
-        let (ts, _) = load(&d, &state);
+        let (ts, _) = load(&d, &state, |_, _| false);
         assert_eq!(ts.len(), 5);
         let after_first = reads();
         add(5);
-        let (ts, _) = load(&d, &state);
+        let (ts, _) = load(&d, &state, |_, _| false);
         assert_eq!(ts.len(), 6);
         assert!(
             reads() - after_first <= 1,
@@ -794,7 +803,7 @@ mod tests {
         };
         for (root, sub) in [(9, 5), (5, 9)] {
             let raw = vec![thread("r", None, root), thread("s", Some("r"), sub)];
-            let (ts, _) = resolve_roots(raw, |_| true);
+            let (ts, _) = resolve_roots(raw, |_, _| true);
             assert_eq!((ts.len(), ts[0].activity_ms), (1, 9));
         }
     }
@@ -803,7 +812,7 @@ mod tests {
     fn a_sub_agent_without_its_root_is_hidden_with_it_and_keeps_its_own_id() {
         let d = tmp("orphan-sub");
         write_rollout(&d, "leaf-9", "12-00-00", Some("gone-root"), None);
-        let (ts, roots) = load(&d, &d.join("state"));
+        let (ts, roots) = load(&d, &d.join("state"), |_, _| false);
         let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
         ids.sort_unstable();
         assert_eq!(ids, ["gone-root", "leaf-9"]);
@@ -852,7 +861,7 @@ mod tests {
         let d = tmp("hooks");
         write_rollout(&d, "root-1", "10-00-00", None, None);
         write_rollout(&d, "leaf-1", "12-00-00", Some("root-1"), None);
-        let (_, roots) = load(&d, &d.join("state"));
+        let (_, roots) = load(&d, &d.join("state"), |_, _| false);
         let remapped = root_hooks(&hooks, &roots);
         assert_eq!(remapped.len(), 1, "{remapped:?}");
         assert!(remapped.contains_key("root-1"));
@@ -959,7 +968,7 @@ mod tests {
             Some("Root"),
             "the root's title wins"
         );
-        let (_, roots) = load(&d, &d.join("state"));
+        let (_, roots) = load(&d, &d.join("state"), |_, _| false);
         assert_eq!(root_in(&roots, "sub-s").as_deref(), Some("root-r"));
         let _ = std::fs::remove_dir_all(&d);
     }

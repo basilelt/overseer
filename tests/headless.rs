@@ -798,6 +798,140 @@ fn a_member_the_user_typed_into_keeps_its_row_and_task_however_long_it_works_aft
     assert_eq!(ids(), tasks);
 }
 
+fn now(text: &str) -> String {
+    let at = overseer::util::format_rfc3339(overseer::util::now_ms());
+    text.replace("2026-01-01T10:00:00.000Z", &at)
+}
+
+fn extra(app: &App, sid: &str, kind: &str, more: Value) -> String {
+    let mut e: Value = serde_json::from_str(&entry(app, sid, Some("cli"))).unwrap();
+    e["type"] = json!(kind);
+    e.as_object_mut().unwrap().remove("message");
+    for (k, v) in more.as_object().unwrap() {
+        e[k] = v.clone();
+    }
+    format!("{e}\n")
+}
+
+fn steered(app: &App, sid: &str) -> String {
+    let queued = json!({"type": "queued_command", "commandMode": "prompt", "prompt": "steer",
+        "origin": {"kind": "human"}});
+    extra(app, sid, "attachment", json!({"attachment": queued}))
+}
+
+#[test]
+fn a_member_with_any_entry_the_team_did_not_write_is_listed() {
+    let app = App::new("headless-team-shapes", json!({}));
+    let said = |sid: &str, text: &str| {
+        extra(
+            &app,
+            sid,
+            "user",
+            json!({"message": {"role": "user", "content": text}}),
+        )
+    };
+    let own = |sid: &str| {
+        let result = json!([{"type": "tool_result", "tool_use_id": "t", "content": "hi"}]);
+        extra(
+            &app,
+            sid,
+            "user",
+            json!({"message": {"role": "user", "content": result}}),
+        ) + &extra(
+            &app,
+            sid,
+            "attachment",
+            json!({"attachment": {"type": "environment"}}),
+        ) + &extra(&app, sid, "last-prompt", json!({"leafUuid": "u"}))
+            + &extra(&app, sid, "system", json!({"subtype": "turn_duration"}))
+            + &teammate(&app, sid, "team-lead")
+    };
+    for (sid, more) in [
+        ("bash", said("bash", "<bash-input>ls</bash-input>")),
+        ("new", extra(&app, "new", "brand-new", json!({}))),
+        ("own", String::new()),
+        (
+            "slash",
+            said("slash", "<command-name>/model</command-name>"),
+        ),
+        ("steered", steered(&app, "steered")),
+    ] {
+        let text = teammate(&app, sid, "team-lead") + &own(sid) + &more + &own(sid);
+        std::fs::write(transcript_path(&app, sid), text).unwrap();
+    }
+    shows(&app, &["bash", "new", "slash", "steered"]);
+}
+
+#[test]
+fn hiding_a_row_deletes_nothing_and_it_comes_back_as_it_was() {
+    let mut app = App::new("headless-hide-back", json!({}));
+    let write = |app: &App, sid: &str, text: &str| {
+        let title = extra(
+            app,
+            sid,
+            "ai-title",
+            json!({"aiTitle": "Build it", "entrypoint": null}),
+        );
+        std::fs::write(transcript_path(app, sid), now(&(text.to_string() + &title))).unwrap();
+    };
+    let tasks = |app: &App| app.ok("GET", "/v1/tasks", Value::Null);
+    write(&app, "m", &typed(&app, "m"));
+    write(&app, "p", &typed(&app, "p"));
+    wait_until(|| task_lines(&app).len() == 2);
+    let line = line_id(&app, "m");
+    let of = |app: &App, line: &str| {
+        let all = tasks(app);
+        let t = all.as_array().unwrap().iter();
+        t.clone().find(|t| t["lineId"] == line).cloned()
+    };
+    let before = of(&app, &line).unwrap();
+    app.kill_daemon();
+    let member = teammate(&app, "m", "team-lead");
+    write(&app, "m", &member);
+    write(&app, "p", &entry(&app, "p", Some("sdk-cli")));
+    app.crash_and_restart();
+    wait_until(|| sessions(&app).is_empty() && tasks(&app) == json!([]));
+    let path = format!("/v1/tasks/{}", before["id"].as_str().unwrap());
+    let kept = app.ok("GET", &path, Value::Null);
+    let task = if kept["task"].is_object() {
+        &kept["task"]
+    } else {
+        &kept
+    };
+    assert_eq!(task["number"], before["number"]);
+    write(&app, "m", &(member + &steered(&app, "m")));
+    shows(&app, &["m"]);
+    wait_until(|| of(&app, &line).is_some());
+    let after = of(&app, &line).unwrap();
+    for k in ["id", "number", "title", "createdAt", "project"] {
+        assert_eq!(after[k], before[k], "{k}");
+    }
+    assert_eq!(line_id(&app, "m"), line);
+}
+
+#[test]
+fn a_named_row_of_a_deleted_codex_session_goes_on_with_its_sub_agent() {
+    let app = App::new("headless-codex-named", json!({}));
+    let root = rollout(&app, CODEX_TYPED, "cli");
+    let spawn = json!({"subagent": {"thread_spawn": {"parent_thread_id": CODEX_TYPED}}});
+    codex_thread(&app, CODEX_SUB, json!({"source": spawn}));
+    shows(&app, &[CODEX_TYPED]);
+    let title = format!("/v1/lines/{}/title", line_id(&app, CODEX_TYPED));
+    app.ok("PUT", &title, json!({"title": "mine"}));
+    std::fs::remove_file(root).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    shows(&app, &[CODEX_TYPED]);
+    let tui = codex_run(&app, &["resume", CODEX_SUB]);
+    let pid = json!(tui.0.id());
+    wait_until(|| lines(&app).iter().any(|l| l["local"]["pid"] == pid));
+    let all = lines(&app);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["local"]["titleOverride"], "mine");
+    drop(tui);
+    std::thread::sleep(Duration::from_secs(2));
+    shows(&app, &[CODEX_TYPED]);
+}
+
 #[test]
 fn a_codex_sub_agent_of_a_deleted_session_is_listed_once_the_user_resumes_it() {
     let app = App::new("headless-codex-orphan", json!({}));

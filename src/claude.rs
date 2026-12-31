@@ -137,7 +137,6 @@ struct Entry {
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
     entrypoint: Option<String>,
-    origin: Option<Value>,
 }
 
 // A member of an agent team is started by its lead, whose message is the first prompt.
@@ -148,17 +147,17 @@ fn from_team_lead(start: &str) -> bool {
         .is_some_and(|l| l.contains(r#""content":"<teammate-message teammate_id=\"team-lead\""#))
 }
 
-// How far each member's transcript was searched for a turn the user typed, and whether one was found.
-static TYPED: Mutex<Option<HashMap<PathBuf, (u64, bool)>>> = Mutex::new(None);
+// How far each member's transcript was read, and whether an entry the team did not write was found.
+static TOUCHED: Mutex<Option<HashMap<PathBuf, (u64, bool)>>> = Mutex::new(None);
 
-fn user_typed(f: &mut File, path: &Path, size: u64) -> bool {
-    let known = TYPED
+fn user_touched(f: &mut File, path: &Path, size: u64) -> bool {
+    let known = TOUCHED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .and_then(|m| m.get(path).copied());
-    let (mut at, mut typed) = known.filter(|k| k.0 <= size).unwrap_or_default();
-    if typed {
+    let (mut at, mut touched) = known.filter(|k| k.0 <= size).unwrap_or_default();
+    if touched {
         return true;
     }
     if f.seek(SeekFrom::Start(at)).is_err() {
@@ -166,30 +165,27 @@ fn user_typed(f: &mut File, path: &Path, size: u64) -> bool {
     }
     let mut lines = BufReader::new(f);
     let mut line = vec![];
-    while !typed {
+    while !touched {
         line.clear();
         let Ok(n) = lines.read_until(b'\n', &mut line) else {
             return true;
         };
         let complete = line.last() == Some(&b'\n');
-        if complete {
-            at += n as u64;
-        }
-        typed = String::from_utf8_lossy(&line).contains(r#""human""#)
-            && serde_json::from_slice::<Entry>(&line)
-                .ok()
-                .and_then(|e| e.origin)
-                .is_some_and(|o| o["kind"] == "human");
+        let entry = serde_json::from_slice::<Value>(&line);
         if !complete {
+            // Either the end, or an entry still being written.
+            touched = entry.is_ok_and(|e| !crate::team::wrote(&e));
             break;
         }
+        at += n as u64;
+        touched = !line.trim_ascii().is_empty() && !entry.is_ok_and(|e| crate::team::wrote(&e));
     }
-    TYPED
+    TOUCHED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
-        .insert(path.to_path_buf(), (at, typed));
-    typed
+        .insert(path.to_path_buf(), (at, touched));
+    touched
 }
 
 fn headless(entrypoint: &str) -> bool {
@@ -300,7 +296,7 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
     t.headless = entrypoints.peek().is_some()
         && entrypoints.all(headless)
         && opened.is_none_or(|o| o.entrypoint.is_some())
-        || from_team_lead(&String::from_utf8_lossy(&start)) && !user_typed(&mut f, path, size);
+        || from_team_lead(&String::from_utf8_lossy(&start)) && !user_touched(&mut f, path, size);
     Some(t)
 }
 
@@ -555,21 +551,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_growing_transcript_is_searched_for_a_typed_turn_from_where_it_was_left() {
-        let path = std::env::temp_dir().join(format!("sb-typed-{}.jsonl", std::process::id()));
+    fn a_growing_transcript_is_searched_for_the_user_from_where_it_was_left() {
+        let path = std::env::temp_dir().join(format!("sb-touched-{}.jsonl", std::process::id()));
         let search = |text: &str| {
             std::fs::write(&path, text).unwrap();
-            user_typed(&mut File::open(&path).unwrap(), &path, text.len() as u64)
+            user_touched(&mut File::open(&path).unwrap(), &path, text.len() as u64)
         };
-        let human = "{\"origin\":{\"kind\":\"human\"}}\n";
-        let other = format!("{:<1$}\n", "{}", human.len() - 1);
-        assert!(!search(&other));
+        let user = "{\"type\":\"what\"}\n";
+        let own = "{\"type\":\"mode\"}\n";
+        assert!(!search(own));
         assert!(
-            !search(&format!("{human}{other}")),
+            !search(&format!("{user}{own}")),
             "what was read before is not read again"
         );
-        assert!(search(&format!("{other}{other}{human}")));
-        assert!(search(&format!("{other}{other}{human}{other}")));
+        assert!(!search(&format!("{own}{own}{{\"type\":\"wh")));
+        assert!(search(&format!("{own}{own}{}", user.trim_end())));
+        assert!(search(&format!("{own}{own}{user}{own}")));
         let _ = std::fs::remove_file(&path);
     }
 

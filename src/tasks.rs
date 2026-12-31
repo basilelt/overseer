@@ -374,7 +374,7 @@ fn track_cost(ctx: &Ctx, reg: &Registry, lines: &[Line]) {
 
 pub fn all(reg: &Registry) -> Res<Vec<Task>> {
     let mut st = sql(reg.conn.prepare(&format!(
-        "SELECT {COLS} FROM tasks ORDER BY project, number"
+        "SELECT {COLS} FROM tasks WHERE IFNULL(hidden, 0) = 0 ORDER BY project, number"
     )))?;
     let rows = sql(st.query_map([], row))?;
     sql(rows.collect())
@@ -446,6 +446,16 @@ fn write(
     was: Option<&str>,
 ) -> Res<usize> {
     let set: Vec<String> = cols.iter().map(|(c, _)| format!("{c} = ?")).collect();
+    let by_user = [
+        "manual_status",
+        "urgent",
+        "important",
+        "title_source",
+        "depends_on",
+        "origin",
+        "line_id",
+    ];
+    let edited = cols.iter().any(|(c, _)| by_user.contains(c));
     let guard = was.map_or("", |_| " AND status = ?");
     let values = cols
         .into_iter()
@@ -459,6 +469,24 @@ fn write(
         ),
         rusqlite::params_from_iter(values),
     ))
+    .inspect(|_| {
+        if edited {
+            crate::registry::user_edited();
+        }
+    })
+}
+
+/// Takes a session's task out of the lists, or puts it back as it was.
+pub fn set_hidden(ctx: &Ctx, reg: &Registry, id: &str, hidden: bool) -> Res<()> {
+    sql(reg.conn.execute(
+        "UPDATE tasks SET hidden = ?2 WHERE id = ?1",
+        params![id, hidden],
+    ))?;
+    match hidden {
+        true => publish("task.deleted", json!({"id": id})),
+        false => published(&get(reg, id)?, &ctx.config.station_id),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -971,6 +999,9 @@ pub(crate) fn insert(reg: &Registry, t: &mut Task, station: &str) -> Res<bool> {
         return Ok(false);
     }
     sql(tx.commit())?;
+    if !t.depends_on.is_empty() || t.line_id.is_some() && !t.from_session() {
+        crate::registry::user_edited();
+    }
     publish("task.created", json!({"task": t.to_json(station)}));
     Ok(true)
 }

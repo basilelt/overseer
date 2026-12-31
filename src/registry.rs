@@ -4,6 +4,7 @@ use crate::Line;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct Registry {
     pub conn: Connection,
@@ -226,6 +227,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("tasks", "votes", "TEXT"),
     ("tasks", "task_type", "TEXT"),
     ("tasks", "cap", "TEXT"),
+    ("tasks", "hidden", "INTEGER"),
     ("workspaces", "worktrees", "INTEGER"),
 ];
 
@@ -298,6 +300,17 @@ pub fn db_with(ctx: &crate::Ctx, ddl: &str) -> Result<Registry, (u16, String)> {
     let reg = db(ctx)?;
     sql(reg.conn.execute_batch(ddl))?;
     Ok(reg)
+}
+
+static EDITS: AtomicU64 = AtomicU64::new(0);
+
+/// Something `kept_sessions` reads may have changed.
+pub fn user_edited() {
+    EDITS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn edits() -> u64 {
+    EDITS.load(Ordering::Relaxed)
 }
 
 impl Registry {
@@ -406,7 +419,11 @@ impl Registry {
                 "INSERT OR IGNORE INTO kept_sessions (agent, session_id) VALUES (?1, ?2)",
                 params![agent, session_id],
             )
-            .map(drop)
+            .map(|n| {
+                if n > 0 {
+                    user_edited();
+                }
+            })
             .map_err(|e| e.to_string())
     }
 
@@ -417,7 +434,11 @@ impl Registry {
                  SELECT agent, session_id FROM lines WHERE id = ?1",
                 [id],
             )
-            .map(drop)
+            .map(|n| {
+                if n > 0 {
+                    user_edited();
+                }
+            })
             .map_err(|e| e.to_string())
     }
 
@@ -519,7 +540,9 @@ impl Registry {
                      AND (IFNULL(origin, '') != 'session' OR manual_status IS NOT NULL
                        OR urgent IS NOT NULL OR important IS NOT NULL
                        OR IFNULL(title_source, '') = 'user'
-                       OR IFNULL(depends_on, '') NOT IN ('', '[]')))",
+                       OR IFNULL(depends_on, '') NOT IN ('', '[]')
+                       OR EXISTS (SELECT 1 FROM tasks d WHERE IFNULL(d.depends_on, '') NOT IN ('', '[]')
+                         AND instr(d.depends_on, tasks.id))))",
             )
             .map_err(|e| e.to_string())?;
         let rows = st
@@ -528,16 +551,16 @@ impl Registry {
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn session_tasks(&self) -> Result<Vec<(String, String, String)>, String> {
+    pub fn session_tasks(&self) -> Result<Vec<(String, String, String, bool)>, String> {
         let mut st = self
             .conn
             .prepare(
-                "SELECT t.id, l.agent, l.session_id FROM tasks t JOIN lines l ON l.id = t.line_id
-                 WHERE t.origin = 'session'",
+                "SELECT t.id, l.agent, l.session_id, IFNULL(t.hidden, 0)
+                 FROM tasks t JOIN lines l ON l.id = t.line_id WHERE t.origin = 'session'",
             )
             .map_err(|e| e.to_string())?;
         let rows = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
@@ -664,6 +687,11 @@ impl Registry {
         };
         self.conn
             .execute(sql, params![id, value])
+            .inspect(|_| {
+                if !["held_at", "hold_pending", "state", "workspace_id"].contains(&col) {
+                    user_edited();
+                }
+            })
             .map_err(|e| e.to_string())
             .and_then(|n| match n {
                 0 => Err(format!("no line {id}")),
