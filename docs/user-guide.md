@@ -134,6 +134,13 @@ tokens still show in Usage. It is listed once you resume it in a terminal, and a
 started a terminal for it. Gemini CLI and Mistral Vibe do not record how a session was started, so
 their headless runs are listed.
 
+The same goes for sub-agents: a Codex sub-agent counts as part of the session that spawned it, and
+the members of a Claude agent team get no row of their own. A member is listed as soon as its
+transcript holds anything the team or Claude Code did not write itself: a message, a `!command`, a
+slash command. A Claude you type into yourself is always listed, even when it was opened from
+another agent's shell. Hiding a session deletes nothing: its row and its task come back as they
+were when it turns out to be yours.
+
 Hooks call `~/.overseer/bin/overseer`, a symlink the daemon points at its own binary on
 every start and hot upgrade, so a server upgrade never breaks them. When the daemon starts and
 finds Overseer hook entries that name another binary (older installs wrote

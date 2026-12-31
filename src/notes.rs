@@ -86,6 +86,7 @@ pub fn update<T>(
     )
     .map_err(|e| (500, e.to_string()))?;
     tx.commit().map_err(|e| (500, e.to_string()))?;
+    crate::registry::user_edited();
     Ok((out, notes))
 }
 

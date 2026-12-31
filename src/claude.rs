@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -139,6 +139,55 @@ struct Entry {
     entrypoint: Option<String>,
 }
 
+// A member of an agent team is started by its lead, whose message is the first prompt.
+fn from_team_lead(start: &str) -> bool {
+    start
+        .lines()
+        .find(|l| l.contains(r#""type":"user""#))
+        .is_some_and(|l| l.contains(r#""content":"<teammate-message teammate_id=\"team-lead\""#))
+}
+
+// How far each member's transcript was read, and whether an entry the team did not write was found.
+static TOUCHED: Mutex<Option<HashMap<PathBuf, (u64, bool)>>> = Mutex::new(None);
+
+fn user_touched(f: &mut File, path: &Path, size: u64) -> bool {
+    let known = TOUCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(path).copied());
+    let (mut at, mut touched) = known.filter(|k| k.0 <= size).unwrap_or_default();
+    if touched {
+        return true;
+    }
+    if f.seek(SeekFrom::Start(at)).is_err() {
+        return true;
+    }
+    let mut lines = BufReader::new(f);
+    let mut line = vec![];
+    while !touched {
+        line.clear();
+        let Ok(n) = lines.read_until(b'\n', &mut line) else {
+            return true;
+        };
+        let complete = line.last() == Some(&b'\n');
+        let entry = serde_json::from_slice::<Value>(&line);
+        if !complete {
+            // Either the end, or an entry still being written.
+            touched = entry.is_ok_and(|e| !crate::team::wrote(&e));
+            break;
+        }
+        at += n as u64;
+        touched = !line.trim_ascii().is_empty() && !entry.is_ok_and(|e| crate::team::wrote(&e));
+    }
+    TOUCHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(path.to_path_buf(), (at, touched));
+    touched
+}
+
 fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
 }
@@ -201,7 +250,8 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
         mtime_ms: mtime_ms(path),
         ..Default::default()
     };
-    let head = entries(&read_at(&mut f, 0, CHUNK), false, &sid);
+    let start = read_at(&mut f, 0, CHUNK);
+    let head = entries(&start, false, &sid);
     for e in &head {
         if t.cwd.is_none() {
             t.cwd = e.cwd.clone().filter(|c| !c.is_empty());
@@ -245,7 +295,8 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
         .peekable();
     t.headless = entrypoints.peek().is_some()
         && entrypoints.all(headless)
-        && opened.is_none_or(|o| o.entrypoint.is_some());
+        && opened.is_none_or(|o| o.entrypoint.is_some())
+        || from_team_lead(&String::from_utf8_lossy(&start)) && !user_touched(&mut f, path, size);
     Some(t)
 }
 
@@ -442,8 +493,12 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
-        let headless = v["entrypoint"].as_str().is_some_and(headless)
-            && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
+        let member = flags
+            .as_deref()
+            .is_some_and(|f| f.iter().any(|a| a == "--agent-id"));
+        let headless = member
+            || v["entrypoint"].as_str().is_some_and(headless)
+                && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
@@ -498,6 +553,26 @@ fn under_acp_guard(probe: &dyn Probe, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_transcript_is_searched_for_the_user_from_where_it_was_left() {
+        let path = std::env::temp_dir().join(format!("sb-touched-{}.jsonl", std::process::id()));
+        let search = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            user_touched(&mut File::open(&path).unwrap(), &path, text.len() as u64)
+        };
+        let user = "{\"type\":\"what\"}\n";
+        let own = "{\"type\":\"mode\"}\n";
+        assert!(!search(own));
+        assert!(
+            !search(&format!("{user}{own}")),
+            "what was read before is not read again"
+        );
+        assert!(!search(&format!("{own}{own}{{\"type\":\"wh")));
+        assert!(search(&format!("{own}{own}{}", user.trim_end())));
+        assert!(search(&format!("{own}{own}{user}{own}")));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn only_print_and_sdk_flags_mark_a_process_without_a_terminal_ui() {

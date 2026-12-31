@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct Thread {
@@ -20,6 +21,8 @@ pub struct Thread {
     pub activity_ms: i64,
     pub archived: bool,
     pub headless: bool,
+    /// A sub-agent whose session is unknown or deleted.
+    pub stray: bool,
 }
 
 fn state_db(codex_dir: &Path) -> Option<PathBuf> {
@@ -41,14 +44,24 @@ fn state_db(codex_dir: &Path) -> Option<PathBuf> {
 }
 
 pub fn threads(codex_dir: &Path, state_dir: &Path) -> Vec<Thread> {
-    load(codex_dir, state_dir).0
+    load(codex_dir, state_dir, |_, _| false).0
 }
 
-pub fn load(codex_dir: &Path, state_dir: &Path) -> (Vec<Thread>, HashMap<String, String>) {
-    let raw = state_db(codex_dir)
-        .and_then(|db| from_db(&db, state_dir))
-        .unwrap_or_else(|| from_rollouts(codex_dir));
-    resolve_roots(raw)
+/// `named` tells whether a deleted session still has a row to go on with, given its sub-agents.
+pub fn load(
+    codex_dir: &Path,
+    state_dir: &Path,
+    mut named: impl FnMut(&str, &[&str]) -> bool,
+) -> (Vec<Thread>, HashMap<String, String>) {
+    let db = state_db(codex_dir);
+    let (raw, all_read) = db
+        .as_deref()
+        .and_then(|db| from_db(db, state_dir))
+        .unwrap_or_else(|| (from_rollouts(codex_dir), db.is_none()));
+    let mut files = None;
+    resolve_roots(raw, |id, subs| {
+        all_read && !has_rollout(codex_dir, id, Instant::now(), &mut files) && !named(id, subs)
+    })
 }
 
 pub fn root_in(parents: &HashMap<String, String>, id: &str) -> Option<String> {
@@ -79,14 +92,16 @@ pub fn root_hooks(
     out
 }
 
+fn is_subagent(v: &Value) -> bool {
+    [&v["payload"], v].iter().any(|x| {
+        x["thread_source"] == "subagent"
+            || !x["source"]["subagent"].is_null()
+            || !x["source"]["internal"].is_null()
+    })
+}
+
 pub fn subagent_parent(v: &Value) -> Option<String> {
-    let p = &v["payload"];
-    let is_sub = [&v["payload"], v]
-        .iter()
-        .any(|x| x["thread_source"].as_str() == Some("subagent"))
-        || p["source"]["subagent"].is_object()
-        || v["source"]["subagent"].is_object();
-    if !is_sub {
+    if !is_subagent(v) {
         return None;
     }
     [&v["payload"], v].iter().find_map(|x| {
@@ -130,7 +145,39 @@ fn rollout_parent(path: &Path) -> Option<String> {
     p
 }
 
-fn resolve_roots(raw: Vec<Thread>) -> (Vec<Thread>, HashMap<String, String>) {
+type Listing = (Vec<PathBuf>, bool);
+type RootFiles = HashMap<(PathBuf, String), (Option<PathBuf>, bool, Instant)>;
+const RELIST: Duration = Duration::from_secs(600);
+static ROOT_FILES: Mutex<Option<RootFiles>> = Mutex::new(None);
+
+fn has_rollout(codex_dir: &Path, id: &str, now: Instant, files: &mut Option<Listing>) -> bool {
+    let key = (codex_dir.to_path_buf(), id.to_string());
+    let mut g = ROOT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let known = g.get_or_insert_with(HashMap::new);
+    match known.get(&key) {
+        Some((Some(p), ..)) if p.exists() => return true,
+        Some((None, listed, at)) if now.duration_since(*at) < RELIST => return !listed,
+        _ => {}
+    }
+    let (files, listed) = files.get_or_insert_with(|| {
+        let mut files = vec![];
+        let listed = collect(&codex_dir.join("sessions"), 4, &mut files)
+            & collect(&codex_dir.join("archived_sessions"), 1, &mut files);
+        (files, listed)
+    });
+    let file = files
+        .iter()
+        .find(|p| p.to_string_lossy().contains(id))
+        .cloned();
+    let found = file.is_some();
+    known.insert(key, (file, *listed, now));
+    found || !*listed
+}
+
+fn resolve_roots(
+    raw: Vec<Thread>,
+    mut deleted: impl FnMut(&str, &[&str]) -> bool,
+) -> (Vec<Thread>, HashMap<String, String>) {
     let mut parent_of: HashMap<String, String> = HashMap::new();
     for t in &raw {
         if let Some(p) = &t.parent {
@@ -146,11 +193,28 @@ fn resolve_roots(raw: Vec<Thread>) -> (Vec<Thread>, HashMap<String, String>) {
     for (r, mut group) in by_root {
         group.sort_by_key(|t| (t.id != r, std::cmp::Reverse(t.activity_ms)));
         let mut best = group.remove(0);
+        let subs: Vec<&str> = std::iter::once(&best)
+            .chain(&group)
+            .map(|t| t.id.as_str())
+            .collect();
+        if best.id != r && deleted(&r, &subs) {
+            best.headless = true;
+            best.stray = true;
+            // Each one can still be resumed by its own id.
+            for t in std::iter::once(&best).chain(&group) {
+                parent_of.remove(&t.id);
+                out.push(Thread {
+                    parent: None,
+                    headless: true,
+                    stray: true,
+                    ..t.clone()
+                });
+            }
+        }
         best.activity_ms = group
             .iter()
             .map(|t| t.activity_ms)
-            .max()
-            .unwrap_or(best.activity_ms);
+            .fold(best.activity_ms, i64::max);
         if best.title.is_none() {
             best.title = group.iter().find_map(|t| t.title.clone());
         }
@@ -164,7 +228,6 @@ fn resolve_roots(raw: Vec<Thread>) -> (Vec<Thread>, HashMap<String, String>) {
 #[derive(Clone)]
 struct Row {
     thread: Thread,
-    parent: Option<String>,
     rollout: Option<String>,
     updated_ms: i64,
 }
@@ -183,10 +246,10 @@ fn meta_stamp(p: &Path) -> Option<(u64, i64)> {
 
 const EXEC_SOURCE: &str = "exec";
 
-static ROWS: Mutex<Option<(DbStamp, Vec<Row>)>> = Mutex::new(None);
+static ROWS: Mutex<Option<(DbStamp, Vec<Row>, bool)>> = Mutex::new(None);
 static COPIES: AtomicU64 = AtomicU64::new(0);
 
-fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
+fn from_db(db: &Path, state_dir: &Path) -> Option<(Vec<Thread>, bool)> {
     let name = db.file_name()?.to_str()?;
     let stamp = (
         db.to_path_buf(),
@@ -198,8 +261,8 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .filter(|c| c.0 == stamp)
-        .map(|c| c.1.clone());
-    let rows = match cached {
+        .map(|c| (c.1.clone(), c.2));
+    let (rows, all_read) = match cached {
         Some(r) => r,
         None => {
             let tmp = state_dir.join(crate::paths::TMP_DIR).join(format!(
@@ -213,12 +276,15 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
                 partial(crate::agents::CODEX);
             }
             let _ = std::fs::remove_dir_all(&tmp);
-            let rows = res?;
-            *ROWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, rows.clone()));
-            rows
+            let (rows, all_read) = res?;
+            *ROWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, rows.clone(), all_read));
+            (rows, all_read)
         }
     };
-    Some(
+    if !all_read {
+        partial(crate::agents::CODEX);
+    }
+    Some((
         rows.into_iter()
             .map(|r| {
                 let rollout_ms = r.rollout.map(|p| mtime_ms(Path::new(&p))).unwrap_or(0);
@@ -228,10 +294,11 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
                 }
             })
             .collect(),
-    )
+        all_read,
+    ))
 }
 
-fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
+fn copy_and_query(db: &Path, tmp: &Path) -> Option<(Vec<Row>, bool)> {
     let name = db.file_name()?.to_str()?;
     let copy = tmp.join(name);
     std::fs::copy(db, &copy).ok()?;
@@ -251,15 +318,25 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
             };
             let updated: Option<i64> = r.get("updated_at").ok();
             let rollout = text("rollout_path");
+            let source = text("source").unwrap_or_default();
+            // Codex compresses old rollouts, and then only the database names the parent.
+            let recorded = serde_json::json!({
+                "source": serde_json::from_str::<Value>(&source).unwrap_or_default(),
+                "thread_source": text("thread_source"),
+            });
+            let parent = rollout
+                .as_deref()
+                .and_then(|p| rollout_parent(Path::new(p)))
+                .or_else(|| subagent_parent(&recorded));
+            let stray = parent.is_none() && is_subagent(&recorded);
             Ok(Row {
-                parent: rollout
-                    .as_deref()
-                    .and_then(|p| rollout_parent(Path::new(p))),
                 rollout,
                 updated_ms: updated.unwrap_or(0).saturating_mul(1000),
                 thread: Thread {
                     id: text("id").unwrap_or_default(),
-                    parent: None,
+                    headless: stray || source == EXEC_SOURCE,
+                    stray,
+                    parent,
                     title: text("title").or_else(|| {
                         text("first_user_message").map(|m| crate::session_tasks::summarize(&m, 80))
                     }),
@@ -277,17 +354,14 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
                         .unwrap_or(0)
                         != 0,
                     branch: text("git_branch"),
-                    headless: text("source").as_deref() == Some(EXEC_SOURCE),
                 },
             })
         })
         .ok()?;
-    let mut rows: Vec<Row> = rows.flatten().collect();
+    let mut all_read = true;
+    let mut rows: Vec<Row> = rows.inspect(|r| all_read &= r.is_ok()).flatten().collect();
     rows.retain(|r| !r.thread.id.is_empty());
-    for r in &mut rows {
-        r.thread.parent = r.parent.clone();
-    }
-    Some(rows)
+    Some((rows, all_read))
 }
 
 type RolloutStamp = Vec<(PathBuf, u64, i64)>;
@@ -296,6 +370,7 @@ static ROLLOUTS: Mutex<Option<(RolloutStamp, Vec<Thread>)>> = Mutex::new(None);
 fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
     let mut files = vec![];
     collect(&codex_dir.join("sessions"), 4, &mut files);
+    files.retain(|p| p.extension().is_some_and(|e| e == "jsonl"));
     let stamp: RolloutStamp = files
         .iter()
         .map(|p| {
@@ -334,16 +409,19 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
                 return None;
             }
             let p = &v["payload"];
+            let parent = subagent_parent(&v);
+            let stray = parent.is_none() && is_subagent(&v);
             Some(Thread {
                 id: p["id"].as_str()?.to_string(),
-                parent: subagent_parent(&v),
                 title: p["title"].as_str().map(str::to_string),
                 cwd: p["cwd"].as_str().map(str::to_string),
                 branch: p["git"]["branch"].as_str().map(str::to_string),
                 started_ms: p["timestamp"].as_str().and_then(parse_rfc3339),
                 activity_ms: mtime_ms(&path),
                 archived: false,
-                headless: p["source"].as_str() == Some(EXEC_SOURCE),
+                headless: stray || p["source"] == EXEC_SOURCE,
+                stray,
+                parent,
             })
         })
         .collect();
@@ -353,22 +431,28 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
     parsed
 }
 
-fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir).map_err(|e| unreadable(crate::agents::CODEX, &e)) else {
-        return;
+fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) -> bool {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            unreadable(crate::agents::CODEX, &e);
+            return e.kind() == std::io::ErrorKind::NotFound;
+        }
     };
+    let mut all = true;
     for e in rd.flatten() {
         let p = e.path();
         if depth > 1 && p.is_dir() {
-            collect(&p, depth - 1, out);
+            all &= collect(&p, depth - 1, out);
         } else if depth == 1
             && p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+                .is_some_and(|n| n.starts_with("rollout-") && n.contains(".jsonl"))
         {
             out.push(p);
         }
     }
+    all
 }
 
 // Codex starts MCP servers with a cleared environment, so the task id and state dir must be
@@ -802,7 +886,7 @@ mod tests {
         write_rollout(&d, "mid-1", "11-00-00", Some("root-1"), None);
         write_rollout(&d, "leaf-1", "12-00-00", Some("mid-1"), None);
         write_rollout(&d, "other-2", "12-30-00", None, None);
-        let (ts, roots) = load(&d, &d.join("state"));
+        let (ts, roots) = load(&d, &d.join("state"), |_, _| false);
         let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
         ids.sort();
         assert_eq!(
@@ -843,11 +927,11 @@ mod tests {
         }
         let state = d.join("state");
         let reads = || HEADER_READS.with(|c| c.get());
-        let (ts, _) = load(&d, &state);
+        let (ts, _) = load(&d, &state, |_, _| false);
         assert_eq!(ts.len(), 5);
         let after_first = reads();
         add(5);
-        let (ts, _) = load(&d, &state);
+        let (ts, _) = load(&d, &state, |_, _| false);
         assert_eq!(ts.len(), 6);
         assert!(
             reads() - after_first <= 1,
@@ -874,13 +958,55 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_agent_without_its_root_still_points_at_the_root() {
+    fn a_root_is_as_recent_as_the_newest_thread_of_its_group() {
+        let thread = |id: &str, parent: Option<&str>, activity_ms| Thread {
+            id: id.into(),
+            parent: parent.map(str::to_string),
+            title: None,
+            cwd: None,
+            branch: None,
+            started_ms: None,
+            activity_ms,
+            archived: false,
+            headless: false,
+            stray: false,
+        };
+        for (root, sub) in [(9, 5), (5, 9)] {
+            let raw = vec![thread("r", None, root), thread("s", Some("r"), sub)];
+            let (ts, _) = resolve_roots(raw, |_, _| true);
+            assert_eq!((ts.len(), ts[0].activity_ms), (1, 9));
+        }
+    }
+
+    #[test]
+    fn a_sub_agent_without_its_root_is_hidden_with_it_and_keeps_its_own_id() {
         let d = tmp("orphan-sub");
         write_rollout(&d, "leaf-9", "12-00-00", Some("gone-root"), None);
-        let (ts, roots) = load(&d, &d.join("state"));
-        assert_eq!(ts.len(), 1);
-        assert_eq!(ts[0].id, "gone-root");
-        assert_eq!(root_in(&roots, "leaf-9").as_deref(), Some("gone-root"));
+        let (ts, roots) = load(&d, &d.join("state"), |_, _| false);
+        let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["gone-root", "leaf-9"]);
+        assert!(ts.iter().all(|t| t.headless && t.stray));
+        assert_eq!(root_in(&roots, "leaf-9"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn folders_are_listed_once_for_every_missing_root_and_again_after_a_while() {
+        let d = tmp("relist");
+        std::fs::create_dir_all(d.join("sessions")).unwrap();
+        let now = Instant::now();
+        let mut files = None;
+        assert!(!has_rollout(&d, "late", now, &mut files));
+        write_rollout(&d, "late", "12-00-00", None, None);
+        assert!(
+            !has_rollout(&d, "other", now, &mut files),
+            "one listing answers for every root of a load"
+        );
+        let mut none = None;
+        assert!(!has_rollout(&d, "late", now, &mut none));
+        assert!(none.is_none(), "a known absence lists nothing");
+        assert!(has_rollout(&d, "late", now + RELIST, &mut none));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -905,7 +1031,7 @@ mod tests {
         let d = tmp("hooks");
         write_rollout(&d, "root-1", "10-00-00", None, None);
         write_rollout(&d, "leaf-1", "12-00-00", Some("root-1"), None);
-        let (_, roots) = load(&d, &d.join("state"));
+        let (_, roots) = load(&d, &d.join("state"), |_, _| false);
         let remapped = root_hooks(&hooks, &roots);
         assert_eq!(remapped.len(), 1, "{remapped:?}");
         assert!(remapped.contains_key("root-1"));
@@ -1012,7 +1138,7 @@ mod tests {
             Some("Root"),
             "the root's title wins"
         );
-        let (_, roots) = load(&d, &d.join("state"));
+        let (_, roots) = load(&d, &d.join("state"), |_, _| false);
         assert_eq!(root_in(&roots, "sub-s").as_deref(), Some("root-r"));
         let _ = std::fs::remove_dir_all(&d);
     }

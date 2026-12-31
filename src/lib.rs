@@ -82,6 +82,7 @@ pub mod task_agents;
 pub mod task_sources;
 pub mod task_transition;
 pub mod tasks;
+mod team;
 pub mod term;
 pub mod termmodes;
 pub mod termtheme;
@@ -103,6 +104,7 @@ use registry::HookState;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use sys::DirBuilderExt;
 use util::{format_rfc3339, shell_quote, ticket};
@@ -709,6 +711,7 @@ const CODEX_TYPED_MS: i64 = 3_000;
 fn codex_found(
     ctx: &Ctx,
     threads: Vec<codex::Thread>,
+    parents: &HashMap<String, String>,
     hooks: &HashMap<String, HookState>,
 ) -> Vec<Found> {
     let mut procs: Vec<(u32, Vec<String>, Option<i64>)> = codex::fold_wrappers(
@@ -727,6 +730,10 @@ fn codex_found(
     .collect();
     procs.sort_by_key(|p| (p.2, p.0));
     let ids: HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+    let opened_sub: Vec<Option<String>> = procs
+        .iter()
+        .map(|(_, argv, _)| argv.iter().find_map(|a| codex::root_in(parents, a)))
+        .collect();
     let mut owner: Vec<Option<usize>> = vec![None; threads.len()];
     let mut claimed = HashSet::new();
     for (i, t) in threads.iter().enumerate().filter(|(_, t)| !t.archived) {
@@ -734,11 +741,17 @@ fn codex_found(
         let hit = hooks
             .get(&t.id)
             .and_then(|h| h.pid)
+            .filter(|_| !t.stray)
             .and_then(|p| (0..procs.len()).filter(free).find(|j| procs[*j].0 == p))
             .or_else(|| {
                 (0..procs.len())
                     .filter(free)
                     .find(|j| procs[*j].1.contains(&t.id))
+            })
+            .or_else(|| {
+                (0..procs.len())
+                    .filter(free)
+                    .find(|j| opened_sub[*j].as_deref() == Some(&t.id))
             });
         if let Some(j) = hit {
             claimed.insert(j);
@@ -764,7 +777,8 @@ fn codex_found(
     }
     let bound: HashSet<String> = term::all().iter().filter_map(|x| x.thread()).collect();
     let open = |i: usize| {
-        !threads[i].archived && threads[i].cwd.is_some() && !bound.contains(&threads[i].id)
+        let t = &threads[i];
+        !t.archived && !t.stray && t.cwd.is_some() && !bound.contains(&t.id)
     };
     let exec: Vec<bool> = procs.iter().map(|p| codex::is_exec(&p.1)).collect();
     let names_other =
@@ -795,7 +809,9 @@ fn codex_found(
             } else {
                 t.headless != exec[j]
             };
-            if other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            let of_other =
+                names_other(argv, &t.id) || opened_sub[j].as_ref().is_some_and(|r| *r != t.id);
+            if other_kind || of_other || !in_cwd(*pid, cwd) {
                 continue;
             }
             fits_new[i][j] = !codex::reopens(argv)
@@ -1402,42 +1418,145 @@ fn remember_upserts(done: Vec<(UpsertKey, Upsert)>) {
 fn hide_headless(
     ctx: &Ctx,
     reg: &registry::Registry,
-    found: Vec<Found>,
-    probe_ok: bool,
+    mut found: Vec<Found>,
+    folded: &HashMap<String, String>,
+    probe_ok: impl Fn() -> bool,
 ) -> Result<Vec<Found>, String> {
+    let marked = found.iter().any(|f| f.headless || f.resumed);
+    let terms: Vec<term::Info> = match marked {
+        true => term::all().iter().map(|t| t.info()).collect(),
+        false => vec![],
+    };
+    let input = HideInput {
+        db: db_id(&ctx.state_dir),
+        edits: registry::edits(),
+        sessions: unordered(found.iter().filter(|f| f.headless || f.resumed).map(|f| {
+            let pid = f.alive.as_ref().map(|a| a.0);
+            (f.agent, &f.key, &f.session_id, f.resumed, pid)
+        })),
+        folded: unordered(folded.keys()),
+        terms: unordered(terms.iter().map(|i| (&i.id, i.exited, i.pid))),
+    };
+    let mut last = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    let same = last.as_ref().is_some_and(|l| {
+        // Another process can edit a row too.
+        l.input == input && (0..HIDE_AGAIN_MS).contains(&(ctx.now_ms - l.at_ms))
+    });
+    if !same {
+        let hidden = hide_pass(ctx, reg, &found, folded, &terms, probe_ok())?;
+        *last = Some(Hidden {
+            input,
+            at_ms: ctx.now_ms,
+            hidden,
+        });
+    }
+    if let Some(l) = last.as_ref() {
+        found.retain(|f| {
+            !(f.headless || f.resumed) || !l.hidden.contains(&(f.agent.to_string(), f.key.clone()))
+        });
+    }
+    if !same && !probe_ok() {
+        // Which runs are alive is unknown, so this was no answer to keep.
+        *last = None;
+        scanner::partial(agents::CLAUDE);
+        scanner::partial(agents::CODEX);
+    }
+    Ok(found)
+}
+
+fn unordered<T: std::hash::Hash>(items: impl Iterator<Item = T>) -> (usize, u64) {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    items.fold((0, 0), |(n, all), t| {
+        (n + 1, all.wrapping_add(hasher.hash_one(t)))
+    })
+}
+
+#[derive(PartialEq)]
+struct HideInput {
+    db: u64,
+    edits: u64,
+    sessions: (usize, u64),
+    folded: (usize, u64),
+    terms: (usize, u64),
+}
+
+struct Hidden {
+    input: HideInput,
+    at_ms: i64,
+    hidden: HashSet<(String, String)>,
+}
+
+type KeptCodex = (u64, u64, i64, Arc<HashSet<String>>);
+static KEPT_CODEX: std::sync::Mutex<Option<KeptCodex>> = std::sync::Mutex::new(None);
+
+fn kept_codex(ctx: &Ctx, reg: &registry::Registry) -> Arc<HashSet<String>> {
+    let (db, edits) = (db_id(&ctx.state_dir), registry::edits());
+    let mut last = KEPT_CODEX.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((d, e, at, kept)) = last.as_ref() {
+        if (*d, *e) == (db, edits) && (0..HIDE_AGAIN_MS).contains(&(ctx.now_ms - at)) {
+            return kept.clone();
+        }
+    }
+    let Ok(kept) = reg.kept_sessions() else {
+        return Arc::default();
+    };
+    let kept = kept.into_iter().filter(|k| k.0 == agents::CODEX);
+    let kept: Arc<HashSet<String>> = Arc::new(kept.map(|k| k.1).collect());
+    *last = Some((db, edits, ctx.now_ms, kept.clone()));
+    kept
+}
+
+const HIDE_AGAIN_MS: i64 = 60_000;
+static HIDDEN: std::sync::Mutex<Option<Hidden>> = std::sync::Mutex::new(None);
+static HIDE_PASSES: AtomicU64 = AtomicU64::new(0);
+
+pub fn hide_passes() -> u64 {
+    HIDE_PASSES.load(Ordering::Relaxed)
+}
+
+fn hide_pass(
+    ctx: &Ctx,
+    reg: &registry::Registry,
+    found: &[Found],
+    folded: &HashMap<String, String>,
+    terms: &[term::Info],
+    probe_ok: bool,
+) -> Result<HashSet<(String, String)>, String> {
+    HIDE_PASSES.fetch_add(1, Ordering::Relaxed);
     let kept = reg.kept_sessions()?;
-    let terms: Vec<term::Info> = term::all().iter().map(|t| t.info()).collect();
     let launched = |f: &Found| {
         terms.iter().any(|i| {
             i.cmd.contains(&f.session_id)
                 || !i.exited && f.alive.as_ref().is_some_and(|a| i.pid > 0 && a.0 == i.pid)
         })
     };
-    let mut shown = Vec::with_capacity(found.len());
     let mut hidden = HashSet::new();
+    let mut listed = HashSet::new();
     for f in found {
         let id = (f.agent.to_string(), f.key.clone());
         if (f.headless || f.resumed) && !kept.contains(&id) {
-            if !f.resumed && !launched(&f) {
+            if !f.resumed && !launched(f) {
                 hidden.insert(id);
                 continue;
             }
             reg.keep_session(f.agent, &f.key)?;
         }
-        shown.push(f);
+        listed.insert(id);
     }
     if !probe_ok {
-        // Which runs are alive is unknown, so nothing is dropped for good.
-        scanner::partial(agents::CLAUDE);
-        scanner::partial(agents::CODEX);
-        return Ok(shown);
+        return Ok(hidden);
     }
-    for (task, agent, session) in reg.session_tasks()? {
-        if hidden.contains(&(agent, session)) {
-            tasks::discard(ctx, reg, &task);
+    // Only out of the lists: a task is never deleted here, and is back once its session is.
+    for (task, agent, session, was) in reg.session_tasks()? {
+        let id = (agent, session);
+        let in_root = id.0 == agents::CODEX && folded.contains_key(&id.1) && !kept.contains(&id);
+        let hide = in_root || hidden.contains(&id);
+        if hide != was && (hide || listed.contains(&id)) {
+            tasks::set_hidden(ctx, reg, &task, hide).map_err(|(_, e)| e)?;
         }
     }
-    Ok(shown)
+    Ok(hidden)
 }
 
 fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
@@ -1498,7 +1617,15 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     let hook_map = |agent| -> Result<HashMap<String, HookState>, String> {
         Ok(reg.hook_sessions(agent)?.into_iter().collect())
     };
-    let (codex_threads, codex_parents) = codex::load(&ctx.codex_dir, &ctx.state_dir);
+    let (codex_threads, codex_parents) = {
+        // A row the user named goes on for its sub-agents, unless they have one of their own.
+        let mut kept = None;
+        let named = |root: &str, subs: &[&str]| {
+            let kept = kept.get_or_insert_with(|| kept_codex(ctx, &reg));
+            kept.contains(root) && !subs.iter().any(|s| kept.contains(*s))
+        };
+        codex::load(&ctx.codex_dir, &ctx.state_dir, named)
+    };
     let mut codex_threads = Some(codex_threads);
     let mut session_hooks: HashMap<&'static str, HashMap<String, HookState>> = HashMap::new();
     for a in agents::AGENTS.iter().filter(|a| a.sessions()) {
@@ -1536,6 +1663,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             Some(agents::Transcript::Codex) => found.extend(codex_found(
                 ctx,
                 codex_threads.take().unwrap_or_default(),
+                &codex_parents,
                 hooks,
             )),
             Some(agents::Transcript::Gemini) => found.extend(gemini_found(ctx, hooks)),
@@ -1544,9 +1672,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         }
     }
     found.extend(term_found(&term_hooks, ctx.now_ms));
-    if found.iter().any(|f| f.headless || f.resumed) {
-        found = hide_headless(ctx, &reg, found, probe_ok())?;
-    }
+    found = hide_headless(ctx, &reg, found, &codex_parents, probe_ok)?;
     let probed: Vec<_> = found
         .into_iter()
         .map(|mut f| {
