@@ -45,7 +45,8 @@ describe('agent files of a pull request', () => {
     unmount(made);
     made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, partial: true } } });
     flushSync();
-    expect(document.body.textContent).toContain('too much code to follow');
+    expect(document.body.textContent).toContain('could not check everything');
+    expect(document.body.textContent).toContain('This pull request may run its own code');
   });
 
   it('closes on Escape without starting anything', () => {

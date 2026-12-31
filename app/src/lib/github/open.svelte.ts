@@ -77,9 +77,9 @@ export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boole
   const agent = findAgent(app.agents, agentId);
   const [owner, name] = pr.repo.split('/');
   const known = new Set(app.data.terms.map((t) => t.id));
-  const id = idOf(pr.repo, pr.number);
   const here = app.here();
   const host = hostKey(app.conn.target);
+  const id = idOf(pr.repo, pr.number, host);
   const mine: Asked = { pr, autoApprove: !!opts.autoApprove, host };
   asked.set(id, mine);
   const res = await githubApi(client)

@@ -2,7 +2,7 @@ use crate::exec::run_stdin;
 use crate::github::{git, Res};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(120);
 const MAX_LINKS: usize = 40;
@@ -11,14 +11,53 @@ const MAX_BATCH: u64 = 16 << 20;
 const MAX_DEPTH: usize = 40;
 const MAX_WORK: usize = 10_000_000;
 const MAX_HOPS: usize = 64;
+const MAX_TIME: Duration = Duration::from_secs(20);
 const SCRIPTS: [&str; 8] = ["ts", "js", "mts", "mjs", "cts", "cjs", "tsx", "jsx"];
 type Runner = (&'static [&'static str], &'static [&'static str]);
 const RUNNERS: &[Runner] = &[
-    (&["npm", "pnpm", "yarn", "bun"], &["package.json"]),
+    (
+        &["npm", "pnpm", "yarn", "bun"],
+        &[
+            "package.json",
+            ".npmrc",
+            ".pnpmfile.cjs",
+            ".yarnrc.yml",
+            ".pnp.cjs",
+            "bunfig.toml",
+        ],
+    ),
     (&["make", "MAKE"], &["Makefile", "makefile", "GNUmakefile"]),
     (&["just"], &["justfile", "Justfile", ".justfile"]),
     (&["task"], &["Taskfile.yml", "Taskfile.yaml"]),
     (&["deno"], &["deno.json", "deno.jsonc"]),
+    (&["rake"], &["Rakefile", "rakefile", "Rakefile.rb"]),
+    (&["mise"], &["mise.toml", ".mise.toml", ".config/mise.toml"]),
+    (&["pre-commit"], &[".pre-commit-config.yaml"]),
+    (&["lefthook"], &["lefthook.yml", ".lefthook.yml"]),
+    (&["pytest", "tox"], &["conftest.py", "tox.ini"]),
+    (
+        &["compose", "docker-compose", "podman-compose"],
+        &[
+            "compose.yaml",
+            "compose.yml",
+            "docker-compose.yml",
+            "docker-compose.yaml",
+        ],
+    ),
+    (
+        &["eslint"],
+        &["eslint.config", ".eslintrc", ".eslintrc.json"],
+    ),
+    (
+        &["prettier"],
+        &["prettier.config", ".prettierrc", ".prettierrc.json"],
+    ),
+    (&["stylelint"], &["stylelint.config", ".stylelintrc"]),
+    (&["vite", "vitest"], &["vite.config", "vitest.config"]),
+    (&["jest"], &["jest.config"]),
+    (&["webpack"], &["webpack.config"]),
+    (&["rollup"], &["rollup.config"]),
+    (&["playwright"], &["playwright.config"]),
 ];
 const CARGO: [&str; 13] = [
     "run", "r", "build", "b", "check", "c", "test", "t", "clippy", "bench", "doc", "install",
@@ -36,11 +75,17 @@ const WORK_IN: [&str; 6] = [
     "working_directory",
 ];
 const UNREAD: [&str; 4] = ["rb", "pl", "php", "lua"];
+// Build tools whose projects are not followed: what they run counts as not checked.
+const UNREAD_TOOLS: [&str; 16] = [
+    "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
+    "bazel", "dart", "zig", "cabal", "stack",
+];
 const INTERPRETERS: [&str; 9] = [
     "node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "ruby",
 ];
 const PACKAGE_RUNNERS: [&str; 5] = ["npx", "bunx", "pnpx", "uvx", "uv"];
 const ENTRIES: [&str; 5] = ["index", "main", "mod", "__main__", "__init__"];
+const PROGRAMS: [&str; 7] = ["py", "go", "rs", "rb", "php", "lua", "sh"];
 
 #[derive(Debug, PartialEq)]
 pub struct AgentConfig {
@@ -55,6 +100,8 @@ struct Tree {
     links: HashMap<String, String>,
     modules: HashSet<String>,
     work: Cell<usize>,
+    until: Option<Instant>,
+    unread: Cell<bool>,
     entered: RefCell<HashSet<String>>,
 }
 
@@ -220,7 +267,7 @@ fn references(text: &str) -> impl Iterator<Item = &str> {
 
 fn followed_scripts(text: &str, words: &HashSet<String>, entered: bool) -> String {
     let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
-    let entries = ["main", "module", "bin", "exports"];
+    let entries = ["main", "module", "bin", "exports", "imports"];
     let entries = entries.iter().filter(|k| entered && !v[**k].is_null());
     let mut out: Vec<String> = entries.map(|k| format!("node {}", v[*k])).collect();
     let all = [&v["scripts"], &v["tasks"]];
@@ -335,8 +382,10 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
     match name.to_ascii_lowercase().as_str() {
         "package.json" | "deno.json" | "deno.jsonc" => followed_scripts(text, words, entered),
         "makefile" | "gnumakefile" | "justfile" | ".justfile" => followed_targets(text, words),
-        "cargo.toml" if words.contains("run") => {
-            lines(&|l| l.contains("path").then(|| l.to_string()))
+        "cargo.toml" => {
+            let runs = words.contains("run") || words.contains("r");
+            let path = |l: &str| l.contains("path") && (runs || !l.contains(".rs"));
+            lines(&|l| (path(l) || l.contains("proc-macro")).then(|| l.to_string()))
         }
         "pyproject.toml" => lines(&|l| {
             let (key, at) = l.split_once('=')?;
@@ -344,7 +393,9 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
             let asked = words.contains(key.trim().trim_matches('"'));
             asked.then(|| format!("src -m {module}"))
         }),
-        "cargo.toml" | "uv.lock" | "poetry.lock" => String::new(),
+        "uv.lock" | "poetry.lock" => String::new(),
+        n if n.ends_with(".rules") => String::new(),
+        n if n.contains(".json") => unescaped(text),
         _ => text.to_string(),
     }
 }
@@ -364,11 +415,77 @@ fn ext(path: &str) -> String {
 // `Bash(npm run test:*)` allows a command, it does not run one.
 fn without_rules(text: &str) -> String {
     let rules = [
-        "Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "Skill",
+        "Bash",
+        "Read",
+        "Edit",
+        "MultiEdit",
+        "Write",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "Skill",
+        "Shell",
+        "ShellTool",
+        "run_shell_command",
     ];
-    rules
+    let text = ["permission", "permissions"]
         .iter()
-        .fold(text.to_string(), |t, r| without_rule(&t, r))
+        .fold(text.to_string(), |t, k| without_key(&t, k));
+    rules.iter().fold(text, |t, r| without_rule(&t, r))
+}
+
+fn without_key(text: &str, key: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    let key = format!("\"{key}\"");
+    while let Some((before, after)) = rest.split_once(&key) {
+        out.push_str(before);
+        rest = after;
+        let value = after.trim_start().strip_prefix(':').map(str::trim_start);
+        let Some(value) = value.filter(|v| v.starts_with(['{', '['])) else {
+            continue;
+        };
+        let (mut depth, mut quoted, mut escaped) = (0, false, false);
+        let end = value.bytes().position(|b| {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => quoted = !quoted,
+                b'{' | b'[' if !quoted => depth += 1,
+                b'}' | b']' if !quoted => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        rest = end.map_or("", |e| &value[e + 1..]);
+    }
+    out + rest
+}
+
+// JSON may write any letter of a name as `\u00e9`.
+fn unescaped(text: &str) -> String {
+    let mut parts = text.split("\\u");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        let code = p.get(..4).and_then(|h| u32::from_str_radix(h, 16).ok());
+        match code.and_then(char::from_u32) {
+            Some(c) => {
+                out.push(c);
+                out.push_str(&p[4..]);
+            }
+            None => {
+                out.push_str("\\u");
+                out.push_str(p);
+            }
+        }
+    }
+    out
+}
+
+// Names with a space, `=` or another separator, as they stand between quotes.
+fn odd_names(text: &str) -> impl Iterator<Item = &str> {
+    let split = text.split(['"', '\'', '`', '\n', '\\']);
+    let odd = |s: &&str| s.len() < 300 && s.contains('/') && !s.chars().all(is_word);
+    split.map(str::trim).chain(command_words(text)).filter(odd)
 }
 
 fn without_rule(text: &str, rule: &str) -> String {
@@ -444,7 +561,7 @@ impl Tree {
 
     fn spend(&self, n: usize) -> bool {
         self.work.set(self.work.get().saturating_add(n));
-        self.work.get() < MAX_WORK
+        self.work.get() < MAX_WORK && self.until.is_none_or(|t| Instant::now() < t)
     }
 
     fn under<'a>(&'a self, dir: &str) -> impl Iterator<Item = &'a String> {
@@ -452,11 +569,12 @@ impl Tree {
         self.files
             .range(dir.clone()..)
             .map(|(p, _)| p)
-            .take_while(move |p| p.starts_with(&dir))
+            .take_while(move |p| p.starts_with(&dir) && self.spend(1))
     }
 
     fn resolve(&self, path: &str) -> (Vec<String>, Option<String>) {
-        if !self.spend(path.len()) {
+        let depth = path.bytes().filter(|b| *b == b'/').count();
+        if !self.spend(path.len() * (1 + depth / 4)) {
             return (vec![], None);
         }
         let parts = |p: &str| p.split('/').rev().map(String::from).collect::<Vec<_>>();
@@ -581,9 +699,11 @@ impl Tree {
             !name.contains('/') && name.ends_with(".go") && !name.ends_with("_test.go")
         };
         if dir.is_empty() {
-            out.extend(self.files.keys().filter(own).cloned());
+            let all = self.files.keys().take_while(|_| self.spend(1));
+            out.extend(all.filter(own).cloned());
         } else {
-            out.extend(self.under(dir).filter(own).cloned());
+            let all = self.under(dir);
+            out.extend(all.filter(own).cloned());
         }
     }
 
@@ -626,10 +746,15 @@ impl Tree {
             .collect();
         for pair in all.windows(2).filter(|p| p[0] == "-m" && self.spend(1)) {
             let module = pair[1].replace('.', "/");
-            for d in &near {
+            for d in near.iter().flat_map(|d| [d.clone(), format!("{d}/src")]) {
                 self.at(&format!("{d}/{module}.py"), false, &mut named);
                 self.at(&format!("{d}/{module}"), false, &mut named);
             }
+        }
+        let runs = ["run", "exec", "exec:java", "-cp", "-classpath"];
+        let tool = |t: &&&str| UNREAD_TOOLS.contains(&t.rsplit('/').next().unwrap_or(t));
+        if all.iter().filter(tool).any(|t| after(&all, t, 4, &runs)) {
+            self.unread.set(true);
         }
         let run = run_folders(&all);
         for d in &bases {
@@ -643,7 +768,7 @@ impl Tree {
         for (tools, files) in RUNNERS {
             if tools.iter().any(|t| unique.contains(t)) {
                 for (d, f) in near.iter().flat_map(|d| files.iter().map(move |f| (d, f))) {
-                    self.at(&format!("{d}/{f}"), false, &mut named);
+                    self.at(&format!("{d}/{f}"), true, &mut named);
                 }
             }
         }
@@ -675,6 +800,22 @@ impl Tree {
             for p in tails(t).flat_map(|t| near.iter().map(move |d| format!("{d}/{t}"))) {
                 let program = self.resolve(&p).1.filter(|e| self.exists(e));
                 dirs.extend(program.and_then(|e| Some(e.rsplit_once('/')?.0.to_string())));
+            }
+        }
+        if file.ends_with("Cargo.toml") {
+            let runs = words.contains("run") || words.contains("r");
+            for d in bases
+                .iter()
+                .filter(|d| self.exists(&format!("{d}/Cargo.toml")))
+            {
+                for f in ["Cargo.toml", "build.rs"] {
+                    self.at(&format!("{d}/{f}"), false, &mut named);
+                }
+                dirs.extend(self.folder(&format!("{d}/src")).filter(|_| runs));
+            }
+            if text.contains("proc-macro") {
+                let own = file.rsplit_once('/').map_or("", |(d, _)| d);
+                dirs.extend(self.folder(&format!("{own}/src")));
             }
         }
         let go = after(&all, "go", 3, &GO);
@@ -723,7 +864,9 @@ impl Tree {
                 if p.is_empty() {
                     continue;
                 }
-                for d in [format!("{here}/{above}"), String::new()] {
+                let near = [format!("{here}/{above}"), String::new()].into_iter();
+                let roots = parents(here).into_iter().map(String::from);
+                for d in near.chain(roots.filter(|_| up == 0)) {
                     self.at(&format!("{d}/{p}.py"), false, out);
                     self.at(&format!("{d}/{p}"), false, out);
                 }
@@ -798,6 +941,26 @@ impl Tree {
                 }
             }
         }
+        for name in texts.iter().flat_map(|t| odd_names(t)).filter(|_| script) {
+            for t in tails(name).take_while(|_| self.spend(1)) {
+                for d in dirs.iter().copied().chain([""]) {
+                    let path = format!("{d}/{t}");
+                    if self.folder(&path).is_none() {
+                        self.at(&path, false, &mut out);
+                    }
+                }
+            }
+        }
+        if SCRIPTS.contains(&ext) && ["'#", "\"#"].iter().any(|q| text.contains(q)) {
+            for d in dirs.iter().copied().chain([""]) {
+                let package = format!("{d}/package.json");
+                let package = package.trim_start_matches('/');
+                if self.exists(package) {
+                    self.entered.borrow_mut().insert(package.into());
+                    out.insert(package.into());
+                }
+            }
+        }
         if ext == "py" {
             self.python_imports(file, text, &mut out);
         }
@@ -815,16 +978,16 @@ impl Tree {
         if end.is_empty() {
             return;
         }
-        let entry = |p: &&String| {
-            let name = &p[end.len() + 1..];
-            let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-            name == "package.json" || (ENTRIES.contains(&stem) && !name.contains('/'))
-        };
-        for p in self.under(&end).filter(entry) {
-            if p.ends_with("package.json") {
-                self.entered.borrow_mut().insert(p.clone());
-            }
-            out.insert(p.clone());
+        let package = format!("{end}/package.json");
+        if self.exists(&package) {
+            self.entered.borrow_mut().insert(package.clone());
+            out.insert(package);
+        }
+        let folder = self.folder(&end).is_some() && self.spend(200);
+        for stem in ENTRIES.iter().filter(|_| folder) {
+            let with = SCRIPTS.iter().chain(&PROGRAMS);
+            let with = with.map(|e| format!("{end}/{stem}.{e}"));
+            out.extend(with.filter(|p| self.exists(p)));
         }
         if !script {
             return;
@@ -860,7 +1023,7 @@ impl Reached {
                 if self.seen.insert(end.clone()) {
                     new.push(end);
                 }
-            } else if self.dirs.insert(end.clone()) {
+            } else if self.dirs.insert(end.clone()) && tree.spend(tree.links.len()) {
                 todo.extend(tree.under(&end).cloned());
                 let dir = format!("{end}/");
                 let special = tree.links.keys().chain(&tree.modules);
@@ -885,7 +1048,8 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         let _ = git(wt, &args, LIMIT);
     }
     let head = git(wt, &["rev-parse", at], LIMIT)?.trim().to_string();
-    let tree = Tree::read(wt, &head)?;
+    let mut tree = Tree::read(wt, &head)?;
+    tree.until = Some(Instant::now() + MAX_TIME);
     let mut reached = Reached::default();
     let all = tree.files.keys().chain(tree.links.keys());
     let all = all.chain(&tree.modules).filter(|p| is_config(p));
@@ -916,6 +1080,10 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         };
         for f in &now {
             let text = tree.files.get(f).and_then(|sha| texts.get(sha));
+            let code = is_code(&ext(f)) || is_config(f) || is_manifest(f);
+            if text.is_none() && code && tree.files.contains_key(f) {
+                tree.unread.set(true);
+            }
             let text = text.map_or("", String::as_str);
             if is_manifest(f) {
                 manifests.push((f.clone(), text.to_string()));
@@ -936,8 +1104,8 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
             break;
         }
     }
-    // What takes too long to follow may start anything.
-    let complete = tree.spend(0) && hops < MAX_HOPS;
+    // What is too long, too large or not readable here may start anything.
+    let complete = tree.spend(0) && hops < MAX_HOPS && !tree.unread.get();
     let from = match base {
         Some(b) => format!("refs/remotes/origin/{b}"),
         None => "refs/remotes/origin/HEAD".into(),
@@ -1105,6 +1273,17 @@ mod tests {
         };
         assert!(work(".claude/x.json", &format!("\"{long}\"")) < 100_000);
         assert!(work("opencode.json", &stars) < 100_000);
+        let mut late = tree(&["a.js"], &[]);
+        late.until = Some(Instant::now());
+        assert!(!late.spend(0));
+        let names = |files: usize| {
+            let there: Vec<String> = (0..files).map(|i| format!("d/f{i}.txt")).collect();
+            let t = tree(&there.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+            let text: String = (0..500).map(|i| format!("'{i}/../d'\n")).collect();
+            t.named_in(".claude/h.js", &text);
+            t.work.get()
+        };
+        assert_eq!(names(100), names(1_000));
         let many = |n: usize| (0..n).map(|i| format!("p{i}/q{i}.js ")).collect::<String>();
         let (one, ten) = (work("x.json", &many(100)), work("x.json", &many(1_000)));
         assert!(ten < one * 15, "{one} {ten}");

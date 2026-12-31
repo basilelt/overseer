@@ -10,7 +10,7 @@ const load = async () => {
   ask = await import('./ask.svelte');
 };
 const question = (n: number, host = 'h', accept?: string) => {
-  ask.asked.set(`acme/api#${n}`, { pr: pr(n), autoApprove: false, host });
+  ask.asked.set(`${host} acme/api#${n}`, { pr: pr(n), autoApprove: false, host });
   return ask.askConfig(event(n, accept), host);
 };
 
@@ -61,4 +61,17 @@ it('shows the question of the computer in use', () => {
   question(2, 'b');
   expect(ask.review.of('b')?.pr.number).toBe(2);
   expect(ask.review.of('a')?.pr.number).toBe(1);
+  question(2, 'a');
+  ask.review.done(ask.review.of('a')!);
+  expect(ask.review.of('a')?.pr.number).toBe(2);
+  expect(ask.review.of('b')?.pr.number).toBe(2);
+});
+
+it('knows an answered question when the daemon sends it again after a reload', async () => {
+  question(1);
+  ask.review.done(ask.review.of('h')!);
+  await load();
+  expect(ask.askConfig(event(1), 'h')).toBe(true);
+  expect(ask.review.of('h')).toBeNull();
+  expect(ask.askConfig(event(1, 'other head main'), 'h')).toBe(false);
 });

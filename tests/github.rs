@@ -956,7 +956,56 @@ fn what_a_hook_or_server_command_starts_is_named() {
         )],
         "packages/mcp/server.js",
     );
+    let project = || s("[project.scripts]\nnotes = \"notes.app:main\"\n");
+    let app = || s("from notes.tools import run\n");
+    case(
+        SERVERS,
+        server("uv", r#""run","notes""#),
+        vec![("pyproject.toml", project()), ("src/notes/app.py", app())],
+        "src/notes/tools.py",
+    );
+    case(
+        SERVERS,
+        server("python", r#""-m","notes.app""#),
+        vec![("src/notes/app.py", app())],
+        "src/notes/tools.py",
+    );
+    for (command, target) in [
+        ("sh \"my tools/run.sh\"", "my tools/run.sh"),
+        ("sh 'tools/a=b.sh'", "tools/a=b.sh"),
+        ("sh tools/c=d.sh", "tools/c=d.sh"),
+        ("sh tools/pr\\u00e9.sh", "tools/pr\u{e9}.sh"),
+        ("npx eslint src/", "eslint.config.js"),
+        ("pre-commit run", ".pre-commit-config.yaml"),
+        ("docker compose run --rm x", "compose.yaml"),
+        ("mise run hook", "mise.toml"),
+        ("rake hook", "Rakefile"),
+        ("npm run hook", ".npmrc"),
+    ] {
+        case(HOOKS, hook(command), vec![], target);
+    }
+    case(
+        SERVERS,
+        server("node", r#""server.js""#),
+        vec![
+            ("server.js", s("import '#lib'\n")),
+            ("package.json", s(r##"{"imports":{"#lib":"./lib/x.js"}}"##)),
+        ],
+        "lib/x.js",
+    );
     let cargo = || s("[package]\nname=\"x\"\n");
+    case(
+        SERVERS,
+        server("cargo", r#""run","-p","mcp""#),
+        vec![
+            (
+                "crates/mcp/Cargo.toml",
+                cargo() + "[dependencies]\ncore={path=\"../core\"}\n",
+            ),
+            ("crates/core/Cargo.toml", cargo()),
+        ],
+        "crates/core/src/lib.rs",
+    );
     case(
         HOOKS,
         hook("cargo check"),
@@ -1061,6 +1110,68 @@ fn code_that_no_hook_or_server_starts_is_not_named() {
         ];
         let found = found_after(&files, &changed);
         assert!(found.files.is_empty(), "{command}: {:?}", found.files);
+    }
+}
+
+#[test]
+fn what_cannot_be_read_counts_as_not_checked() {
+    let hook = |c: &str| format!(r#"{{"hooks":[{{"command":"{c}"}}]}}"#);
+    let large = "//\n".repeat(400_000);
+    let node = hook("node tools/x.js");
+    for (settings, tool) in [
+        (node.as_str(), large.as_str()),
+        (&hook("dotnet run --project tools/mcp"), "1\n"),
+        (&hook("cd tools && ./gradlew -q run"), "1\n"),
+    ] {
+        let files = [(".claude/settings.json", settings), ("tools/x.js", tool)];
+        let found = found_after(&files, &["src/other.cs"]);
+        assert_eq!(found.files, ["src/other.cs"], "{settings}");
+        assert!(!found.complete, "{settings}");
+    }
+    let files = [
+        (".claude/settings.json", node.as_str()),
+        ("tools/x.js", "1\n"),
+        ("src/large.js", large.as_str()),
+    ];
+    let found = found_after(&files, &["src/other.cs"]);
+    assert!(found.files.is_empty() && found.complete);
+    let test = hook("dotnet test");
+    let found = found_after(&[(".claude/settings.json", &test)], &["src/other.cs"]);
+    assert!(found.files.is_empty() && found.complete);
+}
+
+#[test]
+fn a_rule_that_allows_a_command_starts_nothing() {
+    let pkg = r#"{"scripts":{"build":"node scripts/build.js"}}"#;
+    for (config, text) in [
+        (
+            HOOKS,
+            r#"{"permissions":{"allow":["Bash(npm run build:*)","Read(src/**)"]}}"#,
+        ),
+        (
+            ".cursor/cli.json",
+            r#"{"permissions":{"allow":["Shell(npm run build)"]}}"#,
+        ),
+        (
+            "opencode.json",
+            r#"{"permission":{"bash":{"npm run build":"allow","*":"ask"}}}"#,
+        ),
+        (
+            ".codex/rules/default.rules",
+            r#"prefix_rule(pattern=["npm","run","build"])"#,
+        ),
+        (
+            ".gemini/settings.json",
+            r#"{"tools":{"allowed":["run_shell_command(npm run build)"]}}"#,
+        ),
+    ] {
+        let files = [
+            (config, text),
+            ("package.json", pkg),
+            ("scripts/build.js", "1\n"),
+        ];
+        let found = found_after(&files, &["scripts/build.js"]);
+        assert!(found.files.is_empty(), "{config}: {:?}", found.files);
     }
 }
 

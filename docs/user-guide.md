@@ -2455,7 +2455,12 @@ PR reviews") or, on the phone, More → PR reviews.
   import with `@path` or name by its path, such as the script of a hook, or a file in the folder
   an MCP server or hook works in), nothing starts yet, not even the clone's own checkout hooks: a
   dialog names the files, and **Start the review** goes on. It asks again if the author changes
-  the pull request in between.
+  the pull request in between. When Overseer cannot check everything that the agent may start
+  (too much code, a file that is too large, or a build tool it does not read), the dialog says so
+  and lists every changed file. No dialog means that nothing was found among the agent files and
+  the code they start by name; it is no proof that the pull request cannot run code, for example
+  through the project's own tests or build. Unless you let that run approve on its own, the agent still asks before it
+  runs a command.
 - The agent reads the description and the diff, reviews correctness, security and tests, and
   writes its findings in the chat. It is told never to post, approve, request changes, commit or
   push on its own: it waits for you to say what to post, then uses `gh pr review` for the summary

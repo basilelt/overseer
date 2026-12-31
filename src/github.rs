@@ -564,7 +564,7 @@ fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)
     let error = if found.complete {
         format!("the pull request changes files that agents load: {names}")
     } else {
-        format!("the settings of this repository start too much code to follow, so agents may load any file the pull request changes: {names}")
+        format!("not everything that agents may start in this repository could be checked, so any file the pull request changes may run: {names}")
     };
     Err((
         409,
