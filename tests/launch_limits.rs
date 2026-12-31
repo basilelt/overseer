@@ -510,18 +510,23 @@ fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
         json!({"title": "root", "project": wt(&app), "agent": "claude",
                "quorum": {"workers": ["claude"], "reviewers": ["claude"]}}),
     ));
-    let child = |n: usize| {
-        let body = json!({"title": format!("part {n}"), "project": wt(&app), "parentId": root});
+    let child = |n: usize, status: &str| {
+        let body = json!({"title": format!("part {n}"), "project": wt(&app), "parentId": root,
+                          "status": status});
         app.req("POST", "/v1/tasks", body)
     };
-    let mut last = Value::Null;
-    for n in 0..32 {
-        let (code, v) = child(n);
+    for n in 0..31 {
+        let (code, v) = child(n, "auto");
         assert_eq!(code, 201, "{v}");
-        last = v;
     }
-    let path = format!("/v1/tasks/{}", id(&last));
-    app.ok("PATCH", &path, json!({"status": "pending"}));
-    app.ok("PATCH", &path, json!({"status": "auto"}));
-    assert_eq!(child(33).0, 429);
+    let (waiting, late) = (child(31, "pending").1, child(32, "pending").1);
+    let auto = |t: &Value| {
+        let path = format!("/v1/tasks/{}", id(t));
+        app.req("PATCH", &path, json!({"status": "auto"}))
+    };
+    assert_eq!(auto(&waiting).0, 200);
+    assert_eq!(auto(&waiting).0, 200, "already queued");
+    let (code, v) = auto(&late);
+    assert_eq!(code, 429, "{v}");
+    assert_eq!(child(33, "auto").0, 429);
 }
