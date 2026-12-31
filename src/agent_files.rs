@@ -80,10 +80,54 @@ const UNREAD_TOOLS: [&str; 21] = [
     "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
     "bazel", "dart", "zig", "cabal", "stack", "nx", "turbo", "nix", "bundle", "hatch",
 ];
-const CHECKS: [&str; 6] = ["test", "lint", "format", "build", "check", "type"];
-const ASSETS: [&str; 22] = [
-    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "pdf", "mp3", "mp4", "mov", "webm",
-    "wav", "woff", "woff2", "ttf", "otf", "zip", "gz", "tgz", "psd",
+// Those that are also plain words count only right before what they run.
+const WORDS: [&str; 6] = ["swift", "mix", "dart", "stack", "bundle", "java"];
+const RUNS: [&str; 6] = ["run", "exec", "exec:java", "serve", "start", "dev"];
+const CHECKS: [&str; 12] = [
+    "test",
+    "lint",
+    "format",
+    "fmt",
+    "build",
+    "check",
+    "typecheck",
+    "type-check",
+    "rubocop",
+    "rspec",
+    "clippy",
+    "clean",
+];
+const ASSETS: [&str; 30] = [
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "bmp",
+    "pdf",
+    "mp3",
+    "mp4",
+    "mov",
+    "webm",
+    "wav",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "zip",
+    "gz",
+    "tgz",
+    "psd",
+    "onnx",
+    "gguf",
+    "safetensors",
+    "pt",
+    "npy",
+    "npz",
+    "wasm",
+    "bin",
 ];
 const DATA: [&str; 18] = [
     "json", "jsonl", "ndjson", "csv", "tsv", "xml", "txt", "md", "log", "lock", "svg", "html",
@@ -405,35 +449,46 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
         }),
         "uv.lock" | "poetry.lock" => String::new(),
         n if n.ends_with(".rules") => String::new(),
-        n if n.contains(".json") => unescaped(text),
+        n if n.contains(".json") => {
+            let mut out = unescaped(text);
+            if let Ok(v) = serde_json::from_str(text) {
+                commands(&v, &mut out);
+            }
+            out
+        }
         _ => text.to_string(),
     }
 }
 
 fn runs_unread(text: &str, code: bool) -> bool {
+    let start = text.as_ptr() as usize;
     let split = text.split(|c: char| !is_word(c) && c != ':');
     let all: Vec<&str> = split
         .filter(|t| !t.is_empty() && ![":", "args"].contains(t))
         .collect();
-    let start = text.as_ptr() as usize;
-    let quoted = |t: &str| text[..t.as_ptr() as usize - start].ends_with(['"', '\'', '`']);
-    let run = |t: &str| {
-        ["run", "exec", "exec:java", "-cp", "-classpath"].contains(&t) || t.ends_with(":run")
+    let in_text = |t: &str| {
+        let before = &text[..t.as_ptr() as usize - start];
+        let line = before.bytes().rev().take(300).take_while(|b| *b != b'\n');
+        line.into_iter().any(|b| b"\"'`".contains(&b))
     };
-    let check = |t: Option<&&str>| t.is_some_and(|t| CHECKS.iter().any(|c| t.starts_with(c)));
+    let run = |t: &str| RUNS.contains(&t) || t.ends_with(":run");
+    let check = |t: Option<&&str>| t.is_some_and(|t| t.split(':').any(|p| CHECKS.contains(&p)));
     all.iter().enumerate().any(|(i, t)| {
-        let tool = UNREAD_TOOLS.contains(&t.rsplit('/').next().unwrap_or(t));
-        if !tool || (code && !quoted(t)) {
+        let tool = t.rsplit('/').next().unwrap_or(t);
+        if !UNREAD_TOOLS.contains(&tool) || (code && !in_text(t)) {
             return false;
         }
         let mut option = false;
-        for (k, t) in all.iter().enumerate().skip(i + 1) {
+        for (k, t) in all.iter().enumerate().skip(i + 1).take(8) {
+            if ["-cp", "-classpath"].contains(t) {
+                return true;
+            }
             if run(t) {
                 return !check(all.get(k + 1));
             }
             let value = option;
             option = t.starts_with('-');
-            if !option && !value {
+            if WORDS.contains(&tool) && !option && !value {
                 return false;
             }
         }
@@ -441,10 +496,49 @@ fn runs_unread(text: &str, code: bool) -> bool {
     })
 }
 
+// `docker compose up db` builds nothing when only another service has `build:`.
+fn builds(compose: &str, words: &HashSet<String>) -> bool {
+    if !["run", "up"].iter().any(|w| words.contains(*w)) {
+        return false;
+    }
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let (mut service, mut level, mut named) = ("", 0, false);
+    let mut built = vec![];
+    let lines = compose.lines().skip_while(|l| !l.starts_with("services:"));
+    for l in lines.skip(1).filter(|l| !l.trim().is_empty()) {
+        if indent(l) == 0 {
+            break;
+        }
+        if level == 0 {
+            level = indent(l);
+        }
+        if indent(l) == level {
+            service = l.trim().split(':').next().unwrap_or_default();
+            named |= words.contains(service);
+        }
+        if l.contains("build:") {
+            built.push(service);
+        }
+    }
+    built.iter().any(|s| !named || words.contains(*s))
+}
+
+// `args` may stand before `command` or far behind it.
+fn commands(v: &serde_json::Value, out: &mut String) {
+    if let (Some(command), Some(args)) = (v["command"].as_str(), v["args"].as_array()) {
+        let args: Vec<&str> = args.iter().filter_map(|a| a.as_str()).collect();
+        out.push_str(&format!("\n{command} {}", args.join(" ")));
+    }
+    let inner = v.as_object().into_iter().flat_map(|o| o.values());
+    let inner = inner.chain(v.as_array().into_iter().flatten());
+    inner.for_each(|v| commands(v, out));
+}
+
 // A file too large to read matters unless it is plain data that no agent loads.
 fn may_start(path: &str) -> bool {
     let ext = ext(path);
-    let data = DATA.contains(&ext.as_str()) && !is_config(path) && !is_manifest(path);
+    let loaded = is_config(path) && !(ext == "json" && path.contains("/skills/"));
+    let data = DATA.contains(&ext.as_str()) && !loaded && !is_manifest(path);
     !data && !ASSETS.contains(&ext.as_str())
 }
 
@@ -804,8 +898,8 @@ impl Tree {
             }
         }
         let shell = !code || ["sh", "bash", "zsh"].contains(&kind.as_str());
-        let builds = file.contains("compose") && ["yml", "yaml"].contains(&kind.as_str());
-        if runs_unread(&slashes, !shell) || (builds && text.contains("build:")) {
+        let compose = file.contains("compose") && ["yml", "yaml"].contains(&kind.as_str());
+        if runs_unread(&slashes, !shell) || (compose && builds(&text, words)) {
             self.unread.set(true);
         }
         let run = run_folders(&all);
@@ -910,6 +1004,9 @@ impl Tree {
             let base = from[up..].trim().replace('.', "/");
             let mut paths = vec![base.clone()];
             for n in names.split([',', '(', ')', ';', '#']) {
+                if !self.spend(1 + base.len()) {
+                    return;
+                }
                 let n = n.split_whitespace().next().unwrap_or_default();
                 paths.push(format!("{base}/{}", n.replace('.', "/")));
             }

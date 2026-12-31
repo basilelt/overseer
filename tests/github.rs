@@ -1145,6 +1145,18 @@ fn what_cannot_be_read_counts_as_not_checked() {
         (&hook("dotnet run --project tools/mcp"), "1\n"),
         (&hook("cd tools && ./gradlew -q :mcp:run"), "1\n"),
         (&hook("npx nx run mcp:serve"), "1\n"),
+        (&hook("npx nx run build-tools:serve"), "1\n"),
+        (&hook("zig build run"), "1\n"),
+        (&hook("mvn -q compile exec:java"), "1\n"),
+        (&hook("java -cp build/classes Main"), "1\n"),
+        (
+            &hook("node tools/x.js"),
+            "require('child_process').execSync('cd srv && dotnet run')\n",
+        ),
+        (
+            r#"{"mcpServers":{"x":{"args":["run"],"command":"dotnet"}}}"#,
+            "1\n",
+        ),
         (
             r#"{"mcpServers":{"permissions":{"command":"dotnet","args":["run"]}}}"#,
             "1\n",
@@ -1165,6 +1177,20 @@ fn what_cannot_be_read_counts_as_not_checked() {
     for (command, path, text) in [
         ("dotnet test", "x", "1\n"),
         ("npx turbo run lint", "x", "1\n"),
+        ("npx nx run app:lint", "x", "1\n"),
+        ("bundle exec rubocop", "x", "1\n"),
+        ("echo mix it and then run", "x", "1\n"),
+        (
+            "docker compose exec web ls",
+            "compose.yaml",
+            "services:\n  web:\n    build: .\n",
+        ),
+        (
+            "docker compose up -d db",
+            "compose.yaml",
+            "services:\n  db:\n    image: x\n  web:\n    build: .\n",
+        ),
+        ("ls", ".claude/skills/a/data.json", large.as_str()),
         (
             "python3 tools/c.py data/big.csv",
             "data/big.csv",
@@ -1184,6 +1210,18 @@ fn what_cannot_be_read_counts_as_not_checked() {
     }
     let deep = format!(".claude/{}x.sh", "a/".repeat(60));
     assert!(!found_after(&[(&deep, "1\n")], &["src/other.cs"]).complete);
+    for command in ["docker compose up", "docker compose run web"] {
+        let hook = hook(command);
+        let compose = "services:\n  db:\n    image: x\n  web:\n    build: .\n";
+        let files = [
+            (".claude/settings.json", hook.as_str()),
+            ("compose.yaml", compose),
+        ];
+        assert!(
+            !found_after(&files, &["src/other.cs"]).complete,
+            "{command}"
+        );
+    }
     for script in ["tools/x.sh", "tools/x"] {
         let hook = hook(&format!("sh {script}"));
         let files = [
