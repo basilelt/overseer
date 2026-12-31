@@ -3,11 +3,13 @@ use crate::deliver::{self, Channel, Job, NotIdle, Queue, Rules, SendError};
 use crate::http::{bad, Res};
 use crate::registry::db;
 use crate::term;
+use crate::tmux::Tmux;
 use crate::util::now_ms;
 use crate::util::ulid;
 use crate::workspaces::Index;
 use crate::{Ctx, Line};
 use serde_json::{json, Value};
+use std::sync::Mutex;
 
 const QUEUE_TTL_MS: i64 = 3_600_000;
 const MAX_TEXT: usize = 64 << 10;
@@ -19,6 +21,36 @@ enum Check {
 }
 
 static QUEUE: Queue = Queue::new();
+
+// A job stays in the queue while it is typed, so an upgrade meanwhile does not lose it.
+static TYPED: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+
+fn typed<T>(f: impl FnOnce(&mut Vec<(String, String)>) -> T) -> T {
+    f(&mut TYPED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn start(q: &Job) -> bool {
+    typed(|t| {
+        let key = (q.id.clone(), q.target.clone());
+        let free = !t.contains(&key);
+        if free {
+            t.push(key);
+        }
+        free
+    })
+}
+
+fn deliver_job(q: &Job, ch: &Channel, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
+    let r = deliver::active().and_then(|_active| {
+        let r = deliver::send_job(ch, &q.text, tmux, buffer, &q.id);
+        if !matches!(r, Err(SendError::NotReady(_))) {
+            QUEUE.take(q);
+        }
+        r
+    });
+    typed(|t| t.retain(|(id, target)| *id != q.id || *target != q.target));
+    r
+}
 
 fn verdict(l: Option<&Line>, ch: Channel) -> Check {
     match deliver::not_idle(l, &ch, None, Rules::default()) {
@@ -181,20 +213,28 @@ pub fn post(ctx: &Ctx, b: &Value) -> Res<Value> {
             }
         };
         if let Some(ch) = send {
-            let (text, tmux, buffer) = (text.to_string(), ctx.tmux.clone(), format!("sb-{id}-{i}"));
-            let job = queue.then(|| id.clone());
+            let (tmux, buffer) = (ctx.tmux.clone(), format!("sb-{id}-{i}"));
+            let job = Job {
+                id: id.clone(),
+                target: target.clone(),
+                text: text.to_string(),
+                at_ms: now_ms(),
+            };
+            if queue {
+                start(&job);
+                QUEUE.push(job.clone());
+            }
             jobs.push((
                 results.len(),
-                target.clone(),
-                std::thread::spawn(move || match job {
-                    Some(j) => deliver::send_job(&ch, &text, tmux.as_ref(), &buffer, &j),
-                    None => deliver::send(&ch, &text, tmux.as_ref(), &buffer),
+                std::thread::spawn(move || match queue {
+                    true => deliver_job(&job, &ch, tmux.as_ref(), &buffer),
+                    false => deliver::send(&ch, &job.text, tmux.as_ref(), &buffer),
                 }),
             ));
         }
         results.push(r);
     }
-    for (at, target, job) in jobs {
+    for (at, job) in jobs {
         match job
             .join()
             .unwrap_or_else(|_| Err(SendError::Failed("delivery panicked".into())))
@@ -203,14 +243,6 @@ pub fn post(ctx: &Ctx, b: &Value) -> Res<Value> {
             Err(SendError::NotReady(why)) => {
                 results[at]["result"] = json!(if queue { "queued" } else { "skipped" });
                 results[at]["reason"] = json!(why);
-                if queue {
-                    QUEUE.push(Job {
-                        id: id.clone(),
-                        target,
-                        text: text.to_string(),
-                        at_ms: now_ms(),
-                    });
-                }
             }
             Err(e) => {
                 results[at]["result"] = json!("refused");
@@ -250,6 +282,10 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let mut fed = std::collections::HashSet::new();
     QUEUE.drain(|q| {
         i += 1;
+        if typed(|t| t.iter().any(|(id, to)| *id == q.id && *to == q.target)) {
+            fed.insert(q.target.clone());
+            return true;
+        }
         if now - q.at_ms > QUEUE_TTL_MS {
             delivered(q, "dropped", Some("expired"));
             return false;
@@ -261,19 +297,14 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             Check::Idle(ch) => {
                 let tmux = ctx.tmux.clone();
                 let buffer = format!("sb-{}-q{i}", q.id);
-                let q = Job {
-                    id: q.id.clone(),
-                    target: q.target.clone(),
-                    text: q.text.clone(),
-                    at_ms: q.at_ms,
-                };
-                std::thread::spawn(move || {
-                    match deliver::send_job(&ch, &q.text, tmux.as_ref(), &buffer, &q.id) {
-                        Ok(()) => delivered(&q, "sent", None),
-                        Err(SendError::NotReady(_)) => QUEUE.push(q),
-                        Err(e) => delivered(&q, "dropped", Some(&e.to_string())),
-                    }
+                let q = q.clone();
+                start(&q);
+                std::thread::spawn(move || match deliver_job(&q, &ch, tmux.as_ref(), &buffer) {
+                    Ok(()) => delivered(&q, "sent", None),
+                    Err(SendError::NotReady(_)) => {}
+                    Err(e) => delivered(&q, "dropped", Some(&e.to_string())),
                 });
+                return true;
             }
         }
         false

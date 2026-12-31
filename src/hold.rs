@@ -143,7 +143,7 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
             30..=37 | 91..=97 => *dim = false,
             38 if ps.get(i + 1) == Some(&5) => {
                 let n = ps.get(i + 2).copied().unwrap_or(0);
-                *dim = n == 8 || (232..=250).contains(&n);
+                *dim = n == 8 || (237..=250).contains(&n);
                 i += 2;
             }
             38 if ps.get(i + 1) == Some(&2) => {
@@ -152,7 +152,7 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
                     ps.get(i + 3).copied().unwrap_or(0),
                     ps.get(i + 4).copied().unwrap_or(0),
                 );
-                *dim = r == g && g == b && r < 170;
+                *dim = r == g && g == b && (60..170).contains(&r);
                 i += 4;
             }
             _ => {}
@@ -363,21 +363,36 @@ pub fn numbered(text: &str) -> bool {
     (1..3).contains(&digits) && text[digits..].starts_with(['.', ')'])
 }
 
+/// A numbered list of choices the agent waits on. A numbered line above the input box is an
+/// earlier message, so only the last line with a marker counts.
 pub fn menu_open(screen: &str) -> bool {
     let lines = cells(screen);
     let Some(last) = lines.iter().rposition(|l| !trim_box(l).is_empty()) else {
         return false;
     };
-    lines[last.saturating_sub(20)..=last].iter().any(|l| {
-        let t: String = trim_box(l).iter().map(|c| c.c).collect();
-        let framed = l
-            .iter()
-            .find(|c| !c.c.is_whitespace())
-            .is_some_and(|c| BOX.contains(&c.c));
-        t.strip_prefix(['❯', '›'])
-            .or_else(|| t.strip_prefix('●').filter(|_| framed))
+    let near = &lines[last.saturating_sub(20)..=last];
+    let text = |l: &[Cell]| trim_box(l).iter().map(|c| c.c).collect::<String>();
+    let chosen = |l: &Vec<Cell>, marks: &[char]| {
+        text(l)
+            .strip_prefix(marks)
             .is_some_and(|rest| numbered(rest.trim_start()))
-    })
+    };
+    let framed = |l: &Vec<Cell>| {
+        l.iter()
+            .find(|c| !c.c.is_whitespace())
+            .is_some_and(|c| BOX.contains(&c.c))
+    };
+    let marked = near.iter().rev().find(|l| {
+        let t = trim_box(l);
+        t.first().is_some_and(|c| MARKERS.contains(&c.c))
+            && t.get(1).is_none_or(|c| c.c.is_whitespace())
+    });
+    marked.is_some_and(|l| chosen(l, &['❯', '›']))
+        || near.iter().any(|l| framed(l) && chosen(l, &['●']))
+        || near.iter().rev().take(12).any(|l| {
+            let t = text(l).to_lowercase();
+            t.contains("allow once") && (t.contains("reject") || t.contains("deny"))
+        })
 }
 
 pub fn input_empty(screen: Option<&str>) -> Check {
@@ -439,6 +454,28 @@ mod tests {
     }
 
     const RULE: &str = "────────────────────────────────────";
+
+    #[test]
+    fn near_black_text_is_a_draft_and_grey_text_is_a_hint() {
+        let typed = |sgr: &str| input_text(&format!("❯ \x1b[{sgr}mdelete it\x1b[39m")).unwrap();
+        for sgr in ["38;2;0;0;0", "38;5;232", "38;2;255;255;255", "30"] {
+            assert_eq!(typed(sgr), "delete it", "{sgr}");
+        }
+        for sgr in ["38;2;153;153;153", "38;5;244", "2", "90"] {
+            assert_eq!(typed(sgr), "", "{sgr}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_message_above_the_input_box_is_not_a_menu() {
+        assert!(!menu_open(
+            "❯ 1. fix the login\n  2. add a test\n\n● Done\n\n❯ \n"
+        ));
+        assert!(!menu_open("❯ 1. fix the login\n\n > Type your message"));
+        assert!(menu_open("❯ earlier\n● ok\nProceed?\n❯ 1. Yes\n  2. No\n"));
+        assert!(menu_open(" Allow once   Allow always   Reject\n"));
+        assert!(!menu_open("we allow once per day\n❯ "));
+    }
 
     #[test]
     fn a_numbered_choice_under_the_cursor_is_an_open_menu() {

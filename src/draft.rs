@@ -18,19 +18,39 @@ pub struct Draft {
     at: At,
     csi: Vec<u8>,
     paste: bool,
+    loose: bool,
+    word: u8,
+    last: u8,
 }
 
 impl Draft {
-    pub fn with(count: Option<usize>) -> Draft {
+    pub fn with(count: Option<usize>, loose: bool) -> Draft {
         Draft {
             count: count.unwrap_or(0),
             unknown: count.is_none(),
+            loose,
             ..Default::default()
         }
     }
 
     pub fn count(&self) -> Option<usize> {
         (!self.unknown).then_some(self.count)
+    }
+
+    /// True when a key was pressed that can fill the input box by itself: a recalled prompt, a
+    /// completion. The count then says nothing about what the box holds.
+    pub fn loose(&self) -> bool {
+        self.loose
+    }
+
+    /// How many characters a pasted text adds to the count.
+    pub fn of_paste(text: &str) -> usize {
+        let mut d = Draft {
+            paste: true,
+            ..Default::default()
+        };
+        d.feed(text.as_bytes());
+        d.count
     }
 
     pub fn feed(&mut self, b: &[u8]) {
@@ -53,11 +73,19 @@ impl Draft {
             (At::Esc, b'O') => At::One,
             (At::Esc, b']' | b'P' | b'_' | b'^') => At::Str,
             (At::Esc, 0x1b) => At::Esc,
-            (At::Esc | At::One, _) => At::Text,
+            (At::Esc | At::One, _) => {
+                self.loose |= match self.at {
+                    At::One => matches!(c, b'A' | b'B'),
+                    _ => c != b'\\',
+                };
+                At::Text
+            }
             (At::Csi, 0x40..=0x7e) => {
                 match (c, self.csi.as_slice()) {
                     (b'~', b"200") => self.paste = true,
                     (b'~', b"201") => self.paste = false,
+                    (b'A' | b'B' | b'~', _) => self.loose = true,
+                    (b'u', p) if !p.starts_with(b"?") => self.loose = true,
                     _ => {}
                 }
                 At::Text
@@ -75,12 +103,30 @@ impl Draft {
     }
 
     fn text(&mut self, c: u8) {
+        let (word, last) = (self.word, self.last);
+        if self.paste {
+            (self.word, self.last) = (0, 0);
+        } else {
+            self.last = c;
+            match c {
+                0..=b' ' => self.word = 0,
+                _ if word == 0 => self.word = c,
+                _ => {}
+            }
+        }
         match c {
+            // Enter after "@file" or "/command" can pick a completion, and after a backslash it
+            // starts a new line: the text is then still in the box.
+            b'\r' if !self.paste && (matches!(word, b'@' | b'/') || last == b'\\') => {
+                self.loose = true;
+            }
             b'\r' | 0x03 | 0x15 if !self.paste => {
                 self.count = 0;
                 self.unknown = false;
+                self.loose = false;
             }
             0x08 | 0x7f => self.count = self.count.saturating_sub(1),
+            0x01..=0x1a if !self.paste => self.loose = true,
             0x80..=0xbf | 0..=b' ' => {}
             _ => self.count += 1,
         }
@@ -101,12 +147,12 @@ mod tests {
 
     #[test]
     fn a_count_that_was_not_handed_over_is_unknown_until_the_next_enter() {
-        let mut d = Draft::with(None);
+        let mut d = Draft::with(None, false);
         d.feed(b"abc");
         assert_eq!(d.count(), None);
         d.feed(b"\rab");
         assert_eq!(d.count(), Some(2));
-        assert_eq!(Draft::with(Some(3)).count(), Some(3));
+        assert_eq!(Draft::with(Some(3), false).count(), Some(3));
     }
 
     #[test]
@@ -125,6 +171,42 @@ mod tests {
         assert_eq!(after(&["\x1b[200~one\rtwo\x1b[201~"]), 6);
         assert_eq!(after(&["\x1b[200~one\rtwo\x1b[201~\r"]), 0);
         assert_eq!(after(&["\x1b[20", "0~one\rtwo\x1b", "[201~", "x"]), 7);
+    }
+
+    #[test]
+    fn keys_that_fill_the_box_by_themselves_make_the_count_loose() {
+        let loose = |s: &str| {
+            let mut d = Draft::default();
+            d.feed(s.as_bytes());
+            d.loose()
+        };
+        for s in [
+            "\x1b[A",
+            "\x1bOB",
+            "\x10",
+            "\t",
+            "\x1b[1;5A",
+            "a\x1bp",
+            "\n",
+        ] {
+            assert!(loose(s), "{s:?}");
+            assert!(!loose(&format!("{s}\r")), "{s:?} sent");
+        }
+        assert!(loose("fix @src/ma\r") && !loose("fix @src/main.rs\r\r"));
+        assert!(loose("one \\\r"));
+        assert_eq!(after(&["one \\\r"]), 4);
+        for s in [
+            "fix it",
+            "\x1b[C",
+            "\x1b[<0;12;9M",
+            "\x1b[I",
+            "\x1b[?62;22c",
+            "\x1b[?0u",
+        ] {
+            assert!(!loose(s), "{s:?}");
+        }
+        assert!(!loose("\x1b[200~see @a\nb\x1b[201~\r"));
+        assert_eq!(Draft::of_paste("a b\r\ncd"), 4);
     }
 
     #[test]

@@ -54,6 +54,8 @@ pub struct SavedTerm {
     pub ring: String,
     pub unsent: Option<usize>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsent_loose: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_pending: bool,
 }
 
@@ -409,6 +411,12 @@ mod unix {
     }
 
     fn go(p: Plan) {
+        if !crate::deliver::pause(Duration::from_secs(10)) {
+            crate::dlog::line(
+                "warn",
+                "overseer daemon: a message was still being typed before the upgrade",
+            );
+        }
         if !crate::term::freeze(Duration::from_secs(2)) {
             crate::dlog::line(
                 "warn",
@@ -439,6 +447,7 @@ mod unix {
         }
         let _ = std::fs::remove_file(&p.file);
         crate::term::thaw();
+        crate::deliver::unpause();
         crate::extensions::resume_workers();
         UPGRADING.store(false, Ordering::SeqCst);
         let msg = format!(
@@ -563,6 +572,7 @@ mod tests {
             closed: true,
             ring: "ab".into(),
             unsent: Some(4),
+            unsent_loose: false,
             agent_pending: false,
         };
         let want: Value = serde_json::from_str(FULL_TERM).unwrap();

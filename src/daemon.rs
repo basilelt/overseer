@@ -1558,6 +1558,10 @@ pub fn run(
     let _wal_keeper = crate::registry::Registry::open(&state_dir).ok();
     let adopted = crate::upgrade::resume(saved, &state_dir);
     crate::pasted::load(&state_dir);
+    crate::first::load(&state_dir);
+    if restarted {
+        crate::deliver::resume_first();
+    }
     crate::shellenv::init();
     let unstarted = crate::lifecycle::on_start(&state_dir, restarted || once);
     crate::power::on_start(&state_dir);

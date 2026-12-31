@@ -1492,6 +1492,13 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   instead: answer the agent in its terminal, then do it again. If an agent shows the text but does
   not take it, the reason says so: press Enter in its terminal, or clear the text and
   send the message again. In a `tmux` pane, half-typed text is only noticed for Claude and Codex.
+  An agent stopped with Ctrl+Z gets nothing until you bring it back with `fg`. Overseer recognises
+  questions from the agent's hooks, numbered menus and the usual "Allow once / Reject" choices; an
+  agent without hooks that asks in another way can still receive a message while it asks. Text you
+  type in the same second as a message arrives can end up next to it in the input box: Overseer
+  then does not press Enter, and leaves it to you.
+  A task's first prompt and the messages sent before it started wait the same way, for example
+  behind the "do you trust this folder" question, and survive an update or a restart of Overseer.
   When a task moves to Review and other running tasks of the project changed some of the
   same files, Overseer messages both agents by itself (`[Overseer] Overlap: task #A ... and
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted

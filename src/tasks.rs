@@ -1355,29 +1355,21 @@ fn launch(
     seen_busy(|s| s.remove(&t.id));
     let claim = crate::deliver::Claim::take(&crate::deliver::Channel::Term(term.clone())).ok();
     save(ctx, &reg, &mut t)?;
-    crate::task_agents::mark_delivered(&reg, &waiting);
-    let late: Vec<_> = crate::task_agents::undelivered(&reg, &t.id)?
-        .into_iter()
-        .filter(|m| !waiting.iter().any(|w| w.id == m.id))
-        .collect();
-    crate::task_agents::mark_delivered(&reg, &late);
-    let mut text = if by_flag { String::new() } else { prompt };
-    if !late.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&crate::task_agents::backlog(&late));
+    if by_flag {
+        crate::first::forget(&term.info().id);
+        crate::task_agents::mark_delivered(&reg, &waiting);
+        return Ok(t);
     }
     let startup = match t.origin.as_deref() == Some(crate::task_agents::CONFIGURATOR) {
         true => crate::deliver::StartupPrompt::AnswerForUser,
         false => crate::deliver::StartupPrompt::WaitForUser,
     };
-    if !text.is_empty() {
-        std::thread::spawn(move || match claim {
-            Some(c) => crate::deliver::when_claimed(&term, &text, startup, c),
-            None => crate::deliver::when_started(&term, &text, startup),
-        });
-    }
+    let first = crate::first::First {
+        text: prompt,
+        startup,
+        messages: waiting.into_iter().map(|m| m.id).collect(),
+    };
+    crate::deliver::when_claimed(&term, first, claim);
     Ok(t)
 }
 
@@ -1407,6 +1399,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
+    let _active = crate::deliver::active()?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
     let was = t.status.clone();

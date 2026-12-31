@@ -136,6 +136,23 @@ pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
     }
 }
 
+/// The agent got these messages with its first prompt.
+pub fn typed(dir: &Path, ids: &[String]) {
+    let Ok(reg) = Registry::open(dir) else {
+        return;
+    };
+    for id in ids {
+        let m = reg
+            .conn
+            .query_row(&format!("{MSG_SELECT} WHERE m.id = ?1"), [id], msg_row);
+        if let Ok(mut m) = m {
+            mark_delivered(&reg, std::slice::from_ref(&m));
+            m.delivered = true;
+            publish("task.message", json!({"message": m.to_json()}));
+        }
+    }
+}
+
 pub fn delivery_text(m: &Message) -> String {
     match (&m.from, m.from_number) {
         (Some(from), Some(n)) => format!(
@@ -275,6 +292,7 @@ fn hand_over(
 ) -> Result<(), String> {
     let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
+        let _active = crate::deliver::active().map_err(|e| e.to_string())?;
         if !unmarked(|s| s.contains(&m.id)) {
             to.send(&delivery_text(&m), None, "", Some(&m.id))
                 .map_err(|e| e.to_string())?;

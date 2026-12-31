@@ -1343,6 +1343,9 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         lines,
     );
     let tmux = ctx.tmux.as_ref();
+    let Ok(_active) = crate::deliver::active() else {
+        return true;
+    };
     let (st, why, label) = match &tgt {
         None => (
             "queued",

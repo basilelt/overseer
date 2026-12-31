@@ -1102,6 +1102,10 @@ impl Term {
         lock(&self.draft).count()
     }
 
+    pub fn unsent_loose(&self) -> bool {
+        lock(&self.draft).loose()
+    }
+
     pub fn resize(
         &self,
         cols: u16,
@@ -1225,6 +1229,7 @@ impl Term {
             closed: o.closed,
             ring,
             unsent: self.unsent(),
+            unsent_loose: self.unsent_loose(),
             ..i.into()
         }
     }
@@ -1294,7 +1299,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         (Master::Gone, Box::new(std::io::sink()), None)
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
-    let unsent = s.unsent;
+    let (unsent, loose) = (s.unsent, s.unsent_loose);
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1312,7 +1317,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
             ..Default::default()
         }),
         writer: Mutex::new(writer),
-        draft: Mutex::new(crate::draft::Draft::with(unsent)),
+        draft: Mutex::new(crate::draft::Draft::with(unsent, loose)),
         master: Mutex::new(master),
         killer: Mutex::new(None),
         gen: AtomicU64::new(0),

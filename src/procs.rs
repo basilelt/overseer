@@ -24,6 +24,27 @@ pub trait Probe {
 
 pub struct System;
 
+#[cfg(target_os = "macos")]
+fn groups(pid: u32) -> Option<(i64, i64)> {
+    mac::groups(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn groups(pid: u32) -> Option<(i64, i64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = stat[stat.rfind(')')? + 1..].split_whitespace().skip(2);
+    let own = f.next()?.parse().ok()?;
+    Some((own, f.nth(2)?.parse().ok()?))
+}
+
+/// Whether what is typed in its terminal goes to this process. A program stopped with Ctrl+Z is
+/// alive, but its shell reads the keys.
+pub fn in_foreground(pid: u32) -> Option<bool> {
+    groups(pid)
+        .filter(|(_, front)| *front > 0)
+        .map(|(own, front)| own == front)
+}
+
 fn linux() -> bool {
     cfg!(target_os = "linux")
 }
@@ -247,6 +268,10 @@ pub mod mac {
 
     pub fn ppid(pid: u32) -> Option<u32> {
         bsd(pid).map(|b| b.pbi_ppid)
+    }
+
+    pub fn groups(pid: u32) -> Option<(i64, i64)> {
+        bsd(pid).map(|b| (i64::from(b.pbi_pgid), i64::from(b.e_tpgid as i32)))
     }
 
     pub fn start_ms(pid: u32) -> Option<i64> {

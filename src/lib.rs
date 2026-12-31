@@ -25,6 +25,7 @@ pub mod ext_cli;
 pub mod extensions;
 pub mod feedback;
 pub mod files;
+pub mod first;
 pub mod forge;
 pub mod fsdirs;
 mod gate;

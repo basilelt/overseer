@@ -80,24 +80,29 @@ pub fn get(label: &str, pid: u32) -> Option<Pasted> {
     store(|s| s.map.get(label).filter(|p| p.pid == pid).cloned())
 }
 
+// Saved before the text is typed and again before the Enter: an agent in tmux outlives a daemon
+// that is cut off in between, and the next one must know what is in the box.
 pub fn put(label: String, p: Pasted) {
     store(|s| {
         s.map.retain(|_, p| now_ms() - p.at_ms < KEEP_MS);
-        s.map.insert(label, p)
+        s.map.insert(label, p);
+        s.save();
     });
+}
+
+/// Whether the Enter of this job was pressed, in whatever process ran in the terminal then.
+pub fn was_entered(label: &str, job: &str) -> bool {
+    store(|s| {
+        s.map
+            .get(label)
+            .is_some_and(|p| p.entered && p.job.as_deref() == Some(job))
+    })
 }
 
 pub fn entered(label: &str) {
     store(|s| {
         if let Some(p) = s.map.get_mut(label) {
             p.entered = true;
-        }
-    });
-}
-
-pub fn keep(label: &str) {
-    store(|s| {
-        if s.map.contains_key(label) {
             s.save();
         }
     });
@@ -147,6 +152,11 @@ fn pieces(typed: &str) -> Option<Vec<String>> {
     }
     out.push(squash(rest));
     Some(out)
+}
+
+/// True when the box holds a text shown as a note, which looks the same for every long text.
+pub fn noted(screen: &str) -> bool {
+    crate::hold::input_text(screen).is_some_and(|t| pieces(&t).is_some())
 }
 
 fn is_rule(l: &str) -> bool {

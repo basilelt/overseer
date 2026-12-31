@@ -1,7 +1,7 @@
 #![cfg(unix)]
 mod common;
 
-use common::{read_until, send, wait, wait_for, App};
+use common::{read_until, send, version, wait, wait_for, App};
 use serde_json::{json, Value};
 
 fn text(v: &Value) -> String {
@@ -337,4 +337,168 @@ fn a_shell_whose_agent_has_exited_gets_no_agent_messages() {
     send(&mut ws, "echo end-$((1+1))\r");
     let out = read_until(&mut ws, "end-2");
     assert!(!out.contains("leaked"), "{out}");
+}
+
+fn upgrade(app: &App, epoch: u64) {
+    let (code, r) = app.req(
+        "POST",
+        "/v1/upgrade",
+        json!({"path": common::bin(), "force": true}),
+    );
+    assert_eq!(code, 202, "{r}");
+    wait(|| version(&app.fx.sock).is_some_and(|v| v["epoch"] == epoch));
+}
+
+fn times(app: &App, line: &str, text: &str) -> usize {
+    screen(app, line).matches(&format!("got: {text}")).count()
+}
+
+#[test]
+fn a_first_prompt_behind_the_trust_dialog_survives_an_upgrade_and_a_crash() {
+    for how in ["upgrade", "crash"] {
+        let mut app = App::new(&format!("ready-first-{how}"), json!({"autoConcurrency": 0}));
+        std::fs::write(app.fx.base.join("stub.log.trust"), "").unwrap();
+        let wt = app.fx.wt.to_string_lossy().into_owned();
+        let t = app.ok(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "worker", "project": wt, "agent": "claude"}),
+        );
+        let path = format!("/v1/tasks/{}", text(&t["id"]));
+        app.ok(
+            "POST",
+            &format!("{path}/messages"),
+            json!({"body": "early message"}),
+        );
+        let t = app.ok("POST", &format!("{path}/start"), json!({}));
+        let term = text(&t["termId"]);
+        let mut ws = app.ws(&term);
+        read_until(&mut ws, "Quick safety");
+        let delivered = |app: &App| {
+            app.ok("GET", &format!("{path}/messages"), Value::Null)[0]["delivered"].clone()
+        };
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert_eq!(delivered(&app), false, "the agent does not have it yet");
+        drop(ws);
+        match how {
+            "upgrade" => upgrade(&app, 1),
+            _ => app.crash_and_restart(),
+        }
+        let mut ws = app.ws(&term);
+        read_until(&mut ws, "Quick safety");
+        send(&mut ws, "trust\r");
+        read_until(&mut ws, "got: worker");
+        wait(|| delivered(&app) == true);
+        assert!(!app.fx.state.join("prompts.json").exists());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let shown = screen(&app, &text(&app.task(&text(&t["id"]))["lineId"]));
+        assert_eq!(shown.matches("got: worker").count(), 1, "{how}: {shown}");
+        assert_eq!(shown.matches("early message").count(), 1, "{how}: {shown}");
+    }
+}
+
+#[test]
+fn a_message_sent_while_the_daemon_replaces_itself_arrives_once() {
+    let app = App::with_env(
+        "ready-upgrade",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_PASTE", "1")],
+    );
+    let t = started(&app, "worker");
+    let (id, line) = (text(&t["id"]), text(&t["lineId"]));
+    for (n, after) in [(1u64, 50), (2, 200), (3, 330)] {
+        let body = format!("upgrade{n}x");
+        std::thread::scope(|s| {
+            let (app, id, body) = (&app, &id, &body);
+            s.spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    app.req(
+                        "POST",
+                        &format!("/v1/tasks/{id}/messages"),
+                        json!({"body": body}),
+                    )
+                }));
+            });
+            std::thread::sleep(std::time::Duration::from_millis(after));
+            upgrade(app, n);
+        });
+        let all = || app.ok("GET", &format!("/v1/tasks/{id}/messages"), Value::Null);
+        wait(|| {
+            all()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["body"] == body.as_str() && m["delivered"] == true)
+        });
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let said = format!("[Overseer] Message from the user: {body}");
+        assert_eq!(times(&app, &line, &said), 1, "{}", screen(&app, &line));
+    }
+}
+
+#[test]
+fn a_queued_broadcast_survives_an_upgrade_that_starts_while_it_is_typed() {
+    let app = App::with_env(
+        "ready-queue-upgrade",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_PASTE", "1")],
+    );
+    let t = started(&app, "worker");
+    let l = text(&t["lineId"]);
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    send(&mut ws, "busy\r");
+    wait(|| line(&app, &l)["local"]["busy"] == true);
+    let r = app.ok(
+        "POST",
+        "/v1/broadcast",
+        json!({"text": "queued words", "lineIds": [l], "queue": true}),
+    );
+    assert_eq!(r["results"][0]["result"], "queued");
+    send(&mut ws, "done\r");
+    read_until(&mut ws, "queued words");
+    drop(ws);
+    upgrade(&app, 1);
+    wait(|| times(&app, &l, "queued words") == 1);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(times(&app, &l, "queued words"), 1);
+}
+
+#[test]
+fn a_suspended_agent_gets_nothing_and_neither_does_its_shell() {
+    let app = App::new("ready-suspended", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let shell = app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/bash", "--norc", "-i"], "cols": 100, "rows": 30}),
+    );
+    let term = text(&shell["id"]);
+    let mut ws = app.ws(&term);
+    send(&mut ws, "PS1='❯ '\r");
+    send(
+        &mut ws,
+        "claude --session-id dddddddd-0000-4000-8000-000000000999\r",
+    );
+    let l = wait_for(|| {
+        app.ok("GET", &format!("/v1/terms/{term}"), Value::Null)["lineId"]
+            .as_str()
+            .map(str::to_string)
+    });
+    wait(|| line(&app, &l)["local"]["pid"].is_number());
+    let hey = |words: &str| {
+        app.ok(
+            "POST",
+            "/v1/broadcast",
+            json!({"text": words, "lineIds": [l], "onlyIdle": false}),
+        )["results"][0]
+            .clone()
+    };
+    wait(|| hey("before")["result"] == "sent");
+    send(&mut ws, "\u{1a}");
+    read_until(&mut ws, "Stopped");
+    let r = hey("echo leaked-$((40+2))");
+    assert_eq!(r["result"], "skipped", "{r}");
+    assert!(r["reason"].as_str().unwrap().contains("Ctrl+Z"), "{r}");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(!screen(&app, &l).contains("leaked-"));
 }
