@@ -644,6 +644,70 @@ fn a_full_log_starts_over_with_the_next_process() {
     wait(|| std::fs::read_to_string(&log).is_ok_and(|t| t == "fresh\n"));
 }
 
+const ANSWER: &str = "i=$(echo \"$l\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p'); [ -n \"$i\" ] && echo \"{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":$i,\\\"result\\\":{}}\"";
+
+#[test]
+fn a_log_that_fills_up_drops_its_oldest_lines_and_keeps_the_newest() {
+    let app = App::new("ext-longlog", json!({"autoConcurrency": 0}));
+    let body = format!("{INIT}n=0\nwhile read l; do n=$((n+1)); [ $n = 1 ] && yes 0123456789 | head -n 25000 >&2; echo \"mark $n\" >&2; {ANSWER}; done\n");
+    named_ext(&app, "wordy", &body, json!([]));
+    let log = app.fx.state.join("extension-logs/wordy.log");
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    for n in 1..=3 {
+        app.ok("POST", "/v1/extensions/wordy/commands/go", json!({}));
+        wait(|| read().ends_with(&format!("\nmark {n}\n")));
+    }
+    let t = read();
+    assert!((64 * 1024..=256 * 1024).contains(&t.len()), "{}", t.len());
+    assert!(t
+        .lines()
+        .all(|l| l == "0123456789" || l.starts_with("mark ")));
+    assert_eq!(lines(&app, "wordy", "starts"), 1);
+}
+
+#[test]
+fn an_extension_that_waits_after_dying_on_events_still_answers_the_user() {
+    let app = App::new("ext-frailbutused", json!({"autoConcurrency": 0}));
+    let body = format!("{INIT}while read l; do case \"$l\" in *workspace.deleted*) exit 1;; esac; {ANSWER}; done\n");
+    named_ext(&app, "frail", &body, json!(["workspace.deleted"]));
+    for i in 0..6 {
+        poke_workspace(&app, &format!("w{i}"));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let starts = lines(&app, "frail", "starts");
+    assert!((1..=4).contains(&starts), "{starts} starts for 6 events");
+    app.ok("POST", "/v1/extensions/frail/commands/go", json!({}));
+    assert_eq!(lines(&app, "frail", "starts"), starts + 1);
+}
+
+#[test]
+fn enabling_again_takes_the_events_of_an_edited_manifest() {
+    let app = App::new("ext-newevents", json!({"autoConcurrency": 0}));
+    let body =
+        format!("{INIT}while read l; do echo \"$l\" >> \"$OVERSEER_EXT_DATA/events\"; done\n");
+    named_ext(&app, "curious", &body, json!(["workspace.deleted"]));
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/curious/overseer-extension.json");
+    let got = |kind: &str| {
+        let all = std::fs::read_to_string(app.fx.state.join("extension-data/curious/events"));
+        all.unwrap_or_default().matches(kind).count()
+    };
+    poke_workspace(&app, "one");
+    wait(|| got("workspace.deleted") == 1);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("workspace.deleted", "workspace.created"),
+    )
+    .unwrap();
+    app.ok("POST", "/v1/extensions/curious/enable", Value::Null);
+    poke_workspace(&app, "two");
+    wait(|| got("workspace.created") == 1);
+    assert_eq!(got("workspace.deleted"), 1);
+}
+
 #[test]
 fn terminals_keep_printing_while_an_upgrade_waits_for_a_stubborn_extension() {
     let app = App::new("ext-upgrade-term", json!({"autoConcurrency": 0}));

@@ -575,25 +575,41 @@ impl Cadence {
 
 struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
-    failures: Mutex<(u32, Option<Instant>, String)>,
+    failures: Mutex<Failures>,
     cadence: Arc<Mutex<Cadence>>,
     buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
     told: AtomicBool,
 }
 
+#[derive(Default)]
+struct Failures {
+    count: u32,
+    until: Option<Instant>,
+    why: String,
+    starts: bool,
+}
+
 impl Slot {
     /// The first failure is tried again at once, the next ones after 4 s, 8 s, up to 64 s.
-    fn failed(&self, why: &str) {
+    fn failed(&self, why: &str, starts: bool) {
         let mut fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        fails.0 += 1;
-        fails.1 =
-            (fails.0 > 1).then(|| Instant::now() + Duration::from_secs(1u64 << fails.0.min(6)));
-        fails.2 = why.to_string();
+        fails.count += 1;
+        fails.until = (fails.count > 1)
+            .then(|| Instant::now() + Duration::from_secs(1u64 << fails.count.min(6)));
+        fails.why = why.to_string();
+        fails.starts = starts;
+    }
+
+    /// Why a start has to wait. One that starts, then dies on an event still serves what somebody asks of it.
+    fn waits(&self, event: bool) -> Option<String> {
+        let fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = fails.until.is_some_and(|t| Instant::now() < t);
+        (waiting && (event || fails.starts)).then(|| fails.why.clone())
     }
 
     fn ended(&self, crashed_early: bool) {
         if crashed_early {
-            self.failed("it stopped right after it started");
+            self.failed("it stopped right after it started", false);
         } else {
             *self.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
         }
@@ -601,7 +617,15 @@ impl Slot {
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
-static WORKERS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
+static WORKERS: Mutex<Option<HashMap<String, Arc<Worker>>>> = Mutex::new(None);
+
+struct Worker {
+    stop: AtomicBool,
+    known: Mutex<Known>,
+}
+
+/// The name and the events of an extension, `None` while its manifest can't be read.
+type Known = Option<(String, Vec<String>)>;
 
 fn slot(id: &str) -> Arc<Slot> {
     let mut g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -925,21 +949,14 @@ fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
     if let Some(p) = path.parent() {
         let _ = std::fs::create_dir_all(p);
     }
-    let big = std::fs::metadata(&path)
-        .map(|m| m.len() >= LOG_CAP)
-        .unwrap_or(false);
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true);
-    if big {
-        o.truncate(true);
-    } else {
-        o.append(true);
-    }
-    let file = o.open(&path).ok();
+    let open = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path);
     let _ = std::thread::Builder::new()
         .name(format!("ext-log-{id}"))
         .spawn(move || {
-            let mut file = file;
+            let mut file = open.ok();
             let mut size = file
                 .as_ref()
                 .and_then(|f| f.metadata().ok())
@@ -949,16 +966,27 @@ fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
                 if n == 0 {
                     break;
                 }
-                let room = LOG_CAP.saturating_sub(size) as usize;
-                if let (Some(f), true) = (file.as_mut(), room > 0) {
-                    let take = n.min(room);
-                    if f.write_all(&buf[..take]).is_err() {
-                        file = None;
-                    }
-                    size += take as u64;
+                let Some(f) = file.as_mut() else { continue };
+                if size + n as u64 > LOG_CAP {
+                    size = keep_newest(&path);
                 }
+                if f.write_all(&buf[..n]).is_err() {
+                    file = None;
+                }
+                size += n as u64;
             }
         });
+}
+
+fn keep_newest(path: &Path) -> u64 {
+    let all = std::fs::read(path).unwrap_or_default();
+    let half = &all[all.len().saturating_sub(LOG_CAP as usize / 2)..];
+    let line = half
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(half.len(), |i| i + 1);
+    let _ = std::fs::write(path, &half[line..]);
+    std::fs::metadata(path).map_or(0, |m| m.len())
 }
 
 fn read_capped(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -1452,6 +1480,7 @@ fn start(
 fn with_proc(
     state: &Path,
     id: &str,
+    event: bool,
     f: impl FnOnce(&Arc<Proc>) -> Result<Value, (u16, String)>,
 ) -> Result<Value, (u16, String)> {
     let upgrading = || (503, "daemon is upgrading".to_string());
@@ -1471,17 +1500,9 @@ fn with_proc(
                 if let Some(old) = g.take() {
                     s.ended(old.crashed_early());
                 }
-                {
-                    let fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
-                    if fails.1.is_some_and(|t| Instant::now() < t) {
-                        return Err((
-                            503,
-                            format!(
-                                "extension {id} failed to start ({}); retrying shortly",
-                                fails.2
-                            ),
-                        ));
-                    }
+                if let Some(why) = s.waits(event) {
+                    let why = format!("extension {id} failed to start ({why}); retrying shortly");
+                    return Err((503, why));
                 }
                 match start(state, &m, &dir, &s) {
                     Ok(p) => {
@@ -1496,7 +1517,7 @@ fn with_proc(
                     }
                     Err(e) if e.0 == 507 => return Err(e),
                     Err(e) => {
-                        s.failed(&e.1);
+                        s.failed(&e.1, true);
                         return Err(e);
                     }
                 }
@@ -1528,14 +1549,14 @@ pub fn stop(id: &str) {
 pub fn stop_all(grace: Duration) {
     let until = Instant::now() + grace;
     STOPPING.store(true, Ordering::SeqCst);
-    let flags: Vec<Arc<AtomicBool>> = {
+    let workers: Vec<Arc<Worker>> = {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         g.as_mut()
-            .map(|m| m.drain().map(|(_, f)| f).collect())
+            .map(|m| m.drain().map(|(_, w)| w).collect())
             .unwrap_or_default()
     };
-    for f in flags {
-        f.store(true, Ordering::SeqCst);
+    for w in workers {
+        w.stop.store(true, Ordering::SeqCst);
     }
     let slots: Vec<Arc<Slot>> = {
         let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1656,7 +1677,9 @@ fn render(
     if !m.panels.iter().any(|p| p.id == panel) {
         return Err((404, format!("extension {id} has no panel {panel}")));
     }
-    let v = with_proc(state, id, |p| p.request(method, params, call_timeout()))?;
+    let v = with_proc(state, id, false, |p| {
+        p.request(method, params, call_timeout())
+    })?;
     if v.is_null() && method == "panel/action" {
         return Ok(json!({"ui": null}));
     }
@@ -2000,7 +2023,7 @@ fn tail(path: &Path, n: usize) -> String {
 fn stop_worker(id: &str) {
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = g.as_mut().and_then(|m| m.remove(id)) {
-        flag.store(true, Ordering::SeqCst);
+        flag.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -2013,7 +2036,7 @@ fn frame_data(frame: &str) -> Option<Value> {
     Some(env["data"].clone())
 }
 
-fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
+fn release_worker(id: &str, flag: &Arc<Worker>) {
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(m) = g.as_mut() {
         if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
@@ -2023,24 +2046,31 @@ fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
 }
 
 fn ensure_worker(state: &Path, m: &Manifest) {
-    if !m.events.is_empty() {
-        watch(state, &m.id, Some((m.name.clone(), m.events.clone())));
+    if m.events.is_empty() {
+        return stop_worker(&m.id);
     }
+    watch(state, &m.id, Some((m.name.clone(), m.events.clone())));
 }
 
 const REREAD: Duration = Duration::from_secs(2);
 
-/// `known` is the name and the events of the extension, `None` while its manifest can't be read.
-fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
-    let stop = Arc::new(AtomicBool::new(false));
-    {
+fn watch(state: &Path, id: &str, known: Known) {
+    let worker = {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         let map = g.get_or_insert_with(HashMap::new);
-        if map.contains_key(id) {
+        if let Some(w) = map.get(id) {
+            if known.is_some() {
+                *w.known.lock().unwrap_or_else(|e| e.into_inner()) = known;
+            }
             return;
         }
-        map.insert(id.to_string(), stop.clone());
-    }
+        let w = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            known: Mutex::new(known),
+        });
+        map.insert(id.to_string(), w.clone());
+        w
+    };
     let (rx, _) = crate::board::subscribe(None);
     let (owned, state) = (id.to_string(), state.to_path_buf());
     let spawned = std::thread::Builder::new()
@@ -2051,7 +2081,7 @@ fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
             let mut gone: Option<Instant> = None;
             let mut read: Option<Instant> = None;
             while let Ok(frame) = rx.recv() {
-                if stop.load(Ordering::SeqCst) {
+                if worker.stop.load(Ordering::SeqCst) {
                     return;
                 }
                 let Some(kind) = frame_kind(&frame) else {
@@ -2060,11 +2090,19 @@ fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
                 if kind.starts_with("extension") {
                     continue;
                 }
+                let mut known = worker
+                    .known
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 if known.is_none() && read.is_none_or(|t| t.elapsed() >= REREAD) {
                     read = Some(Instant::now());
                     match find_enabled(&state, &id) {
                         Ok((m, _)) if m.events.is_empty() => break,
-                        Ok((m, _)) => known = Some((m.name, m.events)),
+                        Ok((m, _)) => {
+                            known = Some((m.name, m.events));
+                            *worker.known.lock().unwrap_or_else(|e| e.into_inner()) = known.clone();
+                        }
                         Err((404, _)) => break,
                         Err(_) => {}
                     }
@@ -2086,7 +2124,7 @@ fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
                 let data = frame_data(&frame).unwrap_or(Value::Null);
                 let kind = kind.to_string();
                 let began = Instant::now();
-                let r = with_proc(&state, &id, |p| {
+                let r = with_proc(&state, &id, true, |p| {
                     p.notify("event", json!({"type": kind, "data": data}));
                     Ok(Value::Null)
                 });
@@ -2104,7 +2142,7 @@ fn watch(state: &Path, id: &str, mut known: Option<(String, Vec<String>)>) {
                     full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
                 }
             }
-            release_worker(&id, &stop);
+            release_worker(&id, &worker);
         });
     if spawned.is_err() {
         stop_worker(id);
@@ -2154,7 +2192,7 @@ fn run_command(state: &Path, id: &str, cmd: &str, body: &Value) -> Result<Value,
     if !m.commands.iter().any(|c| c.id == cmd) {
         return Err((404, format!("extension {id} has no command {cmd}")));
     }
-    let v = with_proc(state, id, |p| {
+    let v = with_proc(state, id, false, |p| {
         p.request(
             "command/run",
             json!({"id": cmd, "args": body["args"]}),
@@ -2169,7 +2207,7 @@ pub fn call_tool(state: &Path, id: &str, tool: &str, args: &Value) -> Result<Val
     if !m.tools.iter().any(|t| t.name == tool) {
         return Err((404, format!("extension {id} has no tool {tool}")));
     }
-    with_proc(state, id, |p| {
+    with_proc(state, id, false, |p| {
         p.request(
             "tool/call",
             json!({"name": tool, "arguments": args}),
