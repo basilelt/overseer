@@ -2,7 +2,7 @@ use crate::board::publish;
 use crate::git::git_out;
 use crate::git::Git;
 use crate::http::{bad, Res};
-use crate::registry::{col_at, columns, db, insert_row, sql, Registry};
+use crate::registry::{col_at, columns, db, insert_row, json_col, sql, Registry};
 use crate::status::{self, COMPLETED, IN_PROGRESS, MERGED, PENDING};
 use crate::task_transition::{self, Origin};
 use crate::term::{self, Spec, Term};
@@ -113,8 +113,8 @@ macro_rules! at {
 
 fn row(r: &Row) -> rusqlite::Result<Task> {
     let created: i64 = r.get(at!("created_ms"))?;
+    let id: String = r.get(at!("id"))?;
     Ok(Task {
-        id: r.get(at!("id"))?,
         number: r.get(at!("number"))?,
         title: r.get(at!("title"))?,
         description: r.get(at!("description"))?,
@@ -128,9 +128,7 @@ fn row(r: &Row) -> rusqlite::Result<Task> {
         term_id: r.get(at!("term_id"))?,
         branch: r.get(at!("branch"))?,
         worktree_path: r.get(at!("worktree_path"))?,
-        progress: r
-            .get::<_, Option<String>>(at!("progress"))?
-            .and_then(|s| serde_json::from_str(&s).ok()),
+        progress: json_col(r, at!("progress"), &id),
         error: r.get(at!("error"))?,
         started_ms: r.get(at!("started_ms"))?,
         created_ms: created,
@@ -147,22 +145,15 @@ fn row(r: &Row) -> rusqlite::Result<Task> {
         urgent: r.get(at!("urgent"))?,
         important: r.get(at!("important"))?,
         parent_id: r.get(at!("parent_id"))?,
-        depends_on: r
-            .get::<_, Option<String>>(at!("depends_on"))?
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default(),
+        depends_on: json_col(r, at!("depends_on"), &id).unwrap_or_default(),
         inherit_branch: r.get(at!("inherit_branch"))?,
-        quorum: json_col(r, at!("quorum"))?,
-        votes: json_col(r, at!("votes"))?,
-        cost: json_col(r, at!("cost"))?,
+        quorum: json_col(r, at!("quorum"), &id),
+        votes: json_col(r, at!("votes"), &id),
+        cost: json_col(r, at!("cost"), &id),
         task_type: r.get(at!("task_type"))?,
         cap: r.get(at!("cap"))?,
+        id,
     })
-}
-
-fn json_col(r: &Row, i: usize) -> rusqlite::Result<Option<Value>> {
-    Ok(r.get::<_, Option<String>>(i)?
-        .and_then(|s| serde_json::from_str(&s).ok()))
 }
 
 impl Task {

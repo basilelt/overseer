@@ -1,6 +1,6 @@
 use crate::board::publish;
 use crate::http::{err, res, Request, Res};
-use crate::registry::{self, sql, Registry};
+use crate::registry::{self, json_col, sql, Registry};
 use crate::task_agents::{scope, Scope, CONFIGURATOR};
 use crate::tasks::{self, Task};
 use crate::util::{format_rfc3339, ticket, ulid};
@@ -582,18 +582,20 @@ fn pick_up(i: &Input) -> Vec<Value> {
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
-    let body: String = r.get(5)?;
-    let mut v: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
-    v["id"] = json!(r.get::<_, String>(0)?);
+    let id: String = r.get(0)?;
+    let mut v: Value = json_col(r, 5, &id)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
     v["createdAt"] = json!(format_rfc3339(r.get(1)?));
     v["status"] = json!(r.get::<_, String>(2)?);
     v["source"] = json!(r.get::<_, String>(3)?);
     if let Some(t) = r.get::<_, Option<String>>(4)? {
         v["taskId"] = json!(t);
     }
-    if let Some(res) = r.get::<_, Option<String>>(6)? {
-        v["results"] = serde_json::from_str(&res).unwrap_or(Value::Null);
+    if let Some(res) = json_col(r, 6, &id) {
+        v["results"] = res;
     }
+    v["id"] = json!(id);
     Ok(v)
 }
 

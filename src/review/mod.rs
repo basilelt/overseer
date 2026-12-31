@@ -10,7 +10,7 @@ pub mod watch;
 
 use crate::board::publish;
 use crate::http::{bad, q, res, Request, Res};
-use crate::registry::{col_at, columns, insert_row, sql, Registry};
+use crate::registry::{col_at, columns, insert_row, json_col, sql, Registry};
 use crate::util::percent_decode;
 use crate::util::{format_rfc3339, ulid};
 use crate::{Ctx, Line};
@@ -145,8 +145,8 @@ fn unhash(v: &[u64]) -> String {
 }
 
 fn trow(r: &Row) -> rusqlite::Result<Thread> {
+    let id: String = r.get(col_at!(TCOLUMNS, "id"))?;
     Ok(Thread {
-        id: r.get(col_at!(TCOLUMNS, "id"))?,
         worktree: r.get(col_at!(TCOLUMNS, "worktree"))?,
         path: r.get(col_at!(TCOLUMNS, "path"))?,
         side: r.get(col_at!(TCOLUMNS, "side"))?,
@@ -154,8 +154,7 @@ fn trow(r: &Row) -> rusqlite::Result<Thread> {
         end: r.get::<_, i64>(col_at!(TCOLUMNS, "end_line"))? as usize,
         orig_line: r.get::<_, i64>(col_at!(TCOLUMNS, "orig_line"))? as usize,
         orig_end: r.get::<_, i64>(col_at!(TCOLUMNS, "orig_end_line"))? as usize,
-        code: serde_json::from_str(&r.get::<_, String>(col_at!(TCOLUMNS, "code"))?)
-            .unwrap_or_default(),
+        code: json_col(r, col_at!(TCOLUMNS, "code"), &id).unwrap_or_default(),
         before: hashes(&r.get::<_, String>(col_at!(TCOLUMNS, "ctx_before"))?),
         after: hashes(&r.get::<_, String>(col_at!(TCOLUMNS, "ctx_after"))?),
         status: r.get(col_at!(TCOLUMNS, "status"))?,
@@ -167,6 +166,7 @@ fn trow(r: &Row) -> rusqlite::Result<Thread> {
         delivery_id: r.get(col_at!(TCOLUMNS, "delivery_id"))?,
         created_ms: r.get(col_at!(TCOLUMNS, "created_ms"))?,
         updated_ms: r.get(col_at!(TCOLUMNS, "updated_ms"))?,
+        id,
     })
 }
 
@@ -274,19 +274,19 @@ pub fn delivered_to(
 ) -> Res<Vec<String>> {
     let mut stmt = sql(reg
         .conn
-        .prepare("SELECT line_id, task_id, threads FROM review_deliveries"))?;
+        .prepare("SELECT line_id, task_id, threads, id FROM review_deliveries"))?;
     let rows = sql(stmt.query_map([], |r| {
         Ok((
             r.get::<_, Option<String>>(0)?,
             r.get::<_, Option<String>>(1)?,
-            r.get::<_, String>(2)?,
+            json_col::<Vec<String>>(r, 2, &r.get::<_, String>(3)?).unwrap_or_default(),
         ))
     }))?;
     let mut out = vec![];
     for row in rows {
         let (line, task, threads) = sql(row)?;
         if mine(line.as_deref(), task.as_deref()) {
-            out.extend(serde_json::from_str::<Vec<String>>(&threads).unwrap_or_default());
+            out.extend(threads);
         }
     }
     out.sort();
@@ -301,7 +301,6 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
             "SELECT id, kind, status, target, reason, threads, updated_ms FROM review_deliveries WHERE id = ?1",
             [id],
             |r| {
-                let threads: String = r.get(5)?;
                 let (mut status, mut reason): (String, Option<String>) = (r.get(2)?, r.get(4)?);
                 if crate::typed::has(id) {
                     (status, reason) = ("delivered".into(), None);
@@ -310,7 +309,7 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
                     "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
                     "status": status, "target": r.get::<_, Option<String>>(3)?,
                     "reason": reason,
-                    "threads": serde_json::from_str::<Value>(&threads).unwrap_or(json!([])),
+                    "threads": json_col::<Value>(r, 5, id).unwrap_or(json!([])),
                     "at": format_rfc3339(r.get(6)?),
                 }))
             },

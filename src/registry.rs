@@ -1,7 +1,7 @@
 use crate::sys::OpenOptionsExt;
 use crate::util::{format_rfc3339, ulid};
 use crate::Line;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, types::ValueRef, Connection, OptionalExtension, Row};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -229,6 +229,35 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("workspaces", "worktrees", "INTEGER"),
 ];
 
+/// A column that holds JSON. A value that can't be read counts as none and is logged once, so that
+/// it never hides the other rows.
+pub(crate) fn json_col<T: serde::de::DeserializeOwned>(r: &Row, i: usize, of: &str) -> Option<T> {
+    let v = r.get_ref(i).ok()?;
+    if matches!(v, ValueRef::Null | ValueRef::Text(b"")) {
+        return None;
+    }
+    let parsed = v
+        .as_str()
+        .map_err(|e| e.to_string())
+        .and_then(|s| serde_json::from_str(s).map_err(|e| e.to_string()));
+    parsed.unwrap_or_else(|e| {
+        let column = r.as_ref().column_name(i).unwrap_or_default();
+        if first_report(format!("{column} {of}")) {
+            crate::dlog::line(
+                "warn",
+                &format!("unreadable {column} of {of}, read as empty: {e}"),
+            );
+        }
+        None
+    })
+}
+
+fn first_report(what: String) -> bool {
+    static REPORTED: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
+    let mut g = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(HashSet::new).insert(what)
+}
+
 pub const fn col(cols: &[&str], name: &str) -> usize {
     let mut i = 0;
     while i < cols.len() {
@@ -380,9 +409,7 @@ impl Registry {
                         pinned: r.get(2)?,
                         held_pid: r.get(3)?,
                         closed: r.get(4)?,
-                        launch_args: r
-                            .get::<_, Option<String>>(5)?
-                            .and_then(|s| serde_json::from_str(&s).ok()),
+                        launch_args: json_col(r, 5, session_id),
                         owner: r.get(6)?,
                         origin: r.get(7)?,
                         env_ref: r.get(8)?,
@@ -391,7 +418,7 @@ impl Registry {
                         hold_pending: r.get(11)?,
                         held_at: r.get(12)?,
                         first_seen_ms: crate::util::parse_rfc3339(&r.get::<_, String>(14)?),
-                        notes: crate::notes::parse(r.get::<_, Option<String>>(13)?.as_deref()),
+                        notes: crate::notes::valid(json_col(r, 13, session_id)),
                     })
                 },
             )
@@ -435,9 +462,8 @@ impl Registry {
                     if !sessions.contains(&first) {
                         sessions.push(first);
                     }
-                    let args: Option<String> = r.get(3)?;
-                    let args = args.and_then(|a| serde_json::from_str(&a).ok());
-                    Ok((r.get(0)?, sessions, args.unwrap_or_default()))
+                    let args = json_col(r, 3, line).unwrap_or_default();
+                    Ok((r.get(0)?, sessions, args))
                 },
             )
             .ok()
@@ -451,10 +477,9 @@ impl Registry {
             )
             .and_then(|mut q| {
                 q.query_row([agent, session], |r| {
-                    let args: String = r.get(1)?;
                     Ok(Home {
                         task: r.get(0)?,
-                        args: serde_json::from_str(&args).unwrap_or_default(),
+                        args: json_col(r, 1, session).unwrap_or_default(),
                     })
                 })
             })
@@ -599,9 +624,8 @@ impl Registry {
                     enc(fallback_args),
                     alive_args.map(|_| l.session_id.as_str()),
                 ],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                |r| Ok((r.get(0)?, json_col(r, 1, &l.session_id).unwrap_or_default())),
             )
-            .map(|(id, a)| (id, a.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()))
             .map_err(|e| e.to_string())
     }
 
@@ -1046,6 +1070,26 @@ mod tests {
         let m = reg.marks("claude", "s1").unwrap();
         assert!(!m.hold_pending && m.held_at.is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_json_value_counts_as_none_and_is_reported_once() {
+        let c = Connection::open_in_memory().unwrap();
+        let read = |sql: &str, of: &str| {
+            c.query_row(&format!("SELECT {sql} AS deps"), [], |r| {
+                Ok(json_col::<Vec<String>>(r, 0, of))
+            })
+            .unwrap()
+        };
+        assert_eq!(read("'[\"a\"]'", "j1"), Some(vec!["a".to_string()]));
+        for empty in ["NULL", "''", "'null'"] {
+            assert_eq!(read(empty, "j1"), None, "{empty}");
+        }
+        assert!(first_report("deps j1".into()), "none of these is a fault");
+        for bad in ["x'ff007b'", "CAST(x'ff' AS TEXT)", "'{'", "5", "1.5"] {
+            assert_eq!(read(bad, "j2"), None, "{bad}");
+        }
+        assert!(!first_report("deps j2".into()));
     }
 
     #[test]

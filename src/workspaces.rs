@@ -1,6 +1,6 @@
 use crate::board::publish;
 use crate::http::{bad, err, Request, Res};
-use crate::registry::{col_at, columns, db, sql, update_row, Registry};
+use crate::registry::{col_at, columns, db, json_col, sql, update_row, Registry};
 use crate::tasks::Task;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, ulid};
@@ -96,8 +96,9 @@ pub struct Group {
     pub updated_ms: i64,
 }
 
-fn strings(s: String) -> Vec<String> {
-    serde_json::from_str(&s).unwrap_or_default()
+fn strings(r: &Row, i: usize) -> rusqlite::Result<Vec<String>> {
+    let id: String = r.get("id")?;
+    Ok(json_col(r, i, &id).unwrap_or_default())
 }
 
 // The NOT NULL UNIQUE path column holds a placeholder for subjects.
@@ -124,7 +125,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         archived: r.get(col_at!(WS_COLUMNS, "archived"))?,
         auto: r.get(col_at!(WS_COLUMNS, "auto"))?,
         rank: r.get(col_at!(WS_COLUMNS, "rank"))?,
-        tabs: strings(r.get(col_at!(WS_COLUMNS, "tabs"))?),
+        tabs: strings(r, col_at!(WS_COLUMNS, "tabs"))?,
         notify_idle: r.get(col_at!(WS_COLUMNS, "notify_idle"))?,
         created_ms: r.get(col_at!(WS_COLUMNS, "created_ms"))?,
         updated_ms: r.get(col_at!(WS_COLUMNS, "updated_ms"))?,
@@ -148,7 +149,7 @@ fn group_row(r: &Row) -> rusqlite::Result<Group> {
         id: r.get(col_at!(GROUP_COLUMNS, "id"))?,
         name: r.get(col_at!(GROUP_COLUMNS, "name"))?,
         rank: r.get(col_at!(GROUP_COLUMNS, "rank"))?,
-        members: strings(r.get(col_at!(GROUP_COLUMNS, "members"))?),
+        members: strings(r, col_at!(GROUP_COLUMNS, "members"))?,
         notify_idle: r.get(col_at!(GROUP_COLUMNS, "notify_idle"))?,
         created_ms: r.get(col_at!(GROUP_COLUMNS, "created_ms"))?,
         updated_ms: r.get(col_at!(GROUP_COLUMNS, "updated_ms"))?,
