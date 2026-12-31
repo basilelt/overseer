@@ -1,10 +1,11 @@
 use crate::activity::{codex_failed, command_label};
 use crate::agents::Transcript;
+use crate::naming::Next;
 use crate::plan::TaskPlan;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -409,30 +410,46 @@ fn machine_tag(s: &str) -> Option<&'static str> {
     })
 }
 
-fn after_machine_blocks(s: &str) -> &str {
-    let mut t = s;
-    while let Some(name) = machine_tag(t) {
+/// Where the machine tag that `s` starts with ends.
+fn machine_block(s: &str) -> Option<usize> {
+    let close = format!("</{}>", machine_tag(s)?);
+    Some(s.find(&close)? + close.len())
+}
+
+/// Whether `s` is nothing but what Claude Code writes for a command. With more around it, the user quotes one.
+fn only_command(s: &str) -> bool {
+    let mut t = s.trim();
+    while ["<command-", "<local-command-", "<bash-"]
+        .iter()
+        .any(|p| t.starts_with(p))
+    {
+        let name = &t[1..1 + crate::naming::name_len(&t[1..])];
         let close = format!("</{name}>");
-        match t.find(&close) {
-            Some(i) => t = t[i + close.len()..].trim_start(),
-            None => return s,
+        let Some(end) = t.find(&close) else {
+            return false;
+        };
+        t = t[end + close.len()..].trim_start();
+        if t.is_empty() {
+            return true;
         }
     }
-    if t.is_empty() {
-        s
-    } else {
-        t
-    }
+    false
 }
 
 /// `human` is true when the transcript says that the user typed this, whatever it looks like.
 fn user_text(s: &str, human: bool) -> UserText<'_> {
     let t = s.trim();
+    let human = human && !only_command(t);
     if t.is_empty() || !human && t.starts_with("Caveat:") {
         return UserText::Skip;
     }
-    let command = !human || t.starts_with("<command-");
-    if let Some(name) = tag(t, "command-name").filter(|_| command) {
+    if t.starts_with("[Request interrupted") {
+        return UserText::Notice("Interrupted".into());
+    }
+    if human {
+        return typed_text(t);
+    }
+    if let Some(name) = tag(t, "command-name") {
         let args = tag(t, "command-args").unwrap_or("");
         return UserText::Prompt(if args.is_empty() {
             name.into()
@@ -440,64 +457,148 @@ fn user_text(s: &str, human: bool) -> UserText<'_> {
             format!("{name} {args}").into()
         });
     }
-    let output = !human || t.starts_with("<local-command-");
-    if let Some(out) = tag(t, "local-command-stdout").filter(|_| output) {
+    if let Some(out) = tag(t, "local-command-stdout") {
         return if out.is_empty() {
             UserText::Skip
         } else {
             UserText::Notice(capped(out, OUTPUT_CAP))
         };
     }
-    if !human && machine_tag(t).is_some() {
+    if machine_tag(t).is_some() {
         return UserText::Skip;
     }
-    if t.starts_with("[Request interrupted") {
-        return UserText::Notice("Interrupted".into());
+    typed_text(t)
+}
+
+fn typed_text(t: &str) -> UserText<'_> {
+    const ALL: (usize, usize) = (usize::MAX, usize::MAX);
+    if t.starts_with(PASTE_OPEN) && unwrap_pastes(t, ALL).0.trim().is_empty() {
+        return UserText::Skip;
     }
-    UserText::Prompt(if human { after_machine_blocks(t) } else { t }.into())
+    UserText::Prompt(t.into())
 }
 
 /// Lines and bytes of a paste that is still shown in place.
 const SHORT_PASTE: (usize, usize) = (10, 800);
 
-fn next_paste(s: &str) -> Option<(usize, &str, usize)> {
-    const OPEN: &str = "<pasted_content id=\"";
-    let mut from = 0;
-    loop {
-        let start = from + s[from..].find(OPEN)?;
-        from = start + OPEN.len();
-        let (id, rest) = s[from..].split_once("\">")?;
-        let body = s.len() - rest.len();
-        let close = format!("</pasted_content id=\"{id}\">");
-        if let Some(n) = rest.find(&close) {
-            return Some((start, rest[..n].trim_matches('\n'), body + n + close.len()));
+const PASTE_OPEN: &str = "<pasted_content id=\"";
+const PASTE_CLOSE: &str = "</pasted_content id=\"";
+
+/// Where each paste starts and ends, and its text. One pass: a prompt can hold many tags that never close.
+fn pastes(s: &str) -> Vec<(usize, &str, usize)> {
+    let id = |at: usize| {
+        let rest = &s[at..];
+        let id = &rest[..crate::naming::name_len(rest)];
+        rest[id.len()..].starts_with("\">").then_some(id)
+    };
+    let mut closes: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut next = Next::new(s, PASTE_CLOSE);
+    let mut at = 0;
+    while let Some(i) = next.from(at) {
+        at = i + PASTE_CLOSE.len();
+        if let Some(id) = id(at) {
+            closes.entry(id).or_default().push_back(i);
         }
     }
+    let mut out = vec![];
+    let mut next = Next::new(s, PASTE_OPEN);
+    at = 0;
+    while let Some(i) = next.from(at) {
+        at = i + PASTE_OPEN.len();
+        let Some(id) = id(at) else {
+            continue;
+        };
+        let body = at + id.len() + 2;
+        let Some(q) = closes.get_mut(id) else {
+            continue;
+        };
+        while q.front().is_some_and(|j| *j < body) {
+            q.pop_front();
+        }
+        if let Some(j) = q.pop_front() {
+            at = j + PASTE_CLOSE.len() + id.len() + 2;
+            out.push((i, s[body..j].trim_matches('\n'), at));
+        }
+    }
+    out
+}
+
+/// A paste shown apart: where its mark is in the text, the mark, and what was pasted.
+pub(crate) struct Paste<'a> {
+    at: usize,
+    lines: usize,
+    mark: String,
+    pub(crate) text: &'a str,
 }
 
 /// Puts pastes up to `short` back where they were pasted, and leaves a mark for each longer one.
-pub(crate) fn unwrap_pastes(s: &str, short: (usize, usize)) -> (String, Vec<&str>) {
-    let (mut out, mut long, mut rest) = (String::new(), vec![], s);
-    while let Some((start, body, end)) = next_paste(rest) {
-        let before = rest[..start].trim_end_matches('\n');
-        out.push_str(before);
+pub(crate) fn unwrap_pastes(s: &str, short: (usize, usize)) -> (String, Vec<Paste<'_>>) {
+    let (mut out, mut long, mut from) = (String::new(), vec![], 0);
+    for (start, text, end) in pastes(s) {
+        let before = &s[from..start];
+        let before = if from > 0 {
+            before.trim_start_matches('\n')
+        } else {
+            before
+        };
+        out.push_str(before.trim_end_matches('\n'));
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        let lines = body.lines().count();
-        if lines > short.0 || body.len() > short.1 {
-            long.push(body);
-            out.push_str(&format!("[Pasted text #{} +{lines} lines]", long.len()));
+        let lines = text.lines().count();
+        if lines > short.0 || text.len() > short.1 {
+            let mark = format!("[Pasted text #{} +{lines} lines]", long.len() + 1);
+            let at = out.len();
+            out.push_str(&mark);
+            long.push(Paste {
+                at,
+                lines,
+                mark,
+                text,
+            });
         } else {
-            out.push_str(body);
+            out.push_str(text);
         }
-        rest = rest[end..].trim_start_matches('\n');
-        if !rest.is_empty() {
+        from = end;
+        if !s[from..].trim_start_matches('\n').is_empty() {
             out.push('\n');
         }
     }
-    out.push_str(rest);
+    let rest = &s[from..];
+    out.push_str(if from > 0 {
+        rest.trim_start_matches('\n')
+    } else {
+        rest
+    });
     (out, long)
+}
+
+/// A user entry, whose text ends before the first mark that does not fit.
+fn prompt_entry(at: Option<i64>, text: &str) -> Value {
+    let (text, long) = unwrap_pastes(text, SHORT_PASTE);
+    let (mut shown, cut) = cap(&text, USER_CAP);
+    let fits = |p: &&Paste| p.at + p.mark.len() <= shown.len();
+    let n = long.iter().take_while(fits).count();
+    if let Some(p) = long.get(n) {
+        shown.truncate(p.at.min(shown.len()));
+    }
+    let (mut room, mut from, mut units) = (TEXT_CAP, 0, 0);
+    let mut pastes = vec![];
+    for p in &long[..n] {
+        units += text[from..p.at].encode_utf16().count();
+        from = p.at;
+        let (body, cut) = cap(p.text, room.min(USER_CAP));
+        room -= body.len();
+        pastes.push(json!({"at": units, "lines": p.lines, "text": body, "truncated": cut}));
+    }
+    let mut v = json!({"kind": "user", "at": at_json(at), "text": shown});
+    if cut {
+        v["truncated"] = json!(true);
+    }
+    if !pastes.is_empty() {
+        v["pastes"] = json!(pastes);
+    }
+    v
 }
 
 pub(crate) fn starts_turn(text: &str, images: usize, human: bool) -> bool {
@@ -520,15 +621,20 @@ pub(crate) fn queued_prompt(v: &Value) -> Option<&Value> {
         .then_some(&a["prompt"])
 }
 
-pub(crate) fn said(content: &Value) -> (String, usize) {
+pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
     if let Some(s) = content.as_str() {
         return (s.to_string(), 0);
     }
     let parts = || content.as_array().into_iter().flatten();
-    let texts: Vec<&str> = parts()
+    let mut texts: Vec<&str> = parts()
         .filter(|c| c["type"] == "text")
         .filter_map(|c| c["text"].as_str())
         .collect();
+    // An editor adds the open file or the selection as a part of its own, next to what the user typed.
+    if human && texts.len() > 1 {
+        let added = |t: &str| machine_block(t.trim()) == Some(t.trim().len());
+        texts.retain(|t| !added(t) || only_command(t));
+    }
     let images = parts().filter(|c| c["type"] == "image").count();
     (texts.join("\n"), images)
 }
@@ -650,9 +756,9 @@ fn claude_tool(name: &str, input: &Value) -> Value {
 impl Chat {
     fn push_user(&mut self, id: &str, at: Option<i64>, text: &str, images: usize, human: bool) {
         self.last_msg = None;
-        if let Some(cmd) = text
-            .trim_start()
-            .starts_with("<bash-input>")
+        let shell =
+            |tag: &str| text.trim_start().starts_with(tag) && (!human || only_command(text));
+        if let Some(cmd) = shell("<bash-input>")
             .then(|| tag(text, "bash-input"))
             .flatten()
         {
@@ -662,9 +768,7 @@ impl Chat {
             self.shell = Some(id.to_string());
             return;
         }
-        if let Some(out) = text
-            .trim_start()
-            .starts_with("<bash-stdout>")
+        if let Some(out) = shell("<bash-stdout>")
             .then(|| tag(text, "bash-stdout"))
             .flatten()
         {
@@ -690,21 +794,7 @@ impl Chat {
         }
         match user_text(text, human) {
             UserText::Prompt(t) => {
-                let (t, long) = unwrap_pastes(&t, SHORT_PASTE);
-                let mut v =
-                    json!({"kind": "user", "at": at_json(at), "text": capped(&t, USER_CAP)});
-                let mut room = TEXT_CAP;
-                let pastes: Vec<Value> = long
-                    .iter()
-                    .map(|p| {
-                        let (text, cut) = cap(p, room.min(USER_CAP));
-                        room -= text.len();
-                        json!({"text": text, "truncated": cut})
-                    })
-                    .collect();
-                if !pastes.is_empty() {
-                    v["pastes"] = json!(pastes);
-                }
+                let mut v = prompt_entry(at, &t);
                 if images > 0 {
                     v["images"] = json!(images);
                     self.images_at(&mut v);
@@ -1142,8 +1232,9 @@ impl Chat {
             }
             Some("attachment") if v["attachment"]["type"] == "queued_command" => {
                 if let Some(p) = queued_prompt(v) {
-                    let (text, images) = said(p);
-                    return self.push_user(&user_id, at, &text, images, typed(&v["attachment"]));
+                    let human = typed(&v["attachment"]);
+                    let (text, images) = said(p, human);
+                    return self.push_user(&user_id, at, &text, images, human);
                 }
                 self.notify(v["attachment"]["prompt"].as_str().unwrap_or(""), at)
             }
@@ -1167,7 +1258,7 @@ impl Chat {
                         }
                     }
                 }
-                let (text, images) = said(content);
+                let (text, images) = said(content, human);
                 if !text.is_empty() || images > 0 {
                     self.push_user(&id, at, &text, images, human);
                 }
@@ -3271,7 +3362,11 @@ mod tests {
         let p = d.join("s.jsonl");
         let all: String = lines.iter().map(|l| format!("{l}\n")).collect();
         std::fs::write(&p, all).unwrap();
-        page("claude", &p, tail()).unwrap()
+        let v = page("claude", &p, tail()).unwrap();
+        // The cache is shared with the tests that check what stays in it.
+        lock().drop_chat(&p);
+        std::fs::remove_dir_all(&d).unwrap();
+        v
     }
 
     fn pasted(id: &str, lines: usize) -> (String, String) {
@@ -3317,9 +3412,32 @@ mod tests {
                 is("notice: Interrupted")
             );
         }
-        let ide = "<ide_opened_file>a.ts</ide_opened_file>\nfix the header";
-        assert_eq!(shown("tag-ide", ide, true), is("user: fix the header"));
-        assert_eq!(shown("tag-ide-old", ide, false), None);
+        for text in [
+            "<bash-input>ls</bash-input> is shown raw",
+            "<bash-stdout>x</bash-stdout> is shown raw",
+            "<permissions>x</permissions> renders wrong",
+            "<command-name>x</command-name> is shown raw",
+            "<local-command-stdout>x</local-command-stdout> is shown raw",
+            "<command-name>never closed",
+            "<ide_selection>x</ide_selection> is not mine",
+        ] {
+            assert_eq!(shown("tag-quote", text, true), is(&format!("user: {text}")));
+        }
+        for human in [true, false] {
+            let v = claude_page("tag-bash", &[user(1, "<bash-input>ls</bash-input>", human)]);
+            assert_eq!(entries(&v)[0]["tool"]["command"], "ls");
+        }
+        let ide = "<ide_opened_file>a.ts</ide_opened_file>";
+        for (human, want) in [(true, is("user: fix the header")), (false, None)] {
+            let mut v = user(1, "", human);
+            let part = |t: &str| json!({"type": "text", "text": t});
+            v["message"]["content"] = json!([part(ide), part("fix the header")]);
+            let v = claude_page("tag-ide", &[v]);
+            let text = entries(&v)
+                .first()
+                .map(|e| format!("user: {}", e["text"].as_str().unwrap()));
+            assert_eq!(text, want);
+        }
         assert_eq!(
             shown("tag-caveat", "Caveat: it is slow", true),
             is("user: Caveat: it is slow")
@@ -3357,17 +3475,41 @@ mod tests {
             (e["text"].as_str(), e["images"].as_u64()),
             (Some(want.as_str()), Some(1))
         );
-        assert_eq!(e["pastes"], json!([{"text": body, "truncated": false}]));
-        let broken = "<pasted_content id=\"9\">\nno end";
         assert_eq!(
-            unwrap_pastes(broken, SHORT_PASTE),
-            (broken.to_string(), vec![])
+            e["pastes"],
+            json!([{"at": 0, "lines": 40, "text": body, "truncated": false}])
         );
+        let broken = "<pasted_content id=\"9\">\nno end";
+        assert_eq!(unwrap_pastes(broken, SHORT_PASTE).0, broken);
         let two = pasted("1", 1).0 + "\n\n" + &pasted("2", 2).0;
         assert_eq!(unwrap_pastes(&two, SHORT_PASTE).0, "row 0\nrow 0\nrow 1");
         let (nested, _) = pasted("1", 40);
         let outer = format!("<pasted_content id=\"2\">\n{nested}\n</pasted_content id=\"2\">");
-        assert_eq!(unwrap_pastes(&outer, SHORT_PASTE).1, [nested]);
+        assert_eq!(unwrap_pastes(&outer, SHORT_PASTE).1[0].text, nested);
+        let typed = format!("\u{1f600} [Pasted text #1 +40 lines] is not {long}");
+        let line = json!({"type": "user", "uuid": "u1", "message": {"content": typed}});
+        let v = claude_page("paste-typed", &[line]);
+        let e = &entries(&v)[0];
+        let text: Vec<u16> = e["text"].as_str().unwrap().encode_utf16().collect();
+        let at = e["pastes"][0]["at"].as_u64().unwrap() as usize;
+        assert_eq!(text.len() - at, "[Pasted text #1 +40 lines]".len());
+        assert_eq!(e["pastes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_paste_is_no_message() {
+        let png = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let part = json!({"type": "text", "text": pasted("1", 0).0});
+        let user = |n: usize, content: Value| json!({"type": "user", "uuid": format!("u{n}"), "origin": {"kind": "human"}, "message": {"content": content}});
+        let v = claude_page(
+            "paste-empty",
+            &[user(1, json!([part])), user(2, json!([part, png]))],
+        );
+        assert_eq!(entries(&v).len(), 1);
+        assert_eq!(
+            (&entries(&v)[0]["text"], &entries(&v)[0]["images"]),
+            (&json!(""), &json!(1))
+        );
     }
 
     #[test]
@@ -3380,5 +3522,20 @@ mod tests {
         let sizes: Vec<usize> = sizes.map(|p| p["text"].as_str().unwrap().len()).collect();
         assert_eq!((sizes.len(), sizes.iter().sum::<usize>()), (9, TEXT_CAP));
         assert_eq!(e["pastes"][0]["truncated"], true);
+        assert!(e["truncated"].is_null());
+
+        let all: String = (0..3000).map(|i| pasted(&i.to_string(), 12).0).collect();
+        let line = json!({"type": "user", "uuid": "u1", "message": {"content": all}});
+        let v = claude_page("paste-many", &[line]);
+        let e = &entries(&v)[0];
+        let text = e["text"].as_str().unwrap();
+        let pastes = e["pastes"].as_array().unwrap();
+        assert_eq!(pastes.len(), text.matches("[Pasted text #").count());
+        assert!(
+            pastes.len() < 700 && text.trim_end().ends_with(" lines]"),
+            "{}",
+            pastes.len()
+        );
+        assert_eq!(e["truncated"], true);
     }
 }

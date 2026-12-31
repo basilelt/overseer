@@ -3,7 +3,7 @@
   import { t } from '../../i18n.svelte';
   import type { Pastes } from '../../chat/pastes';
 
-  let { paste, lines }: { paste: Pastes[number]; lines: number } = $props();
+  let { paste }: { paste: Pastes[number] } = $props();
 
   let open = $state(false);
   const first = $derived(paste.text.trimStart().split('\n', 1)[0].slice(0, 200));
@@ -13,7 +13,7 @@
   <button class="paste" aria-expanded={open} onclick={() => (open = !open)}>
     <span class="chev" class:open><ChevronRight size={13} /></span>
     <span class="first">{first}</span>
-    <span class="n faint">{t('chat.pasted', { n: lines })}</span>
+    <span class="n faint">{t('chat.pasted', { n: paste.lines })}</span>
   </button>
   {#if open}<pre>{paste.text}{#if paste.truncated}{`\n${t('chat.truncated')}`}{/if}</pre>{/if}
 </div>
@@ -39,6 +39,9 @@
     text-align: left;
     white-space: nowrap;
     cursor: pointer;
+  }
+  :global(.phone) .paste {
+    min-height: var(--touch);
   }
   .paste:hover {
     background: var(--surface-hover);

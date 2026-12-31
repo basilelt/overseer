@@ -5,7 +5,7 @@ export function sentHistory(entries: ChatEntry[], max = 100): string[] {
   const out: string[] = [];
   for (let i = entries.length - 1; i >= 0 && out.length < max; i--) {
     const e = entries[i];
-    const text = e.kind === 'user' && !e.pastes?.some((p) => p.truncated) ? fullText(e).trim() : '';
+    const text = e.kind === 'user' && !e.truncated && !e.pastes?.some((p) => p.truncated) ? fullText(e).trim() : '';
     if (text && text !== out[out.length - 1]) out.push(text);
   }
   return out;

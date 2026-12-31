@@ -830,13 +830,15 @@ impl State {
             }
             Some("attachment") => {
                 if let Some(p) = crate::chat::queued_prompt(v) {
-                    let (text, images) = crate::chat::said(p);
-                    self.prompt(&text, images, crate::chat::typed(&v["attachment"]));
+                    let human = crate::chat::typed(&v["attachment"]);
+                    let (text, images) = crate::chat::said(p, human);
+                    self.prompt(&text, images, human);
                 }
             }
             Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => {
-                let (text, images) = crate::chat::said(content);
-                self.prompt(&text, images, crate::chat::typed(v));
+                let human = crate::chat::typed(v);
+                let (text, images) = crate::chat::said(content, human);
+                self.prompt(&text, images, human);
                 for c in content.as_array().into_iter().flatten() {
                     if c["type"] == "tool_result" {
                         let call = c["tool_use_id"].as_str().unwrap_or("");

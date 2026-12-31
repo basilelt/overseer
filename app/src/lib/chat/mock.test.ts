@@ -30,6 +30,10 @@ describe('mock chat routes', () => {
     expect(ev.data).toMatchObject({ lineId: 'ln_03' });
     s = applyUpdate(s, await a.chat('ln_03', { after: s.cursor }));
     expect(s.entries.at(-1)).toMatchObject({ kind: 'user', text: 'thanks' });
+    const log = 'row\n'.repeat(12);
+    await a.broadcast({ text: log, lineIds: ['ln_03'], onlyIdle: true });
+    s = applyUpdate(s, await a.chat('ln_03', { after: s.cursor }));
+    expect(s.entries.at(-1)).toMatchObject({ text: '[Pasted text #1 +12 lines]', pastes: [{ at: 0, lines: 12 }] });
     expect(parsePrompt((await a.screen('ln_01')).text, 'claude')?.options).toHaveLength(5);
     expect(parsePrompt((await a.screen('ln_02')).text, 'claude')?.options).toHaveLength(3);
     expect(await a.keys('ln_01', ['1'])).toEqual({ sent: 1 });

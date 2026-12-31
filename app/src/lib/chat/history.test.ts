@@ -11,8 +11,9 @@ describe('composer history', () => {
   });
 
   it('puts a paste back into the message, and leaves out one that was cut', () => {
-    const paste = (truncated: boolean, seq: number) => ({ ...e('user', '[Pasted text #1 +2 lines]\nwhy?', seq), pastes: [{ text: 'a\nb', truncated }] });
-    expect(sentHistory([paste(true, 1), paste(false, 2)])).toEqual(['a\nb\nwhy?']);
+    const paste = (text: string, truncated: boolean, seq: number) => ({ ...e('user', '[Pasted text #1 +2 lines]\nwhy?', seq), pastes: [{ at: 0, lines: 2, text, truncated }] });
+    const cut = { ...e('user', 'only the start', 3), truncated: true };
+    expect(sentHistory([paste('c\nd', true, 1), paste('a\nb', false, 2), cut])).toEqual(['a\nb\nwhy?']);
   });
 
   it('walks back with up, forward with down and restores the draft', () => {

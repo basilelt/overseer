@@ -18,7 +18,7 @@ afterEach(() => {
 describe('a message with a long paste', () => {
   const log = Array.from({ length: 40 }, (_, i) => `row ${i}`).join('\n');
   const show = (truncated = false) => {
-    comp = mount(Entry, { target: document.body, props: { entry: { id: 'u1', seq: 1, rev: 1, at: null, kind: 'user', text: '[Pasted text #1 +40 lines]\nwhy?', pastes: [{ text: log, truncated }] } } });
+    comp = mount(Entry, { target: document.body, props: { entry: { id: 'u1', seq: 1, rev: 1, at: null, kind: 'user', text: '[Pasted text #1 +40 lines]\nwhy?', pastes: [{ at: 0, lines: 40, text: log, truncated }] } } });
   };
 
   it('is folded to its first line and opens on a click', () => {
