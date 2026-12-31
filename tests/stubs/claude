@@ -22,7 +22,7 @@ transcript() {
   printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","entrypoint":"%s"}\n' "$sid" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$entry" >> "$proj/$sid.jsonl"
 }
 # SB_STUB_LAZY: like the real CLI, no transcript until the first prompt, and none to resume then.
-if [ -n "${SB_STUB_LAZY:-}" ] && [ ! -e "$proj/$sid.jsonl" ]; then
+if [ -n "${SB_STUB_LAZY:-}" ] && ! ls "$dir/projects"/*/"$sid.jsonl" >/dev/null 2>&1; then
   case " $* " in *" --resume "*) echo "No conversation found with session ID: $sid"; exit 1 ;; esac
 fi
 [ -n "${SB_STUB_LAZY:-}" ] || transcript
