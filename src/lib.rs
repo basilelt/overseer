@@ -1586,7 +1586,14 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .is_some_and(|a| a.tmux_snapshot)
             .then(|| snap.get(&l.session_id))
             .flatten();
-        let alive_args = f.alive.as_ref().map(|a| &a.1);
+        let term = l.term_id.as_deref().and_then(term::get);
+        // A session opened in the terminal of another one keeps the arguments it was started with.
+        let opened = term.as_ref().is_some_and(|t| {
+            let new = |id: &String| t.goes_on(id, marks.first_seen_ms);
+            t.info().agent.is_some() && !marks.id.as_ref().is_none_or(new)
+        });
+        let own_args = marks.launch_args.as_ref().filter(|_| opened);
+        let alive_args = f.alive.as_ref().map(|a| own_args.unwrap_or(&a.1));
         let (id, args) = upsert_once(ctx, &reg, &l, alive_args, fallback, db, &mut upserted)?;
         if alive && (marks.held_pid != 0 || marks.closed) && pid != Some(marks.held_pid as u32) {
             reg.set_mark(&id, "held_by_user", None)?;
@@ -1624,7 +1631,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             }
         }
         // The agent can move to a new session in its terminal (/clear): the task goes with it.
-        let task = l.term_id.as_deref().and_then(term::get).and_then(|t| {
+        let task = term.filter(|_| !opened).and_then(|t| {
             let i = t.info();
             let before = i.line_id.filter(|p| i.agent.is_some() && *p != l.id);
             i.task_id.or_else(|| {
@@ -1635,7 +1642,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         if task.is_some() && task != marks.task_id {
             reg.set_mark(&l.id, "task_id", task.as_deref())?;
         }
-        let in_limits = [Some(&l.id), l.term_id.as_ref()]
+        let in_limits = [Some(&l.id), l.term_id.as_ref(), task.as_ref()]
             .into_iter()
             .flatten()
             .any(|place| limited.contains(place));

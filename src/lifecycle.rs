@@ -179,7 +179,10 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
                 session: line.map(|l| l.session_id.clone()),
                 flags: line.map(|l| l.launch_args.clone()).unwrap_or_default(),
                 line_id: line.map(|l| l.id.clone()).or_else(|| i.line_id.clone()),
-                profile: line.and(i.profile.clone()),
+                profile: i
+                    .profile
+                    .clone()
+                    .filter(|_| line.is_some() || i.agent.is_some()),
                 busy: line.is_some_and(|l| l.busy_known && l.busy && !l.needs_input),
                 launch: if line.is_none() {
                     fresh_launch(&i.cmd)
@@ -319,8 +322,9 @@ fn known_session(
     ctx: &crate::Ctx,
     reg: &Registry,
     t: &crate::tasks::Task,
-) -> Option<(String, String)> {
-    let (agent, session) = reg.session_of(t.line_id.as_deref()?)?;
+    line: &str,
+) -> Option<Saved> {
+    let (agent, session, flags) = reg.session_of(line)?;
     let written = crate::activity::find_transcript(
         &ctx.claude_dir,
         &ctx.codex_dir,
@@ -328,7 +332,13 @@ fn known_session(
         &agent,
         &session,
     );
-    (agent == t.agent && written.is_some()).then_some((agent, session))
+    (agent == t.agent && written.is_some()).then(|| Saved {
+        line_id: Some(line.to_string()),
+        agent: Some(agent),
+        session: Some(session),
+        flags,
+        ..Default::default()
+    })
 }
 
 fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
@@ -359,9 +369,12 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
             return None;
         }
         if s.agent.is_none() && !by_hand {
-            if let Some((agent, session)) = known_session(ctx, reg, &t) {
-                s.line_id = t.line_id.clone();
-                (s.agent, s.session) = (Some(agent), Some(session));
+            let mut last = [s.line_id.clone(), t.line_id.clone()].into_iter().flatten();
+            let known = last.find_map(|l| known_session(ctx, reg, &t, &l));
+            if let Some(k) = known {
+                (s.line_id, s.agent, s.session, s.flags) = (k.line_id, k.agent, k.session, k.flags);
+            } else {
+                s.profile = None;
             }
         }
         // No session to resume yet: the saved command has neither the prompt nor today's limits.

@@ -155,7 +155,7 @@
     };
   });
 
-  const summary = (w: { files: number; ahead: number }) => counts({ files: w.files, ahead: w.ahead });
+  const summary = (w: { files: number; ahead: number | null }) => counts({ files: w.files, ahead: w.ahead });
 
   const sectionOrder = $derived(normalizeOrder(settings.panelOrder));
   const orderOf = (id: PanelSection) => sectionOrder.indexOf(id) + 1;

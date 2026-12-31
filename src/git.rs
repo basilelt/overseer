@@ -59,6 +59,7 @@ pub fn limit_for(args: &[&str]) -> Duration {
                 SLOW_TIMEOUT
             }
         }
+        "submodule" if args.contains(&"update") => SLOW_TIMEOUT,
         _ => TIMEOUT,
     }
 }
@@ -165,7 +166,18 @@ where
     run_within(gh_env(Command::new("gh").args(args)), limit)
 }
 
+fn failure(out: &Output) -> String {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    let err = text(&out.stderr);
+    if err.is_empty() {
+        text(&out.stdout)
+    } else {
+        err
+    }
+}
+
 pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
+    let name = args.first().unwrap_or(&"");
     let out = output_within(
         git_env(
             command("git", dir, args)
@@ -174,16 +186,290 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
         ),
         limit_for(args),
     )
-    .map_err(|e| format!("git {}: {e}", args.first().unwrap_or(&"")))?;
+    .map_err(|e| format!("git {name}: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(format!(
-            "git {}: {}",
-            args.first().unwrap_or(&""),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Err(format!("git {name}: {}", failure(&out)))
     }
+}
+
+fn git_dir(dir: &str) -> Result<PathBuf, String> {
+    git_out(dir, &["rev-parse", "--absolute-git-dir"])
+        .map(|d| PathBuf::from(d.trim_end_matches(['\r', '\n'])))
+}
+
+pub struct Fetched {
+    pub heads: Vec<String>,
+    pub message: String,
+}
+
+fn same_remote(a: &str, b: &str) -> bool {
+    let bare = |u: &str| {
+        let u = u.trim_end_matches('/').trim_end_matches(".git");
+        let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
+        let host = rest.split_once('@').map_or(rest, |(_, h)| h);
+        format!("{scheme}:{}", host.trim_end_matches('/'))
+    };
+    bare(a) == bare(b)
+}
+
+pub fn fetched(
+    dir: &str,
+    remote: &str,
+    wanted: &[&str],
+    log: Option<&str>,
+) -> Result<Fetched, String> {
+    let file = git_dir(dir)?.join("FETCH_HEAD");
+    let text = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = String::from_utf8_lossy(&text);
+    let merge = |l: &&str| l.split('\t').nth(1) == Some("");
+    let lines: Vec<&str> = text.lines().filter(merge).collect();
+    let named = |l: &&str| {
+        wanted.iter().any(|w| {
+            let short = ["refs/heads/", "refs/tags/", "refs/remotes/"]
+                .iter()
+                .find_map(|p| w.strip_prefix(p));
+            *w == "HEAD" || l.contains(&format!("'{}'", short.unwrap_or(w)))
+        })
+    };
+    let remotes = git_out(dir, &["remote", "-v"])?;
+    let urls = |ours: bool| -> Vec<&str> {
+        remotes
+            .lines()
+            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'))
+            .filter(|(name, _)| (*name == remote) == ours)
+            .map(|(_, url)| url)
+            .collect()
+    };
+    let from = |l: &str, urls: &[&str]| {
+        let at = l.rsplit_once(" of ").map(|(_, u)| u);
+        at.is_some_and(|at| urls.iter().any(|u| same_remote(u, at)))
+    };
+    let (ours, others) = (urls(true), urls(false));
+    let foreign = |l: &&str| from(l, &others) && !from(l, &ours);
+    if lines.len() > wanted.len() || !lines.iter().all(named) || lines.iter().any(foreign) {
+        return Err("another fetch ran during the pull: pull again".into());
+    }
+    let mut message = String::new();
+    if !lines.is_empty() {
+        let mut args = vec!["fmt-merge-msg"];
+        args.extend(log);
+        let mut cmd = command("git", dir, &args);
+        let out = crate::exec::run_stdin(
+            git_env(cmd.args(&args)),
+            (lines.join("\n") + "\n").into_bytes(),
+            TIMEOUT,
+        )
+        .map_err(|e| format!("git fmt-merge-msg: {e}"))?;
+        message = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    }
+    let sha = |l: &&str| l.split('\t').next().unwrap_or_default().to_string();
+    Ok(Fetched {
+        heads: lines.iter().map(sha).collect(),
+        message,
+    })
+}
+
+pub fn operation(dir: &str) -> Result<Option<&'static str>, String> {
+    let d = git_dir(dir)?;
+    let has = |n: &str| d.join(n).exists();
+    Ok(if has("rebase-merge") || has("rebase-apply") {
+        Some("rebase")
+    } else if has("MERGE_HEAD") {
+        Some("merge")
+    } else if has("CHERRY_PICK_HEAD") {
+        Some("cherry-pick")
+    } else if has("REVERT_HEAD") {
+        Some("revert")
+    } else if has("sequencer") {
+        Some(match std::fs::read_to_string(d.join("sequencer/todo")) {
+            Ok(t) if t.starts_with("revert") => "revert",
+            _ => "cherry-pick",
+        })
+    } else {
+        None
+    })
+}
+
+pub fn no_operation(dir: &str) -> Result<(), String> {
+    match operation(dir)? {
+        None => Ok(()),
+        Some(op) => Err(format!(
+            "a {op} is in progress in this worktree: finish or abort it first"
+        )),
+    }
+}
+
+pub fn conflicted(dir: &str) -> String {
+    git(dir, &["diff", "--name-only", "--diff-filter=U"])
+        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+const NAMED: usize = 5;
+
+fn changed(dir: &str) -> Option<Vec<String>> {
+    let out = git_out(
+        dir,
+        &["status", "--porcelain", "-z", "--untracked-files=normal"],
+    )
+    .ok()?;
+    Some(
+        out.split('\0')
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect(),
+    )
+}
+
+fn changed_since(dir: &str, before: Option<&[String]>) -> Option<String> {
+    let (Some(before), Some(after)) = (before, changed(dir)) else {
+        return Some("could not check what is left in the worktree".into());
+    };
+    let new: Vec<&str> = after
+        .iter()
+        .filter(|l| !before.contains(l))
+        .map(|l| l.get(3..).unwrap_or(l))
+        .collect();
+    if new.is_empty() {
+        return None;
+    }
+    let more = match new.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let named = new[..new.len().min(NAMED)].join(", ");
+    Some(format!(
+        "it stopped partway and left changes in {named}{more}"
+    ))
+}
+
+fn autostash(dir: &str) -> Option<String> {
+    let sha = std::fs::read_to_string(git_dir(dir).ok()?.join("MERGE_AUTOSTASH")).ok()?;
+    Some(sha.trim().to_string())
+}
+
+fn left_behind(dir: &str, operation: &str, before: Option<&[String]>) -> Option<String> {
+    let left = match crate::git::operation(dir) {
+        Ok(Some(op)) => Some(format!(
+            "a {op} is now unfinished in this worktree: finish or abort it"
+        )),
+        Err(e) => Some(format!("could not check what is left in the worktree: {e}")),
+        Ok(None) if operation != "merge" && staged(dir) == Some(true) => {
+            Some(format!("the changes of the {operation} are still staged"))
+        }
+        Ok(None) => changed_since(dir, before),
+    };
+    let lock = git_dir(dir).ok().map(|d| d.join("index.lock"));
+    let lock = lock.filter(|l| l.exists()).map(|l| {
+        format!(
+            "{} exists: delete it when no git command is running there",
+            l.display()
+        )
+    });
+    let kept = autostash(dir)
+        .map(|sha| format!("your uncommitted changes are kept: git stash apply {sha}"));
+    let all: Vec<String> = [left, lock, kept].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+fn staged(dir: &str) -> Option<bool> {
+    git_out(dir, &["diff", "--cached", "--name-only"])
+        .ok()
+        .map(|s| !s.trim().is_empty())
+}
+
+fn undo_for(dir: &str, operation: &str, commits: &[String]) -> Option<[&'static str; 2]> {
+    let (op, head) = match operation {
+        "merge" => ("merge", "MERGE_HEAD"),
+        "cherry-pick" => ("cherry-pick", "CHERRY_PICK_HEAD"),
+        "revert" => ("revert", "REVERT_HEAD"),
+        _ => return None,
+    };
+    let d = git_dir(dir).ok()?;
+    let conflicts = !conflicted(dir).is_empty();
+    match crate::git::operation(dir).ok()? {
+        Some(now) if now == op => {
+            let heads = std::fs::read_to_string(d.join(head)).ok()?;
+            let ours = heads.lines().all(|h| commits.iter().any(|c| c == h));
+            (ours && (conflicts || staged(dir) == Some(false))).then_some([op, "--abort"])
+        }
+        None if op == "merge" && conflicts && d.join("SQUASH_MSG").exists() => {
+            Some(["reset", "--merge"])
+        }
+        _ => None,
+    }
+}
+
+fn restore(dir: &str, stash: &str) -> Option<&'static str> {
+    if git(dir, &["rev-parse", "-q", "--verify", "refs/stash"]).as_deref() != Some(stash) {
+        return Some("your uncommitted changes are in the stash");
+    }
+    git_out(dir, &["stash", "pop", "-q"])
+        .err()
+        .map(|_| "your uncommitted changes are in the stash")
+}
+
+pub fn all_or_nothing(
+    dir: &str,
+    args: &[&str],
+    commits: &[&str],
+    name: &str,
+) -> Result<(), String> {
+    no_operation(dir)?;
+    let operation = args[0];
+    // Merging an annotated tag records the tag, not its commit.
+    let revs: Vec<String> = commits
+        .iter()
+        .flat_map(|c| [c.to_string(), format!("{c}^{{commit}}")])
+        .collect();
+    let mut resolve = vec!["rev-parse"];
+    resolve.extend(revs.iter().map(String::as_str));
+    let commits: Vec<String> = git_out(dir, &resolve)?.lines().map(String::from).collect();
+    let before = changed(dir);
+    let out = output_within(
+        git_env(
+            command("git", dir, args)
+                .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
+                .args(["-c", "rerere.autoupdate=false"])
+                .args(args),
+        ),
+        limit_for(args),
+    );
+    let (e, stopped) = match out {
+        Ok(o) if o.status.success() => return Ok(()),
+        Ok(o) => (
+            format!("git {operation}: {}", failure(&o)),
+            o.status.code() == Some(1),
+        ),
+        Err(e) => (format!("git {operation}: {e}"), false),
+    };
+    let files = conflicted(dir);
+    let why = match (files.is_empty(), operation) {
+        (true, _) => e,
+        (false, "merge") => format!("merge conflicts in {files}"),
+        (false, _) => format!("conflicts in {files}"),
+    };
+    let undo = stopped
+        .then(|| undo_for(dir, operation, &commits))
+        .flatten();
+    let Some(undo) = undo else {
+        return Err(match left_behind(dir, operation, before.as_deref()) {
+            Some(left) => format!("{why}; {left}"),
+            None => why,
+        });
+    };
+    let stash = autostash(dir).filter(|_| undo[0] == "reset");
+    Err(match git_out(dir, &undo) {
+        Ok(_) => match stash.and_then(|s| restore(dir, &s)) {
+            Some(left) => format!("{why}; the {name} was aborted; {left}"),
+            None => format!("{why}; the {name} was aborted"),
+        },
+        Err(left) => format!(
+            "{why}; the {name} could not be aborted, so the {operation} is still unfinished: {left}"
+        ),
+    })
 }
 
 pub fn current_branch(dir: &str) -> Option<String> {

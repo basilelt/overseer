@@ -8,7 +8,7 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -286,6 +286,7 @@ pub struct Term {
     holding: AtomicBool,
     killed: AtomicBool,
     thread: Mutex<Option<String>>,
+    line_since: AtomicI64,
     report: Mutex<Option<(u64, Instant, Vec<u8>)>>,
     late: Arc<crate::termtheme::Late>,
 }
@@ -715,6 +716,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
+        line_since: AtomicI64::new(0),
         report: Mutex::new(None),
         late: Arc::default(),
     });
@@ -886,6 +888,7 @@ impl Term {
             let mut i = lock(&self.info);
             i.agent = None;
             i.line_id = None;
+            self.line_since.store(0, Ordering::SeqCst);
             i.session = None;
             i.flags = vec![];
             i.resume = None;
@@ -1165,11 +1168,28 @@ impl Term {
                 i.resume = resume;
             }
             if i.line_id.as_deref() == Some(line_id) {
+                if self.line_since.load(Ordering::SeqCst) == 0 {
+                    self.line_since.store(now_ms(), Ordering::SeqCst);
+                }
                 return;
             }
+            self.line_since.store(now_ms(), Ordering::SeqCst);
             i.line_id = Some(line_id.to_string());
         }
         publish("term.updated", json!({"term": self.to_json()}));
+    }
+
+    /// Whether a session goes on with the work of the terminal: its first one, or one that began
+    /// after the session shown before it. An older one was only opened there.
+    pub fn goes_on(&self, line_id: &str, first_seen_ms: Option<i64>) -> bool {
+        const SCAN_MS: i64 = 5000;
+        let since = self.line_since.load(Ordering::SeqCst);
+        let i = lock(&self.info);
+        match i.line_id.as_deref() {
+            None => true,
+            Some(now) if now == line_id => since == 0,
+            Some(_) => since == 0 || first_seen_ms.is_none_or(|at| at + SCAN_MS >= since),
+        }
     }
 
     #[cfg(unix)]
@@ -1324,6 +1344,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
         thread: Mutex::new(None),
+        line_since: AtomicI64::new(now_ms()),
         report: Mutex::new(None),
         late: Arc::default(),
     });

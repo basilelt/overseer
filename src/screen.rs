@@ -183,7 +183,7 @@ impl Vt {
         self.alt = false;
         (self.x, self.y, self.look) = (0, 0, Look::PLAIN);
         (self.top, self.bottom) = (0, self.rows - 1);
-        self.saved = (0, 0, false);
+        self.saved = (0, 0, Look::PLAIN);
         self.wrap = false;
     }
 

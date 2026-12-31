@@ -33,7 +33,7 @@ fn setup() {
         std::fs::write(
             shim.join("git"),
             format!(
-                "#!/bin/sh\nd=$PWD\n[ \"$1\" = -C ] && d=$2\nprintf '%s\\n' \"$d\" >> '{}'\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\nd=$PWD\n[ \"$1\" = -C ] && d=$2\nif [ -f \"$d.fail\" ]; then for p in $(cat \"$d.fail\"); do case \" $* \" in *\" $p \"*) exit 128;; esac; done; fi\nprintf '%s\\n' \"$d\" >> '{}'\nexec '{}' \"$@\"\n",
                 tmp().join("git.log").display(),
                 real.display()
             ),
@@ -1002,4 +1002,142 @@ fn ref_watcher_sees_commits_checkouts_and_new_branches() {
     assert!(mine(gitgraph::poll()), "a worktree HEAD moved");
     run(&fx.root, &["pack-refs", "--all"]);
     assert!(mine(gitgraph::poll()));
+}
+
+#[test]
+fn cleanup_refuses_when_git_cannot_say_what_would_be_lost() {
+    let fx = Fx::new("cleanup-unsure");
+    let (path, branch) = fx.create(&New {
+        slug: Some("unsure"),
+        ..Default::default()
+    });
+    commit(Path::new(&path), "w.txt", "w\n", "unpushed work");
+    let kept = |why: &str| {
+        let p = fx.cleanup(&path, true).unwrap();
+        assert!(
+            p["refused"].as_str().unwrap_or_default().contains(why),
+            "{p}"
+        );
+        let (code, e) = fx.cleanup(&path, false).unwrap_err();
+        assert!(code == 409 && e.contains(why), "{code} {e}");
+        assert!(Path::new(&path).join("w.txt").exists());
+        assert!(run(&fx.root, &["branch", "--list", &branch]).contains(&branch));
+    };
+    let fail = PathBuf::from(format!("{}.fail", fx.r()));
+    std::fs::write(&fail, "rev-list").unwrap();
+    kept("could not check for unpushed commits");
+    let w = fx.wt(&path);
+    assert!(w["unpushed"].is_null() && w["ahead"].is_null(), "{w}");
+    std::fs::remove_file(&fail).unwrap();
+    kept("1 commit(s) neither pushed");
+
+    let fail = PathBuf::from(format!("{path}.fail"));
+    std::fs::write(&fail, "status").unwrap();
+    kept("could not check for uncommitted changes");
+    for e in [
+        worktrees::merge_base(&fx.ctx(), &path).unwrap_err(),
+        worktrees::cherry_pick(
+            &fx.ctx(),
+            &path,
+            &run(&fx.root, &["rev-parse", "HEAD"]).trim()[..8],
+        )
+        .unwrap_err(),
+    ] {
+        assert!(e.1.contains("could not check"), "{e:?}");
+    }
+    std::fs::remove_file(&fail).unwrap();
+}
+
+#[test]
+fn an_unfinished_operation_of_the_user_is_never_aborted_or_removed() {
+    let fx = Fx::new("unfinished");
+    let (path, branch) = fx.create(&New {
+        slug: Some("mid"),
+        ..Default::default()
+    });
+    let wt = Path::new(&path);
+    run(&fx.root, &["checkout", "-q", "-b", "side"]);
+    commit(&fx.root, "side.txt", "s\n", "side work");
+    let side = run(&fx.root, &["rev-parse", "HEAD"]).trim().to_string();
+    run(&fx.root, &["checkout", "-q", "main"]);
+    commit(&fx.root, "main.txt", "m\n", "main work");
+    run(
+        wt,
+        &[
+            "merge",
+            "-q",
+            "--no-commit",
+            "--no-ff",
+            "-s",
+            "ours",
+            "side",
+        ],
+    );
+    let head = || run(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+    assert_eq!(head().trim(), side);
+    for e in [
+        worktrees::merge_base(&fx.ctx(), &path).unwrap_err(),
+        worktrees::cherry_pick(&fx.ctx(), &path, &side).unwrap_err(),
+        fx.cleanup(&path, false).unwrap_err(),
+    ] {
+        assert!(
+            e.0 == 409 && e.1.contains("a merge is in progress"),
+            "{e:?}"
+        );
+        assert_eq!(head().trim(), side);
+    }
+    assert!(run(&fx.root, &["branch", "--list", &branch]).contains(&branch));
+}
+
+#[test]
+fn a_missing_worktree_keeps_commits_that_no_branch_holds() {
+    let fx = Fx::new("missing-loose");
+    let (path, _) = fx.create(&New {
+        slug: Some("loose"),
+        ..Default::default()
+    });
+    run(Path::new(&path), &["checkout", "-q", "--detach"]);
+    commit(Path::new(&path), "w.txt", "w\n", "loose work");
+    std::fs::remove_dir_all(&path).unwrap();
+    assert_eq!(fx.wt(&path)["state"], "missing");
+    let e = fx.cleanup(&path, false).unwrap_err();
+    assert!(e.0 == 409 && e.1.contains("1 commit(s)"), "{e:?}");
+    assert!(run(&fx.root, &["worktree", "list"]).contains("loose"));
+}
+
+#[test]
+fn an_empty_unborn_worktree_can_be_cleaned_up() {
+    let fx = Fx::new("unborn");
+    let (path, _) = fx.create(&New {
+        slug: Some("probe"),
+        ..Default::default()
+    });
+    let p = Path::new(&path).parent().unwrap().join("orphan");
+    let p = p.to_str().unwrap();
+    run(
+        &fx.root,
+        &["worktree", "add", "-q", "--orphan", "-b", "sb/orphan", p],
+    );
+    let r = fx.cleanup(p, true).unwrap();
+    assert!(r["refused"].is_null(), "{r}");
+}
+
+#[test]
+fn a_worktree_that_lost_its_git_file_keeps_its_entry_while_its_files_are_there() {
+    let fx = Fx::new("lost-git-file");
+    let (path, _) = fx.create(&New {
+        slug: Some("lost"),
+        ..Default::default()
+    });
+    std::fs::remove_file(Path::new(&path).join(".git")).unwrap();
+    let e = fx.cleanup(&path, false).unwrap_err();
+    assert!(
+        e.0 == 409 && e.1.contains("its files are still there"),
+        "{e:?}"
+    );
+    assert!(run(&fx.root, &["worktree", "list"]).contains(&path));
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let p = fx.cleanup(&path, false).unwrap();
+    assert_eq!(p["remove"][0]["kind"], "prune");
 }
