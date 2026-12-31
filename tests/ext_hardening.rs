@@ -814,6 +814,7 @@ fn a_child_left_by_the_version_before_writes_nothing_to_the_log_of_the_new_one()
         wait(|| shown().contains("child") && shown().contains("before"));
         if by_hand {
             std::fs::remove_dir_all(app.fx.base.join("home/.overseer/extensions/heir")).unwrap();
+            std::fs::remove_dir_all(app.fx.state.join("extension-data/heir")).unwrap();
         }
         let src = app.fx.base.join("src-heir");
         std::fs::write(
