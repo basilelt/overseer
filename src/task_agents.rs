@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::deliver::{send, Channel};
+use crate::deliver::{Channel, Claim};
 use crate::git::git_out;
 use crate::http::{bad, Res};
 use crate::quote;
@@ -44,6 +44,7 @@ pub struct Message {
     pub body: String,
     pub created_ms: i64,
     pub delivered: bool,
+    pub held: Option<String>,
 }
 
 impl Message {
@@ -57,6 +58,9 @@ impl Message {
         }
         if let Some(t) = &self.from_title {
             v["fromTitle"] = json!(t);
+        }
+        if let Some(why) = &self.held {
+            v["held"] = json!(why);
         }
         v
     }
@@ -76,6 +80,7 @@ fn msg_row(r: &Row) -> rusqlite::Result<Message> {
         body: r.get(5)?,
         created_ms: r.get(6)?,
         delivered: r.get::<_, i64>(7)? != 0,
+        held: None,
     })
 }
 
@@ -88,7 +93,17 @@ pub fn messages(reg: &Registry, id: &str) -> Res<Vec<Message>> {
         "{MSG_SELECT} WHERE m.task_id = ?1 OR m.from_id = ?1 ORDER BY m.created_ms, m.rowid"
     )))?;
     let rows = sql(st.query_map([id], msg_row))?;
-    sql(rows.collect())
+    let mut out: Vec<Message> = sql(rows.collect())?;
+    if out.iter().any(|m| m.task_id == id && !m.delivered) {
+        let why = tasks::get(reg, id)?
+            .live_term()
+            .and_then(|t| crate::deliver::held(&Channel::Term(t), None))
+            .map(|e| e.to_string());
+        for m in out.iter_mut().filter(|m| m.task_id == id && !m.delivered) {
+            m.held = why.clone();
+        }
+    }
+    Ok(out)
 }
 
 pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
@@ -99,12 +114,43 @@ pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
     sql(rows.collect())
 }
 
+static UNMARKED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn unmarked<T>(f: impl FnOnce(&mut BTreeSet<String>) -> T) -> T {
+    f(&mut UNMARKED.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+// A message that was typed but could not be marked is remembered, so it is not typed again.
 pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
     for m in ms {
-        let _ = reg.conn.execute(
+        let r = reg.conn.execute(
             "UPDATE task_messages SET delivered = 1 WHERE id = ?1",
             [&m.id],
         );
+        match r {
+            Ok(_) => unmarked(|s| s.remove(&m.id)),
+            Err(e) => {
+                crate::dlog::line("warn", &format!("message {} not marked: {e}", m.id));
+                unmarked(|s| s.insert(m.id.clone()))
+            }
+        };
+    }
+}
+
+/// The agent got these messages with its first prompt.
+pub fn typed(dir: &Path, ids: &[String]) {
+    let Ok(reg) = Registry::open(dir) else {
+        return;
+    };
+    for id in ids {
+        let m = reg
+            .conn
+            .query_row(&format!("{MSG_SELECT} WHERE m.id = ?1"), [id], msg_row);
+        if let Ok(mut m) = m {
+            mark_delivered(&reg, std::slice::from_ref(&m));
+            m.delivered = true;
+            publish("task.message", json!({"message": m.to_json()}));
+        }
     }
 }
 
@@ -160,7 +206,9 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
     let reg = db(ctx)?;
     if let Some(f) = &from {
         let sender = tasks::get(&reg, f).map_err(|_| bad(format!("from {f} is not a task")))?;
-        allow_agent_message(&sender, &tasks::get(&reg, id)?)?;
+        let target = tasks::get(&reg, id)?;
+        allow_agent_message(&sender, &target)?;
+        crate::delegation::allow_task_message(ctx, &reg, &sender, &target)?;
     }
     let by_user = from.is_none()
         && ![OVERLAP_PREFIX, crate::quorum::PREFIX]
@@ -215,6 +263,222 @@ pub fn allow_agent_message(from: &Task, to: &Task) -> Res<()> {
     Ok(())
 }
 
+pub struct Scope {
+    me: Task,
+    all: Vec<Task>,
+    git: std::cell::RefCell<crate::git::Git>,
+}
+
+pub fn sender(b: &Value) -> Res<Option<&str>> {
+    match &b["from"] {
+        Value::Null => Ok(None),
+        Value::String(f) => Ok(Some(f)),
+        _ => Err(bad("from must be a task id")),
+    }
+}
+
+pub fn scope(ctx: &Ctx, reg: &Registry, from: Option<&str>) -> Res<Option<Scope>> {
+    let Some(from) = from else {
+        return Ok(None);
+    };
+    let mut me = crate::delegation::owner(ctx, reg, from)
+        .map_err(|_| bad(format!("from {from} is not a task")))?;
+    if is_organizer(&me) {
+        return Ok(None);
+    }
+    if crate::delegation::is_acp_owner(&me) {
+        me.worktree_path = crate::acp::get(&ctx.state_dir, &me.id)
+            .ok()
+            .map(|s| s.cwd_str())
+            .map(|d| crate::review::top(&d).unwrap_or(d));
+    }
+    Ok(Some(Scope {
+        me,
+        all: tasks::all(reg)?,
+        git: Default::default(),
+    }))
+}
+
+fn refused(what: String, rule: &str) -> (u16, String) {
+    (
+        403,
+        format!("{what}: agents may only {rule}. Do not retry."),
+    )
+}
+
+fn inside(dir: &str, place: &str) -> bool {
+    let real = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| p.into());
+    real(dir).starts_with(real(place))
+}
+
+impl Scope {
+    fn family(&self) -> impl Iterator<Item = &Task> {
+        std::iter::once(&self.me).chain(
+            crate::delegation::descendants(&self.all, &self.me.id)
+                .into_iter()
+                .map(|(_, t)| t),
+        )
+    }
+
+    fn own_line(&self, line: Option<&str>) -> bool {
+        line.is_some_and(|l| {
+            self.family()
+                .any(|t| t.id == l || t.line_id.as_deref() == Some(l))
+        })
+    }
+
+    fn root(&self, dir: &str) -> Option<String> {
+        tasks::main_root(&mut self.git.borrow_mut(), dir).map(|(r, _)| r)
+    }
+
+    fn in_project(&self, dir: &str) -> bool {
+        self.root(dir)
+            .is_some_and(|r| Path::new(&r).starts_with(&self.me.project))
+    }
+
+    pub fn owns_dir(&self, dir: &str) -> bool {
+        self.family().any(|t| {
+            let own = (t.id == self.me.id).then_some(&t.project);
+            t.worktree_path.as_ref().or(own).is_some_and(|place| {
+                crate::util::same_dir(dir, place)
+                    || inside(dir, place) && self.root(dir).as_deref() != Some(t.project.as_str())
+            })
+        })
+    }
+
+    pub fn owns(&self, t: &Task) -> bool {
+        self.family().any(|x| x.id == t.id)
+            || t.from_session() && self.own_line(t.line_id.as_deref())
+    }
+
+    pub fn reads(&self, t: &Task) -> bool {
+        t.project == self.me.project || self.owns(t)
+    }
+
+    pub fn read_task(&self, t: &Task) -> Res<()> {
+        if self.reads(t) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("task {} belongs to another project", t.id),
+            "read tasks of their own project",
+        ))
+    }
+
+    pub fn write_task(&self, t: &Task) -> Res<()> {
+        if self.owns(t) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("task {} is neither yours nor one you delegated", t.id),
+            "change their own tasks",
+        ))
+    }
+
+    pub fn reads_dir(&self, dir: &str) -> bool {
+        self.in_project(dir) || self.owns_dir(dir)
+    }
+
+    pub fn read_dir(&self, dir: &str) -> Res<()> {
+        if self.reads_dir(dir) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("{dir} is not in your project ({})", self.me.project),
+            "read their own project",
+        ))
+    }
+
+    pub fn reads_line(&self, l: &crate::Line) -> bool {
+        let gone = || {
+            let mut git = self.git.borrow_mut();
+            let repo = git.info(&self.me.project).map(|i| i.repo);
+            !l.repo.is_empty() && repo.as_deref() == Some(l.repo.as_str())
+        };
+        self.reads_dir(&l.cwd)
+            || self
+                .all
+                .iter()
+                .any(|t| t.line_id.as_deref() == Some(l.id.as_str()) && self.reads(t))
+            || l.cwd_missing && gone()
+    }
+
+    pub fn read_line(&self, l: &crate::Line) -> Res<()> {
+        if self.reads_line(l) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("session {} belongs to another project", l.id),
+            "read sessions of their own project",
+        ))
+    }
+
+    pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        crate::review::delivered_to(reg, |line, task| {
+            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+        })
+    }
+
+    pub fn owns_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> bool {
+        t.task_id
+            .as_deref()
+            .is_some_and(|id| self.family().any(|x| x.id == id))
+            || self.own_line(t.line_id.as_deref())
+            || self.owns_dir(&t.worktree)
+            || delivered.contains(&t.id)
+    }
+
+    pub fn write_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> Res<()> {
+        if self.owns_thread(t, delivered) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("review thread {} is not on your worktree", t.id),
+            "answer the comments on their own work",
+        ))
+    }
+
+    pub fn owns_project(&self, path: &str) -> bool {
+        crate::util::same_dir(path, &self.me.project)
+    }
+}
+
+pub fn list_tasks(ctx: &Ctx, from: Option<&str>, project: Option<&str>) -> Res<Vec<Task>> {
+    let reg = db(ctx)?;
+    let scope = scope(ctx, &reg, from)?;
+    let mut ts = tasks::all(&reg)?;
+    ts.retain(|t| project.is_none_or(|p| p == t.project));
+    if let Some(s) = scope {
+        ts.retain(|t| s.reads(t));
+        if let (Some(p), true) = (project, ts.is_empty()) {
+            s.read_dir(p)?;
+        }
+    }
+    Ok(ts)
+}
+
+pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()> {
+    let from = r.param("from");
+    if from.is_none() || r.method != "GET" {
+        return Ok(());
+    }
+    let scoped = || -> Res<_> {
+        let reg = db(ctx)?;
+        Ok((scope(ctx, &reg, from.as_deref())?, reg))
+    };
+    match segs {
+        ["v1", "tasks", id, ..] => match scoped()? {
+            (Some(s), reg) => s.read_task(&tasks::get(&reg, id)?),
+            _ => Ok(()),
+        },
+        ["v1", "projects", p, "worktrees"] => match scoped()?.0 {
+            Some(s) => s.read_dir(&crate::util::percent_decode(p)),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Message> {
     let target = tasks::get(reg, id)?;
     let now = crate::util::now_ms();
@@ -227,6 +491,7 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         body: body.into(),
         created_ms: now,
         delivered: false,
+        held: None,
     };
     store_message(reg, &m)?;
     if let Some(f) = &m.from {
@@ -236,13 +501,61 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         }
     }
     if let Some(term) = target.live_term() {
-        if send(&Channel::Term(term), &delivery_text(&m), None, "").is_ok() {
-            mark_delivered(reg, std::slice::from_ref(&m));
-            m.delivered = true;
-        }
+        m.held = hand_over(reg, id, &term, Some(&m.id)).err();
+        m.delivered = m.held.is_none();
     }
     publish("task.message", json!({"message": m.to_json()}));
     Ok(m)
+}
+
+fn hand_over(
+    reg: &Registry,
+    id: &str,
+    term: &std::sync::Arc<crate::term::Term>,
+    posting: Option<&str>,
+) -> Result<(), String> {
+    let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
+    for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
+        let _active = crate::deliver::active().map_err(|e| e.to_string())?;
+        if !unmarked(|s| s.contains(&m.id)) {
+            to.send(&delivery_text(&m), None, "", Some(&m.id))
+                .map_err(|e| e.to_string())?;
+        }
+        mark_delivered(reg, std::slice::from_ref(&m));
+        if posting != Some(m.id.as_str()) {
+            m.delivered = true;
+            publish("task.message", json!({"message": m.to_json()}));
+        }
+    }
+    Ok(())
+}
+
+static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
+    use std::sync::atomic::Ordering;
+    let waiting: Vec<String> = reg
+        .conn
+        .prepare_cached("SELECT DISTINCT task_id FROM task_messages WHERE delivered = 0")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let todo: Vec<_> = tasks
+        .iter()
+        .filter(|t| waiting.contains(&t.id))
+        .filter_map(|t| Some((t.id.clone(), t.live_term()?)))
+        .collect();
+    if todo.is_empty() || FLUSHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dir = state_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&FLUSHING);
+        if let Ok(reg) = Registry::open(&dir) {
+            for (id, term) in todo {
+                let _ = hand_over(&reg, &id, &term, None);
+            }
+        }
+    });
 }
 
 pub fn intersect(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {
@@ -610,6 +923,7 @@ mod tests {
             body: format!("body {id}"),
             created_ms: ms,
             delivered: false,
+            held: None,
         }
     }
 

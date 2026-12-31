@@ -232,7 +232,13 @@ impl Task {
         self.term_id
             .as_deref()
             .and_then(term::get)
-            .filter(|t| !t.exited())
+            .filter(|t| {
+                let i = t.info();
+                !i.exited
+                    && (i.agent.is_some()
+                        || i.task_id.as_deref() == Some(self.id.as_str())
+                        || (i.line_id.is_some() && i.line_id == self.line_id))
+            })
             .or_else(|| self.line_id.as_deref().and_then(term::live_of_line))
     }
 
@@ -966,6 +972,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let obj = b.as_object().ok_or_else(|| bad("JSON object expected"))?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        s.write_task(&t)?;
+    }
     let before = t.clone();
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let mut _spawn = None;
@@ -1472,27 +1481,23 @@ fn launch(
     t.session_state = None;
     t.started_ms = Some(crate::util::now_ms());
     seen_busy(|s| s.remove(&t.id));
+    let claim = crate::deliver::Claim::take(&crate::deliver::Channel::Term(term.clone())).ok();
     save_changes(ctx, &reg, &before, &mut t, false)?;
-    crate::task_agents::mark_delivered(&reg, &waiting);
-    let late: Vec<_> = crate::task_agents::undelivered(&reg, &t.id)?
-        .into_iter()
-        .filter(|m| !waiting.iter().any(|w| w.id == m.id))
-        .collect();
-    crate::task_agents::mark_delivered(&reg, &late);
-    let mut text = if by_flag { String::new() } else { prompt };
-    if !late.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&crate::task_agents::backlog(&late));
+    if by_flag {
+        crate::first::forget(&term.info().id);
+        crate::task_agents::mark_delivered(&reg, &waiting);
+        return Ok(t);
     }
     let startup = match t.origin.as_deref() == Some(crate::task_agents::CONFIGURATOR) {
         true => crate::deliver::StartupPrompt::AnswerForUser,
         false => crate::deliver::StartupPrompt::WaitForUser,
     };
-    if !text.is_empty() {
-        std::thread::spawn(move || crate::deliver::when_started(&term, &text, startup));
-    }
+    let first = crate::first::First {
+        text: prompt,
+        startup,
+        messages: waiting.into_iter().map(|m| m.id).collect(),
+    };
+    crate::deliver::when_claimed(&term, first, claim);
     Ok(t)
 }
 
@@ -1563,9 +1568,11 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
+    let _busy = crate::proof::approving(id)?;
+    let _active = crate::deliver::active()?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
-    let before = t.clone();
+    let mut before = t.clone();
     let mut out = json!({});
     match action {
         "reject" if t.from_session() => {
@@ -1578,20 +1585,30 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.status = status::IN_PROGRESS.into();
         }
         "approve" => {
-            if let Some(text) = pr_followup(
+            if let Some(mut text) = pr_followup(
                 b["merge"] == true,
                 b["approvePr"] == true,
                 crate::proof::count(ctx, id),
             ) {
-                let term = t.live_term().ok_or_else(|| {
+                let stopped = || {
                     (
                         409,
                         "the agent is not running; start the task again".to_string(),
                     )
-                })?;
+                };
+                t.live_term().ok_or_else(stopped)?;
+                if let Some(e) = crate::proof::publish_approved(ctx, id) {
+                    text.push_str(&format!(" The proof images are not published: {e}."));
+                    out["imageError"] = json!(e);
+                }
+                t = get(&reg, id)?;
+                if status::is_done(&t.status) && !status::is_done(&before.status) {
+                    return Err((409, "the task ended while its proof images were being published, so it was not approved".into()));
+                }
+                before = t.clone();
+                let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
-                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
-                    .map_err(|e| (500, e))?;
+                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")?;
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1600,8 +1617,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
                 if let Some(m) = m {
-                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")
-                        .map_err(|e| (500, e))?;
+                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")?;
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -1687,6 +1703,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let Ok(tasks) = all(&reg) else {
         return;
     };
+    crate::task_agents::deliver_waiting(&ctx.state_dir, &reg, &tasks);
     for mut t in tasks
         .into_iter()
         .filter(|t| t.status == status::IN_PROGRESS && !t.from_session())

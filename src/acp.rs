@@ -559,6 +559,18 @@ pub fn guard(args: &[String]) -> i32 {
     status.code().unwrap_or(1)
 }
 
+fn npx_dir(session_dir: &Path) -> Result<PathBuf, String> {
+    let run = session_dir.join("run");
+    let _ = std::fs::remove_dir_all(&run);
+    let dir = run.join(ulid(now_ms()));
+    // npm walks up to the nearest folder with a node_modules or package.json.
+    let stop = dir.join("node_modules");
+    crate::mkdir_private(&dir)
+        .and_then(|_| std::fs::create_dir(&stop))
+        .map_err(|e| format!("{}: {e}", stop.display()))?;
+    Ok(dir)
+}
+
 fn pids_dir(session_dir: &Path) -> PathBuf {
     session_dir
         .parent()
@@ -1910,13 +1922,18 @@ impl Session {
             )
         })?;
         let path = crate::shellenv::path();
+        let cwd = match launch.source {
+            acp_catalog::Source::Npx => npx_dir(&self.dir)?,
+            _ => self.cwd.clone(),
+        };
         let mut c = Command::new(&launch.program);
         c.args(&launch.args)
-            .current_dir(&self.cwd)
+            .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", path);
+            .env("PATH", path)
+            .env(acp_catalog::SESSION_DIR, &self.cwd);
         for (k, v) in self.entry.env {
             c.env(k, v);
         }

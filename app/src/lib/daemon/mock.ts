@@ -844,6 +844,8 @@ function mockDeviceKey(kind: string, gen: number, previous: KeyInfo[] = []): Dev
   return { kind, weak: keys[0].weak, publicKey: keys[0].publicKey, fingerprint: keys[0].fingerprint, installCommand: installCommand(keys), keys, previous, hosts: [] };
 }
 
+const PRIVATE_REPO = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+
 export class MockDaemon implements DaemonClient {
   readonly kind = 'mock' as const;
   lines: LocalLine[];
@@ -857,7 +859,9 @@ export class MockDaemon implements DaemonClient {
   messages: TaskMessage[];
   proofs = new Map<string, { meta: Proof; data: string }[]>();
   proofImagesInPr = false;
+  private publishedProofs = new Set<string>();
   proofRepoPrivate = false;
+  proofPublishError: string | null = null;
   proofSeq = 0;
   proofFiles: Record<string, number> = { '/tmp/e2e/run.png': 48_000, '/tmp/e2e/clip.webm': 3_000_000, '/tmp/e2e/empty.png': 0, '/tmp/e2e/huge.png': 9_000_000 };
   proofListening = ['localhost:5173', 'localhost:3000', '127.0.0.1:5173'];
@@ -1439,7 +1443,8 @@ export class MockDaemon implements DaemonClient {
     const results: BroadcastResult[] = this.targetsOf(b).map((target) => {
       const why = this.busyReason(target);
       if (why === 'gone') return { target, result: 'refused', reason: 'not running' };
-      if (!why || !onlyIdle) {
+      if (!onlyIdle && why === 'needs input' && !b.queue) return { target, result: 'skipped', reason: 'the agent is waiting for your answer: answer it in its terminal first' };
+      if (!why || (!onlyIdle && why === 'busy')) {
         this.delivered.push({ target, text });
         this.chatSent(target, text);
         return { target, result: 'sent' };
@@ -2005,14 +2010,16 @@ export class MockDaemon implements DaemonClient {
       const on = qs.get('pr') === '1' && this.proofImagesInPr && !priv;
       const proofs = all.map((p) => {
         const meta = structuredClone(p.meta);
-        if (on && meta.kind === 'image') meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
+        if (on && this.publishedProofs.has(meta.id)) meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
         return meta;
       });
       const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}${p.rawUrl ? `\n\n  ![${p.name}](${p.rawUrl})` : ''}`);
       const out: Record<string, unknown> = { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
       if (priv) {
         out.privateRepo = true;
-        if (qs.get('pr') === '1') out.imageError = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+        if (qs.get('pr') === '1') out.imageError = PRIVATE_REPO;
+      } else if (on && proofs.some((p) => p.kind === 'image' && !p.rawUrl)) {
+        out.imageError = this.proofPublishError ? `some proof images are not published, the last approval could not publish them: ${this.proofPublishError}` : 'some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR';
       }
       return out;
     }
@@ -2041,7 +2048,7 @@ export class MockDaemon implements DaemonClient {
       if (!this.proofListening.includes(`${c.host}:${c.port}`)) throw new DaemonError(424, `nothing is listening on ${c.host}:${c.port}: start the dev server first`);
       ({ name, note, dark, url } = c);
     } else {
-      const a = checkAttach(body, this.proofFiles);
+      const a = checkAttach(body, this.proofFiles, task.worktreePath ?? task.project);
       ({ name, note, ext, size } = a);
     }
     const [mime, kind] = mimeOf(ext);
@@ -2297,10 +2304,15 @@ export class MockDaemon implements DaemonClient {
     }
     if (action === 'review') {
       if (body?.action === 'approve' && (body.merge === true || body.approvePr === true) && !t.termId) throw new DaemonError(409, 'the agent is not running; start the task again');
+      const images = body?.action === 'approve' && (body.merge === true || body.approvePr === true) && this.proofImagesInPr && (this.proofs.get(t.id) ?? []).some((p) => p.meta.kind === 'image');
+      const imageError = images ? (this.proofRepoPrivate ? PRIVATE_REPO : this.proofPublishError) : null;
+      if (images && !imageError) {
+        for (const p of this.proofs.get(t.id) ?? []) if (p.meta.kind === 'image') this.publishedProofs.add(p.meta.id);
+      }
       t.status = body?.action === 'reject' ? 'in_progress' : 'completed';
       if (body?.action === 'reject') t.progress = { done: 1, total: 5, note: 'Addressing review' };
       const task = this.touch(t);
-      return body?.action === 'commit' ? { task, commit: 'a1b2c3d' } : { task };
+      return body?.action === 'commit' ? { task, commit: 'a1b2c3d' } : { task, ...(imageError ? { imageError } : {}) };
     }
     return structuredClone(t);
   }

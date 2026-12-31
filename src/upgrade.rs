@@ -52,6 +52,9 @@ pub struct SavedTerm {
     pub last_ms: i64,
     pub closed: bool,
     pub ring: String,
+    pub unsent: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsent_loose: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_pending: bool,
 }
@@ -436,6 +439,12 @@ mod unix {
     }
 
     fn go(p: Plan) {
+        if !crate::deliver::pause(Duration::from_secs(10)) {
+            crate::dlog::line(
+                "warn",
+                "overseer daemon: a message was still being typed before the upgrade",
+            );
+        }
         crate::acp::stop_idle(Duration::from_secs(3));
         crate::extensions::stop_all(Duration::from_secs(3));
         if !crate::term::freeze(Duration::from_secs(2)) {
@@ -467,6 +476,7 @@ mod unix {
         }
         let _ = std::fs::remove_file(&p.file);
         crate::term::thaw();
+        crate::deliver::unpause();
         crate::extensions::resume_workers();
         crate::acp::release();
         UPGRADING.store(false, Ordering::SeqCst);
@@ -611,7 +621,7 @@ mod tests {
         }
     }
 
-    const FULL_TERM: &str = r#"{"id":"t","pid":4,"fd":5,"cwd":"/w","cmd":["a","b"],"title":"T","title_override":"O","cols":80,"rows":24,"created_ms":99,"exited":true,"exit_code":3,"line_id":"l","task_id":"k","agent":"claude","session":"s","flags":["--x"],"sized_by":"web","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"},"workspace_id":"w1","total":7,"last_ms":8,"closed":true,"ring":"ab"}"#;
+    const FULL_TERM: &str = r#"{"id":"t","pid":4,"fd":5,"cwd":"/w","cmd":["a","b"],"title":"T","title_override":"O","cols":80,"rows":24,"created_ms":99,"exited":true,"exit_code":3,"line_id":"l","task_id":"k","agent":"claude","session":"s","flags":["--x"],"sized_by":"web","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"},"workspace_id":"w1","total":7,"last_ms":8,"closed":true,"ring":"ab","unsent":4}"#;
 
     #[test]
     fn saved_term_json_is_pinned() {
@@ -640,6 +650,8 @@ mod tests {
             last_ms: 8,
             closed: true,
             ring: "ab".into(),
+            unsent: Some(4),
+            unsent_loose: false,
             agent_pending: false,
         };
         let want: Value = serde_json::from_str(FULL_TERM).unwrap();

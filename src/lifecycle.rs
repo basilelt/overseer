@@ -507,16 +507,17 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
-            if s.busy && agent.is_some() {
-                resumed += 1;
-                let (t, text) = (t.clone(), nudge.clone());
-                std::thread::spawn(move || {
-                    crate::deliver::when_started(
-                        &t,
-                        &text,
-                        crate::deliver::StartupPrompt::WaitForUser,
-                    )
+            let first = crate::deliver::unfinished(&s.id);
+            if first.is_none() {
+                crate::first::forget(&s.id);
+            }
+            if agent.is_some() && (s.busy || first.is_some()) {
+                resumed += usize::from(first.is_none());
+                let first = first.unwrap_or_else(|| crate::first::First {
+                    text: nudge.clone(),
+                    ..Default::default()
                 });
+                crate::deliver::when_started(t, first);
             }
         }
         match spawned {

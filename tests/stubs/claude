@@ -47,7 +47,20 @@ hook SessionStart
 prompt() { printf '%s\n' "────────────────────────────────────────"; printf '❯ '; }
 prompt
 held=
+esc=$(printf '\033')
+# SB_STUB_PASTE: like the real CLI, a pasted text stays one message until Enter.
+[ -n "${SB_STUB_PASTE:-}" ] && { stty -echoctl; printf '\033[?2004h'; }
 while IFS= read -r line; do
+  case $line in
+    "$esc[200~"*)
+      while [ "${line%"$esc[201~"*}" = "$line" ] && IFS= read -r more; do
+        line="$line
+$more"
+      done
+      line=${line#"$esc[200~"}
+      line=${line%"$esc[201~"*}
+      ;;
+  esac
   if [ -n "${SB_STUB_DROP_ENTER:-}" ]; then
     SB_STUB_DROP_ENTER=
     held=$line

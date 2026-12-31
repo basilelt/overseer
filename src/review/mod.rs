@@ -19,6 +19,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const SCHEMA: &str = "
@@ -104,6 +105,7 @@ columns!(
 static LINES: Mutex<Vec<Line>> = Mutex::new(vec![]);
 static DELIVER: Mutex<()> = Mutex::new(());
 static QUEUE: crate::deliver::Queue = crate::deliver::Queue::new();
+static SENDING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
@@ -266,6 +268,32 @@ fn add_comment(
     .map(|_| ())
 }
 
+pub fn delivered_to(
+    reg: &Registry,
+    mine: impl Fn(Option<&str>, Option<&str>) -> bool,
+) -> Res<Vec<String>> {
+    let mut stmt = sql(reg
+        .conn
+        .prepare("SELECT line_id, task_id, threads FROM review_deliveries"))?;
+    let rows = sql(stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    }))?;
+    let mut out = vec![];
+    for row in rows {
+        let (line, task, threads) = sql(row)?;
+        if mine(line.as_deref(), task.as_deref()) {
+            out.extend(serde_json::from_str::<Vec<String>>(&threads).unwrap_or_default());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
     sql(reg
         .conn
@@ -340,7 +368,7 @@ fn missing(path: &str) -> (u16, String) {
     (410, format!("the worktree folder {path} no longer exists"))
 }
 
-fn top(path: &str) -> Res<String> {
+pub(crate) fn top(path: &str) -> Res<String> {
     if !Path::new(path).is_absolute() {
         return Err(bad(format!("{path} is not an absolute path")));
     }
@@ -1036,6 +1064,10 @@ fn comment_by_id(reg: &Registry, id: &str) -> Res<Option<Comment>> {
 
 fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let reg = open(ctx)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        let tid = comment_by_id(&reg, id)?.map_or_else(|| id.to_string(), |c| c.thread_id);
+        s.write_thread(&thread(&reg, &tid)?, &s.delivered(&reg)?)?;
+    }
     let now = crate::util::now_ms();
     if let Some(c) = comment_by_id(&reg, id)? {
         let body = b["body"]
@@ -1341,15 +1373,19 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         lines,
     );
     let tmux = ctx.tmux.as_ref();
+    let Ok(_active) = crate::deliver::active() else {
+        return true;
+    };
     let (st, why, label) = match &tgt {
         None => (
             "queued",
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
-        Some(x) => match deliver::ready(line, x, tmux)
-            .and_then(|_| crate::deliver::send(x, &text, tmux, &format!("sb-{id}")))
-        {
+        Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
+                .map_err(|e| e.to_string())
+        }) {
             Ok(()) => ("delivered", None, Some(x.label())),
             Err(e) => ("queued", Some(e), Some(x.label())),
         },
@@ -1387,7 +1423,17 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             id,
         });
     }
-    QUEUE.drain(|j| attempt(ctx, &reg, &j.id, lines));
+    if QUEUE.snapshot().is_empty() || SENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let lines = lines.to_vec();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&SENDING);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        if let Ok(reg) = open(&ctx) {
+            QUEUE.drain(|j| attempt(&ctx, &reg, &j.id, &lines));
+        }
+    });
 }
 
 pub fn open_worktrees(ctx: &Ctx) -> Vec<String> {
@@ -1418,10 +1464,24 @@ fn list(ctx: &Ctx, r: &Request) -> Res<Value> {
         .map(|s| s.split(',').collect())
         .unwrap_or_default();
     let reg = open(ctx)?;
-    let ts = match &wt {
+    let mut ts = match &wt {
         Some(w) => threads_where(&reg, "WHERE worktree = ?1", &[w])?,
         None => threads_where(&reg, "", &[])?,
     };
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, r.param("from").as_deref())? {
+        let delivered = s.delivered(&reg)?;
+        ts.retain(|t| s.reads_dir(&t.worktree) || s.owns_thread(t, &delivered));
+        if let (Some(w), true) = (&wt, ts.is_empty()) {
+            s.read_dir(w)?;
+        }
+        if wt.as_ref().is_some_and(|w| s.owns_dir(w)) {
+            for id in &delivered {
+                if ts.iter().all(|t| t.id != *id) {
+                    ts.extend(thread(&reg, id).ok());
+                }
+            }
+        }
+    }
     ts.iter()
         .filter(|t| wanted.is_empty() || wanted.contains(&t.status.as_str()))
         .map(|t| to_json(&reg, t))

@@ -18,6 +18,7 @@ export const reviewEn = {
   'review.reject': 'Reject',
   'review.commit': 'Commit',
   'review.approvePr': 'Approve the PR',
+  'review.imagesNotPublished': 'Approved, without the proof images: {why}',
   'review.mergePr': 'Merge the PR',
   'review.prHint': 'On approve, the agent is told to do this on its pull request',
   'review.noLine': 'This task has no worktree to review',

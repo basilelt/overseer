@@ -266,6 +266,55 @@ fn a_ready_subtask_gets_reviewers_and_a_majority_accepts_it() {
 }
 
 #[test]
+fn a_reviewer_attaches_files_from_the_worktree_it_reviews() {
+    let (app, wt) = quorum_app("quorum-proof");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Big job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["claude"]}}),
+    );
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Parser", "project": wt, "parentId": id(&root), "origin": "agent"}),
+    );
+    let w = app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", id(&w)),
+        json!({"inPlace": false}),
+    );
+    let tree = std::path::PathBuf::from(w["worktreePath"].as_str().unwrap());
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{}", id(&w)),
+        json!({"status": "in_testing"}),
+    );
+    let reviewer = id(&children(&app, &id(&w))[0]);
+    let attach = |p: &std::path::Path| {
+        std::fs::write(p, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let out = common::mcp(
+            &app,
+            Some(&reviewer),
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "attach_proof", "arguments": {"path": p}}})],
+        );
+        let r = &out[0]["result"];
+        (
+            r["isError"] == false,
+            r["content"][0]["text"].as_str().unwrap().to_string(),
+        )
+    };
+    let (ok, text) = attach(&tree.join("seen.png"));
+    assert!(ok, "{text}");
+    let (ok, text) = attach(&app.fx.base.join("elsewhere.png"));
+    assert!(
+        !ok && text.contains(&format!("copy the file into {}", tree.display())),
+        "{text}"
+    );
+}
+
+#[test]
 fn one_reviewer_and_the_orchestrator_must_both_approve_and_vote_from_the_cli() {
     let (app, wt) = quorum_app("quorum-cli");
     let root = app.ok(
