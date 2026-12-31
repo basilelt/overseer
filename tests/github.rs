@@ -1234,7 +1234,7 @@ fn what_cannot_be_read_counts_as_not_checked() {
             ".claude/h.js",
             "const a=['swift','java']; run(a)\n",
         ),
-        ("echo mix it and then run", "x", "1\n"),
+        ("echo Now mix it and then run", "x", "1\n"),
         (
             "docker compose exec web ls",
             "compose.yaml",
