@@ -544,7 +544,12 @@ fn with_early_message(app: &App) -> (String, Value) {
 
 fn got(app: &App, path: &str, text_: &str) -> usize {
     let t = app.ok("GET", path, Value::Null);
-    let shown = screen(app, t["lineId"].as_str().unwrap_or_default());
+    // A task keeps its line across a restart; the first scan lists it again.
+    let path = format!("/v1/lines/{}/screen", text(&t["lineId"]));
+    let shown = wait_for(|| match app.req("GET", &path, Value::Null) {
+        (200, v) => Some(text(&v["text"])),
+        _ => None,
+    });
     let got = shown.lines().filter(|l| l.starts_with("got: "));
     got.filter(|l| l.contains(text_)).count()
 }
@@ -671,6 +676,25 @@ fn a_first_prompt_held_by_a_draft_starts_the_task_again_after_a_crash() {
     app.crash_and_restart();
     wait(|| got(&app, &path, "worker") == 1);
     assert_eq!(got(&app, &path, "early message"), 1);
+}
+
+#[test]
+fn a_first_prompt_named_like_its_folder_is_still_typed_after_a_crash() {
+    let mut app = App::new("ready-named", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let body = json!({"title": "fix the login", "project": wt, "agent": "claude"});
+    let t = app.ok("POST", "/v1/tasks", body);
+    let path = format!("/v1/tasks/{}", text(&t["id"]));
+    let t = app.ok("POST", &format!("{path}/start"), json!({}));
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    read_until(&mut ws, "❯");
+    send(&mut ws, "half a thought");
+    wait(|| line(&app, t["lineId"].as_str().unwrap())["local"]["pid"].is_number());
+    pause();
+    assert_eq!(got(&app, &path, "fix the login"), 0, "the draft holds it");
+    drop(ws);
+    app.crash_and_restart();
+    wait(|| got(&app, &path, "fix the login") == 1);
 }
 
 #[test]

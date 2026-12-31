@@ -140,10 +140,12 @@ impl Draft {
                     _ => drop(self.words.pop()),
                 }
             }
-            0x17 if !self.paste => match self.words.pop() {
-                Some(n) => self.count = self.count.saturating_sub(n),
-                None => self.loose |= self.count > 0,
-            },
+            // Some agents delete only back to a "/" or a "-".
+            0x17 if !self.paste => {
+                let gone = self.words.pop().unwrap_or(0);
+                self.count = self.count.saturating_sub(gone);
+                self.loose = true;
+            }
             0x01..=0x1a if !self.paste => self.loose = true,
             0x80..=0xbf => {}
             0..=b' ' => self.between = true,
@@ -204,7 +206,9 @@ mod tests {
         assert_eq!(after(&["fix it", "\x7f\x7f", "\x17"]), 0);
         assert_eq!(after(&["fix \x1b[200~one two\x1b[201~", "\x17"]), 6);
         let mut d = Draft::default();
-        d.feed(b"fix it\x17\x17");
+        d.feed(b"src/foo\x17");
+        assert!(d.loose(), "an agent can keep the text before the slash");
+        d.feed(b"\r");
         assert!(!d.loose());
     }
 

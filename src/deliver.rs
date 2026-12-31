@@ -919,7 +919,7 @@ pub fn resume_first() {
 pub fn unfinished(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) -> Option<First> {
     let first = first::get(term)?;
     let got = match agent.and_then(|a| a.transcript) {
-        Some(_) => transcript.is_some_and(|t| first::said(t, &first.text)),
+        Some(_) => transcript.is_some_and(|t| first::said(t, &first.text, first.at_ms)),
         None => pasted::was_entered(&format!("term:{term}"), FIRST),
     };
     if !got {
@@ -1535,6 +1535,24 @@ take() { rd >/dev/null; echo "$a" >> got; }
         f.t.input(b"\r").unwrap();
         wait_screen(&f.t, "main.rs");
         assert_eq!(f.send(ONE), Err(SendError::NotReady(BOX_FULL)));
+        assert_eq!(f.got(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_deleted_word_leaves_in_the_box_is_not_sent_along() {
+        let f = Fake::of(
+            "gemini",
+            "ctrl-w",
+            &format!("{HINT} a=$(rd); p \"$a\"; rd; p 'delete src/'; a=$(rd); echo \"$a\" >> got"),
+        );
+        wait_screen(&f.t, "Type here");
+        f.t.input(b"src/foo").unwrap();
+        wait_screen(&f.t, "foo");
+        f.t.input(b"\x17").unwrap();
+        wait_screen(&f.t, "delete src/");
+        assert!(matches!(f.send(ONE), Err(SendError::NotReady(BOX_FULL))));
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.got(), "");
     }
 

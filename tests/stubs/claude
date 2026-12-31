@@ -101,7 +101,7 @@ $more"
     untask) hook TaskCompleted ;;
     *) printf 'got: %s\n' "$line"
       # SB_STUB_SAID: the transcript holds what the user said.
-      [ -z "${SB_STUB_SAID:-}" ] || printf '{"type":"said","text":"%s"}\n' "$(printf '%s' "$line" | tr -d '\\"' | tr '\n\t' '  ')" >> "$proj/$sid.jsonl" ;;
+      [ -z "${SB_STUB_SAID:-}" ] || printf '{"type":"user","sessionId":"%s","cwd":"%s","entrypoint":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$sid" "$PWD" "$entry" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "$line" | tr -d '\\"' | tr '\n\t' '  ')" >> "$proj/$sid.jsonl" ;;
   esac
   prompt
 done

@@ -1156,6 +1156,7 @@ fn remove(reg: &Registry, id: &str) -> Res<Vec<Task>> {
         [id],
     ))?;
     sql(tx.commit())?;
+    crate::typed::remove_all(&format!("review:{id}:"));
     Ok(dependents)
 }
 
@@ -1497,6 +1498,7 @@ fn launch(
         text: prompt,
         startup,
         messages: waiting.into_iter().map(|m| m.id).collect(),
+        ..Default::default()
     };
     crate::deliver::when_claimed(&term, first, claim);
     Ok(t)
@@ -1568,7 +1570,8 @@ fn moved_during_review(before: &Task, now: &Task) -> bool {
 
 // A text that the agent got before the change of its task failed is not typed again by the next try.
 fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
-    let key = format!("review:{id}:{:x}", crate::util::fnv1a(text.as_bytes()));
+    let hash = crate::util::fnv1a(text.as_bytes());
+    let key = format!("review:{id}:{}:{hash:x}", term.info().id);
     if !crate::typed::has(&key) {
         crate::deliver::send(&crate::deliver::Channel::Term(term), text, None, "")?;
     }
