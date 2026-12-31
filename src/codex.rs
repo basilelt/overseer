@@ -305,9 +305,11 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
 }
 
 type RolloutStamp = Vec<(PathBuf, u64, i64)>;
-static ROLLOUTS: Mutex<Option<(RolloutStamp, (Vec<Thread>, bool))>> = Mutex::new(None);
+/// The threads found, and whether every file could be read.
+type Rollouts = (Vec<Thread>, bool);
+static ROLLOUTS: Mutex<Option<(RolloutStamp, Rollouts)>> = Mutex::new(None);
 
-fn from_rollouts(codex_dir: &Path) -> (Vec<Thread>, bool) {
+fn from_rollouts(codex_dir: &Path) -> Rollouts {
     let mut files = vec![];
     let listed = collect(&codex_dir.join("sessions"), 4, &mut files);
     let stamp: RolloutStamp = files
