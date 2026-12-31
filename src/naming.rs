@@ -588,6 +588,22 @@ mod tests {
     }
 
     #[test]
+    fn each_tag_is_quoted_for_what_follows_its_own_end() {
+        for (text, want) in [
+            (
+                "fix <div>\nthen <ul>\n<li>one",
+                "fix `<div>`\nthen <ul>\n<li>one",
+            ),
+            (
+                "fix <ul>\n<li>one\nthen <div> x",
+                "fix <ul>\n<li>one\nthen `<div>` x",
+            ),
+        ] {
+            assert_eq!(quote_lone_tags(text.into()), want);
+        }
+    }
+
+    #[test]
     fn a_title_keeps_the_html_tag_the_prompt_is_about() {
         for (prompt, title) in [
             ("<div> is misaligned", "<div> is misaligned"),
