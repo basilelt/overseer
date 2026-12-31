@@ -474,13 +474,24 @@ pub fn choice_open(screen: &str) -> bool {
     let Some(gap) = start(after) else {
         return false;
     };
-    let boxed = at > 0 && is_rule(&lines[at - 1]) && lines[at + 1..].iter().any(|l| is_rule(l));
-    if boxed || trim_box(after).iter().all(|c| c.dim || c.c.is_whitespace()) {
+    if trim_box(after).iter().all(|c| c.dim || c.c.is_whitespace()) {
         return false;
     }
-    let listed = numbered(&text(after));
-    let sibling =
-        |l: &Vec<Cell>| start(l) == Some(marker + 1 + gap) && numbered(&text(l)) == listed;
+    let col = marker + 1 + gap;
+    if numbered(&text(after)) {
+        let listed = |l: &&Vec<Cell>| start(l) == Some(col) && numbered(&text(l));
+        // A choice can go on under its first line, further in.
+        let same = |l: &&Vec<Cell>| start(l).is_none_or(|c| c >= col);
+        let above = lines[..at].iter().rev().take(12).take_while(same);
+        let below = lines[at + 1..].iter().take(12).take_while(same);
+        return above.chain(below).any(|l| listed(&l));
+    }
+    // Codex numbers its choices: without a number this is its input box, and a draft goes on under it.
+    let boxed = at > 0 && is_rule(&lines[at - 1]) && lines[at + 1..].iter().any(|l| is_rule(l));
+    if boxed || lines[at][marker].c == '›' {
+        return false;
+    }
+    let sibling = |l: &Vec<Cell>| start(l) == Some(col) && !numbered(&text(l));
     lines.get(at + 1).is_some_and(sibling) || at > 0 && sibling(&lines[at - 1])
 }
 
@@ -618,6 +629,7 @@ mod tests {
             "• Done\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-5 · 97% left\n"
                 .to_string(),
             "Done\n\n› half typed\n\n  gpt-5 · 97% left\n".into(),
+            "Done\n\n› also check the tests and\n  the docs\n\n  gpt-5 · 97% left\n".into(),
             "Done\n> \x1b[2mType a message\x1b[0m\n  ? for help\n".into(),
             format!("Done\n{RULE}\n> also check the tests and\n  the docs\n{RULE}\n"),
             String::new(),
@@ -627,6 +639,15 @@ mod tests {
         assert!(choice_open("Go?\n> Yes, go on\n  No\n"));
         assert!(choice_open("Go?\n  Yes\n> No\n\n  esc Cancel\n"));
         assert!(choice_open("Go?\n│ > 1. Yes │\n│   2. No  │\n"));
+        for asks in [
+            "Go?\n> 1. Yes, and always allow commands\n     that start with git\n  2. No\n".to_string(),
+            "Go?\n  1. Yes\n  2. Yes, and always allow commands\n     that start with git\n> 3. No\n".into(),
+            "Log in\n> 1. Google\n     Opens the browser\n\n  2. API key\n".into(),
+            format!("Go?\n{RULE}\n> 1. Yes\n  2. No\n{RULE}\n  esc Cancel\n"),
+        ] {
+            assert!(choice_open(&asks), "{asks}");
+        }
+        assert!(!choice_open("1. one\n2. two\n> 1. a quoted point\nDone\n"));
     }
 
     #[test]

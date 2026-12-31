@@ -4,6 +4,7 @@ use crate::procs::mem_bytes;
 use crate::registry::Registry;
 use crate::sys::CommandExt;
 use crate::sys::OpenOptionsExt;
+use crate::tmux::literal;
 use crate::util::{format_rfc3339, printable, shell_quote, ticket_exact};
 use crate::{scan, Ctx, Line};
 use serde_json::{json, Value};
@@ -540,7 +541,8 @@ fn execute_hold(
     let now = tmux.panes().into_iter().find(|p| p.id == pane);
     let stub = stub_command(ctx, &l.id);
     let cwd = if l.cwd_missing { "/" } else { l.cwd.as_str() };
-    let mut args = vec!["respawn-pane", "-t", pane, "-c", cwd];
+    let dir = literal(cwd);
+    let mut args = vec!["respawn-pane", "-t", pane, "-c", &dir];
     let env_state = format!("OVERSEER_STATE_DIR={}", ctx.state_dir.display());
     let env_sock = tmux
         .socket
@@ -1129,20 +1131,21 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
     let cmd = format!("{}; {}", plan.command(), crate::util::SHELL_FALLBACK);
+    let dir = literal(&plan.cwd);
     match plan.r#where {
         "tmux-pane" => {
             let pane = plan.pane.clone().unwrap_or_default();
-            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &dir, &cmd])?;
             tmux.set_pane_option(&pane, "@sb_held", None)?;
             plan.session = tmux.session_of(&pane);
         }
         "tmux-window" => {
             let name = l.ticket.clone().unwrap_or_else(|| l.agent.to_string());
-            tmux.ok(&["new-window", "-n", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-window", "-n", &literal(&name), "-c", &dir, &cmd])?;
         }
         "tmux-session" => {
             let name = format!("sb-{}", &l.id[l.id.len().saturating_sub(6)..]);
-            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &dir, &cmd])?;
             plan.session = Some(name);
         }
         _ => {

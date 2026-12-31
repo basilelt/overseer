@@ -753,7 +753,7 @@ fn attach_pane(
     cmd.extend([
         "attach-session".to_string(),
         "-t".to_string(),
-        session.clone(),
+        crate::tmux::argument(&session),
     ]);
     if dry {
         return (

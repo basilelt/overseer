@@ -962,3 +962,21 @@ fn an_own_claude_session_restored_in_a_task_terminal_gets_its_own_flags_back() {
         assert!(!c.iter().any(|a| a == "--allowedTools"), "{c:?}");
     }
 }
+
+#[test]
+fn a_change_of_the_settings_does_not_widen_the_children_of_an_agent_already_running() {
+    let app = App::new("ll-running", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let c = cmd(
+        &app,
+        started(&app, &id(&root), "claude")["termId"]
+            .as_str()
+            .unwrap(),
+    );
+    assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
+}

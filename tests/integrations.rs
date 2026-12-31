@@ -318,7 +318,7 @@ fn feedback_hub_starts_and_relaunches_a_line_on_a_runner() {
     commit(&t.wt);
     let api = Api::start(&t.base);
     api.app.act_for_others(vec!["feedback-hub".into()]);
-    let wt_root = t.base.join("worktrees");
+    let wt_root = t.base.join("worktrees#{pid}");
     let _sync = sync(
         &t,
         &api,
@@ -361,6 +361,14 @@ fn feedback_hub_starts_and_relaunches_a_line_on_a_runner() {
         t.tmux(&["capture-pane", "-p", "-t", &session])
             .contains(secret)
     });
+    let at = t.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        &session,
+        "#{pane_current_path}",
+    ]);
+    assert_eq!(at.trim(), wt.canonicalize().unwrap().to_str().unwrap());
     let row = wait_for(|| {
         let (_, v) = hub.http("GET", &format!("/v1/lines/{id}"), None);
         (v["line"]["agentSessionId"] != "pending").then_some(v)
@@ -420,7 +428,7 @@ fn patch_local_refuses_a_line_whose_branch_is_not_a_branch_name() {
         &["remote", "set-url", "origin", origin.to_str().unwrap()],
     );
     let api = Api::start(&t.base);
-    let wt_root = t.base.join("worktrees");
+    let wt_root = t.base.join("worktrees#{pid}");
     config(
         &t,
         json!({
@@ -484,7 +492,7 @@ fn patch_attaches_by_default_or_opens_a_local_line_with_a_summary() {
     git(&t.wt, &["branch", "-D", "feature/AS-77-remote"]);
     t.tmux(&["set-environment", "-g", "SB_STUB_PASTE", "1"]);
     let api = Api::start(&t.base);
-    let wt_root = t.base.join("worktrees");
+    let wt_root = t.base.join("worktrees#{pid}");
     config(
         &t,
         json!({
@@ -541,6 +549,14 @@ fn patch_attaches_by_default_or_opens_a_local_line_with_a_summary() {
         t.tmux(&["capture-pane", "-p", "-t", session])
             .contains(&format!("You take over line {rid}"))
     });
+    let at = t.tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        session,
+        "#{pane_current_path}",
+    ]);
+    assert_eq!(at.trim(), dir.canonicalize().unwrap().to_str().unwrap());
     let ssh = std::fs::read_to_string(t.base.join("ssh.log")).unwrap();
     assert_eq!(
         ssh.lines().collect::<Vec<_>>(),
