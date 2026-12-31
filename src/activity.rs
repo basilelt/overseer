@@ -61,6 +61,7 @@ struct State {
     test_fails: HashMap<String, u32>,
     since_test: HashSet<String>,
     test_calls: HashSet<String>,
+    refused: HashSet<String>,
     meter: Meter,
     spend: Spend,
     turn_model: Option<String>,
@@ -914,9 +915,14 @@ impl State {
         let call = p["call_id"].as_str().unwrap_or("");
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
-            (Some("event_msg"), Some("user_message")) => {
-                let images = p["images"].as_array().map_or(0, Vec::len);
-                self.prompt(p["message"].as_str().unwrap_or(""), images, false)
+            (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
+                if let Some(call) = crate::chat::codex_refused(p) {
+                    self.refused.insert(call.to_string());
+                }
+                if let Some((text, images)) = crate::chat::codex_prompt(p) {
+                    self.refused.clear();
+                    self.prompt(&text, images.len(), false)
+                }
             }
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
@@ -949,7 +955,8 @@ impl State {
                 n => self.push(call, call.into(), "other", n.unwrap_or("").into(), None, ts),
             },
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
-                self.finish(call, codex_failed(&p["output"]), ts)
+                let failed = self.refused.remove(call) || codex_failed(&p["output"]);
+                self.finish(call, failed, ts)
             }
             _ => {}
         }
@@ -1435,6 +1442,36 @@ mod tests {
         std::fs::write(&path, format!("{line}\n")).unwrap();
         let v = activity("claude", &path, None).unwrap();
         assert_eq!(v["title"], "see the docs now");
+    }
+
+    #[test]
+    fn a_paginated_codex_file_gives_the_title_the_calls_and_the_end_of_a_plan() {
+        let dir = tmp_dir("codex-paginated");
+        let path = dir.join("t.jsonl");
+        let text = std::fs::read_to_string(fixture("../chat/codex-paginated.jsonl")).unwrap();
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let plan = json!({"plan": [{"step": "One", "status": "completed"}]}).to_string();
+        let plan = line(
+            "response_item",
+            json!({"type": "function_call", "call_id": "p", "name": "update_plan", "arguments": plan}),
+        );
+        std::fs::write(&path, format!("{text}{plan}")).unwrap();
+        let v = activity("codex", &path, None).unwrap();
+        assert_eq!(v["title"], "tidy the header");
+        assert_eq!(v["todos"].as_array().unwrap().len(), 1);
+        let states: Vec<_> = v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["state"])
+            .collect();
+        assert_eq!(states, ["done", "done", "done", "failed"]);
+        let next = line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "Next"}]}}),
+        );
+        std::fs::write(&path, format!("{text}{plan}{next}")).unwrap();
+        assert_eq!(activity("codex", &path, None).unwrap()["todos"], json!([]));
     }
 
     #[test]
