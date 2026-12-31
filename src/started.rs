@@ -196,7 +196,10 @@ impl Started {
     pub fn read(text: &str, kind: Kind) -> Started {
         let mut out = Started::default();
         match kind {
-            Kind::Code => out.code(text),
+            Kind::Code => {
+                let text = text.replace("\\\\", "/").replace("\\n", "; ");
+                out.code(&text)
+            }
             Kind::Shell => out.lines(text, false),
             Kind::Data => out.lines(text, true),
         }
@@ -205,17 +208,9 @@ impl Started {
 
     // A listed tool counts unless its whole line is made of forms that are known to be harmless.
     fn lines(&mut self, text: &str, data: bool) {
-        // What a function or a block says may be run by its caller.
-        let block = |l: &str| {
-            let ends = ["}", ")", "done", "fi", "esac"];
-            l.contains("()")
-                || l.contains("function ")
-                || (l.contains(['|', '>']) && ends.iter().any(|e| l.trim_start().starts_with(e)))
-        };
-        let echoes = !text.lines().any(block);
         for line in logical_lines(text, data) {
             let line = line.trim();
-            let said = echoes && says(line.trim_start_matches(['@', '-']));
+            let said = says(line.trim_start_matches(['@', '-']));
             let plain = !line.contains(['$', '`', '|', '&', ';', '<', '>']);
             if line.starts_with('#') || (said && plain) {
                 continue;
@@ -235,8 +230,7 @@ impl Started {
                     }
                 }
             }
-            if listed.is_empty() || (data && is_about(line)) || line_is_harmless(line, data, echoes)
-            {
+            if listed.is_empty() || (data && is_about(line)) || line_is_harmless(line, data) {
                 continue;
             }
             for (t, i) in listed {
@@ -334,7 +328,7 @@ fn is_command(
         let inside = list.unwrap_or(b).trim_end();
         let starts = inside.strip_suffix('(').is_some_and(|b| {
             let name = b.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next();
-            STARTS.contains(&name.unwrap_or_default())
+            STARTS.contains(&name.unwrap_or_default()) || b.ends_with("Command::new")
         });
         starts || (list.is_some() && more && !is_listed(&tool(next)))
     };
@@ -362,7 +356,7 @@ fn literal_is_harmless(tool: &str, first: &str, before: &str, after: &str) -> bo
         let ends = end.is_empty() || end.starts_with([',', ')', ']', ';', '}']);
         return ends
             && !inner.contains(['\n', '$', '{'])
-            && line_is_harmless(&format!("{tool}{inner}"), false, true);
+            && line_is_harmless(&format!("{tool}{inner}"), false);
     };
     let next = next.trim_start_matches([' ', '\n', '\t', ',', '[']);
     let word = next.strip_prefix(quote).and_then(|n| n.split_once(quote));
@@ -380,7 +374,11 @@ fn literal_is_harmless(tool: &str, first: &str, before: &str, after: &str) -> bo
         .iter()
         .map(|a| a.trim_matches(quote))
         .filter(|a| !a.is_empty());
-    options_are_known(word, &args.collect::<Vec<_>>())
+    let args: Vec<&str> = args.collect();
+    let spread = args
+        .iter()
+        .any(|a| a.starts_with("...") || a.starts_with('*'));
+    !spread && options_are_known(word, &args)
 }
 
 fn options_are_known(word: &str, args: &[&str]) -> bool {
@@ -471,7 +469,7 @@ fn mentions(text: &str) -> usize {
     parts.filter(|w| is_listed(&tool(w))).count()
 }
 
-fn line_is_harmless(line: &str, data: bool, echoes: bool) -> bool {
+fn line_is_harmless(line: &str, data: bool) -> bool {
     let mut line = line.trim();
     if let Some((_, value)) = key_of(line).filter(|_| data) {
         line = value;
@@ -515,20 +513,21 @@ fn line_is_harmless(line: &str, data: bool, echoes: bool) -> bool {
         });
         parts
             .iter()
-            .all(|p| mentions(p) == 0 || (into && command_is_harmless(p, echoes)))
+            .all(|p| mentions(p) == 0 || (into && command_is_harmless(p)))
     })
 }
 
-// `echo "Run cargo test"`, and not `echo cargo test`: that is a command for someone else.
+// `echo "Run cargo test"` or `echo "next: ..."`. Any other text may be a command for the caller.
 fn says(command: &str) -> bool {
-    let first = command.strip_prefix("echo ").map(|t| {
-        let mut words = t.split(|c: char| c.is_whitespace() || "\"'\\".contains(c));
-        words.find(|w| !w.is_empty() && !w.starts_with('-'))
-    });
-    first.is_some_and(|w| !w.is_some_and(|w| is_listed(&tool(w))))
+    let text = command.strip_prefix("echo ").unwrap_or_default();
+    let mut words = text.split(|c: char| c.is_whitespace() || "\"'".contains(c));
+    words.find(|w| !w.is_empty()).is_some_and(|w| {
+        let title = w.starts_with(char::is_uppercase) && w.contains(char::is_lowercase);
+        w.chars().all(|c| c.is_alphabetic() || c == ':') && (title || w.ends_with(':'))
+    })
 }
 
-fn command_is_harmless(command: &str, echoes: bool) -> bool {
+fn command_is_harmless(command: &str) -> bool {
     let known = ["if", "then", "else", "do", "!"];
     let mut rest = command.trim();
     while let Some((_, after)) = rest.split_once(' ').filter(|(w, _)| known.contains(w)) {
@@ -537,7 +536,7 @@ fn command_is_harmless(command: &str, echoes: bool) -> bool {
     if rest.contains(['`', '<', '>', '\\']) || rest.contains("$(") {
         return false;
     }
-    let said = echoes && says(rest);
+    let said = says(rest);
     let asks = ["command -v ", "which ", "type "];
     if said || asks.iter().any(|a| rest.starts_with(a)) {
         return true;
@@ -693,7 +692,7 @@ mod tests {
                 "{} \"$FILE\" ${DIR}/a {{x}}",
                 "npx prettier . && {}; npx eslint .",
                 "# env {} $(",
-                "echo \"run {} first\"",
+                "echo \"Run {} first\"",
                 "*.rs|*.x) {} ;;",
                 "{} \\\n  a",
             ] {
@@ -846,6 +845,11 @@ mod tests {
             }
         }
         for text in [
+            "Command::new(\"go\").arg(\"test\")",
+            "run(\"cd x\\ncargo test\")",
+            "run(\"cd x\\nninja\")",
+            "spawn('go', ['vet', ...more])",
+            "run([\"go\", \"vet\", *more])",
             "valid = [\"cargo\", \"test\"]",
             "let s = r#\"\n  set -e; cargo test\n\"#;",
             "// it`s\nrun(`\n  x; cargo test\n`)",
@@ -869,6 +873,10 @@ mod tests {
             "echo x \\\\\ncargo test",
             "echo \"cargo test\" | cat > x.sh",
             "echo cargo test",
+            "x=$([ -f a ] && echo \"npx vitest run\" || echo x)",
+            "x=$(if y; then\n  echo \"npx vitest run\"\nfi)",
+            "echo \"CI=1 cargo test\"",
+            "echo CI cargo test",
             "echo -n \"cargo test\"",
             "printf 'cargo test'",
             "echo \"cd x && cargo test\" | sh",
