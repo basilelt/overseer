@@ -128,6 +128,16 @@ pub fn give_up(job: &str) {
     });
 }
 
+/// The text left here is sent for this job from now on, so it ends with it.
+pub fn take_over(label: &str, job: Option<&str>) {
+    store(|s| {
+        if let Some(p) = s.map.get_mut(label).filter(|p| p.job.as_deref() != job) {
+            p.job = job.map(String::from);
+            s.save();
+        }
+    });
+}
+
 fn drop_jobs(gone: impl Fn(&str, &str) -> bool) {
     store(|s| {
         let had = s.map.len();

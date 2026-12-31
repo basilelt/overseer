@@ -67,8 +67,8 @@ $more"
   esac
   # Takes no Enter while this file is there; "clear" empties the input box and removes it.
   if [ -e "$SB_STUB_LOG.stuck" ]; then
-    [ "$line" = clear ] && { rm "$SB_STUB_LOG.stuck"; printf '\033[2J\033[H'; prompt; continue; }
-    [ -n "$line" ] && stuck=$line
+    [ "$line" = clear ] && { rm "$SB_STUB_LOG.stuck"; held=; printf '\033[2J\033[H'; prompt; continue; }
+    [ -n "$line" ] && { stuck=$line; held=$line; }
     printf '\033[2J\033[H%s\n❯ %s\n%s\n' "────────────────────────────────────────" "$stuck" "────────────────────────────────────────"
     continue
   fi

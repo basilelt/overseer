@@ -663,6 +663,9 @@ fn put_and_enter(
     if step == Step::Done {
         return Ok(());
     }
+    if step == Step::Enter {
+        pasted::take_over(&label, job);
+    }
     let mut copies = pasted::get(&label, pid(ch)).map_or(0, |p| p.copies);
     if step == Step::Paste {
         let screen = shown(ch, tmux);
