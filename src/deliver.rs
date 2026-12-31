@@ -1717,7 +1717,10 @@ take() { rd >/dev/null; echo "$a" >> got; }
     #[cfg(unix)]
     #[test]
     fn a_first_text_leaves_a_trace_until_it_is_not_kept_any_more() {
-        let f = Fake::new("first-trace", "draw ''; take");
+        let f = Fake::new(
+            "first-trace",
+            "draw ''; a=$(rd); draw \"$a\"; take; draw ''",
+        );
         let id = f.t.info().id;
         let claim = Claim::take(&f.ch()).unwrap();
         first::put(
@@ -1728,7 +1731,9 @@ take() { rd >/dev/null; echo "$a" >> got; }
             },
         );
         assert!(never_typed(&id));
-        assert_eq!(claim.send(ONE, None, "", Some(FIRST)), Ok(()));
+        let who = term_agent(&f.t);
+        let sent = type_in(&claim.ch, who, ONE, None, "", Some(FIRST), Some(true));
+        assert_eq!(sent, Ok(()));
         assert!(!never_typed(&id), "a crash here must not type it again");
         first_taken(&id);
         assert!(first::get(&id).is_none());
