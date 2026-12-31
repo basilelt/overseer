@@ -32,11 +32,13 @@
   }
 
   async function submit(kind: SubmitKind) {
-    const r = await submitAll(store, linked, kind, body);
+    const sent = body;
+    const r = await submitAll(store, linked, kind, sent);
     if (!r) return;
+    if (body !== sent) return;
     body = '';
     expanded = false;
-    onsubmitted?.(kind);
+    if (!store.draft?.body.trim()) onsubmitted?.(kind);
   }
 </script>
 

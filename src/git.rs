@@ -848,7 +848,7 @@ pub mod fixture {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -897,6 +897,23 @@ mod tests {
     }
 
     #[cfg(unix)]
+    pub fn assert_gone(pid: &Path) {
+        let child: i32 = std::fs::read_to_string(pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = (0..100).any(|_| {
+            let alive = crate::procs::alive_not_zombie(child);
+            if alive {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive
+        });
+        assert!(gone, "sleep {child} outlived the timeout");
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_hung_git_is_killed_with_its_process_group() {
         use std::os::unix::fs::PermissionsExt;
@@ -927,19 +944,7 @@ mod tests {
             .unwrap();
         assert!(e.starts_with("timed out"), "{e}");
         assert!(begin.elapsed() < Duration::from_secs(5));
-        let child: i32 = std::fs::read_to_string(&pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let gone = (0..100).any(|_| {
-            let alive = crate::procs::alive_not_zombie(child);
-            if alive {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            !alive
-        });
-        assert!(gone, "sleep {child} outlived the timeout");
+        assert_gone(&pid);
         let fast = run_in("/bin/echo", "x", &["ok"], Duration::from_secs(5)).unwrap();
         let said = String::from_utf8_lossy(&fast.stdout).trim().to_string();
         assert!(said.starts_with("-C x -c core.fsmonitor=false "), "{said}");
