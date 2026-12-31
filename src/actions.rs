@@ -271,10 +271,13 @@ fn terminate(_pid: u32, t: &std::sync::Arc<crate::term::Term>) -> bool {
 }
 
 fn record_held(ctx: &Ctx, reg: &Registry, l: &Line, pid: u32) -> Result<(), String> {
-    reg.set_mark(&l.id, "held_by_user", Some(&pid.to_string()))?;
-    reg.set_mark(&l.id, "state", Some(crate::wire::STATE_HELD))?;
-    reg.set_mark(&l.id, "held_at", Some(&format_rfc3339(ctx.now_ms)))?;
-    reg.set_mark(&l.id, "hold_pending", None)
+    let record = || {
+        reg.set_mark(&l.id, "held_by_user", Some(&pid.to_string()))?;
+        reg.set_mark(&l.id, "state", Some(crate::wire::STATE_HELD))?;
+        reg.set_mark(&l.id, "held_at", Some(&format_rfc3339(ctx.now_ms)))?;
+        reg.set_mark(&l.id, "hold_pending", None)
+    };
+    record().inspect_err(|_| revert_held(reg, l))
 }
 
 fn revert_held(reg: &Registry, l: &Line) {
@@ -508,22 +511,26 @@ fn execute_hold(
     let start = ctx.probe.info(pid).and_then(|i| i.start);
     let tree = descendants(ctx, pid);
     let mut done = vec![];
+    let prev_remain = tmux.pane_option(pane, "remain-on-exit");
+    let restore_remain = || tmux.set_pane_option(pane, "remain-on-exit", prev_remain.as_deref());
+    let undo = || {
+        revert_held(reg, l);
+        let _ = tmux.set_pane_option(pane, "@sb_held", None);
+        let _ = restore_remain();
+    };
     record_held(ctx, reg, l, pid)?;
     done.push(format!("recorded {} as held(user)", l.id));
-    tmux.set_pane_option(pane, "@sb_held", Some(&l.id))?;
+    tmux.set_pane_option(pane, "@sb_held", Some(&l.id))
+        .and_then(|_| tmux.set_pane_option(pane, "remain-on-exit", Some("on")))
+        .inspect_err(|_| undo())?;
     done.push(format!("set @sb_held on {pane}"));
-    let prev_remain = tmux.pane_option(pane, "remain-on-exit");
-    tmux.set_pane_option(pane, "remain-on-exit", Some("on"))?;
-    let restore_remain = || tmux.set_pane_option(pane, "remain-on-exit", prev_remain.as_deref());
     let killed = crate::exec::output_within(
         std::process::Command::new("kill").args(["-TERM", &pid.to_string()]),
         crate::exec::PROBE_TIMEOUT,
     )
     .is_ok_and(|o| o.status.success());
     if !killed || !wait_exit(ctx, pid, &start) {
-        revert_held(reg, l);
-        let _ = tmux.set_pane_option(pane, "@sb_held", None);
-        let _ = restore_remain();
+        undo();
         return Err(format!(
             "agent pid {pid} did not exit; reverted the registry and the pane option"
         ));
@@ -546,13 +553,13 @@ fn execute_hold(
     match now {
         Some(p) if p.dead => {
             args.push(&stub);
-            tmux.ok(&args)?;
+            tmux.ok(&args).inspect_err(|_| drop(restore_remain()))?;
             done.push(format!("started the held stub in {pane}"));
         }
         Some(p) if ctx.probe.children(p.pid).is_empty() => {
             args.insert(1, "-k");
             args.push(&stub);
-            tmux.ok(&args)?;
+            tmux.ok(&args).inspect_err(|_| drop(restore_remain()))?;
             done.push(format!(
                 "replaced the idle shell in {pane} with the held stub"
             ));
