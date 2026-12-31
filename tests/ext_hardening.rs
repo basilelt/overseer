@@ -563,10 +563,12 @@ fn the_end_of_an_extension_is_noticed_while_its_child_keeps_the_unread_answers()
         "ext-unread-child",
         5000,
         "host/none",
-        "exec 3<&0; sleep 7777 <&3 >/dev/null 2>&1 & exit 0",
+        "exec 3<&0; sleep 7777 <&3 >/dev/null 2>&1 & echo $! > \"$OVERSEER_EXT_DATA/gc\"; exit 0",
     );
     let (code, v) = app.req("POST", "/v1/extensions/script/commands/go", json!({}));
     assert_eq!(code, 502, "{v}");
+    let child = grandchild(&app);
+    wait(|| !alive(child));
 }
 
 #[test]
