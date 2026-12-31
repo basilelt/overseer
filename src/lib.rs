@@ -84,6 +84,7 @@ pub mod term;
 pub mod termmodes;
 pub mod termtheme;
 pub mod tmux;
+pub mod typed;
 pub mod uninstall;
 pub mod upgrade;
 pub mod uploads;

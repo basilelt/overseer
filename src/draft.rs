@@ -14,6 +14,9 @@ enum At {
 #[derive(Default, Debug)]
 pub struct Draft {
     count: usize,
+    /// Lengths of the last words, for the key that deletes one.
+    words: Vec<usize>,
+    between: bool,
     unknown: bool,
     at: At,
     csi: Vec<u8>,
@@ -85,6 +88,10 @@ impl Draft {
                     (b'~', b"200") => self.paste = true,
                     (b'~', b"201") => self.paste = false,
                     (b'A' | b'B' | b'~', _) => self.loose = true,
+                    (b'u', b"13") => self.text(b'\r'),
+                    (b'u', b"99;5") => self.text(0x03),
+                    (b'u', b"117;5") => self.text(0x15),
+                    (b'u', b"119;5") => self.text(0x17),
                     (b'u', p) if !p.starts_with(b"?") => self.loose = true,
                     _ => {}
                 }
@@ -122,13 +129,37 @@ impl Draft {
             }
             b'\r' | 0x03 | 0x15 if !self.paste => {
                 self.count = 0;
+                self.words.clear();
                 self.unknown = false;
                 self.loose = false;
             }
-            0x08 | 0x7f => self.count = self.count.saturating_sub(1),
+            0x08 | 0x7f => {
+                self.count = self.count.saturating_sub(1);
+                match self.words.last_mut() {
+                    Some(n) if *n > 1 => *n -= 1,
+                    _ => drop(self.words.pop()),
+                }
+            }
+            0x17 if !self.paste => match self.words.pop() {
+                Some(n) => self.count = self.count.saturating_sub(n),
+                None => self.loose |= self.count > 0,
+            },
             0x01..=0x1a if !self.paste => self.loose = true,
-            0x80..=0xbf | 0..=b' ' => {}
-            _ => self.count += 1,
+            0x80..=0xbf => {}
+            0..=b' ' => self.between = true,
+            _ => {
+                self.count += 1;
+                match self.words.last_mut() {
+                    Some(n) if !self.between => *n += 1,
+                    _ => {
+                        if self.words.len() >= 64 {
+                            self.words.remove(0);
+                        }
+                        self.words.push(1);
+                    }
+                }
+                self.between = false;
+            }
         }
     }
 }
@@ -164,6 +195,25 @@ mod tests {
         assert_eq!(after(&["fix", "\x15"]), 0);
         assert_eq!(after(&["fix", "\x03"]), 0);
         assert_eq!(after(&["\x7f\x7fab"]), 2);
+    }
+
+    #[test]
+    fn deleting_a_word_takes_its_letters_off() {
+        assert_eq!(after(&["fix the login", "\x17"]), 6);
+        assert_eq!(after(&["fix it", "\x17\x17"]), 0);
+        assert_eq!(after(&["fix it", "\x7f\x7f", "\x17"]), 0);
+        assert_eq!(after(&["fix \x1b[200~one two\x1b[201~", "\x17"]), 6);
+        let mut d = Draft::default();
+        d.feed(b"fix it\x17\x17");
+        assert!(!d.loose());
+    }
+
+    #[test]
+    fn keys_sent_as_codes_count_like_their_plain_form() {
+        for k in ["\x1b[99;5u", "\x1b[117;5u", "\x1b[13u"] {
+            assert_eq!(after(&["fix it", k]), 0, "{k:?}");
+        }
+        assert_eq!(after(&["fix it", "\x1b[119;5u"]), 3);
     }
 
     #[test]

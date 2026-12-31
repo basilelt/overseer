@@ -131,9 +131,29 @@ pub fn no_tool_running(
 struct Cell {
     c: char,
     dim: bool,
+    inverse: bool,
 }
 
-pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
+/// What tells a hint from typed text on a drawn screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Look {
+    pub dim: bool,
+    pub inverse: bool,
+}
+
+impl Look {
+    pub const PLAIN: Look = Look {
+        dim: false,
+        inverse: false,
+    };
+
+    pub fn sgr(&mut self, params: &str) {
+        sgr_dim(params, &mut self.dim);
+        sgr_inverse(params, &mut self.inverse);
+    }
+}
+
+fn sgr_dim(params: &str, dim: &mut bool) {
     let ps: Vec<u32> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
     let mut i = 0;
     while i < ps.len() {
@@ -161,10 +181,25 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
     }
 }
 
+fn sgr_inverse(params: &str, on: &mut bool) {
+    let mut ps = params.split(';');
+    while let Some(p) = ps.next() {
+        match p {
+            "" | "0" | "27" => *on = false,
+            "7" => *on = true,
+            "38" | "48" | "58" => {
+                let skip = if ps.next() == Some("5") { 1 } else { 3 };
+                ps.by_ref().take(skip).for_each(drop);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn cells(screen: &str) -> Vec<Vec<Cell>> {
     let mut lines = vec![];
     let mut cur = vec![];
-    let mut dim = false;
+    let mut look = Look::PLAIN;
     let mut it = screen.chars().peekable();
     while let Some(c) = it.next() {
         match c {
@@ -174,7 +209,7 @@ fn cells(screen: &str) -> Vec<Vec<Cell>> {
                     for d in it.by_ref() {
                         if ('\x40'..='\x7e').contains(&d) {
                             if d == 'm' {
-                                sgr_dim(&params, &mut dim);
+                                look.sgr(&params);
                             }
                             break;
                         }
@@ -192,7 +227,11 @@ fn cells(screen: &str) -> Vec<Vec<Cell>> {
             },
             '\n' => lines.push(std::mem::take(&mut cur)),
             '\r' => {}
-            c => cur.push(Cell { c, dim }),
+            c => cur.push(Cell {
+                c,
+                dim: look.dim,
+                inverse: look.inverse,
+            }),
         }
     }
     lines.push(cur);
@@ -276,9 +315,14 @@ fn typed_text(
         }
         rest.extend_from_slice(trim_box(l));
     }
-    Ok(rest
-        .iter()
-        .filter(|c| !c.dim)
+    // The cursor stands on the first letter of a hint: one inverse cell with dim text behind it.
+    let on_hint = |i: usize| {
+        let before = i.checked_sub(1).is_some_and(|b| rest[b].inverse);
+        rest[i].inverse && !before && rest.get(i + 1).is_some_and(|n| n.dim && !n.inverse)
+    };
+    Ok((0..rest.len())
+        .filter(|&i| !rest[i].dim && !on_hint(i))
+        .map(|i| rest[i])
         .map(|c| if c.c == '\u{a0}' { ' ' } else { c.c })
         .collect::<String>()
         .trim()
@@ -454,6 +498,25 @@ mod tests {
     }
 
     const RULE: &str = "────────────────────────────────────";
+
+    #[test]
+    fn a_hint_with_the_cursor_on_its_first_letter_is_not_typed_text() {
+        let rule = "─".repeat(40);
+        let screen = |t: &str| format!("{rule}\n❯ {t}\n{rule}\n  ? for shortcuts");
+        for (shown, typed) in [
+            ("\x1b[7mT\x1b[27m\x1b[2mry \"fix lint errors\"\x1b[22m", ""),
+            ("\x1b[7mT\x1b[0m\x1b[2mry \"fix lint errors\"\x1b[0m", ""),
+            ("\x1b[7m \x1b[27m", ""),
+            ("fix\x1b[7m \x1b[27m", "fix"),
+            ("fi\x1b[7mx\x1b[27m the login", "fix the login"),
+            ("fix\x1b[7m \x1b[27m\x1b[2mthe login\x1b[22m", "fix"),
+            ("fix t\x1b[7mh\x1b[27m\x1b[2me login\x1b[22m", "fix t"),
+            ("\x1b[7mpicked\x1b[27m\x1b[2m rest\x1b[22m", "picked"),
+        ] {
+            let got = input_text(&screen(shown));
+            assert_eq!(got.as_deref(), Some(typed), "{shown:?}");
+        }
+    }
 
     #[test]
     fn near_black_text_is_a_draft_and_grey_text_is_a_hint() {

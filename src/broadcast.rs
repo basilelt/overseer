@@ -40,16 +40,23 @@ fn start(q: &Job) -> bool {
     })
 }
 
+struct Typing<'a>(&'a Job);
+
+impl Drop for Typing<'_> {
+    fn drop(&mut self) {
+        typed(|t| t.retain(|(id, target)| *id != self.0.id || *target != self.0.target));
+    }
+}
+
 fn deliver_job(q: &Job, ch: &Channel, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
-    let r = deliver::active().and_then(|_active| {
+    let _typing = Typing(q);
+    deliver::active().and_then(|_active| {
         let r = deliver::send_job(ch, &q.text, tmux, buffer, &q.id);
         if !matches!(r, Err(SendError::NotReady(_))) {
             QUEUE.take(q);
         }
         r
-    });
-    typed(|t| t.retain(|(id, target)| *id != q.id || *target != q.target));
-    r
+    })
 }
 
 fn verdict(l: Option<&Line>, ch: Channel) -> Check {
@@ -153,6 +160,10 @@ fn targets(ctx: &Ctx, b: &Value, lines: &[Line]) -> Res<Vec<String>> {
                 .iter()
                 .map(|t| t.info())
                 .filter(|i| !i.exited && i.line_id.is_none())
+                .filter(|i| {
+                    let agent = i.agent.as_deref().and_then(crate::agents::get);
+                    agent.is_some_and(|a| a.coding())
+                })
                 .filter(|i| !lines.iter().any(|l| l.term_id.as_ref() == Some(&i.id)))
                 .filter(|i| ix.of_term(i).is_some_and(|w| w.id == wid))
                 .map(|i| format!("term:{}", i.id)),

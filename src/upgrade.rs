@@ -439,7 +439,7 @@ mod unix {
     }
 
     fn go(p: Plan) {
-        if !crate::deliver::pause(Duration::from_secs(10)) {
+        if !crate::deliver::pause(Duration::from_secs(20)) {
             crate::dlog::line(
                 "warn",
                 "overseer daemon: a message was still being typed before the upgrade",

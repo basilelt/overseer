@@ -302,10 +302,14 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
             [id],
             |r| {
                 let threads: String = r.get(5)?;
+                let (mut status, mut reason): (String, Option<String>) = (r.get(2)?, r.get(4)?);
+                if crate::typed::has(id) {
+                    (status, reason) = ("delivered".into(), None);
+                }
                 Ok(json!({
                     "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
-                    "status": r.get::<_, String>(2)?, "target": r.get::<_, Option<String>>(3)?,
-                    "reason": r.get::<_, Option<String>>(4)?,
+                    "status": status, "target": r.get::<_, Option<String>>(3)?,
+                    "reason": reason,
                     "threads": serde_json::from_str::<Value>(&threads).unwrap_or(json!([])),
                     "at": format_rfc3339(r.get(6)?),
                 }))
@@ -1377,12 +1381,17 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         return true;
     };
     let (st, why, label) = match &tgt {
+        None if crate::typed::has(id) => ("delivered", None, prev_target.clone()),
         None => (
             "queued",
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
+        Some(x) if crate::typed::has(id) => ("delivered", None, Some(x.label())),
         Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            if let Some(why) = crate::deliver::still_held(x, tmux) {
+                return Err(why.into());
+            }
             crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
                 .map_err(|e| e.to_string())
         }) {
@@ -1394,15 +1403,23 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         return true;
     }
     let now = crate::util::now_ms();
-    let _ = reg.conn.execute(
+    let saved = reg.conn.execute(
         "UPDATE review_deliveries SET status = ?2, reason = ?3, target = ?4, updated_ms = ?5,
            text = CASE WHEN ?2 = 'delivered' THEN '' ELSE text END WHERE id = ?1",
         params![id, st, why, label, now],
     );
+    // The agent has the text: only the row is left to write, on a later tick.
+    let unmarked = st == "delivered" && saved.is_err();
+    if unmarked && !crate::typed::add(&[id.to_string()]) {
+        return true;
+    }
+    if !unmarked && st == "delivered" {
+        crate::typed::remove(id);
+    }
     if let Ok(Some(d)) = delivery_json(reg, id) {
         publish("review.delivery", json!({"delivery": d, "worktree": wt}));
     }
-    st == "queued"
+    st == "queued" || unmarked
 }
 
 pub fn tick(ctx: &Ctx, lines: &[Line]) {

@@ -93,9 +93,58 @@ pub fn forget(term: &str) {
     });
 }
 
+const HEAD: u64 = 16 << 20;
+
+/// Whether a session's transcript holds this text. A first prompt is near its start.
+pub fn said(transcript: &Path, text: &str) -> bool {
+    use crate::pasted::squash;
+    use std::io::Read;
+    // A command is written there as the text it stands for.
+    if text.starts_with('/') {
+        return true;
+    }
+    let file = match transcript.is_dir() {
+        true => transcript.join("messages.jsonl"),
+        false => transcript.to_path_buf(),
+    };
+    let mut raw = vec![];
+    let read = std::fs::File::open(file).and_then(|f| f.take(HEAD).read_to_end(&mut raw));
+    if read.is_err() {
+        return false;
+    }
+    fn holds(v: &serde_json::Value, want: &str) -> bool {
+        match v {
+            serde_json::Value::String(s) => squash(s).contains(want),
+            serde_json::Value::Array(a) => a.iter().any(|v| holds(v, want)),
+            serde_json::Value::Object(o) => o.values().any(|v| holds(v, want)),
+            _ => false,
+        }
+    }
+    let (raw, want) = (String::from_utf8_lossy(&raw), squash(text));
+    let json = |s: &str| serde_json::from_str(s).is_ok_and(|v| holds(&v, &want));
+    raw.lines().any(json) || json(&raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_is_found_in_a_transcript_whatever_its_layout() {
+        let dir = std::env::temp_dir().join(format!("sb-said-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "Fix the login\n\nLe bouton \"été\" ne marche pas.";
+        let f = dir.join("messages.jsonl");
+        assert!(!said(&f, text));
+        std::fs::write(&f, "{\"type\":\"system\"}\nnot json\n").unwrap();
+        assert!(!said(&f, text) && said(&f, "/review"));
+        let line = serde_json::json!({"message": {"content": [{"text": format!("{text}\n")}]}});
+        std::fs::write(&f, format!("{{}}\n{line}\n")).unwrap();
+        assert!(said(&f, text) && said(&dir, text) && !said(&f, "Fix the logout"));
+        std::fs::write(&f, serde_json::to_string_pretty(&line).unwrap()).unwrap();
+        assert!(said(&f, text));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_prompt_is_read_back_until_it_is_forgotten() {
