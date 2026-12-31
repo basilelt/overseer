@@ -710,12 +710,16 @@ impl State {
                 self.todos.clear();
             }
         }
-        self.first(s);
+        self.first(s, human);
     }
 
-    fn first(&mut self, s: &str) {
+    fn first(&mut self, s: &str, typed: bool) {
         if self.first_prompt.is_none() {
-            self.first_prompt = crate::naming::clean_prompt(s);
+            self.first_prompt = if typed {
+                crate::naming::clean_typed(s)
+            } else {
+                crate::naming::clean_prompt(s)
+            };
         }
     }
 
@@ -916,13 +920,15 @@ impl State {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
             (Some("event_msg"), Some("user_message")) => {
                 let images = p["images"].as_array().map_or(0, Vec::len);
-                self.prompt(p["message"].as_str().unwrap_or(""), images, false)
+                let text = p["message"].as_str().unwrap_or("");
+                self.first(text, true);
+                self.prompt(text, images, false)
             }
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
                     let t = c["text"].as_str().unwrap_or("");
                     match p["role"].as_str() {
-                        Some("user") => self.first(t),
+                        Some("user") => self.first(t, false),
                         Some("assistant") => self.text(t),
                         _ => {}
                     }
@@ -1136,9 +1142,8 @@ mod tests {
             left("f.jsonl", done.clone() + &typed(json!([{"type": "image"}]))),
             0
         );
-        let ide = text("<ide_opened_file>a.ts</ide_opened_file>");
-        let shot = json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": [ide, {"type": "image"}]}});
-        assert_eq!(left("ide.jsonl", done.clone() + &line(shot)), 0);
+        let quoted = json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": "[Request interrupted by user] shows twice"}});
+        assert_eq!(left("quoted.jsonl", done.clone() + &line(quoted)), 0);
         let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
         assert_eq!(left("g.jsonl", done.clone() + &line(summary)), 2);
         let queued = |mode: &str, meta: bool| {
@@ -1438,6 +1443,34 @@ mod tests {
         std::fs::write(&path, format!("{line}\n")).unwrap();
         let v = activity("claude", &path, None).unwrap();
         assert_eq!(v["title"], "see the docs now");
+    }
+
+    #[test]
+    fn what_an_agent_tells_itself_in_a_tag_is_not_the_title() {
+        let dir = tmp_dir("naming-tags");
+        let path = dir.join("t.jsonl");
+        let own = "<codex_internal_context source=\"goal\">\nContinue\n</codex_internal_context>";
+        let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": own}]}});
+        std::fs::write(&path, format!("{item}\n")).unwrap();
+        assert_eq!(
+            activity("codex", &path, None).unwrap()["title"],
+            Value::Null
+        );
+        let typed = "<task>fix the login</task>";
+        let event =
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": typed}});
+        std::fs::write(&path, format!("{item}\n{event}\n")).unwrap();
+        assert_eq!(
+            activity("codex", &path, None).unwrap()["title"],
+            "fix the login"
+        );
+        for (kind, title) in [("human", json!("fix the login")), ("peer", Value::Null)] {
+            let v =
+                json!({"type": "user", "origin": {"kind": kind}, "message": {"content": typed}});
+            let p = dir.join(kind);
+            std::fs::write(&p, format!("{v}\n")).unwrap();
+            assert_eq!(activity("claude", &p, None).unwrap()["title"], title);
+        }
     }
 
     #[test]

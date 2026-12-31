@@ -154,15 +154,24 @@ fn is_slash_command(s: &str) -> bool {
 }
 
 pub fn clean_prompt(s: &str) -> Option<String> {
+    clean(s, false)
+}
+
+/// Only for what the user is known to have typed: agents write to themselves in tags of their own.
+pub fn clean_typed(s: &str) -> Option<String> {
+    clean(s, true)
+}
+
+fn clean(s: &str, by_user: bool) -> Option<String> {
     let (typed, pastes) = crate::chat::unwrap_pastes(s, (0, 0));
     let mut text = strip_placeholders(&strip_tags(&typed));
+    if by_user && strip(&text, true).trim().is_empty() {
+        text = strip_placeholders(&strip(&typed, true));
+    }
     if text.trim().is_empty() {
         text = strip_placeholders(&strip_tags(
             &pastes.iter().map(|p| p.text).collect::<Vec<_>>().join("\n"),
         ));
-    }
-    if text.trim().is_empty() {
-        text = strip_placeholders(&strip(&typed, true));
     }
     let lines: Vec<&str> = text
         .lines()
@@ -395,7 +404,10 @@ fn quote_lone_tags(s: String) -> String {
         out.push_str(&s[at..=i]);
         at = i + 1;
         let name = &s[at..at + name_len(&s[at..])];
-        let shown = is_html_tag(name) && !["br", "hr", "img"].contains(&name);
+        let shown = is_html_tag(name)
+            && !["br", "hr", "img"]
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(name));
         let closed = closing
             .get(name)
             .and_then(|q| q.back())
@@ -406,9 +418,10 @@ fn quote_lone_tags(s: String) -> String {
         let said = |e: &usize| match s[e + 1..].chars().next() {
             Some('\n') | None => {
                 let before = s[..i].trim_end_matches([' ', '\t']);
-                !before.is_empty() && !before.ends_with(['\n', '>'])
+                before.len() < i && !before.is_empty() && !before.ends_with(['\n', '>'])
             }
-            Some(c) => " ,.;:!?)\"'".contains(c),
+            Some(c @ ('"' | '\'')) => s[..i].ends_with(c),
+            Some(c) => " ,.;:!?)/".contains(c),
         };
         if let Some(e) = end.filter(|e| said(e) && !s[..*e].ends_with('/')) {
             out.pop();
@@ -574,6 +587,12 @@ mod tests {
                 "is <span>, or is it not, too wide",
                 "Is <span>, or is it not, too wide",
             ),
+            ("the <ul>/<ol> mismatch", "The <ul>/<ol> mismatch"),
+            ("why \"<div>\" is wide", "Why \"<div>\" is wide"),
+            ("<p>\"Hello\" she said", "\"Hello\" she said"),
+            ("one<BR>\ntwo", "One"),
+            ("one <BR> two", "One two"),
+            ("a list:<ul>\n<li>one", "A list"),
             ("<ul>\n<li>one", "One"),
             ("<ul><li>\none", "One"),
         ] {
@@ -602,19 +621,23 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_written_inside_its_own_tags_gives_the_title() {
-        for (p, title) in [
-            ("<task>fix the login</task>", Some("Fix the login")),
+    fn a_typed_prompt_written_inside_its_own_tags_is_kept() {
+        let paste = "<pasted_content id=\"1\">\na crash\n</pasted_content id=\"1\">";
+        for (p, text) in [
+            ("<task>fix the login</task>", Some("fix the login")),
+            ("<task><task>fix the login</task></task>", Some("fix the login")),
             (
                 "<system-reminder>x</system-reminder>\n<task id=\"1\">\n<goal>fix the login</goal>\n</task>",
-                Some("Fix the login"),
+                Some("fix the login"),
             ),
-            ("<context>a page</context> fix the login", Some("Fix the login")),
+            (&format!("<task>fix the login</task>\n{paste}"), Some("fix the login")),
+            ("<context>a page</context> fix the login", Some("fix the login")),
             ("<command-name>/x</command-name><command-args>fix</command-args>", None),
             ("<system-reminder><b>x</b></system-reminder>", None),
         ] {
-            assert_eq!(title_from_prompt(p).as_deref(), title, "{p}");
+            assert_eq!(clean_typed(p).as_deref(), text, "{p}");
         }
+        assert_eq!(clean_prompt("<skill><name>demo</name></skill>"), None);
     }
 
     #[test]

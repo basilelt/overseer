@@ -443,7 +443,7 @@ fn user_text(s: &str, human: bool) -> UserText<'_> {
     if t.is_empty() || !human && t.starts_with("Caveat:") {
         return UserText::Skip;
     }
-    let whole = t.ends_with(']') && !t.contains('\n');
+    let whole = t.find(']') == Some(t.len() - 1);
     if t.starts_with("[Request interrupted") && (!human || whole) {
         return UserText::Notice("Interrupted".into());
     }
@@ -2239,6 +2239,7 @@ mod tests {
         static N: AtomicU64 = AtomicU64::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
         let d = std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -3435,6 +3436,7 @@ mod tests {
             "<local-command-stdout>x</local-command-stdout> is shown raw",
             "<command-name>never closed",
             "[Request interrupted by user] shows up twice",
+            "[Request interrupted by user] why [this]",
             "<ide_selection>x</ide_selection> is not mine",
         ] {
             assert_eq!(shown("tag-quote", text, true), is(&format!("user: {text}")));
