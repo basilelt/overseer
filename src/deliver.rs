@@ -618,7 +618,7 @@ fn type_in(
     let _active = active()?;
     let r = put_and_enter(ch, who, text, tmux, buffer, job, startup);
     // A daemon that ends before it wrote down that a job is delivered must leave a trace of it.
-    let kept = r.is_ok() && job.is_some_and(|j| j != FIRST);
+    let kept = r.is_ok() && job.is_some();
     if !kept && !matches!(&r, Err(SendError::NotReady(_))) {
         pasted::forget(&ch.label());
     }
@@ -963,7 +963,7 @@ pub fn when_claimed(t: &Arc<Term>, first: First, claim: Option<Claim>) {
         if let Some(c) = claim {
             type_first(&t, &first, c);
         }
-        first::forget(&id);
+        first_over(&id);
     });
 }
 
@@ -972,7 +972,7 @@ pub fn resume_first() {
     for id in first::terms() {
         match (first::get(&id), term::get(&id).and_then(live)) {
             (Some(f), Some(t)) => when_started(&t, f),
-            _ => first::forget(&id),
+            _ => first_over(&id),
         }
     }
 }
@@ -1008,7 +1008,13 @@ pub fn first_taken(term: &str) {
     if let (false, Some(dir)) = (first.messages.is_empty(), first::dir()) {
         crate::task_agents::typed(&dir, &first.messages);
     }
+    first_over(term);
+}
+
+// In this order: a text without a trace that it was typed is typed again after a crash.
+fn first_over(term: &str) {
     first::forget(term);
+    pasted::done_in(&format!("term:{term}"), FIRST);
 }
 
 fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
@@ -1706,6 +1712,26 @@ take() { rd >/dev/null; echo "$a" >> got; }
         wait_screen(&f.t, "#2");
         assert_eq!(f.send_job(ONE, "m1"), Err(SendError::NotReady(BOX_FULL)));
         assert_eq!(f.got(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_text_leaves_a_trace_until_it_is_not_kept_any_more() {
+        let f = Fake::new("first-trace", "draw ''; take");
+        let id = f.t.info().id;
+        first::put(
+            &id,
+            First {
+                text: ONE.into(),
+                ..Default::default()
+            },
+        );
+        assert!(never_typed(&id));
+        assert_eq!(f.send_job(ONE, FIRST), Ok(()));
+        assert!(!never_typed(&id), "a crash here must not type it again");
+        first_taken(&id);
+        assert!(first::get(&id).is_none());
+        assert!(pasted::last(&format!("term:{id}")).is_none());
     }
 
     #[cfg(unix)]
