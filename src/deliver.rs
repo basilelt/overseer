@@ -636,7 +636,7 @@ pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>
     };
     let got = match agent.and_then(|a| a.transcript) {
         Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
-        None => true,
+        None => agent.is_some(),
     };
     if let (true, Some(dir)) = (got, first::dir()) {
         crate::task_agents::typed(&dir, std::slice::from_ref(&job));

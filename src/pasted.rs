@@ -114,6 +114,20 @@ pub fn done_in(label: &str, job: &str) {
     drop_jobs(|l, j| l == label && j == job);
 }
 
+/// The job is given up while its text can still be in the box: the same text asked for again is a
+/// new wish, not this one.
+pub fn give_up(job: &str) {
+    store(|s| {
+        let mut left = false;
+        for p in s.map.values_mut() {
+            left |= p.job.take_if(|j| j == job).is_some();
+        }
+        if left {
+            s.save();
+        }
+    });
+}
+
 fn drop_jobs(gone: impl Fn(&str, &str) -> bool) {
     store(|s| {
         let had = s.map.len();

@@ -65,6 +65,13 @@ $more"
       line=${line%"$esc[201~"*}
       ;;
   esac
+  # Takes no Enter while this file is there; "clear" empties the input box and removes it.
+  if [ -e "$SB_STUB_LOG.stuck" ]; then
+    [ "$line" = clear ] && { rm "$SB_STUB_LOG.stuck"; printf '\033[2J\033[H'; prompt; continue; }
+    [ -n "$line" ] && stuck=$line
+    printf '\033[2J\033[H%s\n❯ %s\n%s\n' "────────────────────────────────────────" "$stuck" "────────────────────────────────────────"
+    continue
+  fi
   if [ -n "${SB_STUB_DROP_ENTER:-}" ]; then
     SB_STUB_DROP_ENTER=
     held=$line

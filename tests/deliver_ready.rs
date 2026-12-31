@@ -870,3 +870,22 @@ fn feedback_sent_back_after_the_task_was_moved_by_hand_is_not_dropped() {
     app.ok("POST", &format!("{path}/review"), back);
     wait(|| times(&app, &l, "one more thing") == 2);
 }
+
+#[test]
+fn feedback_that_the_user_cleared_is_typed_again_when_it_is_sent_back_again() {
+    let app = App::new("ready-cleared", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    std::fs::write(app.fx.base.join("stub.log.stuck"), "").unwrap();
+    let back = json!({"action": "reject", "message": "rename the button"});
+    let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+    assert_eq!(code, 409, "{v}");
+    assert!(text(&v["error"]).contains("was not sent"), "{v}");
+    send(&mut ws, "clear\r");
+    wait(|| !app.fx.base.join("stub.log.stuck").exists());
+    pause();
+    app.ok("POST", &format!("{path}/review"), back);
+    wait(|| times(&app, &l, "rename the button") == 1);
+}

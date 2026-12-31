@@ -1605,7 +1605,10 @@ fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
     let key = format!("review:{id}:{}:{hash:x}", term.info().id);
     if !crate::typed::has(&key) {
         let ch = crate::deliver::Channel::Term(term);
-        crate::deliver::send_job(&ch, text, None, "", &key)?;
+        if let Err(e) = crate::deliver::send_job(&ch, text, None, "", &key) {
+            crate::pasted::give_up(&key);
+            return Err(e.into());
+        }
     }
     Ok(key)
 }
