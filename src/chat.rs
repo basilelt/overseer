@@ -626,17 +626,23 @@ pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
         return (s.to_string(), 0);
     }
     let parts = || content.as_array().into_iter().flatten();
-    let mut texts: Vec<&str> = parts()
+    let texts: Vec<&str> = parts()
         .filter(|c| c["type"] == "text")
         .filter_map(|c| c["text"].as_str())
         .collect();
     // An editor adds the open file or the selection as a part of its own, next to what the user typed.
-    if human && texts.len() > 1 {
-        let added = |t: &str| machine_block(t.trim()) == Some(t.trim().len());
-        texts.retain(|t| !added(t) || only_command(t));
-    }
+    let added = |t: &str| {
+        let editor = |tag: &str| {
+            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag)
+        };
+        human && machine_tag(t).is_some_and(editor) && machine_block(t) == Some(t.len())
+    };
     let images = parts().filter(|c| c["type"] == "image").count();
-    (texts.join("\n"), images)
+    let own: Vec<&str> = texts.iter().copied().filter(|t| !added(t.trim())).collect();
+    match texts.last() {
+        Some(last) if own.is_empty() && images == 0 => (last.to_string(), 0),
+        _ => (own.join("\n"), images),
+    }
 }
 
 pub(crate) fn output_text(v: &Value) -> String {
@@ -3451,6 +3457,29 @@ mod tests {
         {
             let text = format!("<{name}>x</{name}>");
             assert_eq!(shown(&format!("tag-{name}"), &text, false), None, "{name}");
+        }
+        let png = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let part = |t: &str| json!({"type": "text", "text": t});
+        let typed = "<permissions>x</permissions>";
+        for (parts, want, images) in [
+            (json!([part(ide), png]), "", 1),
+            (json!([part(ide), part(typed)]), typed, 0),
+            (json!([part(ide), part(ide)]), ide, 0),
+            (
+                json!([part("<system-reminder>x</system-reminder>"), part("why?")]),
+                "why?",
+                0,
+            ),
+        ] {
+            let mut v = user(1, "", true);
+            v["message"]["content"] = parts;
+            let v = claude_page("tag-parts", &[v]);
+            let e = &entries(&v)[0];
+            let got = (
+                e["text"].as_str().unwrap(),
+                e["images"].as_u64().unwrap_or(0),
+            );
+            assert_eq!(got, (want, images));
         }
         let left_by = "<task-notification>quoted by the user</task-notification>";
         assert_eq!(

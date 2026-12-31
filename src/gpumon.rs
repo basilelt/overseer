@@ -461,13 +461,18 @@ pub struct SysfsCard {
 pub struct Sysfs {
     pub cards: Vec<SysfsCard>,
     rests: Rests,
+    busy: fn(&Path) -> std::io::Result<String>,
 }
 
 impl Sysfs {
     pub fn detect(root: &Path) -> Self {
         let cards = Self::cards(root);
         let rests = Rests::new(cards.len(), REST);
-        Sysfs { cards, rests }
+        Sysfs {
+            cards,
+            rests,
+            busy: |p| std::fs::read_to_string(p),
+        }
     }
 
     fn cards(root: &Path) -> Vec<SysfsCard> {
@@ -505,9 +510,25 @@ impl Sysfs {
     }
 }
 
+/// The load, or none when the card has no such figure.
+fn amd_load(read: std::io::Result<String>) -> Result<Option<f64>, ()> {
+    // Older cards have the file but answer EOPNOTSUPP or EINVAL each time.
+    const NEVER: [Option<i32>; 2] = [Some(95), Some(22)];
+    match read {
+        Ok(s) => s
+            .trim()
+            .parse()
+            .map(|v: u64| Some(v.min(100) as f64))
+            .map_err(drop),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if NEVER.contains(&e.raw_os_error()) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 impl Backend for Sysfs {
     fn read(&mut self) -> Reading {
-        let rests = &mut self.rests;
+        let (rests, busy) = (&mut self.rests, self.busy);
         let gpus = self
             .cards
             .iter()
@@ -527,9 +548,12 @@ impl Backend for Sysfs {
                 if let Some(g) = rests.at_rest(i) {
                     return g.clone();
                 }
+                let mut failed = false;
                 let (util, used, total) = if c.vendor == "amd" {
+                    let busy = amd_load(busy(&dev.join("gpu_busy_percent")));
+                    failed = busy.is_err();
                     (
-                        num(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as f64),
+                        busy.unwrap_or_default(),
                         num(&dev.join("mem_info_vram_used")),
                         num(&dev.join("mem_info_vram_total")),
                     )
@@ -551,8 +575,6 @@ impl Backend for Sysfs {
                     vram_total: total,
                     asleep: false,
                 };
-                let failed =
-                    c.vendor == "amd" && util.is_none() && dev.join("gpu_busy_percent").exists();
                 if !failed {
                     rests.note(i, &dev, &g);
                 }
@@ -1883,6 +1905,24 @@ mod tests {
         assert_eq!(read("90\n"), Some(0.0));
         s.rests.every = Duration::ZERO;
         assert_eq!(s.read().gpus.remove(0).util, Some(90.0));
+        s.rests.every = REST;
+        for (busy, rests) in [
+            (
+                (|_| Err(std::io::Error::from_raw_os_error(95))) as fn(&Path) -> _,
+                true,
+            ),
+            (|_| Err(std::io::Error::from_raw_os_error(22)), true),
+            (|_| Err(std::io::Error::from_raw_os_error(2)), true),
+            (|_| Err(std::io::Error::from_raw_os_error(16)), false),
+            (|_| Err(std::io::Error::from_raw_os_error(1)), false),
+            (|_| Ok(String::new()), false),
+        ] {
+            s.rests.last = vec![None];
+            s.busy = busy;
+            assert_eq!(s.read().gpus[0].util, None);
+            assert_eq!(s.rests.at_rest(0).is_some(), rests);
+        }
+        s.busy = |p| fs::read_to_string(p);
         fs::write(r.join("card0/device/power/control"), "on\n").unwrap();
         s.rests.every = REST;
         fs::write(&busy, "0\n").unwrap();
