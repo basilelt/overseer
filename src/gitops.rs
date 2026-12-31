@@ -641,7 +641,11 @@ pub fn pull(wt: &str) -> Res<Value> {
             "{b} was left while the pull was fetching"
         )));
     }
-    let got = crate::git::fetched(wt, &wanted).map_err(conflict)?;
+    let options = config(&["--get", &format!("branch.{b}.mergeOptions")]).unwrap_or_default();
+    let log = options
+        .split_whitespace()
+        .rfind(|o| *o == "--log" || *o == "--no-log" || o.starts_with("--log="));
+    let got = crate::git::fetched(wt, &remote, &wanted, log).map_err(conflict)?;
     if got.heads.is_empty() {
         return Err(conflict(format!(
             "the upstream branch {up} is no longer on the remote"
@@ -659,7 +663,8 @@ pub fn pull(wt: &str) -> Res<Value> {
         }
     }
     if !got.message.is_empty() {
-        args.extend(["-m", &got.message]);
+        // The message already has the list of commits that `merge.log` asks for.
+        args.extend(["--no-log", "-m", &got.message]);
     }
     let heads: Vec<&str> = got.heads.iter().map(String::as_str).collect();
     args.extend(&heads);

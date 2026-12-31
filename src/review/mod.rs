@@ -370,11 +370,11 @@ fn unread(path: &Path, top: &Path, stores: &[PathBuf]) -> Option<String> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let (path, top) = (real(path), real(top));
     let inside = |d: &Path| path.starts_with(d) && path != d && !top.starts_with(d);
-    if let Some(d) = path
-        .ancestors()
-        .take_while(|d| *d != top)
-        .find(|d| d.join(".git").symlink_metadata().is_ok())
-    {
+    if let Some(d) = path.ancestors().take_while(|d| *d != top).find(|d| {
+        let git = d.join(".git");
+        let empty = || git.read_dir().is_ok_and(|mut l| l.next().is_none());
+        git.symlink_metadata().is_ok() && !empty()
+    }) {
         return Some(format!("git cannot read the repository in {}", d.display()));
     }
     let own = [

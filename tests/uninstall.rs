@@ -471,7 +471,7 @@ fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
 fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
     let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
     for how in ["detached", "reset", "tag", "nobody"] {
-        let fx = Fx::new(&format!("uninstall-{how}"), 0);
+        let fx = Fx::new(&format!("uninstall-saw-{how}"), 0);
         let clone = clone_in(&fx);
         let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
         std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
@@ -542,4 +542,24 @@ fn uninstall_keeps_a_clone_with_work_in_a_submodule() {
     assert!(plan().contains("has a submodule with commits or a stash"));
     common::out(&fx.sb(&["uninstall", "--apply"]));
     assert!(clone.exists());
+}
+
+#[test]
+fn uninstall_does_not_count_what_others_replaced_with_a_force_push() {
+    let fx = Fx::new("uninstall-replaced", 0);
+    let clone = clone_in(&fx);
+    let ident = ["-c", "user.name=O", "-c", "user.email=other@example.com"];
+    let push = |message: &str| {
+        let commit = ["commit", "-q", "--amend", "--allow-empty", "-m", message];
+        git(&fx.wt, &[&ident[..], &commit[..]].concat());
+        git(&clone, &["fetch", "-q"]);
+    };
+    git(&fx.wt, &["checkout", "-q", "-b", "theirs"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    git(&fx.wt, &[&ident[..], &commit[..]].concat());
+    git(&clone, &["fetch", "-q"]);
+    push("amended");
+    push("amended again");
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
 }
