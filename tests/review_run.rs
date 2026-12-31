@@ -437,6 +437,7 @@ fn events(app: &App, last: Option<&str>) -> String {
 fn a_question_sent_while_the_app_was_away_reaches_it() {
     let mut app = App::new("review-away", json!({"autoConcurrency": 0}));
     pulls(&app);
+    push(&app, 8, ".mcp.json", "{\"command\":\"dotnet run\"}\n");
     write(&app.fx.base.join("gh/slow-clone"), "30");
     let (code, v) = review_with(&app, 8, json!({"agent": "claude"}));
     assert_eq!(code, 202, "{v}");
@@ -444,6 +445,7 @@ fn a_question_sent_while_the_app_was_away_reaches_it() {
         std::fs::remove_file(a.fx.base.join("gh/slow-clone")).unwrap();
     });
     common::wait(|| events(&app, Some("0")).contains("agent_config"));
+    assert!(events(&app, Some("0")).contains("\"partial\":true"));
     assert!(events(&app, Some("400")).contains("agent_config"));
     assert!(events(&app, None).contains("agent_config"));
     assert!(runs(&app).is_empty());

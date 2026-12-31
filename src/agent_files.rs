@@ -11,7 +11,7 @@ const MAX_BATCH: u64 = 16 << 20;
 const MAX_DEPTH: usize = 40;
 const MAX_WORK: usize = 10_000_000;
 const MAX_HOPS: usize = 64;
-const MAX_TIME: Duration = Duration::from_secs(20);
+const MAX_TIME: Duration = Duration::from_secs(10);
 const SCRIPTS: [&str; 8] = ["ts", "js", "mts", "mjs", "cts", "cjs", "tsx", "jsx"];
 type Runner = (&'static [&'static str], &'static [&'static str]);
 const RUNNERS: &[Runner] = &[
@@ -76,9 +76,18 @@ const WORK_IN: [&str; 6] = [
 ];
 const UNREAD: [&str; 4] = ["rb", "pl", "php", "lua"];
 // Build tools whose projects are not followed: what they run counts as not checked.
-const UNREAD_TOOLS: [&str; 16] = [
+const UNREAD_TOOLS: [&str; 21] = [
     "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
-    "bazel", "dart", "zig", "cabal", "stack",
+    "bazel", "dart", "zig", "cabal", "stack", "nx", "turbo", "nix", "bundle", "hatch",
+];
+const CHECKS: [&str; 6] = ["test", "lint", "format", "build", "check", "type"];
+const ASSETS: [&str; 22] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "bmp", "pdf", "mp3", "mp4", "mov", "webm",
+    "wav", "woff", "woff2", "ttf", "otf", "zip", "gz", "tgz", "psd",
+];
+const DATA: [&str; 18] = [
+    "json", "jsonl", "ndjson", "csv", "tsv", "xml", "txt", "md", "log", "lock", "svg", "html",
+    "css", "map", "db", "sqlite", "parquet", "snap",
 ];
 const INTERPRETERS: [&str; 9] = [
     "node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "ruby",
@@ -254,10 +263,8 @@ fn tails(token: &str) -> impl Iterator<Item = &str> {
 fn references(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
-        let at = ["$(", "${", "{{"]
-            .iter()
-            .filter_map(|o| rest.find(o))
-            .min()?;
+        let opens = |w: &[u8]| [b"$(", b"${", b"{{"].iter().any(|o| w == *o);
+        let at = rest.as_bytes().windows(2).position(opens)?;
         rest = &rest[at + 2..];
         let name = rest.trim_start();
         let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
@@ -266,7 +273,9 @@ fn references(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn followed_scripts(text: &str, words: &HashSet<String>, entered: bool) -> String {
-    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.to_string();
+    };
     let entries = ["main", "module", "bin", "exports", "imports"];
     let entries = entries.iter().filter(|k| entered && !v[**k].is_null());
     let mut out: Vec<String> = entries.map(|k| format!("node {}", v[*k])).collect();
@@ -301,6 +310,7 @@ fn followed_targets(text: &str, words: &HashSet<String>) -> String {
     let mut rules: Vec<(&str, Vec<&str>)> = vec![];
     let mut out = String::new();
     let mut open = false;
+    let text = text.replace("\\\n", " ");
     for l in text.lines() {
         let word = l.split_whitespace().next().unwrap_or_default();
         if l.starts_with([' ', '\t']) || l.is_empty() {
@@ -327,7 +337,7 @@ fn followed_targets(text: &str, words: &HashSet<String>) -> String {
         let names = l.split(':').next().unwrap_or_default();
         names
             .split_whitespace()
-            .map(String::from)
+            .map(|t| t.trim_start_matches('@').to_string())
             .collect::<Vec<_>>()
     };
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -400,6 +410,44 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
     }
 }
 
+fn runs_unread(text: &str, code: bool) -> bool {
+    let split = text.split(|c: char| !is_word(c) && c != ':');
+    let all: Vec<&str> = split
+        .filter(|t| !t.is_empty() && ![":", "args"].contains(t))
+        .collect();
+    let start = text.as_ptr() as usize;
+    let quoted = |t: &str| text[..t.as_ptr() as usize - start].ends_with(['"', '\'', '`']);
+    let run = |t: &str| {
+        ["run", "exec", "exec:java", "-cp", "-classpath"].contains(&t) || t.ends_with(":run")
+    };
+    let check = |t: Option<&&str>| t.is_some_and(|t| CHECKS.iter().any(|c| t.starts_with(c)));
+    all.iter().enumerate().any(|(i, t)| {
+        let tool = UNREAD_TOOLS.contains(&t.rsplit('/').next().unwrap_or(t));
+        if !tool || (code && !quoted(t)) {
+            return false;
+        }
+        let mut option = false;
+        for (k, t) in all.iter().enumerate().skip(i + 1) {
+            if run(t) {
+                return !check(all.get(k + 1));
+            }
+            let value = option;
+            option = t.starts_with('-');
+            if !option && !value {
+                return false;
+            }
+        }
+        false
+    })
+}
+
+// A file too large to read matters unless it is plain data that no agent loads.
+fn may_start(path: &str) -> bool {
+    let ext = ext(path);
+    let data = DATA.contains(&ext.as_str()) && !is_config(path) && !is_manifest(path);
+    !data && !ASSETS.contains(&ext.as_str())
+}
+
 fn is_manifest(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or_default();
     let listed = RUNNERS.iter().flat_map(|(_, files)| files.iter());
@@ -456,7 +504,11 @@ fn without_key(text: &str, key: &str) -> String {
             }
             depth == 0
         });
-        rest = end.map_or("", |e| &value[e + 1..]);
+        let section = end.map_or(value, |e| &value[..=e]);
+        if section.contains("\"command\"") {
+            out.push_str(section);
+        }
+        rest = &value[section.len()..];
     }
     out + rest
 }
@@ -751,9 +803,9 @@ impl Tree {
                 self.at(&format!("{d}/{module}"), false, &mut named);
             }
         }
-        let runs = ["run", "exec", "exec:java", "-cp", "-classpath"];
-        let tool = |t: &&&str| UNREAD_TOOLS.contains(&t.rsplit('/').next().unwrap_or(t));
-        if all.iter().filter(tool).any(|t| after(&all, t, 4, &runs)) {
+        let shell = !code || ["sh", "bash", "zsh"].contains(&kind.as_str());
+        let builds = file.contains("compose") && ["yml", "yaml"].contains(&kind.as_str());
+        if runs_unread(&slashes, !shell) || (builds && text.contains("build:")) {
             self.unread.set(true);
         }
         let run = run_folders(&all);
@@ -846,6 +898,9 @@ impl Tree {
     fn python_imports(&self, file: &str, text: &str, out: &mut HashSet<String>) {
         let here = file.rsplit_once('/').map_or("", |(d, _)| d);
         for line in text.lines().map(str::trim_start) {
+            if !self.spend(0) {
+                return;
+            }
             let (from, names) = match line.split_once(' ') {
                 Some(("import", names)) => ("", names),
                 Some(("from", rest)) => rest.split_once(" import ").unwrap_or((rest, "")),
@@ -859,7 +914,7 @@ impl Tree {
                 paths.push(format!("{base}/{}", n.replace('.', "/")));
             }
             let above = "../".repeat(up.saturating_sub(1));
-            for p in paths {
+            for p in paths.iter().take_while(|_| self.spend(1)) {
                 let p = p.trim_matches('/');
                 if p.is_empty() {
                     continue;
@@ -1080,9 +1135,12 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         };
         for f in &now {
             let text = tree.files.get(f).and_then(|sha| texts.get(sha));
-            let code = is_code(&ext(f)) || is_config(f) || is_manifest(f);
-            if text.is_none() && code && tree.files.contains_key(f) {
+            let deep = f.matches('/').count() > MAX_DEPTH;
+            if deep || (text.is_none() && may_start(f) && tree.files.contains_key(f)) {
                 tree.unread.set(true);
+            }
+            if deep {
+                continue;
             }
             let text = text.map_or("", String::as_str);
             if is_manifest(f) {

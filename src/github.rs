@@ -647,6 +647,7 @@ fn failed(job: &Value, why: &Value) {
             "error": e,
             "code": why["code"],
             "files": why["files"],
+            "partial": why["partial"],
             "accept": why["accept"],
         }),
     );

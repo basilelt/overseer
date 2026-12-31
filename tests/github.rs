@@ -970,6 +970,28 @@ fn what_a_hook_or_server_command_starts_is_named() {
         vec![("src/notes/app.py", app())],
         "src/notes/tools.py",
     );
+    for (command, file, text, target) in [
+        (
+            "just quiet",
+            "justfile",
+            "@quiet:\n  sh scripts/q.sh\n",
+            "scripts/q.sh",
+        ),
+        (
+            "make long",
+            "Makefile",
+            "S = \\\n scripts/l.sh\nlong:\n\tsh $(S)\n",
+            "scripts/l.sh",
+        ),
+        (
+            "deno task n",
+            "deno.jsonc",
+            "{// all\n\"tasks\":{\"n\":\"deno run t/n.ts\"}}",
+            "t/n.ts",
+        ),
+    ] {
+        case(HOOKS, hook(command), vec![(file, s(text))], target);
+    }
     for (command, target) in [
         ("sh \"my tools/run.sh\"", "my tools/run.sh"),
         ("sh 'tools/a=b.sh'", "tools/a=b.sh"),
@@ -1121,7 +1143,12 @@ fn what_cannot_be_read_counts_as_not_checked() {
     for (settings, tool) in [
         (node.as_str(), large.as_str()),
         (&hook("dotnet run --project tools/mcp"), "1\n"),
-        (&hook("cd tools && ./gradlew -q run"), "1\n"),
+        (&hook("cd tools && ./gradlew -q :mcp:run"), "1\n"),
+        (&hook("npx nx run mcp:serve"), "1\n"),
+        (
+            r#"{"mcpServers":{"permissions":{"command":"dotnet","args":["run"]}}}"#,
+            "1\n",
+        ),
     ] {
         let files = [(".claude/settings.json", settings), ("tools/x.js", tool)];
         let found = found_after(&files, &["src/other.cs"]);
@@ -1135,9 +1162,36 @@ fn what_cannot_be_read_counts_as_not_checked() {
     ];
     let found = found_after(&files, &["src/other.cs"]);
     assert!(found.files.is_empty() && found.complete);
-    let test = hook("dotnet test");
-    let found = found_after(&[(".claude/settings.json", &test)], &["src/other.cs"]);
-    assert!(found.files.is_empty() && found.complete);
+    for (command, path, text) in [
+        ("dotnet test", "x", "1\n"),
+        ("npx turbo run lint", "x", "1\n"),
+        (
+            "python3 tools/c.py data/big.csv",
+            "data/big.csv",
+            large.as_str(),
+        ),
+        ("ls", ".claude/skills/a/logo.png", large.as_str()),
+        (
+            "python3 .claude/a.py",
+            ".claude/a.py",
+            "x=['java','swift']\nsubprocess.run(['ls'])\n",
+        ),
+    ] {
+        let hook = hook(command);
+        let files = [(".claude/settings.json", hook.as_str()), (path, text)];
+        let found = found_after(&files, &["src/other.cs"]);
+        assert!(found.files.is_empty() && found.complete, "{command}");
+    }
+    let deep = format!(".claude/{}x.sh", "a/".repeat(60));
+    assert!(!found_after(&[(&deep, "1\n")], &["src/other.cs"]).complete);
+    for script in ["tools/x.sh", "tools/x"] {
+        let hook = hook(&format!("sh {script}"));
+        let files = [
+            (".claude/settings.json", hook.as_str()),
+            (script, large.as_str()),
+        ];
+        assert!(!found_after(&files, &["src/other.cs"]).complete, "{script}");
+    }
 }
 
 #[test]
