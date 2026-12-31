@@ -420,9 +420,22 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task, work: Optio
     for r in &mut fresh {
         let _ = crate::delegation::stamp(ctx, reg, r);
         if tasks::insert(reg, r, &ctx.config.station_id).is_ok() {
-            started.push(format!("#{} ({})", r.number, r.agent));
+            started.push((r.id.clone(), format!("#{} ({})", r.number, r.agent)));
         }
     }
+    if started.len() < fresh.len() {
+        let before = w.clone();
+        let voters = started.len() + 1;
+        if let Some(v) = w.votes.as_mut() {
+            v["voters"] = json!(voters);
+            v["needed"] = json!(needed(voters));
+            v["reviewers"] = started.iter().map(|(id, _)| id.as_str()).collect();
+        }
+        if let Err((_, e)) = tasks::save_changes(ctx, reg, &before, &mut w, false) {
+            crate::dlog::line("warn", &format!("voters of task {} not saved: {e}", w.id));
+        }
+    }
+    let started: Vec<String> = started.into_iter().map(|(_, r)| r).collect();
     tell(
         ctx,
         &root.id,
@@ -432,7 +445,11 @@ Inspect its worktree {} and vote with cast_vote (taskId {}, approve, reason).",
             w.number,
             quote::line(&w.title),
             w.agent,
-            started.join(", "),
+            if started.is_empty() {
+                "none could be started".into()
+            } else {
+                started.join(", ")
+            },
             w.worktree_path.as_deref().unwrap_or(&w.project),
             w.id,
         ),

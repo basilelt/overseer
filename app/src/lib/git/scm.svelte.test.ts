@@ -5,6 +5,7 @@ import type { DaemonEvent } from '../types';
 import { gitApi, scmBody, scmQuery, type GitApi } from './api';
 import { Scm, fileCount, targetKey, touches } from './scm.svelte';
 import type { ScmStatus } from './types';
+import { deferred } from '../../test/deferred';
 
 const WT = '/home/alice/worktrees/overseer/feat-term-resize';
 
@@ -96,6 +97,21 @@ describe('Scm store', () => {
     release({ worktree: '/old' } as ScmStatus);
     await Promise.resolve();
     expect(scm.status?.worktree).toBe('/new');
+  });
+
+  it('stops loading when an action answers before a slow load', async () => {
+    const slow = deferred<ScmStatus>();
+    const status = { worktree: '/x' } as ScmStatus;
+    const api = { status: () => slow.promise, fetch: async () => ({ status }) } as unknown as GitApi;
+    const scm = new Scm(() => api);
+    scm.setTarget({ worktree: '/x' });
+    expect(scm.loading).toBe(true);
+    await scm.fetch();
+    expect(scm.loading).toBe(false);
+    slow.resolve({ worktree: '/late' } as ScmStatus);
+    await slow.promise;
+    expect(scm.status).toEqual(status);
+    expect(scm.loading).toBe(false);
   });
 
   it('shows the load error and keeps no status', async () => {

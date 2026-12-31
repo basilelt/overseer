@@ -469,6 +469,75 @@ pub fn menu_open(screen: &str) -> bool {
         })
 }
 
+/// Whether the last prompt on the screen is an input box, drawn under a rule, with nothing in it.
+pub fn empty_box(screen: &str) -> bool {
+    let lines = cells(screen);
+    let prompt = lines
+        .iter()
+        .rposition(|l| trim_box(l).first().is_some_and(|c| MARKERS.contains(&c.c)));
+    prompt.is_some_and(|i| i > 0 && is_rule(&lines[i - 1]))
+        && input_text(screen).as_deref() == Some("")
+}
+
+/// A list of choices with the cursor on one of them: another choice sits right above or under it.
+/// An input box holds a dim hint, or text between two rules.
+pub fn choice_open(screen: &str) -> bool {
+    let lines = cells(screen);
+    let shown = (0..lines.len())
+        .rev()
+        .filter(|&i| !trim_box(&lines[i]).is_empty());
+    let marked = shown
+        .take(12)
+        .find(|&i| MARKERS.contains(&trim_box(&lines[i])[0].c));
+    let Some(at) = marked else {
+        return false;
+    };
+    let start = |l: &[Cell]| {
+        l.iter()
+            .position(|c| !c.c.is_whitespace() && !BOX.contains(&c.c))
+    };
+    let text = |l: &[Cell]| trim_box(l).iter().map(|c| c.c).collect::<String>();
+    let Some(marker) = start(&lines[at]) else {
+        return false;
+    };
+    let after = &lines[at][marker + 1..];
+    let Some(gap) = start(after) else {
+        return false;
+    };
+    if trim_box(after).iter().all(|c| c.dim || c.c.is_whitespace()) {
+        return false;
+    }
+    let col = marker + 1 + gap;
+    if numbered(&text(after)) {
+        let listed = |l: &&Vec<Cell>| start(l) == Some(col) && numbered(&text(l));
+        // A choice can go on under its first line, further in.
+        let same = |l: &&Vec<Cell>| start(l).is_none_or(|c| c >= col);
+        let above = lines[..at].iter().rev().take(12).take_while(same);
+        let below = lines[at + 1..].iter().take(12).take_while(same);
+        return above.chain(below).any(|l| listed(&l));
+    }
+    // Codex numbers its choices: without a number this is its input box, and a draft goes on under it.
+    let boxed = at > 0 && is_rule(&lines[at - 1]) && lines[at + 1..].iter().any(|l| is_rule(l));
+    if boxed || lines[at][marker].c == '›' {
+        return false;
+    }
+    let sibling = |l: &Vec<Cell>| start(l) == Some(col) && !numbered(&text(l));
+    lines.get(at + 1).is_some_and(sibling) || at > 0 && sibling(&lines[at - 1])
+}
+
+/// A trust question that ends the screen.
+pub fn trust_open(screen: &str) -> bool {
+    let text: Vec<String> = cells(screen)
+        .iter()
+        .map(|l| trim_box(l).iter().map(|c| c.c).collect::<String>())
+        .filter(|l| !l.is_empty())
+        .collect();
+    text.iter()
+        .rev()
+        .take(4)
+        .any(|l| l.to_ascii_lowercase().contains("do you trust"))
+}
+
 pub fn input_empty(screen: Option<&str>) -> Check {
     box_empty(screen, prompt_input)
 }
@@ -622,6 +691,33 @@ mod tests {
         assert!(!menu_open(""));
         let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
         assert!(!menu_open(&old));
+    }
+
+    #[test]
+    fn an_input_box_is_not_a_list_of_choices() {
+        for idle in [
+            "• Done\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-5 · 97% left\n"
+                .to_string(),
+            "Done\n\n› half typed\n\n  gpt-5 · 97% left\n".into(),
+            "Done\n\n› also check the tests and\n  the docs\n\n  gpt-5 · 97% left\n".into(),
+            "Done\n> \x1b[2mType a message\x1b[0m\n  ? for help\n".into(),
+            format!("Done\n{RULE}\n> also check the tests and\n  the docs\n{RULE}\n"),
+            String::new(),
+        ] {
+            assert!(!choice_open(&idle), "{idle}");
+        }
+        assert!(choice_open("Go?\n> Yes, go on\n  No\n"));
+        assert!(choice_open("Go?\n  Yes\n> No\n\n  esc Cancel\n"));
+        assert!(choice_open("Go?\n│ > 1. Yes │\n│   2. No  │\n"));
+        for asks in [
+            "Go?\n> 1. Yes, and always allow commands\n     that start with git\n  2. No\n".to_string(),
+            "Go?\n  1. Yes\n  2. Yes, and always allow commands\n     that start with git\n> 3. No\n".into(),
+            "Log in\n> 1. Google\n     Opens the browser\n\n  2. API key\n".into(),
+            format!("Go?\n{RULE}\n> 1. Yes\n  2. No\n{RULE}\n  esc Cancel\n"),
+        ] {
+            assert!(choice_open(&asks), "{asks}");
+        }
+        assert!(!choice_open("1. one\n2. two\n> 1. a quoted point\nDone\n"));
     }
 
     #[test]

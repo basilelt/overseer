@@ -71,12 +71,14 @@ const MSG_SELECT: &str =
      FROM task_messages m LEFT JOIN tasks f ON f.id = m.from_id";
 
 fn msg_row(r: &Row) -> rusqlite::Result<Message> {
+    let from: Option<String> = r.get(2)?;
+    let title: Option<String> = r.get(4)?;
     Ok(Message {
         id: r.get(0)?,
         task_id: r.get(1)?,
-        from: r.get(2)?,
+        from_title: title.or_else(|| crate::acp::sender_name(from.as_deref()?)),
+        from,
         from_number: r.get(3)?,
-        from_title: r.get(4)?,
         body: r.get(5)?,
         created_ms: r.get(6)?,
         delivered: r.get::<_, i64>(7)? != 0,
@@ -164,7 +166,8 @@ pub fn delivery_text(m: &Message) -> String {
             quote::body(&m.body)
         ),
         (Some(from), None) => format!(
-            "[Overseer] Message from task {from}:{}\nReply with the send_message tool (to: {from}) if needed.",
+            "[Overseer] Message from {} (id {from}):{}\nReply with the send_message tool (to: {from}) if needed.",
+            quote::line(m.from_title.as_deref().unwrap_or("an agent")),
             quote::body(&m.body)
         ),
         _ if m.body.starts_with(OVERLAP_PREFIX) || m.body.starts_with(crate::quorum::PREFIX) => {
@@ -207,9 +210,13 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
     };
     let reg = db(ctx)?;
     if let Some(f) = &from {
-        let sender = tasks::get(&reg, f).map_err(|_| bad(format!("from {f} is not a task")))?;
-        let target = tasks::get(&reg, id)?;
+        let sender = crate::delegation::owner(ctx, &reg, f)
+            .map_err(|_| bad(format!("from {f} is not a task")))?;
+        let target = crate::delegation::owner(ctx, &reg, id)?;
         allow_agent_message(&sender, &target)?;
+        if crate::delegation::is_acp_owner(&target) {
+            return to_session(ctx, &reg, &sender, &target, body);
+        }
         crate::delegation::allow_task_message(ctx, &reg, &sender, &target)?;
     }
     let by_user = from.is_none()
@@ -219,7 +226,51 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
     if by_user {
         crate::quorum::allow_more(ctx, &reg, id);
     }
-    post(&reg, id, from, body)
+    post(&reg, &ctx.config.station_id, id, from, body)
+}
+
+fn to_session(ctx: &Ctx, reg: &Registry, from: &Task, to: &Task, body: &str) -> Res<Message> {
+    let now = crate::util::now_ms();
+    let m = Message {
+        id: ulid(now),
+        task_id: to.id.clone(),
+        from: Some(from.id.clone()),
+        from_number: (from.number > 0).then_some(from.number),
+        from_title: Some(from.title.clone()),
+        body: body.into(),
+        created_ms: now,
+        delivered: true,
+        held: None,
+    };
+    match crate::delegation::acp_owned(ctx, &from.id, &to.id) {
+        Ok(_) => {
+            crate::delegation::acp_message(ctx, &from.id, &to.id, &json!({ "body": body }))?;
+            return Ok(m);
+        }
+        Err((403, _)) => {}
+        Err(e) => return Err(e),
+    }
+    crate::delegation::allow_task_message(ctx, reg, from, to)?;
+    let s = crate::acp::get(&ctx.state_dir, &to.id)?;
+    if s.is_stopped() {
+        return Err((
+            409,
+            format!(
+                "session {} is not running: the user has to open it again",
+                to.id
+            ),
+        ));
+    }
+    s.prompt(vec![json!({"type": "text", "text": delivery_text(&m)})])
+        .map_err(|(c, e)| {
+            (
+                c,
+                format!(
+                    "{e}: try again later, or finish your turn, its last message goes to whoever awaits you"
+                ),
+            )
+        })?;
+    Ok(m)
 }
 
 const AGENT_TASKS_KEY: &str = "agentTasks";
@@ -474,7 +525,7 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     }
     let scoped = || -> Res<_> {
         let reg = db(ctx)?;
-        Ok((scope(ctx, &reg, from.as_deref())?, reg))
+        Ok::<_, (u16, String)>((scope(ctx, &reg, from.as_deref())?, reg))
     };
     match segs {
         ["v1", "tasks", id, ..] => match scoped()? {
@@ -489,7 +540,7 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     }
 }
 
-fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Message> {
+fn post(reg: &Registry, station: &str, id: &str, from: Option<String>, body: &str) -> Res<Message> {
     let target = tasks::get(reg, id)?;
     let now = crate::util::now_ms();
     let mut m = Message {
@@ -508,10 +559,12 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         if let Ok(t) = tasks::get(reg, f) {
             m.from_number = Some(t.number);
             m.from_title = Some(t.title);
+        } else {
+            m.from_title = crate::acp::sender_name(f);
         }
     }
     if let Some(term) = target.live_term() {
-        m.held = hand_over(reg, id, &term, Some(&m.id)).err();
+        m.held = hand_over(reg, station, id, &term, Some(&m.id)).err();
         // Another sender can have handed this one over before a later one was held.
         m.delivered = m.held.is_none() || !undelivered(reg, id)?.iter().any(|w| w.id == m.id);
         if m.delivered {
@@ -524,6 +577,7 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
 
 fn hand_over(
     reg: &Registry,
+    station: &str,
     id: &str,
     term: &std::sync::Arc<crate::term::Term>,
     posting: Option<&str>,
@@ -535,12 +589,17 @@ fn hand_over(
     }
     let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
+        let mut since = m.created_ms;
         let _active = crate::deliver::active().map_err(|e| e.to_string())?;
         if !crate::typed::has(&m.id) {
+            since = crate::util::now_ms();
             to.send(&delivery_text(&m), None, "", Some(&m.id))
                 .map_err(|e| e.to_string())?;
         }
         mark_delivered(reg, std::slice::from_ref(&m));
+        if let Some(by) = &m.from {
+            tasks::asked_again(reg, station, id, by, since);
+        }
         if posting != Some(m.id.as_str()) {
             m.delivered = true;
             publish("task.message", json!({"message": m.to_json()}));
@@ -551,7 +610,7 @@ fn hand_over(
 
 static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
+pub fn deliver_waiting(ctx: &Ctx, reg: &Registry, tasks: &[Task]) {
     use std::sync::atomic::Ordering;
     let waiting: Vec<String> = reg
         .conn
@@ -566,12 +625,12 @@ pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
     if todo.is_empty() || FLUSHING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let dir = state_dir.to_path_buf();
+    let (dir, station) = (ctx.state_dir.to_path_buf(), ctx.config.station_id.clone());
     std::thread::spawn(move || {
         let _running = crate::util::Running(&FLUSHING);
         if let Ok(reg) = Registry::open(&dir) {
             for (id, term) in todo {
-                let _ = hand_over(&reg, &id, &term, None);
+                let _ = hand_over(&reg, &station, &id, &term, None);
             }
         }
     });
@@ -696,7 +755,7 @@ pub fn overlap_changed(stored: Option<&str>, files: &[String]) -> Option<String>
     (!sorted.is_empty() && stored != Some(joined.as_str())).then_some(joined)
 }
 
-fn alert_overlaps(reg: &Registry, id: &str) -> Res<()> {
+fn alert_overlaps(reg: &Registry, station: &str, id: &str) -> Res<()> {
     let me = tasks::get(reg, id)?;
     for o in overlaps_in(reg, id)? {
         let files: Vec<String> = o["files"]
@@ -720,12 +779,14 @@ fn alert_overlaps(reg: &Registry, id: &str) -> Res<()> {
         reg.put(&key, &joined).map_err(|e| (500, e))?;
         let _ = post(
             reg,
+            station,
             &me.id,
             None,
             &overlap_text((oid, num, title), (me.number, &me.title), &files),
         );
         let _ = post(
             reg,
+            station,
             oid,
             None,
             &overlap_text((&me.id, me.number, &me.title), (num, title), &files),
@@ -739,9 +800,10 @@ pub fn spawn_overlap_alert(ctx: &Ctx, t: &Task) {
         return;
     }
     let (dir, id) = (ctx.state_dir.clone(), t.id.clone());
+    let station = ctx.config.station_id.clone();
     std::thread::spawn(move || {
         if let Ok(reg) = Registry::open(&dir) {
-            let _ = alert_overlaps(&reg, &id);
+            let _ = alert_overlaps(&reg, &station, &id);
         }
     });
 }

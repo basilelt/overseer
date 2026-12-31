@@ -89,6 +89,7 @@ export class Scm {
       const r = await call(api, t);
       if (key === this.key) {
         this.seq++;
+        this.loading = false;
         this.status = r.status;
         this.error = null;
       }

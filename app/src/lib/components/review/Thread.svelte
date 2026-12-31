@@ -32,16 +32,35 @@
   let applying = $state(false);
   const canApply = $derived(!thread.outdated && !thread.changed && thread.side === 'new' && !resolved);
 
+  let sending = false;
+
   async function sendReply() {
-    if (await store.reply(thread.id, reply)) {
-      reply = '';
-      replying = false;
+    if (sending) return;
+    sending = true;
+    const sent = reply;
+    let ok = false;
+    try {
+      ok = await store.reply(thread.id, sent);
+    } finally {
+      sending = false;
     }
+    if (!ok || reply !== sent) return;
+    reply = '';
+    replying = false;
   }
 
   async function saveEdit(id: string) {
-    await store.edit(id, editBody);
-    editing = null;
+    if (sending) return;
+    sending = true;
+    const sent = editBody;
+    let ok = false;
+    try {
+      ok = await store.edit(id, sent);
+    } finally {
+      sending = false;
+    }
+    if (!ok) return;
+    if (editing === id && editBody === sent) editing = null;
   }
 
   async function apply(commentId: string, lines: string[]) {
