@@ -27,7 +27,9 @@ paths:
                   stationId: { type: string }
                   version: { type: string }
                   apiConnected: { type: boolean }
-                  outboxPending: { type: integer }
+                  outboxPending: { type: integer, description: Updates the API has not acknowledged yet }
+                  apiBehind: { type: boolean, description: This station syncs with an API that is out of reach or misses updates }
+                  apiLostAt: { type: string, format: date-time, description: Since when the API is out of reach }
                   activeCount: { type: integer }
                   memUsedBytes: { type: integer }
                   memTotalBytes: { type: integer }

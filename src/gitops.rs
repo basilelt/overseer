@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::git::{git, git_out};
+use crate::git::{all_or_nothing, git, git_out};
 use crate::http::{bad, conflict, res, Request, Res};
 use crate::worktrees::{self, valid_sha};
 use crate::Ctx;
@@ -184,7 +184,13 @@ fn target_q(ctx: &Ctx, r: &Request) -> Res<String> {
 
 fn target_b(ctx: &Ctx, b: &Value) -> Res<String> {
     let s = |k: &str| b[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    target(ctx, s("worktree"), s("lineId"))
+    let wt = s("worktree");
+    let top = target(ctx, wt.clone(), s("lineId"))?;
+    let real = |p: &str| Path::new(p).canonicalize().ok();
+    match wt.filter(|w| real(w) != real(&top)) {
+        Some(w) => Err(conflict(format!("{w} is not the top of a git worktree"))),
+        None => Ok(top),
+    }
 }
 
 fn run(wt: &str, args: &[&str]) -> Res<String> {
@@ -218,24 +224,6 @@ fn log(wt: &str, range: &str) -> Vec<Value> {
     .unwrap_or_default()
 }
 
-fn operation(wt: &str) -> Value {
-    let Some(dir) = git(wt, &["rev-parse", "--absolute-git-dir"]) else {
-        return Value::Null;
-    };
-    let d = Path::new(&dir);
-    if d.join("rebase-merge").exists() || d.join("rebase-apply").exists() {
-        json!("rebase")
-    } else if d.join("MERGE_HEAD").exists() {
-        json!("merge")
-    } else if d.join("CHERRY_PICK_HEAD").exists() {
-        json!("cherry-pick")
-    } else if d.join("REVERT_HEAD").exists() {
-        json!("revert")
-    } else {
-        Value::Null
-    }
-}
-
 fn project_of(wt: &str) -> String {
     worktrees::project(wt)
         .map(|(root, _)| root)
@@ -244,6 +232,39 @@ fn project_of(wt: &str) -> String {
 
 fn head(wt: &str) -> Option<String> {
     git(wt, &["rev-parse", "-q", "--verify", "HEAD"]).filter(|s| !s.is_empty())
+}
+
+fn unborn(wt: &str) -> Res<bool> {
+    let args = ["rev-parse", "-q", "--verify", "HEAD"];
+    let out = crate::git::run_in("git", wt, &args, crate::git::limit_for(&args))
+        .map_err(|e| conflict(format!("git rev-parse: {e}")))?;
+    match out.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => no_branch_yet(wt),
+        _ => Err(conflict(format!(
+            "git rev-parse: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
+}
+
+fn no_branch_yet(wt: &str) -> Res<bool> {
+    let name = run(wt, &["symbolic-ref", "HEAD"])?;
+    let args = ["for-each-ref", name.trim()];
+    let out = crate::git::run_in("git", wt, &args, crate::git::limit_for(&args))
+        .map_err(|e| conflict(format!("git for-each-ref: {e}")))?;
+    if out.status.success() && out.stdout.is_empty() && out.stderr.is_empty() {
+        return Ok(true);
+    }
+    Err(conflict(format!(
+        "git cannot read {}: {}",
+        name.trim(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+
+fn no_operation(wt: &str) -> Res<()> {
+    crate::git::no_operation(wt).map_err(conflict)
 }
 
 fn upstream(wt: &str) -> Option<String> {
@@ -276,9 +297,9 @@ pub fn status(wt: &str) -> Res<Value> {
     let base = worktrees::default_branch_cached(&project);
     let head = head(wt);
     let up = upstream(wt);
-    let (mut ahead, mut behind) = (0u64, 0u64);
+    let (mut ahead, mut behind) = (Some(0u64), Some(0u64));
     if let (Some(u), Some(_)) = (&up, &head) {
-        if let Some(s) = git(
+        let counts = git(
             wt,
             &[
                 "rev-list",
@@ -286,11 +307,11 @@ pub fn status(wt: &str) -> Res<Value> {
                 "--count",
                 &format!("HEAD...{u}"),
             ],
-        ) {
-            let mut n = s.split_whitespace().map(|x| x.parse().unwrap_or(0));
-            ahead = n.next().unwrap_or(0);
-            behind = n.next().unwrap_or(0);
-        }
+        )
+        .unwrap_or_default();
+        let mut n = counts.split_whitespace().map(|x| x.parse().ok());
+        ahead = n.next().flatten();
+        behind = n.next().flatten();
     }
     let (outgoing, incoming) = match (&head, &up) {
         (None, _) => (vec![], vec![]),
@@ -308,9 +329,7 @@ pub fn status(wt: &str) -> Res<Value> {
             (out, vec![])
         }
     };
-    let stashes = git(wt, &["stash", "list"])
-        .map(|s| s.lines().filter(|l| !l.is_empty()).count())
-        .unwrap_or(0);
+    let stashes = git(wt, &["stash", "list"]).map(|s| s.lines().filter(|l| !l.is_empty()).count());
     let branches: Vec<String> = git(
         wt,
         &[
@@ -339,7 +358,7 @@ pub fn status(wt: &str) -> Res<Value> {
         "stashes": stashes,
         "branches": branches,
         "submodules": submodules(wt),
-        "operation": operation(wt),
+        "operation": crate::git::operation(wt).ok().flatten(),
     }))
 }
 
@@ -360,12 +379,6 @@ fn with_files<'a>(base: &[&'a str], f: &'a [String]) -> Vec<&'a str> {
     args.push("--");
     args.extend(f.iter().map(String::as_str));
     args
-}
-
-fn conflicted(wt: &str) -> String {
-    git(wt, &["diff", "--name-only", "--diff-filter=U"])
-        .map(|s| s.lines().collect::<Vec<_>>().join(", "))
-        .unwrap_or_default()
 }
 
 fn clean_tree(wt: &str) -> Res<()> {
@@ -402,9 +415,8 @@ pub fn stage(wt: &str, f: &Files) -> Res<Value> {
 
 pub fn unstage(wt: &str, f: &Files) -> Res<Value> {
     let all = vec![".".to_string()];
-    let unborn = head(wt).is_none();
-    match (f, unborn) {
-        (Files::All, false) => run(wt, &["reset", "-q"])?,
+    match (f, unborn(wt)?) {
+        (Files::All, false) => run(wt, &["reset", "-q", "--", "."])?,
         (Files::Some(f), false) => run(wt, &with_files(&["reset", "-q"], f))?,
         (Files::All, true) => run(
             wt,
@@ -419,9 +431,10 @@ pub fn unstage(wt: &str, f: &Files) -> Res<Value> {
 }
 
 pub fn discard(wt: &str, f: &Files) -> Res<Value> {
-    let unborn = head(wt).is_none();
+    let unborn = unborn(wt)?;
     let list = match f {
         Files::All => {
+            no_operation(wt)?;
             if unborn {
                 run(wt, &["rm", "-r", "-f", "-q", "--ignore-unmatch", "--", "."])?;
             } else {
@@ -444,7 +457,7 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
             paths.push(o);
         }
         for one in paths {
-            let in_head = !unborn && git(wt, &["cat-file", "-e", &format!("HEAD:{one}")]).is_some();
+            let in_head = !unborn && !run(wt, &["ls-tree", "HEAD", "--", &one])?.is_empty();
             if in_head {
                 run(
                     wt,
@@ -555,20 +568,94 @@ pub fn fetch(wt: &str) -> Res<Value> {
     reply(wt, None)
 }
 
+fn writes(refspec: &str, branch: &str) -> bool {
+    let Some((_, to)) = refspec.rsplit_once(':') else {
+        return false;
+    };
+    let name = format!("refs/heads/{branch}");
+    match to.split_once('*') {
+        Some((before, after)) => {
+            name.len() >= before.len() + after.len()
+                && name.starts_with(before)
+                && name.ends_with(after)
+        }
+        None => name == to,
+    }
+}
+
+fn fetch_upstream(
+    wt: &str,
+    remote: &str,
+    wanted: &[&str],
+    config: &dyn Fn(&[&str]) -> Option<String>,
+) -> Res<()> {
+    let refspecs = config(&["--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
+    // Git refuses a refspec that writes to a branch that is checked out.
+    let local = |l: &str| l.contains(":refs/heads/") || l.contains(":refs/*");
+    let taken = refspecs.lines().any(local)
+        && worktrees::entries(wt)
+            .iter()
+            .filter_map(|e| e.branch.as_deref())
+            .any(|b| refspecs.lines().any(|l| writes(l, b)));
+    if !taken {
+        return run(wt, &["fetch", "-q"]).map(drop);
+    }
+    let mut args = vec!["fetch", "-q", "--refmap=", "--", remote];
+    args.extend(wanted);
+    run(wt, &args).map(drop)
+}
+
 pub fn pull(wt: &str) -> Res<Value> {
     let b = crate::git::current_branch(wt).ok_or_else(|| conflict("HEAD is detached"))?;
-    if upstream(wt).is_none() {
-        return Err(conflict(format!("{b} has no upstream branch")));
-    }
-    if let Err(e) = run(wt, &["pull", "--no-rebase", "--no-edit", "-q"]) {
-        let files = conflicted(wt);
-        if files.is_empty() {
-            return Err(e);
-        }
-        let _ = git_out(wt, &["merge", "--abort"]);
+    let up = upstream(wt).ok_or_else(|| conflict(format!("{b} has no upstream branch")))?;
+    no_operation(wt)?;
+    let config = |args: &[&str]| git(wt, &[&["config"], args].concat());
+    let remote = config(&["--get", &format!("branch.{b}.remote")]).unwrap_or_default();
+    let wanted = config(&["--get-all", &format!("branch.{b}.merge")]).unwrap_or_default();
+    let wanted: Vec<&str> = wanted.lines().collect();
+    fetch_upstream(wt, &remote, &wanted, &config)?;
+    if crate::git::current_branch(wt).as_deref() != Some(b.as_str()) {
         return Err(conflict(format!(
-            "merge conflicts in {files}; the pull was aborted"
+            "{b} was left while the pull was fetching"
         )));
+    }
+    let options = config(&["--get", &format!("branch.{b}.mergeOptions")]).unwrap_or_default();
+    let log = options
+        .split_whitespace()
+        .rfind(|o| *o == "--log" || *o == "--no-log" || o.starts_with("--log="));
+    let got = crate::git::fetched(wt, &remote, &wanted, log).map_err(conflict)?;
+    if got.heads.is_empty() {
+        return Err(conflict(format!(
+            "the upstream branch {up} is no longer on the remote"
+        )));
+    }
+    let mut args = vec!["merge", "--no-edit", "-q"];
+    // As in `git pull --no-rebase`, which merges even when this setting says `only`.
+    if unborn(wt)? || config(&["--get", "pull.ff"]).as_deref() == Some("only") {
+        args.push("--ff");
+    } else {
+        match config(&["--type=bool", "--get", "pull.ff"]).as_deref() {
+            Some("true") => args.push("--ff"),
+            Some("false") => args.push("--no-ff"),
+            _ => {}
+        }
+    }
+    if !got.message.is_empty() {
+        // The message already has the list of commits that `merge.log` asks for.
+        args.extend(["--no-log", "-m", &got.message]);
+    }
+    let heads: Vec<&str> = got.heads.iter().map(String::as_str).collect();
+    args.extend(&heads);
+    all_or_nothing(wt, &args, &heads, "pull").map_err(conflict)?;
+    if config(&["--type=bool", "--get", "submodule.recurse"]).as_deref() == Some("true") {
+        run(
+            wt,
+            &["submodule", "update", "--recursive", "--checkout", "-q"],
+        )
+        .map_err(|(c, e)| {
+            let done = "the pull is done, but its submodules could not be updated";
+            (c, format!("{done}: {e}"))
+        })?;
     }
     reply(wt, None)
 }
@@ -602,17 +689,9 @@ pub fn merge(wt: &str, b: &Value) -> Res<Value> {
     if resolves(wt, rev).is_none() {
         return Err((404, format!("unknown revision {rev}")));
     }
+    no_operation(wt)?;
     clean_tree(wt)?;
-    if let Err(e) = run(wt, &["merge", "--no-edit", rev]) {
-        let files = conflicted(wt);
-        let _ = git_out(wt, &["merge", "--abort"]);
-        if files.is_empty() {
-            return Err(e);
-        }
-        return Err(conflict(format!(
-            "merge conflicts in {files}; the merge was aborted"
-        )));
-    }
+    all_or_nothing(wt, &["merge", "--no-edit", rev], &[rev], "merge").map_err(conflict)?;
     reply(wt, None)
 }
 
@@ -625,11 +704,17 @@ pub fn stash(wt: &str, b: &Value) -> Res<Value> {
         {
             return Err(conflict("no stash to pop"));
         }
-        run(wt, &["stash", "pop", "-q"])?;
+        run(wt, &["stash", "pop", "-q"]).map_err(|(code, e)| {
+            match crate::git::conflicted(wt).as_str() {
+                "" => (code, e),
+                files => (code, format!("conflicts in {files}; the stash is kept")),
+            }
+        })?;
     } else {
         if entries(wt)?.is_empty() {
             return Err(conflict("nothing to stash"));
         }
+        no_operation(wt)?;
         run(wt, &["stash", "push", "-u", "-q"])?;
     }
     reply(wt, None)
@@ -641,6 +726,7 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         return Err(bad("sha must be 4-64 hex digits"));
     }
     let full = resolves(wt, sha).ok_or_else(|| (404, format!("unknown commit {sha}")))?;
+    no_operation(wt)?;
     clean_tree(wt)?;
     let parents = git(wt, &["rev-list", "--parents", "-n", "1", &full])
         .map(|s| s.split_whitespace().count().saturating_sub(1))
@@ -650,16 +736,7 @@ pub fn revert(wt: &str, b: &Value) -> Res<Value> {
         args.extend(["-m", "1"]);
     }
     args.push(&full);
-    if let Err(e) = run(wt, &args) {
-        let files = conflicted(wt);
-        let _ = git_out(wt, &["revert", "--abort"]);
-        if files.is_empty() {
-            return Err(e);
-        }
-        return Err(conflict(format!(
-            "conflicts in {files}; the revert was aborted"
-        )));
-    }
+    all_or_nothing(wt, &args, &[&full], "revert").map_err(conflict)?;
     reply(wt, head(wt))
 }
 

@@ -1005,6 +1005,7 @@ pub struct ResumePlan {
     pub r#where: &'static str,
     pub pane: Option<String>,
     pub session: Option<String>,
+    pub relaunch: Option<crate::delegation::Relaunch>,
 }
 
 impl ResumePlan {
@@ -1013,7 +1014,24 @@ impl ResumePlan {
     }
 
     pub fn shell(&self) -> Result<String, String> {
-        crate::util::shell_line(Some(&self.cwd), &self.argv, crate::util::uses_powershell())
+        let ps = crate::util::uses_powershell();
+        crate::util::shell_line_with(&self.env(), &self.cwd, &self.argv, ps)
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        self.relaunch
+            .as_ref()
+            .map(crate::delegation::Relaunch::shell_env)
+            .unwrap_or_default()
+    }
+
+    fn command(&self) -> String {
+        self.env()
+            .iter()
+            .map(|(k, v)| format!("{k}={}", shell_quote(v)))
+            .chain(self.argv.iter().map(|a| shell_quote(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -1044,6 +1062,7 @@ pub fn resume_plan(
         r#where: "here",
         pane: None,
         session: None,
+        relaunch: None,
     };
     if let Some(pid) = l.pid {
         if let (Launch::Attach, Some(p)) = (launch, &l.pane) {
@@ -1065,6 +1084,14 @@ pub fn resume_plan(
             l.cwd
         ));
     }
+    let reg = Registry::open(&ctx.state_dir)?;
+    let task = crate::tasks::of_line(&reg, &l.id)
+        .map_err(|(_, e)| e)?
+        .filter(|t| !t.from_session());
+    let again =
+        crate::delegation::relaunch(ctx, &reg, l.agent, task.as_ref(), &l.launch_args, &l.cwd)?;
+    plan.argv = crate::resume_argv(l.agent, &l.session_id, &again.flags);
+    plan.relaunch = Some(again);
     let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let sock = ctx.tmux.as_ref().is_some_and(|t| t.socket.is_some());
     (plan.r#where, plan.pane) = match &l.held_pane {
@@ -1094,8 +1121,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         ctx,
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
-    let argv: Vec<String> = plan.argv.iter().map(|a| shell_quote(a)).collect();
-    let cmd = format!("{}; {}", argv.join(" "), crate::util::SHELL_FALLBACK);
+    let cmd = format!("{}; {}", plan.command(), crate::util::SHELL_FALLBACK);
     match plan.r#where {
         "tmux-pane" => {
             let pane = plan.pane.clone().unwrap_or_default();
@@ -1115,6 +1141,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         _ => {
             let err = std::process::Command::new(&plan.argv[0])
                 .args(&plan.argv[1..])
+                .envs(plan.env())
                 .current_dir(&plan.cwd)
                 .exec();
             return Err(format!("exec {}: {err}", plan.argv[0]));
@@ -1246,6 +1273,7 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
     );
     let err = std::process::Command::new(&plan.argv[0])
         .args(&plan.argv[1..])
+        .envs(plan.env())
         .current_dir(&plan.cwd)
         .exec();
     Err(format!("exec {}: {err}", plan.argv[0]))
@@ -1254,11 +1282,13 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
 pub fn status(ctx: &Ctx, lines: &[Line]) -> Value {
     let count = |s: &str| lines.iter().filter(|l| l.state == s).count();
     let rss: u64 = lines.iter().filter_map(|l| l.rss).sum();
+    let link = crate::sync::link(&ctx.state_dir, ctx.probe);
     let mut v = json!({
         "stationId": ctx.config.station_id,
         "version": env!("CARGO_PKG_VERSION"),
-        "apiConnected": false,
-        "outboxPending": 0,
+        "apiConnected": link.as_ref().is_some_and(|l| l.connected),
+        "outboxPending": link.as_ref().map_or(0, |l| l.waiting),
+        "apiBehind": link.as_ref().is_some_and(|l| l.behind),
         "activeCount": count(crate::wire::STATE_ACTIVE),
         "idleCount": count(crate::wire::STATE_IDLE),
         "heldCount": count(crate::wire::STATE_HELD),
@@ -1267,6 +1297,9 @@ pub fn status(ctx: &Ctx, lines: &[Line]) -> Value {
         "duplicates": lines.iter().filter(|l| l.duplicate).map(|l| l.id.clone()).collect::<Vec<_>>(),
         "agentRssBytes": rss,
     });
+    if let Some(ms) = link.and_then(|l| l.lost_ms) {
+        v["apiLostAt"] = json!(crate::util::format_rfc3339(ms));
+    }
     if let Some((total, avail)) = mem_bytes() {
         v["memTotalBytes"] = json!(total);
         if let Some(a) = avail {
@@ -1358,6 +1391,15 @@ pub fn status_line(v: &Value) -> String {
     if d > 0 {
         s.push_str(&format!("; {d} DUPLICATE(S)"));
     }
+    if v["apiBehind"] == true {
+        s.push_str("; not synced with the API");
+        if let Some(t) = v["apiLostAt"].as_str() {
+            s.push_str(&format!(" since {t}"));
+        }
+        if n("outboxPending") > 0 {
+            s.push_str(&format!(", {} updates waiting", n("outboxPending")));
+        }
+    }
     if let Some(m) = memory_line(v) {
         s.push_str(&format!("\n{m}"));
     }
@@ -1366,6 +1408,19 @@ pub fn status_line(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_status_line_says_when_the_station_is_behind_its_api() {
+        let line = |behind: bool| {
+            status_line(&json!({
+                "stationId": "vm", "apiBehind": behind,
+                "outboxPending": 12, "apiLostAt": "2026-12-30T10:00:00Z",
+            }))
+        };
+        let behind = "; not synced with the API since 2026-12-30T10:00:00Z, 12 updates waiting";
+        assert!(line(true).ends_with(behind));
+        assert!(!line(false).contains("synced"));
+    }
+
     #[test]
     fn strip_deleted_drops_the_kernel_suffix_of_a_replaced_binary() {
         assert_eq!(super::strip_deleted("/x/overseer (deleted)"), "/x/overseer");

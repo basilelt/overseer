@@ -777,6 +777,62 @@ fn instructions(file_tasks: bool) -> String {
     format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. To hand work to an agent of another CLI or provider, look at list_agents, then delegate_task it and await_task its result (cancel_task stops it); send_session_message talks to a running session that is not your task. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
 }
 
+pub const TOOL_NAMES: &[&str] = &[
+    "list_tasks",
+    "get_task",
+    "create_task",
+    "cast_vote",
+    "set_task_dependencies",
+    "prioritize_task",
+    "send_message",
+    "read_messages",
+    "find_overlaps",
+    "capture_proof",
+    "attach_proof",
+    "list_proofs",
+    "update_task_progress",
+    "set_task_status",
+    "list_review_comments",
+    "resolve_review_comment",
+    "list_sessions",
+    "get_session_brief",
+    "list_agents",
+    "delegate_task",
+    "await_task",
+    "cancel_task",
+    "send_session_message",
+    "list_projects",
+    "list_worktrees",
+    "list_layout",
+    "propose_organization",
+];
+
+const CAPPED_TOOLS: &[&str] = &[
+    "list_tasks",
+    "get_task",
+    "read_messages",
+    "find_overlaps",
+    "list_proofs",
+    "list_review_comments",
+    "list_sessions",
+    "get_session_brief",
+    "list_agents",
+    "await_task",
+    "list_projects",
+    "list_worktrees",
+    "list_layout",
+    "update_task_progress",
+    "set_task_status",
+    "cast_vote",
+];
+
+pub fn pre_approved(capped: bool) -> Vec<&'static str> {
+    if capped {
+        return CAPPED_TOOLS.to_vec();
+    }
+    TOOL_NAMES.to_vec()
+}
+
 fn all_tools(file_tasks: bool, call: &mut Call) -> Value {
     let mut list = tools(file_tasks);
     if let Ok((200, Value::Array(ext))) = call("GET", "/v1/extensions/tools", None) {
@@ -985,6 +1041,24 @@ mod tests {
 
     fn ok(_: &str, _: &str) -> (u16, Value) {
         (200, json!({"id": "T1", "project": "/p"}))
+    }
+
+    #[test]
+    fn the_tools_approved_in_advance_are_the_built_in_ones() {
+        let built_in = tools(true);
+        let names: Vec<&str> = built_in
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, pre_approved(false));
+        for t in pre_approved(true) {
+            assert!(names.contains(&t), "{t}");
+        }
+        for t in ["delegate_task", "send_session_message", "create_task"] {
+            assert!(!pre_approved(true).contains(&t), "{t}");
+        }
     }
 
     #[test]
