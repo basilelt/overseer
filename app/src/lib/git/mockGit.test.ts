@@ -126,6 +126,15 @@ describe('mock worktrees', () => {
     expect(refs).not.toContain('sb/claude/1021-1412');
   });
 
+  it('refuses to clean up a worktree git gave no answer about, as the daemon does', async () => {
+    const { m, g } = setup();
+    const w = (await g.worktrees(PROJECT)).worktrees.find((x) => x.branch === 'sb/claude/1021-1412')!;
+    expect(m.git.plan(w, true).refused).toBeNull();
+    expect(m.git.plan({ ...w, dirty: null, changes: null }, true).refused).toBe('could not check for uncommitted changes: git gave no answer');
+    expect(m.git.plan({ ...w, unpushed: null }, true).refused).toBe('could not check for unpushed commits: git gave no answer');
+    expect(m.git.plan({ ...w, state: 'missing', unpushed: 2 }, true).refused).toMatch(/2 commits/);
+  });
+
   it('creates worktrees with sb/ and task/ names and suffixes taken names', async () => {
     const { g, events } = setup();
     const p = await g.graph(PROJECT, { limit: 10 });
