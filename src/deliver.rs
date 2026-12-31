@@ -1191,6 +1191,9 @@ mod tests {
         ));
         assert!(!question_on("> fix it\n  and test it\nDone\n> \n"));
         assert!(!question_on("tick\ntick\n"));
+        assert!(!question_on(
+            "Done\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-5 · 97% left\n"
+        ));
         assert!(!question_on(&format!(
             "❯ 1. Fix the login\n● Do you trust this input? It was not checked.\n{line}\n❯ \n{line}\n"
         )));

@@ -450,38 +450,38 @@ pub fn empty_box(screen: &str) -> bool {
 }
 
 /// A list of choices with the cursor on one of them: another choice sits right above or under it.
+/// An input box holds a dim hint, or text between two rules.
 pub fn choice_open(screen: &str) -> bool {
     let lines = cells(screen);
-    let rows: Vec<(usize, String)> = lines
-        .iter()
-        .map(|l| {
-            let t = trim_box(l);
-            let skipped = l
-                .iter()
-                .take_while(|c| c.c.is_whitespace() || BOX.contains(&c.c))
-                .count();
-            (skipped, t.iter().map(|c| c.c).collect::<String>())
-        })
-        .filter(|(_, t)| !t.is_empty())
-        .collect();
-    let from = rows.len().saturating_sub(12);
-    let Some(at) = (from..rows.len())
+    let shown = (0..lines.len())
         .rev()
-        .find(|&i| rows[i].1.starts_with(MARKERS))
-    else {
+        .filter(|&i| !trim_box(&lines[i]).is_empty());
+    let marked = shown
+        .take(12)
+        .find(|&i| MARKERS.contains(&trim_box(&lines[i])[0].c));
+    let Some(at) = marked else {
         return false;
     };
-    let (col, chosen) = &rows[at];
-    let text = chosen[chosen.chars().next().map_or(0, char::len_utf8)..].trim_start();
-    if text.is_empty() {
+    let start = |l: &[Cell]| {
+        l.iter()
+            .position(|c| !c.c.is_whitespace() && !BOX.contains(&c.c))
+    };
+    let text = |l: &[Cell]| trim_box(l).iter().map(|c| c.c).collect::<String>();
+    let Some(marker) = start(&lines[at]) else {
+        return false;
+    };
+    let after = &lines[at][marker + 1..];
+    let Some(gap) = start(after) else {
+        return false;
+    };
+    let boxed = at > 0 && is_rule(&lines[at - 1]) && lines[at + 1..].iter().any(|l| is_rule(l));
+    if boxed || trim_box(after).iter().all(|c| c.dim || c.c.is_whitespace()) {
         return false;
     }
-    let text_col = col + chosen.chars().count() - text.chars().count();
-    let sibling = |i: usize| {
-        rows.get(i)
-            .is_some_and(|(c, t)| *c == text_col && numbered(t) == numbered(text))
-    };
-    sibling(at + 1) || at > 0 && sibling(at - 1)
+    let listed = numbered(&text(after));
+    let sibling =
+        |l: &Vec<Cell>| start(l) == Some(marker + 1 + gap) && numbered(&text(l)) == listed;
+    lines.get(at + 1).is_some_and(sibling) || at > 0 && sibling(&lines[at - 1])
 }
 
 /// A trust question that ends the screen.
@@ -610,6 +610,23 @@ mod tests {
         assert!(!menu_open(""));
         let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
         assert!(!menu_open(&old));
+    }
+
+    #[test]
+    fn an_input_box_is_not_a_list_of_choices() {
+        for idle in [
+            "• Done\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-5 · 97% left\n"
+                .to_string(),
+            "Done\n\n› half typed\n\n  gpt-5 · 97% left\n".into(),
+            "Done\n> \x1b[2mType a message\x1b[0m\n  ? for help\n".into(),
+            format!("Done\n{RULE}\n> also check the tests and\n  the docs\n{RULE}\n"),
+            String::new(),
+        ] {
+            assert!(!choice_open(&idle), "{idle}");
+        }
+        assert!(choice_open("Go?\n> Yes, go on\n  No\n"));
+        assert!(choice_open("Go?\n  Yes\n> No\n\n  esc Cancel\n"));
+        assert!(choice_open("Go?\n│ > 1. Yes │\n│   2. No  │\n"));
     }
 
     #[test]
