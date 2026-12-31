@@ -479,11 +479,13 @@ export class MockGit {
     const refuse = (refused: string): CleanupPlan => ({ dryRun, id: w.id, refused, remove: [], keep: [] });
     if (w.kind === 'main') return refuse('this is the main checkout');
     if (w.kind === 'orphan') return refuse('created outside Overseer: not touched');
-    if (w.state === 'missing') return { dryRun, id: w.id, refused: null, remove: [{ kind: 'prune', path: w.path }], keep: [] };
     if (w.locked) return refuse('the worktree is locked');
     if (w.state === 'in_use') return refuse(w.lines.length ? `in use by ${w.lines[0].agent} (${w.lines[0].id})` : 'in use');
-    if (w.dirty) return refuse(`${w.changes} uncommitted change${w.changes === 1 ? '' : 's'}`);
+    if (w.changes === null) return refuse('could not check for uncommitted changes: git gave no answer');
+    if (w.changes) return refuse(`${w.changes} uncommitted change${w.changes === 1 ? '' : 's'}`);
+    if (w.unpushed === null) return refuse('could not check for unpushed commits: git gave no answer');
     if (w.unpushed > 0) return refuse(`${w.unpushed} commit${w.unpushed === 1 ? '' : 's'} not pushed or merged`);
+    if (w.state === 'missing') return { dryRun, id: w.id, refused: null, remove: [{ kind: 'prune', path: w.path }], keep: [] };
     const remove: PlanItem[] = [{ kind: 'worktree', path: w.path }];
     const keep: PlanItem[] = [];
     if (w.branch && w.merged) remove.push({ kind: 'branch', name: w.branch });
@@ -504,7 +506,8 @@ export class MockGit {
       this.host.emit('git.changed', { project: w.project });
       return plan;
     }
-    if (w.dirty) throw new DaemonError(409, `${w.changes} uncommitted changes in ${w.path}`);
+    if (w.changes === null) throw new DaemonError(409, 'could not check for uncommitted changes: git gave no answer');
+    if (w.changes) throw new DaemonError(409, `${w.changes} uncommitted changes in ${w.path}`);
     if (kind === 'merge-base') {
       w.behind = 0;
       w.ahead = (w.ahead ?? 0) + 1;
@@ -515,7 +518,7 @@ export class MockGit {
     const s = String(body?.sha ?? '');
     if (!/^[0-9a-f]{4,64}$/i.test(s)) throw new DaemonError(400, 'sha must be 4-64 hex digits');
     w.ahead = (w.ahead ?? 0) + 1;
-    w.unpushed += 1;
+    w.unpushed = (w.unpushed ?? 0) + 1;
     w.lastActivityAt = new Date().toISOString();
     this.host.emit('worktree.updated', { project: w.project });
     return { commit: sha(rng(hashStr(s + w.id))), worktree: structuredClone(w) };

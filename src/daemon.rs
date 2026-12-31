@@ -1573,6 +1573,7 @@ pub fn run(
     let adopted = crate::upgrade::resume(saved, &state_dir);
     crate::pasted::load(&state_dir);
     crate::first::load(&state_dir);
+    crate::typed::load(&state_dir);
     if restarted {
         crate::deliver::resume_first();
     }

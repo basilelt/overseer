@@ -99,6 +99,32 @@ pub fn was_entered(label: &str, job: &str) -> bool {
     })
 }
 
+/// The job whose Enter was pressed here before this daemon started, in whatever process ran then.
+pub fn last_entered(label: &str) -> Option<Pasted> {
+    store(|s| s.map.get(label).filter(|p| p.entered).cloned())
+}
+
+/// The job is recorded as delivered, so its text needs no trace here any more.
+pub fn done(job: &str) {
+    drop_jobs(|_, j| j == job);
+}
+
+/// Like `done`, for a job that other terminals get too.
+pub fn done_in(label: &str, job: &str) {
+    drop_jobs(|l, j| l == label && j == job);
+}
+
+fn drop_jobs(gone: impl Fn(&str, &str) -> bool) {
+    store(|s| {
+        let had = s.map.len();
+        s.map
+            .retain(|l, p| !p.job.as_deref().is_some_and(|j| gone(l, j)));
+        if s.map.len() < had && s.saved {
+            s.save();
+        }
+    });
+}
+
 pub fn entered(label: &str) {
     store(|s| {
         if let Some(p) = s.map.get_mut(label) {

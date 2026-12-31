@@ -9,7 +9,7 @@ use crate::status;
 use crate::tasks::{self, Task};
 use crate::util::{format_rfc3339, ulid};
 use crate::Ctx;
-use rusqlite::{params, Row};
+use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -114,12 +114,6 @@ pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
     sql(rows.collect())
 }
 
-static UNMARKED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
-
-fn unmarked<T>(f: impl FnOnce(&mut BTreeSet<String>) -> T) -> T {
-    f(&mut UNMARKED.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
 // A message that was typed but could not be marked is remembered, so it is not typed again.
 pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
     for m in ms {
@@ -128,28 +122,36 @@ pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
             [&m.id],
         );
         match r {
-            Ok(_) => unmarked(|s| s.remove(&m.id)),
+            Ok(_) => crate::typed::remove(&m.id),
             Err(e) => {
                 crate::dlog::line("warn", &format!("message {} not marked: {e}", m.id));
-                unmarked(|s| s.insert(m.id.clone()))
+                crate::typed::add(std::slice::from_ref(&m.id));
             }
         };
+        crate::pasted::done(&m.id);
     }
 }
 
-/// The agent got these messages with its first prompt.
+/// The agent got these texts, though the daemon that typed them did not write it down.
 pub fn typed(dir: &Path, ids: &[String]) {
+    crate::typed::add(ids);
     let Ok(reg) = Registry::open(dir) else {
         return;
     };
     for id in ids {
         let m = reg
             .conn
-            .query_row(&format!("{MSG_SELECT} WHERE m.id = ?1"), [id], msg_row);
-        if let Ok(mut m) = m {
-            mark_delivered(&reg, std::slice::from_ref(&m));
-            m.delivered = true;
-            publish("task.message", json!({"message": m.to_json()}));
+            .query_row(&format!("{MSG_SELECT} WHERE m.id = ?1"), [id], msg_row)
+            .optional();
+        match m {
+            Ok(Some(mut m)) => {
+                mark_delivered(&reg, std::slice::from_ref(&m));
+                m.delivered = true;
+                publish("task.message", json!({"message": m.to_json()}));
+            }
+            Ok(None) if id.starts_with("review:") || crate::review::is_queued(&reg, id) => {}
+            Ok(None) => crate::typed::remove(id),
+            Err(_) => {}
         }
     }
 }
@@ -502,7 +504,11 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
     }
     if let Some(term) = target.live_term() {
         m.held = hand_over(reg, id, &term, Some(&m.id)).err();
-        m.delivered = m.held.is_none();
+        // Another sender can have handed this one over before a later one was held.
+        m.delivered = m.held.is_none() || !undelivered(reg, id)?.iter().any(|w| w.id == m.id);
+        if m.delivered {
+            m.held = None;
+        }
     }
     publish("task.message", json!({"message": m.to_json()}));
     Ok(m)
@@ -514,10 +520,15 @@ fn hand_over(
     term: &std::sync::Arc<crate::term::Term>,
     posting: Option<&str>,
 ) -> Result<(), String> {
+    if posting.is_none() {
+        if let Some(why) = crate::deliver::still_held(&Channel::Term(term.clone()), None) {
+            return Err(why.to_string());
+        }
+    }
     let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
         let _active = crate::deliver::active().map_err(|e| e.to_string())?;
-        if !unmarked(|s| s.contains(&m.id)) {
+        if !crate::typed::has(&m.id) {
             to.send(&delivery_text(&m), None, "", Some(&m.id))
                 .map_err(|e| e.to_string())?;
         }

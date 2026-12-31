@@ -139,8 +139,8 @@
       {/if}
       <div class="sync">
         <button class="btn" onclick={() => scm.fetch()} disabled={busy}><RefreshCw size={12} />{gt('sc.fetch')}</button>
-        <button class="btn" onclick={() => scm.pull()} disabled={busy || !s.upstream}><ArrowDown size={12} />{gt('sc.pull')}{#if s.behind}<span class="n">{s.behind}</span>{/if}</button>
-        <button class="btn" onclick={() => scm.push()} disabled={busy || !s.branch}><ArrowUp size={12} />{s.upstream ? gt('sc.push') : gt('sc.publish')}{#if s.upstream && s.ahead}<span class="n">{s.ahead}</span>{/if}</button>
+        <button class="btn" onclick={() => scm.pull()} disabled={busy || !s.upstream}><ArrowDown size={12} />{gt('sc.pull')}{#if s.behind !== 0}<span class="n">{s.behind ?? '?'}</span>{/if}</button>
+        <button class="btn" onclick={() => scm.push()} disabled={busy || !s.branch}><ArrowUp size={12} />{s.upstream ? gt('sc.push') : gt('sc.publish')}{#if s.upstream && s.ahead !== 0}<span class="n">{s.ahead ?? '?'}</span>{/if}</button>
       </div>
       {#if s.operation}<p class="op">{gt(`sc.op.${s.operation}`)}</p>{/if}
     </div>
@@ -220,7 +220,7 @@
       {#if s.branch !== s.base}<button class="btn ghost" onclick={() => scm.merge(s.base)} disabled={busy}>{gt('mergeBase', { base: s.base })}</button>{/if}
       <button class="btn ghost" aria-haspopup="menu" onclick={mergeMenu} disabled={busy || s.branches.length < 2}>{gt('sc.merge')}</button>
       <button class="btn ghost" onclick={() => scm.stash()} disabled={busy || !total}>{gt('sc.stash')}</button>
-      {#if s.stashes}<button class="btn ghost" onclick={() => scm.pop()} disabled={busy}>{gt('sc.pop', { n: s.stashes })}</button>{/if}
+      {#if s.stashes !== 0}<button class="btn ghost" onclick={() => scm.pop()} disabled={busy}>{gt('sc.pop', { n: s.stashes ?? '?' })}</button>{/if}
     </div>
     {/if}
   {/if}
