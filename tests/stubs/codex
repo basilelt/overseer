@@ -43,8 +43,10 @@ if [ -e "$SB_STUB_LOG.hold" ]; then
   read -r _
 fi
 if [ -n "${SB_STUB_PROMPTS:-}" ] && [ -z "$resuming" ]; then
-  for a in "$@"; do last=$a; done
-  case ${last:--} in -*|*=*) ;; *) takes "$last"; hook SessionStart ;; esac
+  dashes=
+  for a in "$@"; do last=$a; [ "$a" = "--" ] && dashes=1; done
+  [ -n "$dashes" ] || case ${last:--} in -*|*=*) last= ;; esac
+  case $last in '') ;; *) takes "$last"; hook SessionStart ;; esac
 fi
 printf 'codex ready\r\n'
 if [ -n "${SB_STUB_TRUST:-}" ]; then

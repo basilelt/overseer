@@ -1573,19 +1573,21 @@ mod tests {
         let line = |sec: u32, t: &str, p: Value| {
             json!({"timestamp": ts(sec), "type": t, "payload": p}).to_string() + "\n"
         };
-        let edit = json!({"type": "custom_tool_call", "call_id": "e", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: a.txt\n+x\n*** End Patch"});
+        let edit = |id: &str, file: &str| json!({"type": "custom_tool_call", "call_id": id, "name": "apply_patch", "input": format!("*** Begin Patch\n*** Update File: {file}\n+x\n*** End Patch")});
         let run = |id: &str, cmd: &str| json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": json!({"cmd": cmd}).to_string()});
         let out =
             |id: &str| json!({"type": "function_call_output", "call_id": id, "output": "text"});
         let failed = |id: &str| json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": "failed"}});
         let path = tmp_dir("codex-late-test").join("t.jsonl");
         let mut text = [
-            line(1, "response_item", edit),
+            line(1, "response_item", edit("e", "a.txt")),
             line(1, "response_item", out("e")),
             line(2, "response_item", run("a", "make test")),
             line(3, "response_item", out("a")),
             line(4, "event_msg", failed("b")),
             line(4, "event_msg", json!({"type": "task_started"})),
+            line(4, "response_item", edit("f", "b.txt")),
+            line(4, "response_item", out("f")),
             line(5, "response_item", run("b", "pnpm vitest")),
             line(6, "response_item", out("b")),
         ]
@@ -1598,16 +1600,20 @@ mod tests {
                 .map(|e| format!("{} {}", e["id"], e["state"]).replace('"', ""))
                 .collect::<Vec<_>>()
         };
-        let stats = || edit_stats("codex", &path).into_values().collect::<Vec<_>>();
+        let fails = || {
+            let all = edit_stats("codex", &path);
+            let of = |f: &str| all.iter().find(|(p, _)| p.ends_with(f)).unwrap().1 .1;
+            [of("a.txt"), of("b.txt")]
+        };
         assert_eq!(since(5), ["b done"], "an end in an earlier turn is dropped");
-        assert_eq!(stats(), [(1, 0)]);
+        assert_eq!(fails(), [0, 0]);
         text += &line(8, "event_msg", failed("a"));
         std::fs::write(&path, &text).unwrap();
         assert_eq!(since(6), ["a failed"]);
-        assert_eq!(stats(), [(1, 1)], "another run in between changes nothing");
+        assert_eq!(fails(), [1, 0], "another run in between changes nothing");
         text += &line(9, "event_msg", failed("a"));
         std::fs::write(&path, &text).unwrap();
-        assert_eq!(stats(), [(1, 1)], "a run told to have failed twice");
+        assert_eq!(fails(), [1, 0], "a run told to have failed twice");
     }
 
     #[test]

@@ -566,12 +566,35 @@ pub fn is_exec(argv: &[String]) -> bool {
 // The first message of a new session, when it is part of the command.
 pub fn prompt_of(argv: &[String]) -> Option<&str> {
     let rest = args(argv)?;
-    let Some(first) = subcommand(rest) else {
-        let at = rest.iter().position(|a| a == "--")?;
-        return rest.get(at + 1).map(String::as_str);
-    };
-    let reads_on = matches!(first, "resume" | "fork" | "exec" | "e" | "review");
-    (!reads_on && !NOT_SESSIONS.contains(&first)).then_some(first)
+    let words = positionals(rest);
+    let first = *words.first()?;
+    let dashed = rest.iter().position(|a| a == "--");
+    if dashed.is_some_and(|i| rest.get(i + 1).is_some_and(|a| std::ptr::eq(a, first))) {
+        return Some(first);
+    }
+    match first.as_str() {
+        "fork" if rest.iter().any(|a| a == "--last") => words.get(1).map(|w| w.as_str()),
+        "fork" => words.get(2).map(|w| w.as_str()),
+        "resume" | "exec" | "e" | "review" => None,
+        first => (!NOT_SESSIONS.contains(&first)).then_some(first),
+    }
+}
+
+fn positionals(rest: &[String]) -> Vec<&String> {
+    let mut out = vec![];
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.extend(it);
+            break;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            it.next();
+        } else if !a.starts_with('-') {
+            out.push(a);
+        }
+    }
+    out
 }
 
 // `codex resume` alone shows a list: which session it reopens is not known before something is sent.
@@ -641,6 +664,10 @@ mod tests {
             ("codex resume --last", None, false),
             ("codex resume some-id", None, false),
             ("codex fork some-id", None, false),
+            ("codex fork some-id hello", Some("hello"), false),
+            ("codex fork some-id -- -hello", Some("-hello"), false),
+            ("codex fork --last -m gpt hello", Some("hello"), false),
+            ("codex -- resume", Some("resume"), false),
             ("codex -m gpt -- -hello", Some("-hello"), false),
             ("codex --", None, false),
         ] {

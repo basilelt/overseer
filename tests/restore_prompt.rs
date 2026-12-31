@@ -189,13 +189,10 @@ fn a_hot_upgrade_keeps_codex_sessions_linked_to_their_terminals() {
     for (_, term) in &terms {
         wait_for(|| session_in(&app, term));
     }
-    let pid = app.ok("GET", "/v1/version", Value::Null)["epoch"].clone();
+    let epoch = app.ok("GET", "/v1/version", Value::Null)["epoch"].clone();
     let body = json!({"path": common::bin(), "force": true});
     assert_eq!(app.req("POST", "/v1/upgrade", body).0, 202);
-    wait_for(|| {
-        let (code, v) = app.req("GET", "/v1/version", Value::Null);
-        (code == 200 && v["epoch"] != pid).then_some(())
-    });
+    wait_for(|| common::version(&app.fx.sock).filter(|v| v["epoch"] != epoch));
     for (p, term) in &terms {
         let sid = wait_for(|| session_in(&app, term));
         assert_eq!(sid, session_about(&app, p));
@@ -386,14 +383,23 @@ fn a_session_of_another_program_is_not_taken_for_the_one_picked_in_the_list() {
 }
 
 #[test]
-fn a_fork_cut_off_before_it_was_matched_comes_back_with_the_list() {
+fn a_fork_is_matched_with_its_own_session_and_not_the_one_it_starts_from() {
     let mut app = app("rp-fork");
     let old = begun_elsewhere(&app, 4, "older words");
-    let term = started(&app, &["codex", "fork", &old, "branch words"]);
-    wait_for(|| log(&app).contains("branch words").then_some(()));
-    begun_elsewhere(&app, 5, "older words");
+    nap(3);
+    let fork = |words: &str| started(&app, &["codex", "fork", &old, words]);
+    let term = fork("branch words");
+    let sid = wait_for(|| session_in(&app, &term));
+    assert_eq!(sid, session_about(&app, "branch words"));
+    let cut = fork("more words");
+    wait_for(|| (times(&app, "more words") == 1).then_some(()));
     app.crash_and_restart();
-    assert_eq!(cmd(&app, &term), ["codex", "resume"]);
+    assert_eq!(cmd(&app, &term), ["codex", "resume", &sid]);
+    let c = cmd(&app, &cut);
+    let own = ["codex", "resume", &session_about(&app, "more words")];
+    assert!(c == own || c == ["codex", "resume"], "{c:?}");
+    nap(2);
+    assert_eq!(times(&app, "more words"), 1, "{}", log(&app));
 }
 
 #[test]

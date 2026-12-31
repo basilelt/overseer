@@ -561,7 +561,7 @@ mod tests {
         assert_eq!(prompt_of(&dashed).as_deref(), Some("- do it"));
         let tools = v(&["claude", "do it", "--tools", "Bash", "Read"]);
         assert_eq!(prompt_of(&tools).as_deref(), Some("do it"));
-        assert_eq!(prompt_of(&tools[2..]), None);
+        assert_eq!(prompt_of(&v(&["claude", "--tools", "Bash", "Read"])), None);
         assert_eq!(
             launch_flags(&v(&["--settings={\"a\": 1}", "x"])),
             v(&["--settings={\"a\": 1}"])

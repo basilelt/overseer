@@ -839,6 +839,33 @@ fn a_child_left_by_the_version_before_writes_nothing_to_the_log_of_the_new_one()
 }
 
 #[test]
+fn an_install_that_fails_leaves_the_version_before_its_log() {
+    let app = App::new("ext-faillog", json!({"autoConcurrency": 0}));
+    let go = app.fx.base.join("go");
+    let child = format!(
+        "[ -e {0} ] || setsid sh -c 'while [ ! -e {0} ]; do sleep 0.05; done; echo late >&2' </dev/null >/dev/null &\n",
+        go.display()
+    );
+    let serve = format!("while read l; do echo mark >&2; {ANSWER}; done\n");
+    named_ext(&app, "heir", &format!("{INIT}{child}{serve}"), json!([]));
+    let run = || app.ok("POST", "/v1/extensions/heir/commands/go", json!({}));
+    let shown = || app.ok("GET", "/v1/extensions/heir/log", Value::Null)["log"].to_string();
+    run();
+    wait(|| shown().contains("mark"));
+    let origins = app.fx.state.join("extension-origins.json");
+    std::fs::remove_file(&origins).unwrap();
+    std::fs::create_dir_all(origins.join("x")).unwrap();
+    let body = json!({"path": app.fx.base.join("src-heir"), "replace": true, "keepData": false});
+    assert_eq!(app.req("POST", "/v1/extensions/install", body).0, 500);
+    let before = shown().matches("mark").count();
+    assert!(before > 0, "the log is still there");
+    std::fs::write(&go, "").unwrap();
+    wait(|| shown().contains("late"));
+    run();
+    wait(|| shown().matches("mark").count() > before);
+}
+
+#[test]
 fn a_new_process_on_a_nearly_full_log_keeps_the_newest_lines() {
     let app = App::new("ext-nearlyfull", json!({"autoConcurrency": 0}));
     let body = format!("{INIT}echo started >&2\nwhile read l; do {ANSWER}; done\n");

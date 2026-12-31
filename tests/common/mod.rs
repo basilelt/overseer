@@ -552,6 +552,17 @@ pub fn exchange(
     (code, out.split_once("\r\n\r\n").unwrap().1.to_string())
 }
 
+// None while a daemon is replaced by its next version.
+pub fn version(sock: &Path) -> Option<Value> {
+    let mut s = UnixStream::connect(sock).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    serde_json::from_str(out.split_once("\r\n\r\n")?.1).ok()
+}
+
 pub const ADMIN: &str = "admin-for-tests";
 
 pub struct Api {

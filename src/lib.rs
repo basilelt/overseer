@@ -734,7 +734,7 @@ fn codex_found(
             .or_else(|| {
                 (0..procs.len())
                     .filter(free)
-                    .find(|j| procs[*j].1.contains(&t.id))
+                    .find(|j| procs[*j].1.contains(&t.id) && !codex::forks(&procs[*j].1))
             });
         if let Some(j) = hit {
             claimed.insert(j);
@@ -861,9 +861,11 @@ fn codex_found(
             owner[i] = Some(j);
         }
     }
+    // A fork names the session it starts from, and goes on in a new one.
+    let reopens = |argv: &[String]| codex::reopens(argv) && !codex::forks(argv);
     let idle: Vec<bool> = (0..procs.len())
         .map(|j| {
-            let new = words[j].is_none() && !codex::reopens(&procs[j].1);
+            let new = words[j].is_none() && !reopens(&procs[j].1);
             new && terms[j].as_ref().is_some_and(|x| x.told_nothing())
         })
         .collect();
@@ -873,20 +875,24 @@ fn codex_found(
         let t = &threads[i];
         let cwd = t.cwd.as_deref().unwrap_or_default();
         for (j, (pid, argv, start)) in procs.iter().enumerate() {
-            let other_kind = if codex::reopens(argv) {
+            let other_kind = if reopens(argv) {
                 t.headless && !argv.contains(&t.id)
             } else {
                 t.headless != exec[j]
             };
-            if idle[j] || other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            let other = match codex::forks(argv) {
+                true => argv.contains(&t.id),
+                false => names_other(argv, &t.id),
+            };
+            if idle[j] || other_kind || other || !in_cwd(*pid, cwd) {
                 continue;
             }
-            fits_new[i][j] = !codex::reopens(argv)
+            fits_new[i][j] = !reopens(argv)
                 && start
                     .zip(t.started_ms)
                     .is_none_or(|(s, c)| c + CODEX_SLACK_MS >= s);
-            fits_used[i][j] =
-                codex::reopens(argv) || start.is_none_or(|s| t.activity_ms + CODEX_SLACK_MS >= s);
+            fits_used[i][j] = reopens(argv)
+                || !codex::forks(argv) && start.is_none_or(|s| t.activity_ms + CODEX_SLACK_MS >= s);
         }
     }
     for (order, fits, stamp) in [(newest, &fits_new, true), (recent, &fits_used, false)] {
