@@ -1631,7 +1631,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         if task.is_some() && task != marks.task_id {
             reg.set_mark(&l.id, "task_id", task.as_deref())?;
         }
-        let in_limits = [Some(&l.id), l.term_id.as_ref()]
+        let in_limits = [Some(&l.id), l.term_id.as_ref(), task.as_ref()]
             .into_iter()
             .flatten()
             .any(|place| limited.contains(place));
