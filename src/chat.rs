@@ -902,6 +902,16 @@ impl Chat {
         });
     }
 
+    // A command that outlives its call has its output first and its end later.
+    fn refuse(&mut self, call: &str) {
+        let state = |i: usize| self.entries[i].v["tool"]["state"].as_str();
+        if self.pos(call).and_then(state) == Some("done") {
+            self.update(call, |v| v["tool"]["state"] = json!("failed"));
+        } else {
+            self.refused.insert(call.to_string());
+        }
+    }
+
     fn sync_sub(&mut self, id: &str) {
         let Some(s) = self.subs.get(id) else { return };
         let a = s.json();
@@ -1315,7 +1325,7 @@ impl Chat {
             }
             (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
                 if let Some(call) = codex_refused(p) {
-                    self.refused.insert(call.to_string());
+                    self.refuse(call);
                 }
                 let Some((text, images)) = codex_prompt(p) else {
                     return;
@@ -2490,6 +2500,44 @@ mod tests {
                 .collect();
             assert_eq!(shown, want);
         }
+    }
+
+    #[test]
+    fn a_codex_command_that_fails_after_its_first_output_shows_as_failed() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let call = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{\"cmd\":\"make\"}"}),
+            ) + &line(
+                "response_item",
+                json!({"type": "function_call_output", "call_id": id, "output": "Process running with session ID 7\nOutput:\nstart\n"}),
+            )
+        };
+        let end = |id: &str, status: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": status}}),
+            )
+        };
+        let d = tmp("codex-late");
+        let p = d.join("t.jsonl");
+        std::fs::write(&p, call("a") + &call("b")).unwrap();
+        let states = |v: &Value| -> Vec<(String, String)> {
+            let of = |e: &Value, k: &str| e["tool"][k].as_str().unwrap().to_string();
+            entries(v)
+                .iter()
+                .map(|e| (of(e, "state"), of(e, "output")))
+                .collect()
+        };
+        let first = page("codex", &p, tail()).unwrap();
+        assert!(states(&first).iter().all(|(s, _)| s == "done"));
+        let turn = line("event_msg", json!({"type": "task_started"}));
+        append(&p, &(end("a", "completed") + &turn + &end("b", "failed")));
+        let v = page("codex", &p, tail()).unwrap();
+        let s = states(&v);
+        assert_eq!((s[0].0.as_str(), s[1].0.as_str()), ("done", "failed"));
+        assert!(s[1].1.contains("start"), "it keeps its output: {s:?}");
     }
 
     #[test]

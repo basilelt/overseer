@@ -806,6 +806,20 @@ impl State {
         }
     }
 
+    fn refuse(&mut self, call: &str) {
+        let of_call = |e: &&mut Entry| e.id.split(':').next() == Some(call);
+        let mut ended = false;
+        if !self.calls.contains_key(call) {
+            for e in self.entries.iter_mut().filter(of_call) {
+                e.state = "failed";
+                ended = true;
+            }
+        }
+        if !ended {
+            self.refused.insert(call.to_string());
+        }
+    }
+
     fn claude(&mut self, v: &Value, ts: i64) {
         let content = &v["message"]["content"];
         match v["type"].as_str() {
@@ -917,13 +931,14 @@ impl State {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
             (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
                 if let Some(call) = crate::chat::codex_refused(p) {
-                    self.refused.insert(call.to_string());
+                    self.refuse(call);
                 }
                 if let Some((text, images)) = crate::chat::codex_prompt(p) {
                     self.refused.clear();
                     self.prompt(&text, images.len(), false)
                 }
             }
+            (Some("event_msg"), Some("task_started")) => self.refused.clear(),
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
                     let t = c["text"].as_str().unwrap_or("");
@@ -1472,6 +1487,64 @@ mod tests {
         );
         std::fs::write(&path, format!("{text}{plan}{next}")).unwrap();
         assert_eq!(activity("codex", &path, None).unwrap()["todos"], json!([]));
+    }
+
+    #[test]
+    fn a_codex_call_is_failed_whether_its_end_comes_before_or_after_its_output() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let call = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}),
+            )
+        };
+        let edit = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "custom_tool_call", "call_id": id, "name": "apply_patch", "input": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}),
+            )
+        };
+        let out = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call_output", "call_id": id, "output": "text"}),
+            )
+        };
+        let failed = |id: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": "failed"}}),
+            )
+        };
+        let patch = |id: &str| {
+            line(
+                "event_msg",
+                json!({"type": "patch_apply_end", "call_id": id, "success": false}),
+            )
+        };
+        let dir = tmp_dir("codex-late");
+        let path = dir.join("t.jsonl");
+        let text = [
+            call("a"),
+            out("a"),
+            failed("a"),
+            call("b"),
+            failed("b"),
+            out("b"),
+            call("c"),
+            out("c"),
+            edit("d"),
+            patch("d"),
+            out("d"),
+            edit("e"),
+            out("e"),
+            patch("e"),
+        ];
+        std::fs::write(&path, text.concat()).unwrap();
+        let v = activity("codex", &path, None).unwrap();
+        let log = v["workLog"].as_array().unwrap();
+        let states: Vec<_> = log.iter().map(|e| e["state"].as_str().unwrap()).collect();
+        assert_eq!(states, ["failed", "failed", "done", "failed", "failed"]);
     }
 
     #[test]
