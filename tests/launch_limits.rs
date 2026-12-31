@@ -406,7 +406,8 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
 fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
     let app = App::new("ll-clear", json!({"autoConcurrency": 6}));
     let root = asking_root(&app, "claude");
-    let t = started(&app, &id(&root), "claude");
+    let t = started(&app, &id(&root), "codex");
+    work(&app, t["termId"].as_str().unwrap(), "Ask Codex");
     let first = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
     let term = resume_here(&app, &t);
     let shown = || {
@@ -422,6 +423,7 @@ fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
     };
     wait_for(|| shown().filter(|(line, _)| *line == first));
     let mut ws = app.ws(&term);
+    read_until(&mut ws, "Ask Codex");
     send(&mut ws, "newsession\r");
     let (line, cmd) = wait_for(|| shown().filter(|(line, _)| *line != first));
     assert_eq!(cmd, format!("overseer resume {line}"));
@@ -561,6 +563,406 @@ fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
     assert_eq!(child(33).0, 429);
 }
 
+fn session(app: &App, line: &str) -> (String, String) {
+    let all = app.ok("GET", "/v1/lines", Value::Null);
+    let all = all.as_array().unwrap();
+    let l = all.iter().find(|l| l["line"]["id"] == line).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    (
+        text(&l["line"]["agentSessionId"]),
+        text(&l["local"]["resumeCommand"]),
+    )
+}
+
+fn in_term(app: &App, term: &str, want: impl Fn(&str) -> bool) -> String {
+    let line = wait_for(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let shown = |l: &&Value| l["local"]["termId"] == term;
+        let line = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(shown)
+            .map(|l| id(&l["line"]));
+        line.filter(|l| want(l))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    line
+}
+
+fn kill(app: &App, term: &str) {
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{term}/kill"),
+        json!({"confirm": true}),
+    );
+}
+
+#[test]
+fn an_own_session_gains_no_limits_from_a_limited_one_opened_in_the_same_terminal() {
+    let app = App::new("ll-own", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let own_term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt(&app), "agent": "codex"}),
+    ));
+    let mut own_ws = app.ws(&own_term);
+    read_until(&mut own_ws, "Ask Codex");
+    send(&mut own_ws, "newsession\r");
+    let own = in_term(&app, &own_term, |_| true);
+    let (own_sid, before) = session(&app, &own);
+    assert!(before.contains("codex resume"), "{before}");
+
+    let t = started(&app, &id(&root), "codex");
+    let task_term = t["termId"].as_str().unwrap().to_string();
+    work(&app, &task_term, "Ask Codex");
+    let limited = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    in_term(&app, &task_term, |l| l == limited);
+    let (limited_sid, _) = session(&app, &limited);
+
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    send(&mut own_ws, &format!("switch {limited_sid}\r"));
+    in_term(&app, &own_term, |l| l == limited);
+    send(&mut own_ws, &format!("switch {own_sid}\r"));
+    in_term(&app, &own_term, |l| l == own);
+    assert_eq!(session(&app, &own).1, before, "back in its own terminal");
+    kill(&app, &own_term);
+
+    let mut ws = app.ws(&task_term);
+    send(&mut ws, &format!("switch {own_sid}\r"));
+    in_term(&app, &task_term, |l| l == own);
+    kill(&app, &task_term);
+    let after = wait_for(|| {
+        let c = session(&app, &own).1;
+        (!c.starts_with("overseer resume")).then_some(c)
+    });
+    assert_eq!(after, before, "opened in the terminal of the task");
+}
+
+fn own_codex(app: &App) -> (String, String, String, String) {
+    let term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt(app), "agent": "codex"}),
+    ));
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "Ask Codex");
+    send(&mut ws, "newsession\r");
+    let line = in_term(app, &term, |_| true);
+    let (sid, cmd) = session(app, &line);
+    (term, line, sid, cmd)
+}
+
+fn limited_codex(app: &App) -> (String, String, String) {
+    let root = asking_root(app, "claude");
+    let t = started(app, &id(&root), "codex");
+    let term = t["termId"].as_str().unwrap().to_string();
+    work(app, &term, "Ask Codex");
+    let line = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    in_term(app, &term, |l| l == line);
+    (term, line.clone(), session(app, &line).0)
+}
+
+fn open_in(app: &App, term: &str, sid: &str, line: &str) {
+    let mut ws = app.ws(term);
+    send(&mut ws, &format!("switch {sid}\r"));
+    in_term(app, term, |l| l == line);
+}
+
+fn resume_command_alone(app: &App, term: &str, line: &str) -> String {
+    kill(app, term);
+    wait(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let l = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["line"]["id"] == line);
+        l.unwrap()["local"]["termId"].is_null()
+    });
+    session(app, line).1
+}
+
+#[test]
+fn a_newer_own_session_opened_in_the_terminal_of_a_task_gains_no_limits() {
+    let app = App::new("ll-newer", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let (own_term, own, own_sid, before) = own_codex(&app);
+    assert!(before.contains("codex resume"), "{before}");
+
+    open_in(&app, &own_term, &limited_sid, &limited);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    open_in(&app, &own_term, &own_sid, &own);
+    assert_eq!(resume_command_alone(&app, &own_term, &own), before);
+
+    open_in(&app, &task_term, &own_sid, &own);
+    assert_eq!(resume_command_alone(&app, &task_term, &own), before);
+    assert!(session(&app, &limited).1.starts_with("overseer resume"));
+}
+
+#[test]
+fn an_own_session_shown_by_a_task_at_a_crash_gains_no_limits() {
+    let mut app = App::new("ll-crash", json!({"autoConcurrency": 6}));
+    let (own_term, own, own_sid, before) = own_codex(&app);
+    kill(&app, &own_term);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let (task_term, limited, _) = limited_codex(&app);
+    open_in(&app, &task_term, &own_sid, &own);
+    app.crash_and_restart();
+    let c = resumed(&app, &task_term);
+    assert!(c.contains(&own_sid), "{c:?}");
+    assert!(before.contains("never"), "{before}");
+    assert!(
+        !c.iter().any(|a| a == "never"),
+        "the task's limits hold in its terminal: {c:?}"
+    );
+    in_term(&app, &task_term, |l| l == own);
+    assert_eq!(resume_command_alone(&app, &task_term, &own), before);
+    assert!(session(&app, &limited).1.starts_with("overseer resume"));
+}
+
+#[test]
+fn a_new_session_right_after_a_hand_resume_in_a_shell_keeps_the_limits() {
+    let app = App::new("ll-quick", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    kill(&app, &task_term);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let shell = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt(&app)})));
+    let mut ws = app.ws(&shell);
+    let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex");
+    send(&mut ws, &format!("{codex} resume {limited_sid}\r"));
+    read_until(&mut ws, "Ask Codex");
+    send(&mut ws, "newsession\r");
+    let next = in_term(&app, &shell, |l| l != limited);
+    kill(&app, &shell);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(session(&app, &next).1.starts_with("overseer resume"));
+}
+
+fn claude_line(app: &App, term: &str) -> (String, String) {
+    let line = in_term(app, term, |_| true);
+    let sid = session(app, &line).0;
+    (line, sid)
+}
+
+fn show_claude(app: &App, term: &str, line: &str, sid: &str) {
+    let mut ws = app.ws(term);
+    send(&mut ws, &format!("switch {sid}\r"));
+    wait(|| session(app, line).0 == sid);
+    kill(app, term);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+}
+
+fn resume_by_hand(app: &App, line: &str) -> Vec<String> {
+    let v = app.ok(
+        "POST",
+        &format!("/v1/lines/{line}/resume"),
+        json!({"target": "term", "cols": 100, "rows": 30}),
+    );
+    strs(&v["cmd"])
+}
+
+#[test]
+fn a_claude_session_keeps_its_own_limits_when_opened_in_another_claude() {
+    let app = App::new("ll-claude", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let start = || {
+        let t = started(&app, &id(&root), "claude");
+        let term = t["termId"].as_str().unwrap().to_string();
+        let (line, sid) = claude_line(&app, &term);
+        (term, line, sid)
+    };
+    let (first_term, _, first_sid) = start();
+    let (second_term, second, _) = start();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let own = || {
+        let body = json!({"cwd": wt(&app), "agent": "claude"});
+        let term = id(&app.ok("POST", "/v1/terms", body));
+        let (line, sid) = claude_line(&app, &term);
+        (term, line, sid)
+    };
+    let (own_term, own_line, _) = own();
+    let (other_term, _, other_sid) = own();
+    kill(&app, &first_term);
+    kill(&app, &other_term);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+
+    show_claude(&app, &own_term, &own_line, &first_sid);
+    assert!(session(&app, &own_line).1.starts_with("overseer resume"));
+    let c = resume_by_hand(&app, &own_line);
+    assert!(
+        c.contains(&first_sid) && !has(&c, ["--permission-mode", "auto"]),
+        "{c:?}"
+    );
+
+    show_claude(&app, &second_term, &second, &other_sid);
+    assert!(session(&app, &second).1.contains(&other_sid));
+    let c = resume_by_hand(&app, &second);
+    assert!(
+        c.contains(&other_sid) && has(&c, ["--permission-mode", "auto"]),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn a_claude_session_begun_by_clear_keeps_the_limits_wherever_it_is_opened() {
+    let app = App::new("ll-begun", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let t = started(&app, &id(&root), "claude");
+    let term = t["termId"].as_str().unwrap().to_string();
+    let (line, first) = claude_line(&app, &term);
+    let cleared = "0199aaaa-1111-4000-8000-00000000000b";
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let body = json!({"cwd": wt(&app), "agent": "claude"});
+    let own_term = id(&app.ok("POST", "/v1/terms", body));
+    let (own, _) = claude_line(&app, &own_term);
+
+    let mut ws = app.ws(&term);
+    for sid in [cleared, &first] {
+        send(&mut ws, &format!("switch {sid}\r"));
+        wait(|| session(&app, &line).0 == sid);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    kill(&app, &term);
+    let alone = wait_for(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let of = |l: &&Value| l["line"]["agentSessionId"] == cleared;
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(of)
+            .map(|l| id(&l["line"]))
+    });
+    assert_ne!(alone, line);
+    assert!(session(&app, &alone).1.starts_with("overseer resume"));
+
+    show_claude(&app, &own_term, &own, cleared);
+    assert!(session(&app, &own).1.starts_with("overseer resume"));
+    let c = resume_by_hand(&app, &own);
+    assert!(c.iter().any(|a| a == cleared), "{c:?}");
+    assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
+}
+
+#[test]
+fn a_limited_session_continued_from_a_shell_keeps_its_limits_after_a_new_one() {
+    let app = App::new("ll-shell", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    kill(&app, &task_term);
+    let shell = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt(&app)})));
+    let mut ws = app.ws(&shell);
+    let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex");
+    send(&mut ws, &format!("{codex} resume {limited_sid}\r"));
+    read_until(&mut ws, "Ask Codex");
+    in_term(&app, &shell, |l| l == limited);
+    send(&mut ws, "newsession\r");
+    let next = in_term(&app, &shell, |l| l != limited);
+    kill(&app, &shell);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(session(&app, &next).1.starts_with("overseer resume"));
+}
+
+#[test]
+fn a_task_whose_terminal_was_not_matched_resumes_with_its_model() {
+    let mut app = App::new("ll-unmatched", json!({"autoConcurrency": 0}));
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "job", "project": wt(&app), "agent": "codex", "model": "gpt-5.4"}),
+    );
+    let start = format!("/v1/tasks/{}/start", id(&t));
+    let term = app.ok("POST", &start, json!({}))["termId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    work(&app, &term, "Ask Codex");
+    in_term(&app, &term, |_| true);
+    app.kill_daemon();
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    let (key, text): (String, String) = db
+        .query_row(
+            "SELECT key, value FROM kv WHERE value LIKE ?1",
+            [format!("[%{term}%")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut saved: Value = serde_json::from_str(&text).unwrap();
+    for s in saved.as_array_mut().unwrap() {
+        let s = s.as_object_mut().unwrap();
+        for k in ["agent", "session", "flags"] {
+            s.remove(k);
+        }
+        s.insert("launch".into(), json!(["codex"]));
+    }
+    db.execute(
+        "UPDATE kv SET value = ?1 WHERE key = ?2",
+        [saved.to_string(), key],
+    )
+    .unwrap();
+    drop(db);
+    app.crash_and_restart();
+    let c = resumed(&app, &term);
+    assert!(
+        has(&c, ["--model", "gpt-5.4"]) || has(&c, ["-m", "gpt-5.4"]),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn an_own_claude_session_restored_in_a_task_terminal_gets_its_own_flags_back() {
+    let cleared = "0199aaaa-1111-4000-8000-00000000000c";
+    for after_clear in [true, false] {
+        let tag = format!("ll-back-{after_clear}");
+        let mut app = App::new(&tag, json!({"autoConcurrency": 6}));
+        let root = asking_root(&app, "claude");
+        let t = started(&app, &id(&root), "claude");
+        let term = t["termId"].as_str().unwrap().to_string();
+        let (line, _) = claude_line(&app, &term);
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": true}),
+        );
+        let body = json!({"cwd": wt(&app), "agent": "claude"});
+        let own_term = id(&app.ok("POST", "/v1/terms", body));
+        let (own, mut sid) = claude_line(&app, &own_term);
+        match after_clear {
+            true => {
+                sid = cleared.into();
+                show_claude(&app, &own_term, &own, &sid);
+            }
+            false => kill(&app, &own_term),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+
+        let mut ws = app.ws(&term);
+        send(&mut ws, &format!("switch {sid}\r"));
+        wait(|| session(&app, &line).0 == sid);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        drop(ws);
+        app.crash_and_restart();
+        let c = resumed(&app, &term);
+        let auto = ["--permission-mode", "auto"];
+        assert!(c.contains(&sid) && !has(&c, auto), "{c:?}");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        kill(&app, &term);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+
+        let c = resume_by_hand(&app, if after_clear { &own } else { &line });
+        assert!(c.contains(&sid) && has(&c, auto), "{after_clear}: {c:?}");
+        assert!(!c.iter().any(|a| a == "--allowedTools"), "{c:?}");
+    }
+}
+
 #[test]
 fn a_change_of_the_settings_does_not_widen_the_children_of_an_agent_already_running() {
     let app = App::new("ll-running", json!({"autoConcurrency": 6}));
@@ -572,10 +974,9 @@ fn a_change_of_the_settings_does_not_widen_the_children_of_an_agent_already_runn
     );
     let c = cmd(
         &app,
-        &started(&app, &id(&root), "claude")["termId"]
+        started(&app, &id(&root), "claude")["termId"]
             .as_str()
-            .unwrap()
-            .to_string(),
+            .unwrap(),
     );
     assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
 }

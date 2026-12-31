@@ -747,9 +747,8 @@ fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile
     assert!(said.contains("longer than 15 s"), "{said}");
 }
 
-#[test]
-fn a_task_completed_while_its_images_are_published_is_not_approved() {
-    let d = tempfile_dir("proof-ended");
+fn publishing_slowly(tag: &str) -> (App, String, PathBuf) {
+    let d = tempfile_dir(tag);
     script(
         &d.join("bin"),
         "git",
@@ -761,7 +760,7 @@ fn a_task_completed_while_its_images_are_published_is_not_approved() {
         env!("CARGO_MANIFEST_DIR")
     );
     let (app, id, base, _bare) = app_with_env(
-        "proof-ended",
+        tag,
         &shooter(&d),
         true,
         &[("PATH", &path), ("SB_GH_PRIVATE", "false")],
@@ -771,6 +770,55 @@ fn a_task_completed_while_its_images_are_published_is_not_approved() {
     std::fs::write(&f, media("png", 16)).unwrap();
     app.ok("POST", &base, json!({"path": f, "name": "home"}));
     start_in_place(&app, &id);
+    set_status(&app, &id, "in_testing");
+    (app, id, d)
+}
+
+fn set_status(app: &App, id: &str, status: &str) {
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{id}"),
+        json!({"status": status}),
+    );
+}
+
+#[test]
+fn a_task_moved_while_its_images_are_published_is_not_approved() {
+    for (to, why) in [("completed", "ended while"), ("pending", "was moved while")] {
+        let (app, id, d) = publishing_slowly(&format!("proof-{to}"));
+        std::thread::scope(|s| {
+            let first = s.spawn(|| {
+                app.req(
+                    "POST",
+                    &format!("/v1/tasks/{id}/review"),
+                    json!({"action": "approve", "approvePr": true, "merge": false}),
+                )
+            });
+            common::wait(|| d.join("bin/git.on").exists());
+            set_status(&app, &id, to);
+            let (code, v) = first.join().unwrap();
+            assert_eq!(code, 409, "{v}");
+            assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+        });
+        assert_eq!(app.task(&id)["status"], to);
+    }
+}
+
+#[test]
+fn changes_requested_during_an_approval_are_refused_and_stay_pending() {
+    changes_requested_during_an_approval("proof-changes", "in_testing");
+}
+
+#[test]
+fn changes_requested_during_the_approval_of_a_working_task_are_refused_too() {
+    changes_requested_during_an_approval("proof-changes-busy", "in_progress");
+}
+
+fn changes_requested_during_an_approval(name: &str, status: &str) {
+    let (app, id, d) = publishing_slowly(name);
+    set_status(&app, &id, status);
+    let wt = app.fx.base.join("proj").canonicalize().unwrap();
+    let changes = json!({"worktree": wt, "kind": "request_changes", "body": "fix this first"});
     std::thread::scope(|s| {
         let first = s.spawn(|| {
             app.req(
@@ -780,15 +828,47 @@ fn a_task_completed_while_its_images_are_published_is_not_approved() {
             )
         });
         common::wait(|| d.join("bin/git.on").exists());
-        app.ok(
-            "PATCH",
-            &format!("/v1/tasks/{id}"),
-            json!({"status": "completed"}),
+        let (code, v) = app.req("POST", "/v1/review/submit", changes);
+        assert_eq!(code, 409, "{v}");
+        assert!(
+            v["error"].as_str().unwrap().contains("still running"),
+            "{v}"
         );
         let (code, v) = first.join().unwrap();
-        assert_eq!(code, 409, "{v}");
-        assert!(v["error"].as_str().unwrap().contains("ended while"), "{v}");
+        assert_eq!(code, 200, "{v}");
     });
+    assert_eq!(app.task(&id)["status"], "completed");
+}
+
+#[test]
+fn a_task_moved_during_its_commit_stays_where_it_was_moved() {
+    let (app, id, d) = publishing_slowly("proof-commit");
+    let proj = app.fx.base.join("proj");
+    git(&proj, &["config", "user.email", "a@b.c"]);
+    git(&proj, &["config", "user.name", "n"]);
+    let on = d.join("hook-on");
+    script(
+        &proj.join(".git/hooks"),
+        "pre-commit",
+        &format!("touch {}; sleep 3", on.display()),
+    );
+    std::fs::write(proj.join("x"), "x").unwrap();
+    std::thread::scope(|s| {
+        let commit = s.spawn(|| {
+            app.req(
+                "POST",
+                &format!("/v1/tasks/{id}/review"),
+                json!({"action": "commit"}),
+            )
+        });
+        common::wait(|| on.exists() || commit.is_finished());
+        set_status(&app, &id, "pending");
+        let (code, v) = commit.join().unwrap();
+        assert_eq!(code, 200, "{v}");
+        assert!(v["commit"].is_string(), "{v}");
+        assert_eq!(v["task"]["status"], "pending");
+    });
+    assert_eq!(app.task(&id)["status"], "pending");
 }
 
 #[test]

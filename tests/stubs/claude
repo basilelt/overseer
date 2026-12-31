@@ -21,7 +21,10 @@ mkdir -p "$proj"
 transcript() {
   printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","entrypoint":"%s"}\n' "$sid" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$entry" >> "$proj/$sid.jsonl"
 }
-# SB_STUB_LAZY: like the real CLI, no transcript until the first prompt.
+# SB_STUB_LAZY: like the real CLI, no transcript until the first prompt, and none to resume then.
+if [ -n "${SB_STUB_LAZY:-}" ] && [ ! -e "$proj/$sid.jsonl" ]; then
+  case " $* " in *" --resume "*) echo "No conversation found with session ID: $sid"; exit 1 ;; esac
+fi
 [ -n "${SB_STUB_LAZY:-}" ] || transcript
 status() {
   now=$(date +%s)000
@@ -44,7 +47,8 @@ if [ -e "$SB_STUB_LOG.trust" ]; then
 fi
 status idle
 hook SessionStart
-prompt() { printf '%s\n' "────────────────────────────────────────"; printf '❯ '; }
+# SB_STUB_HINT: the hint of an empty input box, with its colours.
+prompt() { printf '%s\n' "────────────────────────────────────────"; printf "❯ ${SB_STUB_HINT:-}"; }
 prompt
 held=
 esc=$(printf '\033')
@@ -79,8 +83,6 @@ $more"
     mouse) printf '\033[?1049h\033[?1000h\033[?1002h\033[?1006h\r\n' ;;
     nomouse) printf '\033[?1006l\033[?1002l\033[?1000l\033[?1049l' ;;
     ask) hook PermissionRequest ;;
-    newsession) sid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr A-Z a-z)
-      transcript; status idle; hook SessionStart ;;
     multiask)
       printf '%s\n' '←  ☐ Fruits  ✔ Submit  →' '' 'Which fruits do you like?' '' '❯ 1. [ ] Apple' '         red' '  2. [ ] Banana' '         yellow' \
         '  3. [ ] Type something' '     Submit' '────────────────────────' '  4. Chat about this' '' 'Enter to select · ↑/↓ to navigate · Esc to cancel'
@@ -94,11 +96,14 @@ $more"
       continue ;;
     run\ *) sh -c "${line#run }" ;;
     approved) hook PostToolUse ;;
+    switch*) sid=${line#switch }; transcript; status idle; hook SessionStart ;;
     sub) hook SubagentStart ;;
     unsub) hook SubagentStop ;;
     task) hook TaskCreated ;;
     untask) hook TaskCompleted ;;
-    *) printf 'got: %s\n' "$line" ;;
+    *) printf 'got: %s\n' "$line"
+      # SB_STUB_SAID: the transcript holds what the user said.
+      [ -z "${SB_STUB_SAID:-}" ] || printf '{"type":"user","sessionId":"%s","cwd":"%s","entrypoint":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$sid" "$PWD" "$entry" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "$line" | tr -d '\\"' | tr '\n\t' '  ')" >> "$proj/$sid.jsonl" ;;
   esac
   prompt
 done

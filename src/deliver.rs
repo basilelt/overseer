@@ -6,6 +6,7 @@ use crate::tmux::Tmux;
 use crate::util::now_ms;
 use crate::Line;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ pub const SILENCE_MS: i64 = 1500;
 pub const PASTE_SETTLE: Duration = Duration::from_millis(300);
 const ANSWER_GAP: Duration = Duration::from_millis(200);
 const CONFIRM_POLL: Duration = Duration::from_millis(200);
-const CLAIM_WAIT: Duration = Duration::from_millis(500);
+const CLAIM_WAIT: Duration = Duration::from_millis(1500);
 const REDRAW_WAIT: Duration = Duration::from_millis(700);
 const LAND_WAIT: Duration = Duration::from_secs(3);
 const STALL_MS: i64 = 300_000;
@@ -549,6 +550,14 @@ pub fn held(ch: &Channel, tmux: Option<&Tmux>) -> Option<SendError> {
     blocked(a, &screen).map(SendError::NotReady)
 }
 
+/// Why a text that waits its turn cannot be typed yet, at the cost of one look at the screen.
+pub fn still_held(ch: &Channel, tmux: Option<&Tmux>) -> Option<&'static str> {
+    match held(ch, tmux) {
+        Some(SendError::NotReady(why)) if why != NOT_TAKEN => Some(why),
+        _ => None,
+    }
+}
+
 pub fn send(ch: &Channel, text: &str, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
     Claim::take(ch)?.send(text, tmux, buffer, None)
 }
@@ -608,10 +617,31 @@ fn type_in(
 ) -> Result<(), SendError> {
     let _active = active()?;
     let r = put_and_enter(ch, who, text, tmux, buffer, job, startup);
-    if !matches!(&r, Err(SendError::NotReady(_))) {
+    // A daemon that ends before it wrote down that a job is delivered must leave a trace of it.
+    let kept = r.is_ok() && job.is_some_and(|j| j != FIRST);
+    if !kept && !matches!(&r, Err(SendError::NotReady(_))) {
         pasted::forget(&ch.label());
     }
     r
+}
+
+/// A text the agent took just before the last daemon ended, which could not write it down, counts
+/// as delivered.
+pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) {
+    let Some(p) = pasted::last_entered(&format!("term:{term}")) else {
+        return;
+    };
+    let Some(job) = p.job.filter(|j| j != FIRST) else {
+        return;
+    };
+    let got = match agent.and_then(|a| a.transcript) {
+        Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
+        None => true,
+    };
+    if let (true, Some(dir)) = (got, first::dir()) {
+        crate::task_agents::typed(&dir, std::slice::from_ref(&job));
+    }
+    pasted::done(&job);
 }
 
 // The agent can open a dialog between the paste and the Enter, and an Enter would answer it.
@@ -905,9 +935,22 @@ pub fn resume_first() {
     }
 }
 
-/// The text a terminal was still waiting for when the last daemon ended.
-pub fn unfinished(term: &str) -> Option<First> {
-    first::get(term).filter(|_| !pasted::was_entered(&format!("term:{term}"), FIRST))
+/// The text a terminal was still waiting for when the last daemon ended. `transcript` is what its
+/// agent wrote about the session: an Enter that the agent missed left no trace there.
+pub fn unfinished(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) -> Option<First> {
+    let first = first::get(term)?;
+    let got = match agent.and_then(|a| a.transcript) {
+        Some(_) => transcript.is_some_and(|t| first::said(t, &first.text, first.at_ms, false)),
+        None => pasted::was_entered(&format!("term:{term}"), FIRST),
+    };
+    if !got {
+        return Some(first);
+    }
+    if let (false, Some(dir)) = (first.messages.is_empty(), first::dir()) {
+        crate::task_agents::typed(&dir, &first.messages);
+    }
+    first::forget(term);
+    None
 }
 
 fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
@@ -921,8 +964,8 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
     if let Some(keys) = startup_answer(&t.screen()).filter(|_| !answered()) {
         let mark = t.written();
         let (limit, poll) = match startup {
-            StartupPrompt::AnswerForUser => (30, 100),
-            StartupPrompt::WaitForUser => (86_400, 1000),
+            StartupPrompt::AnswerForUser => (Some(Duration::from_secs(30)), 100),
+            StartupPrompt::WaitForUser => (None, 1000),
         };
         if startup == StartupPrompt::AnswerForUser {
             let _ = t.input(&keys[..keys.len() - 1]);
@@ -931,7 +974,7 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
         }
         let begin = Instant::now();
         while t.written() == mark && !answered() {
-            if t.exited() || begin.elapsed() >= Duration::from_secs(limit) {
+            if t.exited() || limit.is_some_and(|l| begin.elapsed() >= l) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(poll));
@@ -941,10 +984,9 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
         }
     }
     let who = term_agent(t);
-    let begin = Instant::now();
     loop {
         let ready = match who {
-            Some(a) if !unblocked(&ch, t, a, text) => break,
+            Some(a) if !unblocked(&ch, t, a, text) => return,
             Some(a) if a.reads_box => true,
             _ => empty_prompt(t, READY_WAIT, CONFIRM_POLL),
         };
@@ -962,23 +1004,16 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
                 }
                 return;
             }
-            Err(SendError::NotReady(_)) if begin.elapsed() < PROMPT_WAIT => {
+            Err(SendError::NotReady(_)) => {
                 drop(_active);
                 std::thread::sleep(CONFIRM_AFTER)
             }
             _ => return,
         }
     }
-    if !t.exited() {
-        crate::dlog::line(
-            "warn",
-            "startup prompt not sent: the agent never showed an empty input box",
-        );
-    }
 }
 
 const FIRST: &str = "first prompt";
-const PROMPT_WAIT: Duration = Duration::from_secs(86_400);
 const PROMPT_POLL: Duration = Duration::from_millis(250);
 
 const RECHECK: Duration = Duration::from_secs(10);
@@ -1019,9 +1054,6 @@ fn unblocked(ch: &Channel, t: &Term, a: &Agent, text: &str) -> bool {
             {
                 return true;
             }
-        }
-        if begin.elapsed() >= PROMPT_WAIT {
-            return false;
         }
         std::thread::sleep(if begin.elapsed() > Duration::from_secs(30) {
             PROMPT_POLL * 8
@@ -1529,6 +1561,24 @@ take() { rd >/dev/null; echo "$a" >> got; }
 
     #[cfg(unix)]
     #[test]
+    fn what_a_deleted_word_leaves_in_the_box_is_not_sent_along() {
+        let f = Fake::of(
+            "gemini",
+            "ctrl-w",
+            &format!("{HINT} a=$(rd); p \"$a\"; rd; p 'delete src/'; a=$(rd); echo \"$a\" >> got"),
+        );
+        wait_screen(&f.t, "Type here");
+        f.t.input(b"src/foo").unwrap();
+        wait_screen(&f.t, "foo");
+        f.t.input(b"\x17").unwrap();
+        wait_screen(&f.t, "delete src/");
+        assert!(matches!(f.send(ONE), Err(SendError::NotReady(BOX_FULL))));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(f.got(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn numbered_text_is_not_a_menu() {
         let list = "1. fix the login 2. add a test";
         let f = Fake::of(
@@ -1859,5 +1909,37 @@ take() { rd >/dev/null; echo "$a" >> got; }
         assert!(!q.contains("a") && q.contains("b"));
         q.remove("b");
         assert!(!q.contains("b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_that_ctrl_u_deletes_only_in_part_still_holds_a_message() {
+        for (tag, keys, seen, left) in [
+            (
+                "ctrlu-cursor",
+                "fix the bug\x1b[H\x15",
+                "bug",
+                "fix the bug",
+            ),
+            (
+                "ctrlu-line",
+                "\x1b[200~first line of mine\nsecond\x1b[201~\x15",
+                "mine",
+                "first line of mine",
+            ),
+        ] {
+            let f = Fake::of(
+                "gemini",
+                tag,
+                &format!("{HINT} rd >/dev/null; p '{left}'; b=$(rd); echo \"$b\" >> got"),
+            );
+            wait_screen(&f.t, "Type here");
+            f.t.input(keys.as_bytes()).unwrap();
+            wait_screen(&f.t, seen);
+            assert!(
+                matches!(f.send(ONE), Err(SendError::NotReady(BOX_FULL))),
+                "{tag}"
+            );
+        }
     }
 }

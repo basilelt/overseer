@@ -366,3 +366,200 @@ fn a_foreign_state_dir_is_refused_and_left_alone() {
     assert!(!out.status.success());
     assert!(foreign.join("thesis.txt").exists());
 }
+
+#[test]
+fn uninstall_keeps_a_review_clone_that_holds_the_users_work() {
+    let fx = Fx::new("un-clone-work", 0);
+    populate(&fx);
+    let clone = home(&fx).join(".overseer/reviews/acme/api");
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &fx.base,
+        &[
+            "clone",
+            "-q",
+            fx.wt.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(&clone, &["config", "user.email", "dev@example.com"]);
+    git(&clone, &["config", "user.name", "Dev"]);
+    let kept = |what: &str| {
+        let plan = common::out(&fx.sb(&["uninstall"]));
+        assert!(plan.contains(what), "{plan}");
+        common::out(&fx.sb(&["uninstall", "--apply"]));
+        assert!(clone.join(".git").exists(), "{what}: the clone was deleted");
+    };
+    put(&clone.join("edit.txt"), "uncommitted work");
+    kept("holds uncommitted changes");
+    git(&clone, &["stash", "push", "-q", "-u"]);
+    kept("holds commits or a stash that are on no remote");
+    git(&clone, &["stash", "drop", "-q"]);
+    let head = clone.join(".git/HEAD");
+    let text = std::fs::read(&head).unwrap();
+    put(&head, "");
+    kept("could not be checked for work of yours");
+    std::fs::write(&head, text).unwrap();
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists(), "a clone without work goes away");
+}
+
+fn clone_in(fx: &Fx) -> std::path::PathBuf {
+    let clone = fx.base.join("home/.overseer/reviews/acme/api");
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    git(
+        &fx.base,
+        &[
+            "clone",
+            "-q",
+            fx.wt.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    git(&clone, &["config", "user.email", "dev@example.com"]);
+    git(&clone, &["config", "user.name", "Dev"]);
+    clone
+}
+
+#[test]
+fn uninstall_keeps_untracked_files_git_is_told_not_to_show() {
+    let fx = Fx::new("uninstall-hidden", 0);
+    let clone = clone_in(&fx);
+    std::fs::write(clone.join("notes.txt"), "my work\n").unwrap();
+    git(&clone, &["config", "status.showUntrackedFiles", "no"]);
+    assert!(common::out(&fx.sb(&["uninstall"])).contains("holds uncommitted changes"));
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(clone.join("notes.txt").exists());
+}
+
+#[test]
+fn uninstall_keeps_commits_only_a_tag_holds() {
+    let fx = Fx::new("uninstall-tag", 0);
+    let clone = clone_in(&fx);
+    git(&clone, &["checkout", "-q", "--detach"]);
+    git(&clone, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&clone, &["tag", "mine"]);
+    git(&clone, &["checkout", "-q", "-"]);
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(clone.join(".git").exists());
+}
+
+#[test]
+fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
+    let fx = Fx::new("uninstall-review", 0);
+    let clone = clone_in(&fx);
+    let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
+    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "review/5",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let dry = common::out(&fx.sb(&["uninstall"]));
+    assert!(dry.contains("would remove"), "{dry}");
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}
+
+#[test]
+fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
+    let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
+    for how in ["detached", "reset", "tag", "nobody"] {
+        let fx = Fx::new(&format!("uninstall-saw-{how}"), 0);
+        let clone = clone_in(&fx);
+        let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
+        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+        let at = wt.to_str().unwrap();
+        git(&clone, &["worktree", "add", "-q", "-b", "review/5", at]);
+        if how == "nobody" {
+            git(&clone, &["config", "--unset", "user.email"]);
+        }
+        if how != "reset" {
+            git(&wt, &["checkout", "-q", "--detach"]);
+        }
+        let commit = ["commit", "-q", "--allow-empty", "-m", "mine"];
+        git(&wt, &[&ident[..], &commit[..]].concat());
+        if ["tag", "nobody"].contains(&how) {
+            git(&wt, &["tag", "mine"]);
+        }
+        match how {
+            "reset" => git(&wt, &["reset", "-q", "--hard", "HEAD~1"]),
+            _ => git(&wt, &["checkout", "-q", "review/5"]),
+        };
+        if ["tag", "nobody"].contains(&how) {
+            git(&wt, &["reflog", "expire", "--expire=all", "--all"]);
+        }
+        let dry = common::out(&fx.sb(&["uninstall"]));
+        assert!(dry.contains("on no remote"), "{how}: {dry}");
+        common::out(&fx.sb(&["uninstall", "--apply"]));
+        assert!(clone.join(".git").exists() && wt.exists(), "{how}");
+    }
+}
+
+#[test]
+fn uninstall_does_not_count_tags_that_came_from_the_remote() {
+    let fx = Fx::new("uninstall-release-tag", 0);
+    let clone = clone_in(&fx);
+    let ident = ["-c", "user.name=O", "-c", "user.email=other@example.com"];
+    git(&fx.wt, &["checkout", "-q", "--detach"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "release"];
+    git(&fx.wt, &[&ident[..], &commit[..]].concat());
+    git(&fx.wt, &["tag", "v1"]);
+    git(&fx.wt, &["checkout", "-q", "-"]);
+    git(&clone, &["fetch", "-q", "--tags"]);
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}
+
+#[test]
+fn uninstall_keeps_a_clone_with_work_in_a_submodule() {
+    let fx = Fx::new("uninstall-nested", 0);
+    let clone = clone_in(&fx);
+    let url = fx.wt.to_str().unwrap();
+    let allow = ["-c", "protocol.file.allow=always"];
+    git(
+        &clone,
+        &[&allow[..], &["submodule", "add", "-q", url, "lib"]].concat(),
+    );
+    git(&clone, &["commit", "-q", "-m", "lib"]);
+    git(
+        &clone,
+        &["push", "-q", "origin", "HEAD:refs/heads/with-lib"],
+    );
+    git(&clone, &["fetch", "-q"]);
+    let plan = || common::out(&fx.sb(&["uninstall"]));
+    assert!(!plan().contains("submodule"), "{}", plan());
+    let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
+    let lib = clone.join("lib");
+    std::fs::write(lib.join("mine.txt"), "mine\n").unwrap();
+    git(&lib, &[&ident[..], &["stash", "push", "-q", "-u"]].concat());
+    assert!(plan().contains("has a submodule with commits or a stash"));
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(clone.exists());
+}
+
+#[test]
+fn uninstall_does_not_count_what_others_replaced_with_a_force_push() {
+    let fx = Fx::new("uninstall-replaced", 0);
+    let clone = clone_in(&fx);
+    let ident = ["-c", "user.name=O", "-c", "user.email=other@example.com"];
+    let push = |message: &str| {
+        let commit = ["commit", "-q", "--amend", "--allow-empty", "-m", message];
+        git(&fx.wt, &[&ident[..], &commit[..]].concat());
+        git(&clone, &["fetch", "-q"]);
+    };
+    git(&fx.wt, &["checkout", "-q", "-b", "theirs"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    git(&fx.wt, &[&ident[..], &commit[..]].concat());
+    git(&clone, &["fetch", "-q"]);
+    push("amended");
+    push("amended again");
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}

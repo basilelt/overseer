@@ -18,7 +18,7 @@ use anchor::{capture, locate, Anchor, Found};
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -302,16 +302,25 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
             [id],
             |r| {
                 let threads: String = r.get(5)?;
+                let (mut status, mut reason): (String, Option<String>) = (r.get(2)?, r.get(4)?);
+                if crate::typed::has(id) {
+                    (status, reason) = ("delivered".into(), None);
+                }
                 Ok(json!({
                     "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
-                    "status": r.get::<_, String>(2)?, "target": r.get::<_, Option<String>>(3)?,
-                    "reason": r.get::<_, Option<String>>(4)?,
+                    "status": status, "target": r.get::<_, Option<String>>(3)?,
+                    "reason": reason,
                     "threads": serde_json::from_str::<Value>(&threads).unwrap_or(json!([])),
                     "at": format_rfc3339(r.get(6)?),
                 }))
             },
         )
         .optional())
+}
+
+pub fn is_queued(reg: &Registry, id: &str) -> bool {
+    let sql = "SELECT 1 FROM review_deliveries WHERE id = ?1 AND status = 'queued'";
+    reg.conn.query_row(sql, [id], |_| Ok(())).is_ok()
 }
 
 pub fn to_json(reg: &Registry, t: &Thread) -> Res<Value> {
@@ -375,9 +384,62 @@ pub(crate) fn top(path: &str) -> Res<String> {
     if !Path::new(path).is_dir() {
         return Err(missing(path));
     }
-    crate::git::git(path, &["rev-parse", "--show-toplevel"])
+    let found = crate::git::git(path, &["rev-parse", "--show-toplevel"])
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| bad(format!("{path} is not in a git worktree")))
+        .ok_or_else(|| bad(format!("{path} is not in a git worktree")))?;
+    match unread(Path::new(path), Path::new(&found), &[]) {
+        Some(e) => Err((409, e)),
+        None => Ok(found),
+    }
+}
+
+fn top_of(ctx: &Ctx, path: &str) -> Res<String> {
+    let found = top(path)?;
+    let own = std::slice::from_ref(&ctx.config.worktree_dir);
+    match unread(Path::new(path), Path::new(&found), own) {
+        Some(e) => Err((409, e)),
+        None => Ok(found),
+    }
+}
+
+// Git answers for the enclosing repository when it cannot read the one it is started in.
+fn unread(path: &Path, top: &Path, stores: &[PathBuf]) -> Option<String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (path, top) = (real(path), real(top));
+    let inside = |d: &Path| path.starts_with(d) && path != d && !top.starts_with(d);
+    if let Some(d) = path.ancestors().take_while(|d| *d != top).find(|d| {
+        let git = d.join(".git");
+        let empty = || git.read_dir().is_ok_and(|mut l| l.next().is_none());
+        git.symlink_metadata().is_ok() && !empty()
+    }) {
+        return Some(format!("git cannot read the repository in {}", d.display()));
+    }
+    let own = [
+        crate::paths::default_worktrees_dir(),
+        crate::paths::reviews_dir(),
+    ];
+    own.iter()
+        .chain(stores)
+        .any(|d| inside(&real(d)))
+        .then(|| format!("{} is no longer a git worktree", path.display()))
+}
+
+// The worktree of a line is what git answered for its folder, so the folder is checked too.
+pub fn line_top(ctx: &Ctx, l: &Line) -> Res<String> {
+    let dir = line_dir(l).ok_or_else(|| missing(&l.worktree_path))?;
+    let found = top_of(ctx, dir)?;
+    let cwd = Path::new(&l.cwd);
+    let within = |c: &Path, t: &Path| {
+        c.canonicalize()
+            .is_ok_and(|c| t.canonicalize().is_ok_and(|t| c.starts_with(t)))
+    };
+    if cwd.is_absolute() && cwd.is_dir() && within(cwd, Path::new(&found)) {
+        let own = std::slice::from_ref(&ctx.config.worktree_dir);
+        if unread(cwd, Path::new(&found), own).is_some() {
+            top_of(ctx, &l.cwd)?;
+        }
+    }
+    Ok(found)
 }
 
 pub fn resolve(
@@ -388,7 +450,7 @@ pub fn resolve(
 ) -> Res<Target> {
     match (worktree, line, task) {
         (Some(w), None, None) => Ok(Target {
-            worktree: top(w)?,
+            worktree: top_of(ctx, w)?,
             line_id: None,
             task_id: None,
             branch: None,
@@ -403,9 +465,8 @@ pub fn resolve(
                 lines = crate::scan(ctx).map_err(|e| (500, e))?;
             }
             let l = crate::actions::find_line(&lines, id).map_err(|e| (404, e))?;
-            let dir = line_dir(l).ok_or_else(|| missing(&l.worktree_path))?;
             Ok(Target {
-                worktree: top(dir)?,
+                worktree: line_top(ctx, l)?,
                 line_id: Some(l.id.clone()),
                 task_id: None,
                 branch: None,
@@ -419,7 +480,7 @@ pub fn resolve(
                 .clone()
                 .ok_or_else(|| (409, format!("task #{} has no worktree yet", t.number)))?;
             Ok(Target {
-                worktree: top(&wt)?,
+                worktree: top_of(ctx, &wt)?,
                 line_id: t.line_id,
                 task_id: Some(t.id),
                 branch: None,
@@ -774,7 +835,7 @@ pub fn bases(t: &Target) -> Res<Value> {
 pub struct Summary {
     pub files: usize,
     pub dirty: usize,
-    pub ahead: usize,
+    pub ahead: Option<usize>,
     pub base: Option<String>,
 }
 
@@ -802,8 +863,8 @@ pub fn summary(path: &str, defaults: &diff::Defaults) -> Summary {
     let ahead = mb
         .as_deref()
         .and_then(|m| crate::git::git(path, &["rev-list", "--count", &format!("{m}..HEAD"), "--"]))
-        .and_then(|n| n.trim().parse().ok())
-        .unwrap_or(0);
+        .and_then(|n| n.trim().parse().ok());
+    let ahead = if base.is_none() { Some(0) } else { ahead };
     let from = mb.as_deref().unwrap_or("HEAD");
     let tracked = crate::git::git(
         path,
@@ -869,7 +930,7 @@ pub fn related(current: &str, lines: &[Line]) -> Value {
             base,
         } = summary(&path, &defaults);
         let agents = live.iter().filter(|d| **d == path).count();
-        if !is_current && (agents == 0 || (files == 0 && ahead == 0)) {
+        if !is_current && (agents == 0 || (files == 0 && ahead == Some(0))) {
             continue;
         }
         let at = recency(&path);
@@ -1274,12 +1335,18 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let text = deliver::format(kind, &fmt, body);
     let ids: Vec<String> = items.iter().map(|(t, _)| t.id.clone()).collect();
     let task = task_of(ctx, &tg.worktree);
-    if kind == "request_changes" {
-        if let Some(t) = task
-            .as_ref()
-            .filter(|t| t.status == crate::status::IN_TESTING)
-        {
-            let _ = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
+    let busy = match &task {
+        Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
+        _ => None,
+    };
+    if let (Some(t), Some(busy)) = (&task, &busy) {
+        let testing =
+            crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
+        if testing {
+            let back = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
+            if let Err((409, e)) = back {
+                return Err((409, e));
+            }
         }
     }
     if items.is_empty() && body.is_none() {
@@ -1377,12 +1444,17 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         return true;
     };
     let (st, why, label) = match &tgt {
+        None if crate::typed::has(id) => ("delivered", None, prev_target.clone()),
         None => (
             "queued",
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
+        Some(x) if crate::typed::has(id) => ("delivered", None, Some(x.label())),
         Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            if let Some(why) = crate::deliver::still_held(x, tmux) {
+                return Err(why.into());
+            }
             crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
                 .map_err(|e| e.to_string())
         }) {
@@ -1394,15 +1466,27 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         return true;
     }
     let now = crate::util::now_ms();
-    let _ = reg.conn.execute(
+    let saved = reg.conn.execute(
         "UPDATE review_deliveries SET status = ?2, reason = ?3, target = ?4, updated_ms = ?5,
            text = CASE WHEN ?2 = 'delivered' THEN '' ELSE text END WHERE id = ?1",
         params![id, st, why, label, now],
     );
+    // The agent has the text: only the row is left to write, on a later tick.
+    let unmarked = st == "delivered" && saved.is_err();
+    if unmarked && !crate::typed::add(&[id.to_string()]) {
+        crate::pasted::done(id);
+        return true;
+    }
+    if !unmarked && st == "delivered" {
+        crate::typed::remove(id);
+    }
+    if st == "delivered" {
+        crate::pasted::done(id);
+    }
     if let Ok(Some(d)) = delivery_json(reg, id) {
         publish("review.delivery", json!({"delivery": d, "worktree": wt}));
     }
-    st == "queued"
+    st == "queued" || unmarked
 }
 
 pub fn tick(ctx: &Ctx, lines: &[Line]) {
@@ -1911,7 +1995,8 @@ mod tests {
             cwd: subs.clone(),
             ..Default::default()
         };
-        assert_eq!(top(line_dir(&l).unwrap()).unwrap(), s);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        assert_eq!(line_top(&ctx, &l).unwrap(), s);
         let own = diff::assemble(&subs, Some(&old)).unwrap();
         let paths: Vec<&str> = own.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.txt", "b.txt", "loose.txt", "x.rs"]);
@@ -1955,6 +2040,19 @@ mod tests {
             diff::lines_at(&s, rb.head.as_deref().unwrap(), "vendor/nope/x.rs"),
             None
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_a_worktree_store_inside_the_project_never_stands_for_the_project() {
+        let d = tmp("own-store");
+        let wt = d.join(".wt/api/feat");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let store = [d.join(".wt")];
+        assert!(unread(&wt, &d, &store).is_some());
+        assert!(unread(&wt, &wt, &store).is_none());
+        assert!(unread(&d.join("src"), &d, &store).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -2069,7 +2167,7 @@ mod tests {
         let s = summary(busy.to_str().unwrap(), &diff::Defaults::of(&root));
         let full = diff::assemble(busy.to_str().unwrap(), None).unwrap();
         assert_eq!(s.files, full.files.len());
-        assert_eq!((s.files, s.dirty, s.ahead), (3, 2, 1));
+        assert_eq!((s.files, s.dirty, s.ahead), (3, 2, Some(1)));
         assert_eq!(list[1]["base"], "main");
         assert_eq!(list[2]["current"], true);
         assert_eq!(list[2]["main"], true);
