@@ -175,7 +175,11 @@ fn a_database_of_the_last_release_is_upgraded_in_place_and_still_opens_there() {
     assert_eq!(columns(&reg.conn), columns(&fresh.conn));
     let task = |line: &str| overseer::tasks::of_line(&reg, line).unwrap().unwrap().id;
     assert_eq!(task("L1"), "T1");
-    assert_eq!(reg.home("codex", "s1"), None, "nothing is assumed about it");
+    assert_eq!(
+        reg.home("codex", "s1"),
+        Ok(None),
+        "nothing is assumed about it"
+    );
     assert_eq!(reg.sessions_of("L1").unwrap().2, ["-m", "x"]);
 
     // The last release adds what it misses and writes by column name.

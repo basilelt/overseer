@@ -734,18 +734,23 @@ pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> 
 
 /// The task that the session shown by a line works for.
 pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
-    let Some((agent, first, now)) = reg.shown_by(line) else {
+    let failed = |e: String| (500, e);
+    let Some((agent, first, now)) = reg.shown_by(line).map_err(failed)? else {
         return Ok(None);
     };
     if now == first {
         return of_session(reg, &agent, &first);
     }
-    let begun = |s: &str| reg.line_begun_with(&agent, s).and_then(|l| l.1);
-    if reg.home(&agent, &now).is_some() {
+    let begun = |s: &str| {
+        reg.line_begun_with(&agent, s)
+            .map_err(failed)
+            .map(|l| l.and_then(|l| l.1))
+    };
+    if reg.home(&agent, &now).map_err(failed)?.is_some() {
         return of_session(reg, &agent, &now);
     }
     // A session of its own from before this line was only opened here; any other began here.
-    match (of_session(reg, &agent, &now)?, begun(&now), begun(&first)) {
+    match (of_session(reg, &agent, &now)?, begun(&now)?, begun(&first)?) {
         (Some(t), ..) if !t.from_session() => Ok(Some(t)),
         (_, Some(at), Some(line_at)) if at < line_at => Ok(None),
         _ => of_session(reg, &agent, &first),

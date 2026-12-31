@@ -916,3 +916,49 @@ fn a_task_whose_terminal_was_not_matched_resumes_with_its_model() {
         "{c:?}"
     );
 }
+
+#[test]
+fn an_own_claude_session_restored_in_a_task_terminal_gets_its_own_flags_back() {
+    let cleared = "0199aaaa-1111-4000-8000-00000000000c";
+    for after_clear in [true, false] {
+        let tag = format!("ll-back-{after_clear}");
+        let mut app = App::new(&tag, json!({"autoConcurrency": 6}));
+        let root = asking_root(&app, "claude");
+        let t = started(&app, &id(&root), "claude");
+        let term = t["termId"].as_str().unwrap().to_string();
+        let (line, _) = claude_line(&app, &term);
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": true}),
+        );
+        let body = json!({"cwd": wt(&app), "agent": "claude"});
+        let own_term = id(&app.ok("POST", "/v1/terms", body));
+        let (own, mut sid) = claude_line(&app, &own_term);
+        match after_clear {
+            true => {
+                sid = cleared.into();
+                show_claude(&app, &own_term, &own, &sid);
+            }
+            false => kill(&app, &own_term),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+
+        let mut ws = app.ws(&term);
+        send(&mut ws, &format!("switch {sid}\r"));
+        wait(|| session(&app, &line).0 == sid);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        drop(ws);
+        app.crash_and_restart();
+        let c = resumed(&app, &term);
+        let auto = ["--permission-mode", "auto"];
+        assert!(c.contains(&sid) && !has(&c, auto), "{c:?}");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        kill(&app, &term);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+
+        let c = resume_by_hand(&app, if after_clear { &own } else { &line });
+        assert!(c.contains(&sid) && has(&c, auto), "{after_clear}: {c:?}");
+        assert!(!c.iter().any(|a| a == "--allowedTools"), "{c:?}");
+    }
+}
