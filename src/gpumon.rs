@@ -756,29 +756,39 @@ fn ioreg_vendor(class: &str, name: &str) -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub struct Ioreg {
+    tool: PathBuf,
+    limit: Duration,
     skip: u32,
     kept: Kept<Vec<Gpu>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Ioreg {
-    fn run() -> Option<String> {
-        let mut c = std::process::Command::new("ioreg");
-        c.args(["-r", "-d", "1", "-w0", "-c", "IOAccelerator"]);
-        crate::exec::stdout_ok(&mut c, TOOL_LIMIT)
-    }
-
-    pub fn detect() -> Option<Self> {
-        (!parse_ioreg(&Self::run()?).is_empty()).then(|| Ioreg {
+    fn new(tool: PathBuf, limit: Duration) -> Self {
+        Ioreg {
+            tool,
+            limit,
             skip: 0,
             kept: Kept::new(KEEP),
-        })
+        }
+    }
+
+    fn run(&self) -> Option<String> {
+        let mut c = std::process::Command::new(&self.tool);
+        c.args(["-r", "-d", "1", "-w0", "-c", "IOAccelerator"]);
+        crate::exec::stdout_ok(&mut c, self.limit)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn detect() -> Option<Self> {
+        let m = Ioreg::new("ioreg".into(), TOOL_LIMIT);
+        (!parse_ioreg(&m.run()?).is_empty()).then_some(m)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Backend for Ioreg {
     fn read(&mut self) -> Reading {
         let mut out = None;
@@ -786,7 +796,7 @@ impl Backend for Ioreg {
         if self.skip > 0 {
             self.skip -= 1;
         } else {
-            out = Self::run();
+            out = self.run();
             if out.is_none() {
                 self.skip = RETRY_TICKS;
             }
@@ -1710,17 +1720,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_nvidia_smi_is_stopped_and_not_started_again_at_once() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tmp("smi-hang");
         let tool = d.join("nvidia-smi");
         let runs = d.join("runs");
-        fs::write(
+        script(
             &tool,
-            format!("#!/bin/sh\necho x >> {}\nexec sleep 60\n", runs.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut s = Smi::new(&[], tool, Duration::from_millis(400));
+            &format!("#!/bin/sh\necho x >> {}\nexec sleep 60\n", runs.display()),
+        );
+        let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
         let start = Instant::now();
         for _ in 0..RETRY_TICKS {
             assert_eq!(s.read(), Reading::default());
@@ -1732,19 +1739,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_process_list_that_hangs_costs_no_gpu_figures_and_is_not_asked_again_at_once() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tmp("smi-procs-hang");
         let tool = d.join("nvidia-smi");
         let runs = d.join("runs");
-        fs::write(
+        script(
             &tool,
-            format!(
+            &format!(
                 "#!/bin/sh\ncase \"$*\" in *compute*) echo x >> {}; exec sleep 60;; esac\necho '0, GTX, 5, 10, 20'\n",
                 runs.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
         for _ in 0..RETRY_TICKS {
             assert_eq!(s.read().gpus.len(), 1);
@@ -1752,22 +1756,31 @@ mod tests {
         assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
     }
 
+    // Written by another process: a child forked meanwhile by another test would hold the file open and fail its start.
+    #[cfg(unix)]
+    fn script(path: &Path, body: &str) {
+        let done = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
     #[cfg(unix)]
     #[test]
     fn figures_outlive_a_tool_that_stops_answering_for_a_while_only() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tmp("smi-kept");
         let tool = d.join("nvidia-smi");
         let broken = d.join("broken");
-        fs::write(
+        script(
             &tool,
-            format!(
+            &format!(
                 "#!/bin/sh\n[ -e {} ] && exit 1\ncase \"$*\" in *compute*) echo '42, 10';; *) echo '0, GTX, 5, 10, 20';; esac\n",
                 broken.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut s = Smi::new(&[], tool, Duration::from_secs(10));
         let good = s.read();
         assert_eq!((good.gpus.len(), good.procs.len()), (1, 1));
@@ -1777,6 +1790,39 @@ mod tests {
         }
         s.kept.keep = Duration::ZERO;
         assert_eq!(s.read(), Reading::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ioreg_figures_outlive_a_failing_ioreg_for_a_while_only() {
+        let d = tmp("ioreg-kept");
+        let (tool, broken, runs) = (d.join("ioreg"), d.join("broken"), d.join("runs"));
+        fs::write(d.join("out"), IOREG).unwrap();
+        script(
+            &tool,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {}\n[ -e {} ] && exit 1\ncat {}\n",
+                runs.display(),
+                broken.display(),
+                d.join("out").display()
+            ),
+        );
+        let mut m = Ioreg::new(tool, Duration::from_secs(10));
+        let good = m.read();
+        assert_eq!(good.gpus, parse_ioreg(IOREG));
+        assert!(!good.gpus.is_empty());
+        fs::write(&broken, "").unwrap();
+        for _ in 0..3 {
+            assert_eq!(m.read(), good);
+        }
+        let asked = fs::read_to_string(&runs).unwrap();
+        assert_eq!(asked, "-r -d 1 -w0 -c IOAccelerator\n".repeat(2));
+        m.kept.keep = Duration::ZERO;
+        assert_eq!(m.read(), Reading::default());
+        m.kept.keep = KEEP;
+        m.skip = 0;
+        fs::remove_file(&broken).unwrap();
+        assert_eq!(m.read(), good);
     }
 
     struct Steps(std::sync::mpsc::Receiver<f64>);
