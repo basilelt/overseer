@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -148,6 +148,50 @@ fn from_team_lead(start: &str) -> bool {
         .is_some_and(|l| l.contains(r#""content":"<teammate-message teammate_id=\"team-lead\""#))
 }
 
+// How far each member's transcript was searched for a turn the user typed, and whether one was found.
+static TYPED: Mutex<Option<HashMap<PathBuf, (u64, bool)>>> = Mutex::new(None);
+
+fn user_typed(f: &mut File, path: &Path, size: u64) -> bool {
+    let known = TYPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(path).copied());
+    let (mut at, mut typed) = known.filter(|k| k.0 <= size).unwrap_or_default();
+    if typed {
+        return true;
+    }
+    if f.seek(SeekFrom::Start(at)).is_err() {
+        return true;
+    }
+    let mut lines = BufReader::new(f);
+    let mut line = vec![];
+    while !typed {
+        line.clear();
+        let Ok(n) = lines.read_until(b'\n', &mut line) else {
+            return true;
+        };
+        let complete = line.last() == Some(&b'\n');
+        if complete {
+            at += n as u64;
+        }
+        typed = String::from_utf8_lossy(&line).contains(r#""human""#)
+            && serde_json::from_slice::<Entry>(&line)
+                .ok()
+                .and_then(|e| e.origin)
+                .is_some_and(|o| o["kind"] == "human");
+        if !complete {
+            break;
+        }
+    }
+    TYPED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(path.to_path_buf(), (at, typed));
+    typed
+}
+
 fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
 }
@@ -256,12 +300,7 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
     t.headless = entrypoints.peek().is_some()
         && entrypoints.all(headless)
         && opened.is_none_or(|o| o.entrypoint.is_some())
-        || from_team_lead(&String::from_utf8_lossy(&start))
-            && !head
-                .iter()
-                .chain(&tail)
-                .filter_map(|e| e.origin.as_ref())
-                .any(|o| o["kind"] == "human");
+        || from_team_lead(&String::from_utf8_lossy(&start)) && !user_typed(&mut f, path, size);
     Some(t)
 }
 
@@ -514,6 +553,25 @@ fn under_acp_guard(probe: &dyn Probe, pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_transcript_is_searched_for_a_typed_turn_from_where_it_was_left() {
+        let path = std::env::temp_dir().join(format!("sb-typed-{}.jsonl", std::process::id()));
+        let search = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            user_typed(&mut File::open(&path).unwrap(), &path, text.len() as u64)
+        };
+        let human = "{\"origin\":{\"kind\":\"human\"}}\n";
+        let other = format!("{:<1$}\n", "{}", human.len() - 1);
+        assert!(!search(&other));
+        assert!(
+            !search(&format!("{human}{other}")),
+            "what was read before is not read again"
+        );
+        assert!(search(&format!("{other}{other}{human}")));
+        assert!(search(&format!("{other}{other}{human}{other}")));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn only_print_and_sdk_flags_mark_a_process_without_a_terminal_ui() {

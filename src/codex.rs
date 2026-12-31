@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct Thread {
@@ -51,7 +52,10 @@ pub fn load(codex_dir: &Path, state_dir: &Path) -> (Vec<Thread>, HashMap<String,
         .as_deref()
         .and_then(|db| from_db(db, state_dir))
         .unwrap_or_else(|| (from_rollouts(codex_dir), db.is_none()));
-    resolve_roots(raw, |id| all_read && !has_rollout(codex_dir, id))
+    let mut files = None;
+    resolve_roots(raw, |id| {
+        all_read && !has_rollout(codex_dir, id, Instant::now(), &mut files)
+    })
 }
 
 pub fn root_in(parents: &HashMap<String, String>, id: &str) -> Option<String> {
@@ -135,32 +139,38 @@ fn rollout_parent(path: &Path) -> Option<String> {
     p
 }
 
-type RootFiles = HashMap<(PathBuf, String), Option<PathBuf>>;
+type Listing = (Vec<PathBuf>, bool);
+type RootFiles = HashMap<(PathBuf, String), (Option<PathBuf>, bool, Instant)>;
+const RELIST: Duration = Duration::from_secs(600);
 static ROOT_FILES: Mutex<Option<RootFiles>> = Mutex::new(None);
 
-fn has_rollout(codex_dir: &Path, id: &str) -> bool {
+fn has_rollout(codex_dir: &Path, id: &str, now: Instant, files: &mut Option<Listing>) -> bool {
     let key = (codex_dir.to_path_buf(), id.to_string());
     let mut g = ROOT_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let known = g.get_or_insert_with(HashMap::new);
     match known.get(&key) {
-        Some(None) => return false,
-        Some(Some(p)) if p.exists() => return true,
+        Some((Some(p), ..)) if p.exists() => return true,
+        Some((None, listed, at)) if now.duration_since(*at) < RELIST => return !listed,
         _ => {}
     }
-    let mut files = vec![];
-    let listed = collect(&codex_dir.join("sessions"), 4, &mut files)
-        & collect(&codex_dir.join("archived_sessions"), 1, &mut files);
-    let file = files.into_iter().find(|p| p.to_string_lossy().contains(id));
+    let (files, listed) = files.get_or_insert_with(|| {
+        let mut files = vec![];
+        let listed = collect(&codex_dir.join("sessions"), 4, &mut files)
+            & collect(&codex_dir.join("archived_sessions"), 1, &mut files);
+        (files, listed)
+    });
+    let file = files
+        .iter()
+        .find(|p| p.to_string_lossy().contains(id))
+        .cloned();
     let found = file.is_some();
-    if found || listed {
-        known.insert(key, file);
-    }
-    found || !listed
+    known.insert(key, (file, *listed, now));
+    found || !*listed
 }
 
 fn resolve_roots(
     raw: Vec<Thread>,
-    deleted: impl Fn(&str) -> bool,
+    mut deleted: impl FnMut(&str) -> bool,
 ) -> (Vec<Thread>, HashMap<String, String>) {
     let mut parent_of: HashMap<String, String> = HashMap::new();
     for t in &raw {
@@ -180,6 +190,16 @@ fn resolve_roots(
         if best.id != r && deleted(&r) {
             best.headless = true;
             best.stray = true;
+            // Each one can still be resumed by its own id.
+            for t in std::iter::once(&best).chain(&group) {
+                parent_of.remove(&t.id);
+                out.push(Thread {
+                    parent: None,
+                    headless: true,
+                    stray: true,
+                    ..t.clone()
+                });
+            }
         }
         best.activity_ms = group
             .iter()
@@ -780,17 +800,34 @@ mod tests {
     }
 
     #[test]
-    fn a_sub_agent_without_its_root_still_points_at_the_root() {
+    fn a_sub_agent_without_its_root_is_hidden_with_it_and_keeps_its_own_id() {
         let d = tmp("orphan-sub");
         write_rollout(&d, "leaf-9", "12-00-00", Some("gone-root"), None);
         let (ts, roots) = load(&d, &d.join("state"));
-        assert_eq!(ts.len(), 1);
-        assert_eq!(ts[0].id, "gone-root");
+        let mut ids: Vec<&str> = ts.iter().map(|t| t.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["gone-root", "leaf-9"]);
+        assert!(ts.iter().all(|t| t.headless && t.stray));
+        assert_eq!(root_in(&roots, "leaf-9"), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn folders_are_listed_once_for_every_missing_root_and_again_after_a_while() {
+        let d = tmp("relist");
+        std::fs::create_dir_all(d.join("sessions")).unwrap();
+        let now = Instant::now();
+        let mut files = None;
+        assert!(!has_rollout(&d, "late", now, &mut files));
+        write_rollout(&d, "late", "12-00-00", None, None);
         assert!(
-            ts[0].headless,
-            "nothing of a deleted session is left to open"
+            !has_rollout(&d, "other", now, &mut files),
+            "one listing answers for every root of a load"
         );
-        assert_eq!(root_in(&roots, "leaf-9").as_deref(), Some("gone-root"));
+        let mut none = None;
+        assert!(!has_rollout(&d, "late", now, &mut none));
+        assert!(none.is_none(), "a known absence lists nothing");
+        assert!(has_rollout(&d, "late", now + RELIST, &mut none));
         let _ = std::fs::remove_dir_all(&d);
     }
 

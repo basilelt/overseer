@@ -367,14 +367,10 @@ const CODEX_TYPED: &str = "01a00000-0000-7000-8000-000000000001";
 const CODEX_OTHER: &str = "01a00000-0000-7000-8000-000000000002";
 const CODEX_EXEC: &str = "01a00000-0000-7000-8000-000000000003";
 
-#[test]
-fn an_open_codex_resume_does_not_adopt_an_exec_run() {
-    let app = App::new("headless-codex-resume", json!({}));
-    rollout(&app, CODEX_TYPED, "cli");
-    shows(&app, &[CODEX_TYPED]);
+fn codex_run(app: &App, args: &[&str]) -> Reap {
     let mut c = Command::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/stubs/codex"));
     app.fx.env(&mut c);
-    c.arg("resume")
+    c.args(args)
         .current_dir(&app.fx.wt)
         .env("CODEX_HOME", app.fx.base.join("home/.codex"))
         .env("SB_STUB_LOG", app.fx.base.join("stub.log"))
@@ -383,7 +379,15 @@ fn an_open_codex_resume_does_not_adopt_an_exec_run() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     die_with_parent(&mut c);
-    let tui = Reap::spawn(&mut c);
+    Reap::spawn(&mut c)
+}
+
+#[test]
+fn an_open_codex_resume_does_not_adopt_an_exec_run() {
+    let app = App::new("headless-codex-resume", json!({}));
+    rollout(&app, CODEX_TYPED, "cli");
+    shows(&app, &[CODEX_TYPED]);
+    let tui = codex_run(&app, &["resume"]);
     let owned = || lines(&app)[0]["local"]["pid"] == tui.0.id();
     wait_until(owned);
     std::thread::sleep(Duration::from_secs(3));
@@ -749,6 +753,72 @@ fn members_of_an_agent_team_get_no_row_until_the_user_takes_one_over() {
     shows(&app, &["lead", "lead-cleared", "taken"]);
     let _tui = run_claude(&app, "member", &["--resume", "member"], true);
     shows(&app, &["lead", "lead-cleared", "member", "taken"]);
+}
+
+#[test]
+fn a_member_the_user_typed_into_keeps_its_row_and_task_however_long_it_works_after() {
+    let app = App::new("headless-team-long", json!({}));
+    let now = overseer::util::format_rfc3339(overseer::util::now_ms());
+    let work = |sid: &str| {
+        let mut e: Value = serde_json::from_str(&entry(&app, sid, Some("cli"))).unwrap();
+        e["type"] = json!("assistant");
+        e["timestamp"] = json!(now);
+        e["message"]["content"] = json!("x".repeat(1000));
+        format!("{e}\n").repeat(300)
+    };
+    let write = |sid: &str, text: &str| {
+        std::fs::write(transcript_path(&app, sid), text).unwrap();
+    };
+    let start = |sid: &str| teammate(&app, sid, "team-lead") + &work(sid);
+    write("member", &(start("member") + &work("member")));
+    write(
+        "before",
+        &(start("before") + &typed(&app, "before") + &work("before")),
+    );
+    let mut text = start("watched") + &typed(&app, "watched");
+    write("watched", &text);
+    shows(&app, &["before", "watched"]);
+    wait_until(|| task_lines(&app).len() == 2);
+    let ids = || {
+        let tasks = app.ok("GET", "/v1/tasks", Value::Null);
+        let mut ids: Vec<String> = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let tasks = ids();
+    text += &work("watched");
+    write("watched", &text);
+    std::thread::sleep(Duration::from_secs(3));
+    shows(&app, &["before", "watched"]);
+    assert_eq!(ids(), tasks);
+}
+
+#[test]
+fn a_codex_sub_agent_of_a_deleted_session_is_listed_once_the_user_resumes_it() {
+    let app = App::new("headless-codex-orphan", json!({}));
+    rollout(&app, CODEX_TYPED, "cli");
+    let gone = "01a00000-0000-7000-8000-0000000000ff";
+    let spawn = json!({"subagent": {"thread_spawn": {"parent_thread_id": gone}}});
+    codex_thread(&app, CODEX_SUB, json!({"source": spawn}));
+    shows(&app, &[CODEX_TYPED]);
+    let tui = codex_run(&app, &["resume", CODEX_SUB]);
+    let mut both = [CODEX_SUB, CODEX_TYPED];
+    both.sort_unstable();
+    shows(&app, &both);
+    let pid = json!(tui.0.id());
+    wait_until(|| {
+        lines(&app)
+            .iter()
+            .any(|l| l["line"]["agentSessionId"] == CODEX_SUB && l["local"]["pid"] == pid)
+    });
+    drop(tui);
+    std::thread::sleep(Duration::from_secs(2));
+    shows(&app, &both);
 }
 
 #[test]
