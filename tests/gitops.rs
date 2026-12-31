@@ -1170,3 +1170,125 @@ fn a_checkout_git_cannot_read_never_stands_for_the_repository_around_it() {
     std::fs::rename(inner.join(".git"), g.fx.base.join("moved")).unwrap();
     refuse();
 }
+
+#[test]
+fn a_session_in_a_checkout_git_cannot_read_never_acts_around_it() {
+    let app = common::App::new("gitops-line", json!({"autoConcurrency": 0}));
+    let outer = app.fx.base.join("outer");
+    let inner = outer.join("inner");
+    for d in [&outer, &inner] {
+        git(
+            &app.fx.base,
+            &["init", "-q", "-b", "main", d.to_str().unwrap()],
+        );
+        ident(d);
+        write(d, "a.txt", "old\n");
+        git(d, &["add", "a.txt"]);
+        git(d, &["commit", "-q", "-m", "a"]);
+    }
+    write(&outer, "a.txt", "outer edit\n");
+    write(&outer, "loose.txt", "outer\n");
+    app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": inner, "agent": "claude"}),
+    );
+    let line = || {
+        let v = app.ok("GET", "/v1/lines", Value::Null);
+        let l = v
+            .as_array()?
+            .iter()
+            .find(|l| l.to_string().contains("inner"))?;
+        let id = l["id"].as_str().or(l["line"]["id"].as_str())?;
+        Some(id.to_string())
+    };
+    common::wait(|| line().is_some());
+    let id = line().unwrap();
+    std::fs::write(inner.join(".git/HEAD"), "").unwrap();
+    for _ in 0..4 {
+        for (url, body) in [
+            (
+                "/v1/git/discard".to_string(),
+                json!({"lineId": id, "files": "all"}),
+            ),
+            ("/v1/git/stash".to_string(), json!({"lineId": id})),
+            (format!("/v1/lines/{id}/stash?dryRun=false"), json!({})),
+        ] {
+            let (c, v) = app.req("POST", &url, body);
+            assert!(c >= 400, "{url}: {c} {v}");
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    assert_eq!(read(&outer, "a.txt"), "outer edit\n");
+    assert_eq!(read(&outer, "loose.txt"), "outer\n");
+    assert_eq!(git(&outer, &["stash", "list"]), "");
+}
+
+#[test]
+fn a_pull_never_merges_what_another_fetch_brought() {
+    let g = setup("gitops-two-fetches");
+    git(&g.other, &["push", "-q", "origin", "main:side"]);
+    let theirs = commit(&g.other, "a.txt", "theirs\n", "theirs");
+    git(&g.other, &["push", "-q", "origin", "main"]);
+    git(&g.work, &["fetch", "-q"]);
+    git(
+        &g.work,
+        &["checkout", "-q", "-b", "feat", "--track", "origin/side"],
+    );
+    let before = git(&g.work, &["rev-parse", "HEAD"]);
+    let (started, go) = gate(&g);
+    let (c, v) = std::thread::scope(|s| {
+        let h = s.spawn(|| g.post("pull", json!({})));
+        common::wait(|| started.exists());
+        let line = format!("{}\t\tbranch 'main' of x\n", theirs.trim());
+        std::fs::write(&go, "").unwrap();
+        for _ in 0..200 {
+            let f = g.work.join(".git/FETCH_HEAD");
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            if !text.contains("'main' of x") {
+                std::fs::write(&f, format!("{text}{line}")).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        h.join().unwrap()
+    });
+    assert!(
+        c == 409 || git(&g.work, &["rev-parse", "HEAD"]) == before,
+        "{c} {v}"
+    );
+    assert_eq!(read(&g.work, "a.txt"), "one\n");
+}
+
+#[test]
+fn a_pull_brings_the_first_commits_of_an_empty_branch() {
+    let g = setup("gitops-unborn");
+    let empty = g.fx.base.join("empty");
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    git(&g.fx.base, &["init", "-q", "-b", "main", &s(&empty)]);
+    git(
+        &empty,
+        &["remote", "add", "origin", &s(&g.fx.base.join("origin.git"))],
+    );
+    git(&empty, &["fetch", "-q"]);
+    git(&empty, &["config", "branch.main.remote", "origin"]);
+    git(&empty, &["config", "branch.main.merge", "refs/heads/main"]);
+    git(&empty, &["config", "pull.ff", "false"]);
+    let (c, v) = g.post_to(&s(&empty), "pull", json!({}));
+    assert_eq!(c, 200, "{v}");
+    assert_eq!(read(&empty, "a.txt"), "one\n");
+}
+
+#[test]
+fn a_pull_updates_the_remote_branches_next_to_other_local_refspecs() {
+    let g = setup("gitops-mixed");
+    commit(&g.other, "a.txt", "theirs\n", "theirs");
+    git(&g.other, &["push", "-q", "origin", "main", "main:pr/1"]);
+    let spec = "+refs/heads/pr/*:refs/heads/pr/*";
+    git(&g.work, &["config", "--add", "remote.origin.fetch", spec]);
+    commit(&g.work, "n.txt", "n\n", "mine");
+    g.ok("pull", json!({}));
+    let s = g.status();
+    assert_eq!((&s["ahead"], &s["behind"]), (&json!(2), &json!(0)));
+    let subject = git(&g.work, &["log", "-1", "--format=%s"]);
+    assert!(subject.starts_with("Merge branch 'main' of"), "{subject}");
+}

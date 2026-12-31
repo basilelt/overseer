@@ -376,10 +376,7 @@ fn worktree_line(ctx: &Ctx, id: &str, fresh: bool) -> Result<Line, (u16, String)
     }
     .map_err(|e| (500, e))?;
     let mut l = find_line(&lines, id).map_err(|e| (404, e))?.clone();
-    let Some(top) = crate::review::line_dir(&l)
-        .map(crate::review::top)
-        .transpose()?
-    else {
+    if crate::review::line_dir(&l).is_none() {
         return Err((
             409,
             format!(
@@ -387,8 +384,8 @@ fn worktree_line(ctx: &Ctx, id: &str, fresh: bool) -> Result<Line, (u16, String)
                 l.worktree_path
             ),
         ));
-    };
-    l.worktree_path = top;
+    }
+    l.worktree_path = crate::review::line_top(ctx, &l)?;
     Ok(l)
 }
 

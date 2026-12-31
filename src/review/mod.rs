@@ -18,7 +18,7 @@ use anchor::{capture, locate, Anchor, Found};
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 const SCHEMA: &str = "
@@ -340,7 +340,7 @@ fn missing(path: &str) -> (u16, String) {
     (410, format!("the worktree folder {path} no longer exists"))
 }
 
-pub fn top(path: &str) -> Res<String> {
+fn top(path: &str) -> Res<String> {
     if !Path::new(path).is_absolute() {
         return Err(bad(format!("{path} is not an absolute path")));
     }
@@ -350,17 +350,26 @@ pub fn top(path: &str) -> Res<String> {
     let found = crate::git::git(path, &["rev-parse", "--show-toplevel"])
         .filter(|s| !s.is_empty())
         .ok_or_else(|| bad(format!("{path} is not in a git worktree")))?;
-    match unread(Path::new(path), Path::new(&found)) {
+    match unread(Path::new(path), Path::new(&found), &[]) {
+        Some(e) => Err((409, e)),
+        None => Ok(found),
+    }
+}
+
+fn top_of(ctx: &Ctx, path: &str) -> Res<String> {
+    let found = top(path)?;
+    let own = std::slice::from_ref(&ctx.config.worktree_dir);
+    match unread(Path::new(path), Path::new(&found), own) {
         Some(e) => Err((409, e)),
         None => Ok(found),
     }
 }
 
 // Git answers for the enclosing repository when it cannot read the one it is started in.
-fn unread(path: &Path, top: &Path) -> Option<String> {
+fn unread(path: &Path, top: &Path, stores: &[PathBuf]) -> Option<String> {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let (path, top) = (real(path), real(top));
-    let inside = |d: &Path| path.starts_with(d) && !top.starts_with(d);
+    let inside = |d: &Path| path.starts_with(d) && path != d && !top.starts_with(d);
     if let Some(d) = path
         .ancestors()
         .take_while(|d| *d != top)
@@ -373,8 +382,27 @@ fn unread(path: &Path, top: &Path) -> Option<String> {
         crate::paths::reviews_dir(),
     ];
     own.iter()
+        .chain(stores)
         .any(|d| inside(&real(d)))
         .then(|| format!("{} is no longer a git worktree", path.display()))
+}
+
+// The worktree of a line is what git answered for its folder, so the folder is checked too.
+pub fn line_top(ctx: &Ctx, l: &Line) -> Res<String> {
+    let dir = line_dir(l).ok_or_else(|| missing(&l.worktree_path))?;
+    let found = top_of(ctx, dir)?;
+    let cwd = Path::new(&l.cwd);
+    let within = |c: &Path, t: &Path| {
+        c.canonicalize()
+            .is_ok_and(|c| t.canonicalize().is_ok_and(|t| c.starts_with(t)))
+    };
+    if cwd.is_absolute() && cwd.is_dir() && within(cwd, Path::new(&found)) {
+        let own = std::slice::from_ref(&ctx.config.worktree_dir);
+        if unread(cwd, Path::new(&found), own).is_some() {
+            top_of(ctx, &l.cwd)?;
+        }
+    }
+    Ok(found)
 }
 
 pub fn resolve(
@@ -385,7 +413,7 @@ pub fn resolve(
 ) -> Res<Target> {
     match (worktree, line, task) {
         (Some(w), None, None) => Ok(Target {
-            worktree: top(w)?,
+            worktree: top_of(ctx, w)?,
             line_id: None,
             task_id: None,
             branch: None,
@@ -400,9 +428,8 @@ pub fn resolve(
                 lines = crate::scan(ctx).map_err(|e| (500, e))?;
             }
             let l = crate::actions::find_line(&lines, id).map_err(|e| (404, e))?;
-            let dir = line_dir(l).ok_or_else(|| missing(&l.worktree_path))?;
             Ok(Target {
-                worktree: top(dir)?,
+                worktree: line_top(ctx, l)?,
                 line_id: Some(l.id.clone()),
                 task_id: None,
                 branch: None,
@@ -416,7 +443,7 @@ pub fn resolve(
                 .clone()
                 .ok_or_else(|| (409, format!("task #{} has no worktree yet", t.number)))?;
             Ok(Target {
-                worktree: top(&wt)?,
+                worktree: top_of(ctx, &wt)?,
                 line_id: t.line_id,
                 task_id: Some(t.id),
                 branch: None,
@@ -1876,7 +1903,8 @@ mod tests {
             cwd: subs.clone(),
             ..Default::default()
         };
-        assert_eq!(top(line_dir(&l).unwrap()).unwrap(), s);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        assert_eq!(line_top(&ctx, &l).unwrap(), s);
         let own = diff::assemble(&subs, Some(&old)).unwrap();
         let paths: Vec<&str> = own.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["a.txt", "b.txt", "loose.txt", "x.rs"]);
@@ -1920,6 +1948,19 @@ mod tests {
             diff::lines_at(&s, rb.head.as_deref().unwrap(), "vendor/nope/x.rs"),
             None
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_a_worktree_store_inside_the_project_never_stands_for_the_project() {
+        let d = tmp("own-store");
+        let wt = d.join(".wt/api/feat");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        let store = [d.join(".wt")];
+        assert!(unread(&wt, &d, &store).is_some());
+        assert!(unread(&wt, &wt, &store).is_none());
+        assert!(unread(&d.join("src"), &d, &store).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 

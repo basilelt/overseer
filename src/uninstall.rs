@@ -507,21 +507,51 @@ fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
     args.extend(["--not".into(), "--remotes".into()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git_out(&dir, &args).map(|n| n.trim().parse::<u64>()) {
-        Ok(Ok(0)) => None,
+        Ok(Ok(0)) => modules_with_work(&clone.join(".git/modules")),
         Ok(Ok(_)) => Some("holds commits or a stash that are on no remote"),
         _ => unknown,
     }
 }
 
+fn modules_with_work(dir: &Path) -> Option<&'static str> {
+    let unknown = Some("has submodules that could not be checked for work of yours");
+    let list = match std::fs::read_dir(dir) {
+        Ok(l) => l,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return unknown,
+    };
+    let args = [
+        "rev-list",
+        "--count",
+        "--all",
+        "--reflog",
+        "HEAD",
+        "--not",
+        "--remotes",
+    ];
+    list.flatten().find_map(|e| {
+        let at = e.path();
+        if !at.join("HEAD").exists() {
+            return at.is_dir().then(|| modules_with_work(&at)).flatten();
+        }
+        match git_out(&at.to_string_lossy(), &args).map(|n| n.trim().parse::<u64>()) {
+            Ok(Ok(0)) => modules_with_work(&at.join("modules")),
+            Ok(Ok(_)) => Some("has a submodule with commits or a stash that are on no remote"),
+            _ => unknown,
+        }
+    })
+}
+
 // Tags come with a fetch too: only those the user made count as work.
 fn own_tags(dir: &str) -> Result<Vec<String>, String> {
     let me = crate::git::git(dir, &["config", "user.email"]).unwrap_or_default();
+    let me = me.trim();
     let format = "--format=%(objectname) %(taggeremail)%(committeremail)%(*committeremail)";
     let all = git_out(dir, &["for-each-ref", format, "refs/tags"])?;
-    let mine = format!("<{}>", me.trim());
+    let mine = format!("<{me}>");
     Ok(all
         .lines()
-        .filter(|l| l.contains(&mine))
+        .filter(|l| me.is_empty() || l.contains(&mine))
         .filter_map(|l| l.split(' ').next().map(String::from))
         .collect())
 }
