@@ -329,13 +329,17 @@ fn typed_text(
         .to_string())
 }
 
-/// What is typed in Pi and Maki: they draw their input box as the lines between two rules, with no
-/// marker or a grey one.
 fn between_rules(screen: &str) -> Result<String, &'static str> {
     framed(screen).ok_or("prompt not found on screen")
 }
 
-fn framed(screen: &str) -> Option<String> {
+pub fn has_framed_box(agent: &str) -> bool {
+    [crate::agents::PI, crate::agents::MAKI].contains(&agent)
+}
+
+/// What is typed in Pi and Maki: they draw their input box as the lines between two rules, with no
+/// marker or a grey one.
+pub fn framed(screen: &str) -> Option<String> {
     let lines = cells(screen);
     let mut rules = (0..lines.len()).rev().filter(|&i| is_rule(&lines[i]));
     let (end, start) = (rules.next()?, rules.next()?);
@@ -499,9 +503,9 @@ pub fn evaluate(i: &HoldInput) -> Vec<Check> {
         at_prompt(i.busy, i.last_event.as_deref()),
         box_empty(
             i.screen.as_deref(),
-            match i.agent.as_str() {
-                crate::agents::PI | crate::agents::MAKI => between_rules,
-                _ => prompt_input,
+            match has_framed_box(&i.agent) {
+                true => between_rules,
+                false => prompt_input,
             },
         ),
         no_tool_running(&children, &i.mcp_hints, i.subagents, i.tasks),
