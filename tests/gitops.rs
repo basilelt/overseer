@@ -1292,3 +1292,51 @@ fn a_pull_updates_the_remote_branches_next_to_other_local_refspecs() {
     let subject = git(&g.work, &["log", "-1", "--format=%s"]);
     assert!(subject.starts_with("Merge branch 'main' of"), "{subject}");
 }
+
+#[test]
+fn a_pull_writes_the_message_git_pull_writes() {
+    for option in ["", "merge.log", "mergeOptions"] {
+        let g = setup(&format!("gitops-message-{option}"));
+        commit(&g.other, "a.txt", "theirs\n", "theirs");
+        git(&g.other, &["push", "-q", "origin", "main"]);
+        commit(&g.work, "n.txt", "n\n", "mine");
+        match option {
+            "merge.log" => git(&g.work, &["config", "merge.log", "true"]),
+            "mergeOptions" => git(&g.work, &["config", "branch.main.mergeOptions", "--log"]),
+            _ => String::new(),
+        };
+        let twin = g.fx.base.join("twin");
+        let s = |p: &Path| p.to_str().unwrap().to_string();
+        assert!(std::process::Command::new("cp")
+            .args(["-a", &s(&g.work), &s(&twin)])
+            .status()
+            .unwrap()
+            .success());
+        git(&twin, &["pull", "-q", "--no-rebase", "--no-edit"]);
+        g.ok("pull", json!({}));
+        let message = |d: &Path| git(d, &["log", "-1", "--format=%B"]);
+        assert_eq!(message(&g.work), message(&twin), "{option}");
+    }
+}
+
+#[test]
+fn a_pull_never_merges_the_same_branch_of_another_remote() {
+    let g = setup("gitops-fork-fetch");
+    let work = g.work.to_str().unwrap();
+    let sha = git(&g.work, &["rev-parse", "HEAD"]);
+    let fetched = |url: &str| {
+        let line = format!("{}\t\tbranch 'main' of {url}\n", sha.trim());
+        std::fs::write(g.work.join(".git/FETCH_HEAD"), line).unwrap();
+        overseer::git::fetched(work, "origin", &["refs/heads/main"], None).map(|f| f.heads.len())
+    };
+    let url = |name: &str, url: &str| {
+        git(&g.work, &["config", &format!("remote.{name}.url"), url]);
+    };
+    url("origin", "https://me:secret@example.com/a/repo.git/");
+    url("fork", "git@example.com:b/repo.git");
+    assert_eq!(fetched("https://example.com/a/repo"), Ok(1));
+    assert!(fetched("example.com:b/repo").is_err());
+    assert_eq!(fetched("https://elsewhere.example/a/repo"), Ok(1));
+    url("fork", "https://example.com/a/repo");
+    assert_eq!(fetched("https://example.com/a/repo"), Ok(1));
+}

@@ -204,7 +204,22 @@ pub struct Fetched {
     pub message: String,
 }
 
-pub fn fetched(dir: &str, wanted: &[&str]) -> Result<Fetched, String> {
+fn same_remote(a: &str, b: &str) -> bool {
+    let bare = |u: &str| {
+        let u = u.trim_end_matches('/').trim_end_matches(".git");
+        let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
+        let host = rest.split_once('@').map_or(rest, |(_, h)| h);
+        format!("{scheme}:{}", host.trim_end_matches('/'))
+    };
+    bare(a) == bare(b)
+}
+
+pub fn fetched(
+    dir: &str,
+    remote: &str,
+    wanted: &[&str],
+    log: Option<&str>,
+) -> Result<Fetched, String> {
     let file = git_dir(dir)?.join("FETCH_HEAD");
     let text = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let text = String::from_utf8_lossy(&text);
@@ -218,14 +233,31 @@ pub fn fetched(dir: &str, wanted: &[&str]) -> Result<Fetched, String> {
             *w == "HEAD" || l.contains(&format!("'{}'", short.unwrap_or(w)))
         })
     };
-    if lines.len() > wanted.len() || !lines.iter().all(named) {
+    let remotes = git_out(dir, &["remote", "-v"])?;
+    let urls = |ours: bool| -> Vec<&str> {
+        remotes
+            .lines()
+            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'))
+            .filter(|(name, _)| (*name == remote) == ours)
+            .map(|(_, url)| url)
+            .collect()
+    };
+    let from = |l: &str, urls: &[&str]| {
+        let at = l.rsplit_once(" of ").map(|(_, u)| u);
+        at.is_some_and(|at| urls.iter().any(|u| same_remote(u, at)))
+    };
+    let (ours, others) = (urls(true), urls(false));
+    let foreign = |l: &&str| from(l, &others) && !from(l, &ours);
+    if lines.len() > wanted.len() || !lines.iter().all(named) || lines.iter().any(foreign) {
         return Err("another fetch ran during the pull: pull again".into());
     }
     let mut message = String::new();
     if !lines.is_empty() {
-        let mut cmd = command("git", dir, &["fmt-merge-msg"]);
+        let mut args = vec!["fmt-merge-msg"];
+        args.extend(log);
+        let mut cmd = command("git", dir, &args);
         let out = crate::exec::run_stdin(
-            git_env(cmd.arg("fmt-merge-msg")),
+            git_env(cmd.args(&args)),
             (lines.join("\n") + "\n").into_bytes(),
             TIMEOUT,
         )

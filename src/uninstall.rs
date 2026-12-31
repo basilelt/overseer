@@ -501,13 +501,17 @@ fn holds_work(clone: &Path, cleaned: &Cleaned) -> Option<&'static str> {
         .to_vec();
     let gone = cleaned.branches.iter().filter(|(r, _)| same(r, clone));
     args.extend(gone.map(|(_, b)| format!("--exclude=refs/heads/{b}")));
-    args.extend(["--all".into(), "--reflog".into()]);
+    args.push("--all".into());
     let heads = left.iter().filter_map(|e| e.head.clone());
     args.extend(heads.filter(|h| h.bytes().any(|b| b != b'0')));
     let Ok(tags) = own_tags(&dir) else {
         return unknown;
     };
     args.extend(tags);
+    let Ok(seen) = reflogs(&dir, &clone.join(".git")) else {
+        return unknown;
+    };
+    args.extend(seen);
     args.extend(["--not".into(), "--remotes".into()]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match git_out(&dir, &args).map(|n| n.trim().parse::<u64>()) {
@@ -524,26 +528,49 @@ fn modules_with_work(dir: &Path) -> Option<&'static str> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return unknown,
     };
-    let args = [
-        "rev-list",
-        "--count",
-        "--all",
-        "--reflog",
-        "HEAD",
-        "--not",
-        "--remotes",
-    ];
+    let count = |at: &Path| -> Result<u64, String> {
+        let dir = at.to_string_lossy();
+        let seen = reflogs(&dir, at)?;
+        let mut args = vec!["rev-list", "--count", "--all", "HEAD"];
+        args.extend(seen.iter().map(String::as_str));
+        args.extend(["--not", "--remotes"]);
+        let n = git_out(&dir, &args)?;
+        n.trim().parse().map_err(|_| n)
+    };
     list.flatten().find_map(|e| {
         let at = e.path();
         if !at.join("HEAD").exists() {
             return at.is_dir().then(|| modules_with_work(&at)).flatten();
         }
-        match git_out(&at.to_string_lossy(), &args).map(|n| n.trim().parse::<u64>()) {
-            Ok(Ok(0)) => modules_with_work(&at.join("modules")),
-            Ok(Ok(_)) => Some("has a submodule with commits or a stash that are on no remote"),
+        match count(&at) {
+            Ok(0) => modules_with_work(&at.join("modules")),
+            Ok(_) => Some("has a submodule with commits or a stash that are on no remote"),
             _ => unknown,
         }
     })
+}
+
+// The reflogs of remote branches are left out: they hold what others replaced with a force push.
+fn reflogs(dir: &str, git_dir: &Path) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = [
+        "log",
+        "-g",
+        "--format=%H",
+        "--exclude=refs/remotes/*",
+        "--all",
+    ]
+    .map(String::from)
+    .to_vec();
+    for d in subdirs(&git_dir.join("worktrees")) {
+        let name = d.file_name().unwrap_or_default().to_string_lossy();
+        args.push(format!("worktrees/{name}/HEAD"));
+    }
+    args.push("--".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut seen: Vec<String> = git_out(dir, &args)?.lines().map(String::from).collect();
+    seen.sort();
+    seen.dedup();
+    Ok(seen)
 }
 
 // Tags come with a fetch too: only those the user made count as work.
@@ -695,8 +722,12 @@ pub fn run(ctx: &Ctx, apply: bool) -> Report {
     owned_dirs(&mut rep, apply);
     // A worktree takes its reflog with it, so the clones are read before any is removed.
     let (_, cleaned) = worktree_dirs(ctx, &mut Report::default(), &vec![], false);
-    let held = clones_with_work(&crate::paths::reviews_dir(), &cleaned);
-    let (kept_roots, _) = worktree_dirs(ctx, &mut rep, &held, apply);
+    let reviews = crate::paths::reviews_dir();
+    let mut held = clones_with_work(&reviews, &cleaned);
+    let (kept_roots, cleaned) = worktree_dirs(ctx, &mut rep, &held, apply);
+    if apply && held.is_empty() {
+        held = clones_with_work(&reviews, &cleaned);
+    }
     home_dirs(&mut rep, kept_roots.as_deref(), &held, apply);
     empty_stores(ctx, &mut rep, apply);
     app_data(&mut rep, apply);

@@ -543,3 +543,23 @@ fn uninstall_keeps_a_clone_with_work_in_a_submodule() {
     common::out(&fx.sb(&["uninstall", "--apply"]));
     assert!(clone.exists());
 }
+
+#[test]
+fn uninstall_does_not_count_what_others_replaced_with_a_force_push() {
+    let fx = Fx::new("uninstall-replaced", 0);
+    let clone = clone_in(&fx);
+    let ident = ["-c", "user.name=O", "-c", "user.email=other@example.com"];
+    let push = |message: &str| {
+        let commit = ["commit", "-q", "--amend", "--allow-empty", "-m", message];
+        git(&fx.wt, &[&ident[..], &commit[..]].concat());
+        git(&clone, &["fetch", "-q"]);
+    };
+    git(&fx.wt, &["checkout", "-q", "-b", "theirs"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    git(&fx.wt, &[&ident[..], &commit[..]].concat());
+    git(&clone, &["fetch", "-q"]);
+    push("amended");
+    push("amended again");
+    common::out(&fx.sb(&["uninstall", "--apply"]));
+    assert!(!clone.exists());
+}
