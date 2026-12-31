@@ -51,7 +51,7 @@ describe('agent files of a pull request', () => {
 
   it('says when a hook runs the tests or build of the project', () => {
     unmount(made);
-    made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, runsProject: true } } });
+    made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, partial: true, runsProject: true } } });
     flushSync();
     expect(document.body.textContent).toContain('runs its tests or build');
     expect(document.body.textContent).toContain('This pull request may run its own code');

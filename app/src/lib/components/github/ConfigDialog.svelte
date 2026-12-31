@@ -34,7 +34,7 @@
 <svelte:window onkeydowncapture={onkeydown} />
 
 <Modal title={gt(ask.partial || ask.runsProject ? 'configPartialTitle' : 'configTitle')} onclose={close} width={520}>
-  <p class="muted">{gt(ask.partial ? 'configPartial' : ask.runsProject ? 'configProject' : 'configBody', { n: ask.pr.number })}</p>
+  <p class="muted">{gt(ask.runsProject ? 'configProject' : ask.partial ? 'configPartial' : 'configBody', { n: ask.pr.number })}</p>
   <ul class="mono">
     {#each ask.files as f (f)}<li>{f}</li>{/each}
   </ul>

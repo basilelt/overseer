@@ -561,7 +561,7 @@ fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)
         return Ok(());
     }
     let names = found.files.join(", ");
-    let error = if found.complete && found.runs_project {
+    let error = if found.runs_project {
         format!("a hook or server of this repository runs its tests or build, and the pull request changes: {names}")
     } else if found.complete {
         format!("the pull request changes files that agents load: {names}")
