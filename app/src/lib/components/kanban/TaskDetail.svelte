@@ -292,6 +292,7 @@
               </li>
             {/each}
           </ul>
+          {#if task.votes.limit}<p class="desc">{t('quorum.limit', { n: task.votes.round })}</p>{/if}
         </section>
       {/if}
 

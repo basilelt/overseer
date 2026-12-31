@@ -518,7 +518,7 @@ fn boot_ticks_ms(ticks: &str) -> Option<i64> {
 pub fn same_process(started_at_ms: Option<i64>, proc_start_ms: Option<i64>) -> bool {
     match (started_at_ms, proc_start_ms) {
         (Some(a), Some(b)) => (a - b).abs() <= 60_000,
-        _ => true,
+        _ => false,
     }
 }
 
@@ -874,7 +874,8 @@ mod tests {
         assert_eq!(parse_etime("x"), None);
         assert!(same_process(Some(1_000_000), Some(1_030_000)));
         assert!(!same_process(Some(1_000_000), Some(1_000_000 + 3_600_000)));
-        assert!(same_process(None, Some(5)));
+        assert!(!same_process(None, Some(5)));
+        assert!(!same_process(Some(5), None));
     }
 
     #[test]

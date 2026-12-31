@@ -1756,6 +1756,9 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
     }
     crate::typed::remove_all(&format!("review:{id}:"));
     told.iter().for_each(|k| crate::pasted::done(k));
+    if action == "reject" && crate::quorum::allow_more(ctx, &reg, id) {
+        t = get(&reg, id)?;
+    }
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }
