@@ -1466,10 +1466,19 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+// A shell turns paste markers on for its own prompt and off before it runs a program.
+fn takes_pastes(screen: &[u8]) -> bool {
+    screen
+        .windows(8)
+        .rev()
+        .find(|w| w.starts_with(b"\x1b[?2004"))
+        .is_some_and(|w| w[7] == b'h')
+}
+
 pub fn insert(t: &Term, text: &str) -> std::io::Result<()> {
     let text = plain(text);
     let screen = t.screen();
-    let bracketed = screen.windows(8).any(|w| w == b"\x1b[?2004h");
+    let bracketed = takes_pastes(&screen);
     let body = if bracketed {
         format!("\x1b[200~{text}\x1b[201~")
     } else {
@@ -1641,6 +1650,13 @@ fn ws_output<S: Stream>(ws: &mut WebSocket<S>, t: &Term, ctl: &Ctl, rx: &Chunks)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paste_markers_are_sent_only_while_the_program_wants_them() {
+        assert!(takes_pastes(b"\x1b[?2004l old \x1b[?2004h$ "));
+        assert!(!takes_pastes(b"\x1b[?2004h$ claude\x1b[?2004l\r\n"));
+        assert!(!takes_pastes(b"$ "));
+    }
+
     #[test]
     fn cell_size_is_read_from_a_resize_message_and_scaled_to_pixels() {
         use super::{cell, pixels};

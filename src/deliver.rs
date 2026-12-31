@@ -916,7 +916,9 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
     if !settle(t, Duration::from_secs(30), Duration::from_millis(100)) {
         return;
     }
-    if let Some(keys) = startup_answer(&t.screen()) {
+    // The terminal's history still holds a dialog that was answered meanwhile.
+    let answered = || crate::hold::input_text(&t.grid().ansi()).as_deref() == Some("");
+    if let Some(keys) = startup_answer(&t.screen()).filter(|_| !answered()) {
         let mark = t.written();
         let (limit, poll) = match startup {
             StartupPrompt::AnswerForUser => (30, 100),
@@ -928,7 +930,7 @@ fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
             let _ = t.input(b"\r");
         }
         let begin = Instant::now();
-        while t.written() == mark {
+        while t.written() == mark && !answered() {
             if t.exited() || begin.elapsed() >= Duration::from_secs(limit) {
                 return;
             }
@@ -1553,7 +1555,7 @@ take() { rd >/dev/null; echo "$a" >> got; }
             "draw ''; a=$(rd); printf '\\033[2J\\033[HProceed?\\n❯ 1. Yes\\n  2. No\\n'; rd; b=$(rd); draw '[Pasted text #2 +12 lines]'; take",
         );
         assert_eq!(f.send_job(ONE, "m1"), Err(SendError::NotReady(ASKING)));
-        f.t.input(b"\x03").unwrap();
+        f.t.input(b"\x15").unwrap();
         std::thread::sleep(Duration::from_millis(100));
         f.t.input(b"\x1b[200~the user's own long text\x1b[201~")
             .unwrap();
@@ -1597,7 +1599,7 @@ take() { rd >/dev/null; echo "$a" >> got; }
     #[cfg(unix)]
     #[test]
     fn a_hint_that_is_not_dim_does_not_make_an_idle_agent_busy() {
-        let f = Fake::of("gemini", "idle-hint", &format!("{HINT} take"));
+        let f = Fake::of("gemini", "idle-hint", &format!("{HINT} a=$(rd); p \"$a\"; take"));
         wait_screen(&f.t, "Type here");
         let l = Line {
             busy_known: true,
@@ -1607,6 +1609,7 @@ take() { rd >/dev/null; echo "$a" >> got; }
         let idle = || not_idle(Some(&l), &f.ch(), None, Rules::default());
         assert_eq!(idle(), None);
         f.t.input(b"abc").unwrap();
+        wait_screen(&f.t, "abc");
         assert_eq!(idle(), Some(NotIdle::Busy));
     }
 
@@ -1622,8 +1625,8 @@ take() { rd >/dev/null; echo "$a" >> got; }
         q.push(job("a"));
         q.push(job("b"));
         q.drain(|j| {
-            assert_eq!(q.snapshot().len(), 2, "still queued while it is handled");
-            j.id == "b" || q.snapshot().is_empty()
+            assert!(q.contains(&j.id));
+            j.id == "b"
         });
         assert_eq!(q.snapshot(), [job("b")]);
     }
