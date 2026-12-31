@@ -3,8 +3,13 @@
 echo "$$ codex $*" >> "${SB_STUB_LOG:?}"
 sid=
 resuming=
+where=$PWD
+prev=
 for a in "$@"; do
   [ "$a" = "resume" ] && resuming=1
+  [ "$prev" = "-C" ] && where=$a
+  [ "$a" = "--worktree" ] && where=$CODEX_HOME/worktrees/$$/tree && mkdir -p "$where"
+  prev=$a
   [ -n "$resuming" ] && case $a in ????????-????-????-????-????????????) sid=$a ;; esac
 done
 dir=${CODEX_HOME:?}
@@ -17,7 +22,7 @@ thread() {
   [ -n "$rollout" ] && return
   rollout="$dir/sessions/$day/rollout-$(date -u +%Y-%m-%dT%H-%M-%S)-$sid.jsonl"
   printf '{"timestamp":"%s","type":"session_meta","payload":{"id":"%s","timestamp":"%s","cwd":"%s","source":"vscode"}}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PWD" > "$rollout"
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sid" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$where" > "$rollout"
 }
 hook() {
   [ -n "${SB_STUB_NO_HOOKS:-}" ] && return 0
@@ -32,6 +37,23 @@ trap 'exit 0' INT
 prompt() {
   printf '\033[38;5;244m  ? for shortcuts\033[0m\r\n\033[38;5;244m›\033[0m \033[2mAsk Codex to do anything\033[0m'
 }
+takes() {
+  [ -n "$rollout" ] || thread
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf '{"timestamp":"%s","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$now" "$1" >> "$rollout"
+  printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"user_message","message":"%s"}}\n' "$now" "$1" >> "$rollout"
+  echo "$$ codex got: $1" >> "${SB_STUB_LOG:?}"
+}
+if [ -e "$SB_STUB_LOG.hold" ]; then
+  printf 'Trust this folder?\r\n\033[36m›\033[0m 1. Trust and continue\r\n  2. Back\r\n'
+  read -r _
+fi
+if [ -n "${SB_STUB_PROMPTS:-}" ] && [ -z "$resuming" ]; then
+  dashes=
+  for a in "$@"; do last=$a; [ "$a" = "--" ] && dashes=1; done
+  [ -n "$dashes" ] || case ${last:--} in -*|*=*|????????-????-????-????-????????????) last= ;; esac
+  case $last in '') ;; *) takes "$last"; hook SessionStart ;; esac
+fi
 printf 'codex ready\r\n'
 if [ -n "${SB_STUB_TRUST:-}" ]; then
   printf 'Trust this folder?\r\n\033[36m›\033[0m 1. Trust and continue\r\n  2. Back\r\n'
@@ -53,7 +75,8 @@ while IFS= read -r l; do
     approved) hook PostToolUse ;;
     done) [ -n "$rollout" ] && { echo '{}' >> "$rollout"; hook Stop; } ;;
     tool) sh -c 'sleep 8' bwrap --argv0 codex-linux-sandbox -- /x/bin/codex --sandbox-policy-cwd "$PWD" & tool=$! ;;
-    *) printf 'got: %s\r\n' "$l" ;;
+    *) [ -n "${SB_STUB_PROMPTS:-}" ] && [ -n "$l" ] && takes "$l"
+      printf 'got: %s\r\n' "$l" ;;
   esac
   prompt
 done

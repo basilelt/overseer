@@ -46,14 +46,13 @@ fn a_task_cut_off_before_its_agent_started_is_started_again_after_a_restart() {
     assert_eq!(after["lineId"], line.as_str(), "no second session line");
     let mut ws = app.ws(&term);
     read_until(&mut ws, "got: hello there");
-    let tasks_lines = app.ok("GET", "/v1/lines?all=true", serde_json::Value::Null);
-    let of_task = tasks_lines
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|l| l["line"]["agentSessionId"] == sid.as_str())
-        .count();
-    assert_eq!(of_task, 1, "{tasks_lines}");
+    let of_task = || {
+        let lines = app.ok("GET", "/v1/lines?all=true", serde_json::Value::Null);
+        let of_task = |l: &&serde_json::Value| l["line"]["agentSessionId"] == sid.as_str();
+        lines.as_array().unwrap().iter().filter(of_task).count()
+    };
+    wait(|| of_task() > 0);
+    assert_eq!(of_task(), 1);
 }
 
 #[test]

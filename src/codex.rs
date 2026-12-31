@@ -20,6 +20,8 @@ pub struct Thread {
     pub activity_ms: i64,
     pub archived: bool,
     pub headless: bool,
+    /// The first message, when the state database holds it.
+    pub first: Option<String>,
 }
 
 fn state_db(codex_dir: &Path) -> Option<PathBuf> {
@@ -278,6 +280,7 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
                         != 0,
                     branch: text("git_branch"),
                     headless: text("source").as_deref() == Some(EXEC_SOURCE),
+                    first: text("first_user_message"),
                 },
             })
         })
@@ -344,6 +347,7 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
                 activity_ms: mtime_ms(&path),
                 archived: false,
                 headless: p["source"].as_str() == Some(EXEC_SOURCE),
+                first: None,
             })
         })
         .collect();
@@ -369,6 +373,49 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+pub struct Written {
+    pub id: String,
+    pub changed_ms: i64,
+    /// The folder and the start, unknown while its file is still empty.
+    pub at: Option<(String, i64)>,
+    pub archived: bool,
+}
+
+/// Sessions whose file changed since then, which the state database may not list yet.
+pub fn written_since(codex_dir: &Path, ms: i64) -> Vec<Written> {
+    let (mut files, mut old) = (vec![], vec![]);
+    collect(&codex_dir.join("sessions"), 4, &mut files);
+    let archive = codex_dir.join("archived_sessions");
+    if archive.is_dir() {
+        collect(&archive, 1, &mut old);
+    }
+    let files = files.into_iter().map(|p| (p, false));
+    files
+        .chain(old.into_iter().map(|p| (p, true)))
+        .filter_map(|(path, archived)| {
+            let changed_ms = Some(mtime_ms(&path)).filter(|m| *m >= ms)?;
+            let mut line = String::new();
+            let mut file = BufReader::new(std::fs::File::open(&path).ok()?);
+            file.read_line(&mut line).ok()?;
+            let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            let p = &v["payload"];
+            if subagent_parent(&v).is_some() || p["source"] == EXEC_SOURCE {
+                return None;
+            }
+            let started = p["timestamp"].as_str().and_then(parse_rfc3339);
+            let at = p["cwd"].as_str().map(str::to_string).zip(started);
+            let name = path.file_stem()?.to_str()?;
+            let id = name.get(name.len().checked_sub(36)?..)?;
+            Some(Written {
+                id: id.to_string(),
+                changed_ms,
+                at,
+                archived,
+            })
+        })
+        .collect()
 }
 
 // Codex starts MCP servers with a cleared environment, so the task id and state dir must be
@@ -440,8 +487,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--disable",
     "--remote",
     "--remote-auth-token-env",
-    "-i",
-    "--image",
+    "--env",
     "-m",
     "--model",
     "--local-provider",
@@ -455,6 +501,8 @@ const VALUE_FLAGS: &[&str] = &[
     "-a",
     "--ask-for-approval",
 ];
+
+const IMAGES: &[&str] = &["-i", "--image"];
 
 // codex is the program itself or the script of a JS runtime or shell. Anywhere else it is an argument:
 // the Linux sandbox runs every tool call as `bwrap … -- …/bin/codex --sandbox-policy-cwd …`.
@@ -501,11 +549,20 @@ pub fn fold_wrappers(
 pub fn launch_flags(flags: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut it = flags.iter();
-    while let Some(a) = it.next() {
+    while let Some(a) = it.next().filter(|a| *a != "--") {
         if VALUE_FLAGS.contains(&a.as_str()) {
             out.push(a.clone());
             out.extend(it.next().cloned());
-        } else if a.starts_with('-') && !matches!(a.as_str(), "--last" | "--all") {
+        } else if IMAGES.contains(&a.as_str()) {
+            // They went with the first message.
+            while it.clone().next().is_some_and(|n| !n.starts_with('-')) {
+                it.next();
+            }
+        } else if a.starts_with('-')
+            && !a.starts_with("--image=")
+            // The session is in its worktree already; with this it would get another one.
+            && !matches!(a.as_str(), "--last" | "--all" | "--worktree")
+        {
             out.push(a.clone());
         }
     }
@@ -605,15 +662,8 @@ fn harmless<'a>(option: &[String], config: impl FnOnce() -> &'a CodexConfig) -> 
 }
 
 fn subcommand(rest: &[String]) -> Option<&str> {
-    let mut it = rest.iter();
-    while let Some(a) = it.next() {
-        if VALUE_FLAGS.contains(&a.as_str()) {
-            it.next();
-        } else if !a.starts_with('-') {
-            return Some(a);
-        }
-    }
-    None
+    let i = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    positionals(&rest[..i]).first().map(|a| a.as_str())
 }
 
 pub fn is_session(argv: &[String]) -> bool {
@@ -624,6 +674,107 @@ pub fn is_exec(argv: &[String]) -> bool {
     args(argv)
         .and_then(subcommand)
         .is_some_and(|s| matches!(s, "exec" | "e" | "review"))
+}
+
+// The first message of a new session, when it is part of the command.
+pub fn prompt_of(argv: &[String]) -> Option<&str> {
+    let rest = args(argv)?;
+    let words = positionals(rest);
+    let first = *words.first()?;
+    let dashed = rest.iter().position(|a| a == "--");
+    if dashed.is_some_and(|i| rest.get(i + 1).is_some_and(|a| std::ptr::eq(a, first))) {
+        return Some(first);
+    }
+    match first.as_str() {
+        "fork" if rest.iter().any(|a| a == "--last") => words.get(1).map(|w| w.as_str()),
+        "fork" => words.get(2).map(|w| w.as_str()),
+        "resume" | "exec" | "e" | "review" => None,
+        first => (!NOT_SESSIONS.contains(&first)).then_some(first),
+    }
+}
+
+fn positionals(rest: &[String]) -> Vec<&String> {
+    let mut out = vec![];
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        if a == "--" {
+            out.extend(it);
+            break;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            it.next();
+        } else if IMAGES.contains(&a.as_str()) {
+            while it.clone().next().is_some_and(|n| !n.starts_with('-')) {
+                it.next();
+            }
+        } else if !a.starts_with('-') {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Where the sessions of a command are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Dir(String),
+    /// In a worktree that Codex makes for the session.
+    Tree,
+}
+
+pub fn place(argv: &[String], cwd: &str) -> Place {
+    let rest = args(argv).unwrap_or_default();
+    let own: Vec<&str> = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .map(String::as_str)
+        .collect();
+    if own.contains(&"--worktree") {
+        return Place::Tree;
+    }
+    let dir = own.iter().enumerate().find_map(|(i, a)| match *a {
+        "-C" | "--cd" => own.get(i + 1).copied(),
+        a => a.strip_prefix("--cd=").or_else(|| {
+            let joined = a.strip_prefix("-C")?;
+            Some(joined.strip_prefix('=').unwrap_or(joined))
+        }),
+    });
+    let Some(dir) = dir else {
+        return Place::Dir(cwd.to_string());
+    };
+    let dir = Path::new(cwd).join(dir);
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    Place::Dir(dir.to_string_lossy().into_owned())
+}
+
+impl Place {
+    pub fn holds(&self, codex_dir: &Path, cwd: &str) -> bool {
+        match self {
+            Place::Dir(d) => d == cwd,
+            Place::Tree => Path::new(cwd).starts_with(codex_dir.join("worktrees")),
+        }
+    }
+}
+
+/// Its sessions are kept on another machine.
+pub fn remote(argv: &[String]) -> bool {
+    let rest = args(argv).unwrap_or_default();
+    let mut own = rest.iter().take_while(|a| *a != "--");
+    own.any(|a| a == "--cloud" || a == "--remote" || a.starts_with("--remote="))
+}
+
+// `codex resume` alone shows a list: which session it reopens is not known before something is sent.
+pub fn lists(argv: &[String]) -> bool {
+    let Some(rest) = args(argv).filter(|r| subcommand(r).is_some_and(|s| s == "resume")) else {
+        return false;
+    };
+    let after = rest.iter().skip_while(|a| *a != "resume").skip(1);
+    let after: Vec<String> = after.cloned().collect();
+    subcommand(&after).is_none() && !after.iter().any(|a| a == "--last")
+}
+
+pub fn forks(argv: &[String]) -> bool {
+    args(argv).and_then(subcommand).is_some_and(|s| s == "fork")
 }
 
 // `codex resume` and `codex fork` reopen a thread created before the process; anything else
@@ -663,6 +814,62 @@ mod tests {
             ]
         );
         assert_eq!(launch_flags(&a), a);
+    }
+
+    #[test]
+    fn a_command_names_its_first_message_or_the_session_it_reopens() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        for (cmd, prompt, list) in [
+            ("codex hello", Some("hello"), false),
+            ("node /x/bin/codex -m gpt hello", Some("hello"), false),
+            ("codex -m gpt", None, false),
+            ("codex login", None, false),
+            ("codex exec hello", None, false),
+            ("codex resume", None, true),
+            ("codex -m gpt resume -a never", None, true),
+            ("codex resume --last", None, false),
+            ("codex resume some-id", None, false),
+            ("codex fork some-id", None, false),
+            ("codex fork some-id hello", Some("hello"), false),
+            ("codex fork some-id -- -hello", Some("-hello"), false),
+            ("codex fork --last -m gpt hello", Some("hello"), false),
+            ("codex -- resume", Some("resume"), false),
+            ("codex -m gpt -- -hello", Some("-hello"), false),
+            ("codex --", None, false),
+            ("codex -i a.png b.png -- hello", Some("hello"), false),
+            ("codex -i a.png -m gpt hello", Some("hello"), false),
+            ("codex --env one hello", Some("hello"), false),
+            ("codex -i a.png resume", None, false),
+        ] {
+            assert_eq!(
+                (prompt_of(&v(cmd)), lists(&v(cmd))),
+                (prompt, list),
+                "{cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_says_where_its_sessions_are() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let dir = |d: &str| Place::Dir(d.into());
+        for (cmd, want) in [
+            ("codex hello", dir("/w")),
+            ("codex -C /no/such hello", dir("/no/such")),
+            ("codex --cd=sub hello", dir("/w/sub")),
+            ("codex -C/no/such hello", dir("/no/such")),
+            ("codex --worktree hello", Place::Tree),
+            ("codex -- --worktree", dir("/w")),
+        ] {
+            assert_eq!(place(&v(cmd), "/w"), want, "{cmd}");
+        }
+        let home = Path::new("/h");
+        assert!(Place::Tree.holds(home, "/h/worktrees/1a/w"));
+        assert!(!Place::Tree.holds(home, "/w"));
+        assert!(remote(&v("codex --remote ws://x hello")) && remote(&v("codex --cloud hello")));
+        assert!(!remote(&v("codex -- --cloud")));
+        let kept = launch_flags(&v("--worktree -m gpt -i a.png b.png -C /x hello"));
+        assert_eq!(kept, v("-m gpt -C /x"));
     }
 
     #[test]

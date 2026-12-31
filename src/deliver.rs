@@ -618,7 +618,7 @@ fn type_in(
     let _active = active()?;
     let r = put_and_enter(ch, who, text, tmux, buffer, job, startup);
     // A daemon that ends before it wrote down that a job is delivered must leave a trace of it.
-    let kept = r.is_ok() && job.is_some_and(|j| j != FIRST);
+    let kept = r.is_ok() && job.is_some();
     if !kept && !matches!(&r, Err(SendError::NotReady(_))) {
         pasted::forget(&ch.label());
     }
@@ -638,16 +638,32 @@ pub fn forget_left(term: &str) {
 /// A text the agent took just before the last daemon ended, which could not write it down, counts
 /// as delivered.
 pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) {
-    let Some(p) = pasted::last_entered(&format!("term:{term}")) else {
+    let Some(p) = pasted::last(&format!("term:{term}")) else {
         return;
     };
     let Some(job) = p.job.filter(|j| j != FIRST) else {
         return;
     };
     let got = match agent.and_then(|a| a.transcript) {
+        // The Enter is written down after it is pressed, so the transcript counts for more.
         Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
-        None => agent.is_some(),
+        None => agent.is_some() && p.entered,
     };
+    if !got && !p.entered {
+        return;
+    }
+    settled(job, got);
+}
+
+/// The same for an agent whose session is not known: nothing can say that it missed an Enter.
+pub fn settle_unknown(term: &str) {
+    let last = pasted::last(&format!("term:{term}")).filter(|p| p.entered);
+    if let Some(job) = last.and_then(|p| p.job).filter(|j| j != FIRST) {
+        settled(job, true);
+    }
+}
+
+fn settled(job: String, got: bool) {
     if let (true, Some(dir)) = (got, first::dir()) {
         crate::task_agents::typed(&dir, std::slice::from_ref(&job));
     }
@@ -947,7 +963,7 @@ pub fn when_claimed(t: &Arc<Term>, first: First, claim: Option<Claim>) {
         if let Some(c) = claim {
             type_first(&t, &first, c);
         }
-        first::forget(&id);
+        first_over(&id);
     });
 }
 
@@ -956,9 +972,17 @@ pub fn resume_first() {
     for id in first::terms() {
         match (first::get(&id), term::get(&id).and_then(live)) {
             (Some(f), Some(t)) => when_started(&t, f),
-            _ => first::forget(&id),
+            _ => first_over(&id),
         }
     }
+}
+
+/// Whether the first text of a terminal is still kept and was never put in its input box.
+pub fn never_typed(term: &str) -> bool {
+    first::get(term).is_some_and(|f| {
+        let last = pasted::last(&format!("term:{term}"));
+        !last.is_some_and(|p| p.job.as_deref() == Some(FIRST) && p.at_ms >= f.at_ms)
+    })
 }
 
 /// The text a terminal was still waiting for when the last daemon ended. `transcript` is what its
@@ -972,11 +996,25 @@ pub fn unfinished(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) 
     if !got {
         return Some(first);
     }
+    first_taken(term);
+    None
+}
+
+/// The agent of a terminal has the text it was waiting for.
+pub fn first_taken(term: &str) {
+    let Some(first) = first::get(term) else {
+        return;
+    };
     if let (false, Some(dir)) = (first.messages.is_empty(), first::dir()) {
         crate::task_agents::typed(&dir, &first.messages);
     }
+    first_over(term);
+}
+
+// In this order: a text without a trace that it was typed is typed again after a crash.
+fn first_over(term: &str) {
     first::forget(term);
-    None
+    pasted::done_in(&format!("term:{term}"), FIRST);
 }
 
 fn type_first(t: &Arc<Term>, first: &First, claim: Claim) {
@@ -1674,6 +1712,32 @@ take() { rd >/dev/null; echo "$a" >> got; }
         wait_screen(&f.t, "#2");
         assert_eq!(f.send_job(ONE, "m1"), Err(SendError::NotReady(BOX_FULL)));
         assert_eq!(f.got(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_text_leaves_a_trace_until_it_is_not_kept_any_more() {
+        let f = Fake::new(
+            "first-trace",
+            "draw ''; a=$(rd); draw \"$a\"; take; draw ''",
+        );
+        let id = f.t.info().id;
+        let claim = Claim::take(&f.ch()).unwrap();
+        first::put(
+            &id,
+            First {
+                text: ONE.into(),
+                ..Default::default()
+            },
+        );
+        assert!(never_typed(&id));
+        let who = term_agent(&f.t);
+        let sent = type_in(&claim.ch, who, ONE, None, "", Some(FIRST), Some(true));
+        assert_eq!(sent, Ok(()));
+        assert!(!never_typed(&id), "a crash here must not type it again");
+        first_taken(&id);
+        assert!(first::get(&id).is_none());
+        assert!(pasted::last(&format!("term:{id}")).is_none());
     }
 
     #[cfg(unix)]

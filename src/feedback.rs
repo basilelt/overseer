@@ -207,6 +207,7 @@ pub fn launch(
         ..Default::default()
     })
     .map_err(|e| (409, e))?;
+    crate::lifecycle::remember(&ctx.state_dir, &term);
     let json = term.to_json();
     if !by_flag && !by_arg {
         let first = crate::first::First {

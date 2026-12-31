@@ -175,7 +175,15 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
         }
     }
     let raw = String::from_utf8_lossy(&raw);
-    let json = |s: &str| serde_json::from_str(s).is_ok_and(|v| holds(&v, text, since_ms, false));
+    let codex = |v: &Value| {
+        let at = v["timestamp"].as_str().and_then(crate::util::parse_rfc3339);
+        at.is_none_or(|at| at + 1000 >= since_ms)
+            && crate::chat::codex_prompt(&v["payload"]).is_some_and(|(said, _)| is(&said, text))
+    };
+    let json = |s: &str| {
+        let v = serde_json::from_str(s);
+        v.is_ok_and(|v| holds(&v, text, since_ms, false) || codex(&v))
+    };
     raw.lines().any(json) || json(&raw)
 }
 
@@ -203,6 +211,8 @@ mod tests {
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": typed}]}}),
             json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": typed}]}}),
             json!({"messages": [{"type": "user", "content": [{"text": typed}]}]}),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": typed}}),
+            json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": typed}]}}}),
             json!({"role": "user", "content": typed}),
         ] {
             std::fs::write(&f, format!("{{}}\n{line}\n")).unwrap();

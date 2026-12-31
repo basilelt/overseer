@@ -24,6 +24,7 @@ pub struct Draft {
     loose: bool,
     word: u8,
     last: u8,
+    sent: Option<usize>,
 }
 
 impl Draft {
@@ -44,6 +45,11 @@ impl Draft {
     /// completion. The count then says nothing about what the box holds.
     pub fn loose(&self) -> bool {
         self.loose
+    }
+
+    /// How many characters the last Enter sent, when they are known to have left the input box.
+    pub fn sent(&self) -> Option<usize> {
+        self.sent
     }
 
     /// How many characters a pasted text adds to the count.
@@ -120,6 +126,10 @@ impl Draft {
                 _ if word == 0 => self.word = c,
                 _ => {}
             }
+        }
+        if c == b'\r' && !self.paste {
+            let stays = matches!(word, b'@' | b'/') || last == b'\\';
+            self.sent = self.count().filter(|_| !self.loose && !stays);
         }
         match c {
             // Enter after "@file" or "/command" can pick a completion, and after a backslash it
@@ -217,6 +227,24 @@ mod tests {
             d.feed(b"\x03");
             assert!(!d.loose());
         }
+    }
+
+    #[test]
+    fn what_the_last_enter_sent_is_only_known_after_plain_typing() {
+        let sent = |t: &str| {
+            let mut d = Draft::default();
+            d.feed(t.as_bytes());
+            d.sent()
+        };
+        assert_eq!(sent("go on"), None);
+        assert_eq!(sent("go on\r"), Some(4));
+        assert_eq!(sent("go on\rand"), Some(4));
+        assert_eq!(sent("go on\r\r"), Some(0));
+        assert_eq!(sent("go \x1b[A\r"), None);
+        assert_eq!(sent("see @src/a\r"), None);
+        let mut d = Draft::with(None, false);
+        d.feed(b"go on\r");
+        assert_eq!(d.sent(), None);
     }
 
     #[test]

@@ -62,6 +62,18 @@ pub struct Saved {
     pub busy: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unstarted: bool,
+    #[serde(skip_serializing_if = "undated")]
+    pub created_ms: i64,
+    /// Whether something was sent to it, if only the Enter of a prompt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    /// What is shown instead of the command, which has a prompt that the user did not write in it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<String>,
+}
+
+fn undated(ms: &i64) -> bool {
+    *ms == 0
 }
 
 impl From<&Info> for Saved {
@@ -83,20 +95,31 @@ impl From<&Info> for Saved {
             launch: vec![],
             busy: false,
             unstarted: false,
+            created_ms: 0,
+            told: false,
+            shown: vec![],
         }
     }
 }
 
-fn fresh_launch(cmd: &[String]) -> Vec<String> {
+fn fresh_launch(i: &Info) -> Vec<String> {
+    let cmd = i.command();
     let name = cmd
         .first()
         .and_then(|c| c.rsplit('/').next())
         .unwrap_or_default();
     let agent = crate::agents::get(name).filter(|a| a.coding());
+    if crate::agents::chooses_session(cmd) {
+        return cmd.to_vec();
+    }
     let pinned = cmd
         .iter()
         .any(|a| a == "--resume" || a == "resume" || a.starts_with("--session-id"));
-    if agent.is_some() && !pinned {
+    // Whether it began the session named in its command, and so got the prompt, can be looked up.
+    let known = i.run.is_some()
+        && agent.is_some_and(|a| a.transcript.is_some())
+        && crate::begun::session_id(cmd).is_some();
+    if agent.is_some() && (known || !pinned) {
         cmd.to_vec()
     } else {
         vec![]
@@ -170,7 +193,7 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             if line.is_none() && never_seen(i) {
                 return Some(Saved {
                     unstarted: true,
-                    launch: fresh_launch(&i.cmd),
+                    launch: fresh_launch(i),
                     ..Saved::from(i)
                 });
             }
@@ -185,7 +208,7 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
                     .filter(|_| line.is_some() || i.agent.is_some()),
                 busy: line.is_some_and(|l| l.busy_known && l.busy && !l.needs_input),
                 launch: if line.is_none() {
-                    fresh_launch(&i.cmd)
+                    fresh_launch(i)
                 } else {
                     vec![]
                 },
@@ -345,7 +368,12 @@ fn known_session(
     })
 }
 
-fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
+fn still_wanted(
+    ctx: &crate::Ctx,
+    reg: &Registry,
+    saved: Vec<Saved>,
+    begun: &std::collections::HashSet<String>,
+) -> Wanted {
     let mut how = Relaunches::new();
     let mut again = vec![];
     let keep = saved.into_iter().filter_map(|mut s| {
@@ -382,7 +410,23 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
             }
         }
         // No session to resume yet: the saved command has neither the prompt nor today's limits.
-        if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
+        if s.agent.is_none() && begun.contains(&s.id) && !by_hand {
+            let program = s.launch[0].clone();
+            let flags = crate::agents::without_prompt(&s.launch).split_off(1);
+            let agent = crate::agents::get(&t.agent)?;
+            match crate::delegation::relaunch(ctx, reg, agent.id, Some(&t), &flags, &s.cwd) {
+                Ok(r) => {
+                    let flags = crate::resume_flags(agent.id, &r.flags);
+                    s.launch = crate::agents::choose_session(&program, agent, &flags)
+                        .unwrap_or_else(|| [vec![program], flags].concat());
+                    how.insert(s.id.clone(), r);
+                }
+                Err(e) => {
+                    refused(&e);
+                    return None;
+                }
+            }
+        } else if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
             if t.status == crate::status::IN_PROGRESS && t.term_id.as_ref() == Some(&s.id) {
                 again.push(crate::tasks::Unstarted {
                     task_id: t.id,
@@ -430,12 +474,13 @@ pub fn after_reboot(reg: &Registry) -> AfterReboot {
         .unwrap_or(AfterReboot::Agents)
 }
 
-fn remap_codex_roots(codex_dir: &Path, state_dir: &Path, mut saved: Vec<Saved>) -> Vec<Saved> {
-    let (_, parents) = crate::codex::load(codex_dir, state_dir);
+type Parents = std::collections::HashMap<String, String>;
+
+fn remap_codex_roots(parents: &Parents, mut saved: Vec<Saved>) -> Vec<Saved> {
     for s in &mut saved {
         if s.agent.as_deref() == Some(crate::agents::CODEX) {
             if let Some(sid) = s.session.clone() {
-                if let Some(root) = crate::codex::root_in(&parents, &sid) {
+                if let Some(root) = crate::codex::root_in(parents, &sid) {
                     s.session = Some(root);
                 }
             }
@@ -474,7 +519,11 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
-    let mut saved = remap_codex_roots(&codex_dir, state_dir, saved);
+    let (threads, parents) = crate::codex::load(&codex_dir, state_dir);
+    let saved = remap_codex_roots(&parents, saved);
+    let probe = crate::procs::System;
+    let ctx = crate::Ctx::from_env(&probe);
+    let (mut saved, begun) = crate::begun::settle(&ctx, &reg, &threads, saved);
     let transcript = |agent: &str, sid: &str| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
@@ -486,7 +535,18 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     };
     let mut waiting = std::collections::HashMap::new();
     for s in &mut saved {
+        if begun.contains(&s.id) {
+            crate::deliver::first_taken(&s.id);
+            crate::deliver::settle_unknown(&s.id);
+            continue;
+        }
         let agent = s.agent.as_deref().and_then(crate::agents::get);
+        let launched = crate::agents::of_launch_argv(&s.launch);
+        if s.agent.is_none() && launched.is_some_and(|a| a.transcript.is_some()) {
+            // It wrote no session down, so it was told nothing.
+            waiting.extend(crate::first::get(&s.id).map(|f| (s.id.clone(), f)));
+            continue;
+        }
         let written = agent
             .zip(s.session.as_deref())
             .and_then(|(a, sid)| transcript(a.id, sid));
@@ -499,8 +559,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let blank = agent.is_some_and(|a| a.transcript.is_some()) && written.is_none();
         s.unstarted |= blank && s.task_id.is_some();
     }
-    let probe = crate::procs::System;
-    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
+    let Wanted { keep, how, again } = still_wanted(&ctx, &reg, saved, &begun);
     let (saved, mut restart) = triage(keep, |agent, sid| transcript(agent, sid).is_some());
     restart.extend(again);
     let restart = if mode == AfterReboot::Agents {
@@ -513,6 +572,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     for r in todo {
         let s = r.saved;
         let agent = s.agent.as_deref().and_then(crate::agents::get);
+        let launched = agent.is_none() && crate::agents::of_launch_argv(&r.cmd).is_some();
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
@@ -524,6 +584,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let spawned = crate::term::spawn(crate::term::Spec {
             id: Some(s.id.clone()),
             cwd: s.cwd.clone(),
+            shown: Some(s.shown.clone()).filter(|c| !c.is_empty() && launched),
             cmd: r.cmd,
             env,
             cols: s.cols.max(20),
@@ -539,11 +600,13 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
-            let first = waiting.remove(&s.id);
+            let first = waiting
+                .remove(&s.id)
+                .filter(|_| agent.is_some() || launched);
             if first.is_none() {
                 crate::first::forget(&s.id);
             }
-            if agent.is_some() && (s.busy || first.is_some()) {
+            if first.is_some() || (agent.is_some() && s.busy) {
                 resumed += usize::from(first.is_none());
                 let first = first.unwrap_or_else(|| crate::first::First {
                     text: nudge.clone(),
@@ -587,9 +650,46 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
 }
 
 pub fn persist(state_dir: &Path, lines: &[Line]) {
-    let infos: Vec<Info> = crate::term::all().iter().map(|t| t.info()).collect();
-    let text = serde_json::to_string(&snapshot(&infos, lines)).unwrap_or_default();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = saved_of(&crate::term::all(), lines);
+    write(state_dir, &saved, &mut last);
+}
+
+/// A terminal that was just started, before the next scan sees it.
+pub fn remember(state_dir: &Path, term: &std::sync::Arc<crate::term::Term>) {
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none() {
+        // Nothing was scanned since the start: the list is still the one of the last daemon.
+        match Registry::open(state_dir).and_then(|r| r.get(TERMS_KEY)) {
+            Ok(saved) => *last = saved,
+            Err(_) => return,
+        }
+    }
+    let known = last.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let mut saved: Vec<Saved> = known.unwrap_or_default();
+    let id = term.info().id;
+    saved.retain(|s| s.id != id);
+    saved.extend(saved_of(std::slice::from_ref(term), &[]));
+    write(state_dir, &saved, &mut last);
+}
+
+fn saved_of(terms: &[std::sync::Arc<crate::term::Term>], lines: &[Line]) -> Vec<Saved> {
+    let infos: Vec<Info> = terms.iter().map(|t| t.info()).collect();
+    let mut saved = snapshot(&infos, lines);
+    for s in saved.iter_mut().filter(|s| !s.launch.is_empty()) {
+        let term = terms.iter().find(|t| t.info().id == s.id);
+        s.told = term.is_some_and(|t| !t.told_nothing());
+        s.created_ms = term.map_or(0, |t| t.info().created_ms);
+        s.shown = term
+            .map(|t| t.info())
+            .filter(|i| i.run.is_some())
+            .map_or(vec![], |i| i.cmd);
+    }
+    saved
+}
+
+fn write(state_dir: &Path, saved: &[Saved], last: &mut Option<String>) {
+    let text = serde_json::to_string(saved).unwrap_or_default();
     if last.as_deref() == Some(text.as_str()) {
         return;
     }
@@ -678,6 +778,9 @@ mod tests {
             launch: vec![],
             busy: false,
             unstarted: false,
+            created_ms: 0,
+            told: false,
+            shown: vec![],
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -973,6 +1076,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            run: None,
         }
     }
 
@@ -1127,7 +1231,7 @@ mod tests {
             session: Some("sub-s".into()),
             ..Default::default()
         }];
-        let out = remap_codex_roots(&d, &d.join("state"), saved);
+        let out = remap_codex_roots(&crate::codex::load(&d, &d.join("state")).1, saved);
         assert_eq!(
             out[0].session.as_deref(),
             Some("root-r"),
@@ -1141,7 +1245,7 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(
-            remap_codex_roots(&d, &d.join("state"), saved)[0]
+            remap_codex_roots(&crate::codex::load(&d, &d.join("state")).1, saved)[0]
                 .session
                 .as_deref(),
             Some("root-r"),

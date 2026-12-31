@@ -917,7 +917,9 @@ impl Agent {
     }
 
     pub fn resume_argv(&self, session_id: &str, flags: &[String]) -> Option<Vec<String>> {
-        let tpl = if self.has_ids() {
+        // Without an id of its own, a session goes by the id of its terminal.
+        let named = self.sessions() || !crate::util::is_ulid(session_id);
+        let tpl = if self.has_ids() && named {
             self.resume?
         } else {
             self.cont?
@@ -989,6 +991,125 @@ fn prompt_word(p: &str) -> String {
     match p.starts_with('-') {
         true => format!(" {p}"),
         false => p.to_string(),
+    }
+}
+
+const VALUE_OPTIONS: &[&str] = &[
+    "-m",
+    "--model",
+    "--agent",
+    "--effort",
+    "--config",
+    "--cwd",
+    "--profile",
+    "--add-dir",
+    "--include-directories",
+    "--approval-mode",
+    "--approval-policy",
+    "--mode",
+    "--mcp-config",
+    "--allow-tool",
+    "--deny-tool",
+    "--allow-url",
+    "--deny-url",
+    "--available-tools",
+    "--excluded-tools",
+    "--additional-mcp-config",
+    "--allowed-tools",
+    "--allowed-mcp-server-names",
+    "--extensions",
+    "--policy",
+    "--output-format",
+    "--sandbox",
+    "--port",
+    "--hostname",
+    "--session-id",
+    "--session",
+    "-s",
+    "--resume",
+    "-r",
+    "--workspace",
+    "--workdir",
+    "--worktree",
+    "--worktree-base",
+    "-w",
+    "-e",
+    "--admin-policy",
+    "--thinking",
+    "--max-turns",
+    "--max-price",
+    "--max-tokens",
+    "--enabled-tools",
+    "--disabled-tools",
+    "--settings-file",
+    "--log-level",
+    "--log-file",
+];
+
+/// The first message of a session, when it is a word of its command.
+pub fn prompt_of(argv: &[String]) -> Option<String> {
+    match of_launch_argv(argv)?.repair {
+        Repair::Codex => crate::codex::prompt_of(argv).map(str::to_string),
+        Repair::Claude => crate::claude::prompt_of(argv),
+        Repair::None => None,
+    }
+}
+
+/// The command of a session without what the agent was told in it; empty when it only ran once.
+pub fn without_prompt(argv: &[String]) -> Vec<String> {
+    let Some(a) = of_launch_argv(argv) else {
+        return vec![];
+    };
+    let rest = &argv[1..];
+    let flags = match a.repair {
+        Repair::Codex if crate::codex::is_exec(argv) => return vec![],
+        Repair::Codex => crate::codex::launch_flags(rest),
+        Repair::Claude if rest.iter().any(|f| f == "-p" || f == "--print") => return vec![],
+        Repair::Claude => crate::claude::launch_flags(rest),
+        Repair::None => {
+            let mut out: Vec<String> = vec![];
+            let mut value = false;
+            for f in crate::without_prompt(rest) {
+                if value || f.starts_with('-') {
+                    let on_its_own = a.id == GEMINI && (f == "--sandbox" || f == "-s");
+                    value = !value && !on_its_own && VALUE_OPTIONS.contains(&f.as_str());
+                    out.push(f);
+                }
+            }
+            if let Some(i) = out.iter().position(|f| f == "--session-id") {
+                out.drain(i..(i + 2).min(out.len()));
+            }
+            out
+        }
+    };
+    argv[..1].iter().cloned().chain(flags).collect()
+}
+
+/// Lets the user choose the session to go on with, in the agents that have such a list.
+pub fn choose_session(program: &str, agent: &Agent, flags: &[String]) -> Option<Vec<String>> {
+    let (before, after) = match agent.repair {
+        Repair::Codex => (Some("resume"), None),
+        Repair::Claude => (None, Some("--resume")),
+        Repair::None => return None,
+    };
+    let mut out = vec![program.to_string()];
+    out.extend(before.map(str::to_string));
+    out.extend(flags.iter().cloned());
+    out.extend(after.map(str::to_string));
+    Some(out)
+}
+
+pub fn chooses_session(argv: &[String]) -> bool {
+    match of_launch_argv(argv).map(|a| a.repair) {
+        Some(Repair::Codex) => {
+            argv.get(1).is_some_and(|a| a == "resume")
+                && crate::codex::launch_flags(&argv[2..]) == argv[2..]
+        }
+        Some(Repair::Claude) => {
+            argv.last().is_some_and(|a| a == "--resume")
+                && crate::claude::launch_flags(&argv[1..]) == argv[1..]
+        }
+        _ => false,
     }
 }
 
@@ -1388,6 +1509,76 @@ mod tests {
             s(&["amp", "threads", "continue", "--last"])
         );
         assert!(r("shell").is_none());
+    }
+
+    #[test]
+    fn a_session_known_only_by_its_terminal_is_continued_not_named() {
+        let resume = |id: &str| get("copilot").unwrap().resume_argv(id, &[]).unwrap();
+        assert_eq!(
+            resume("01MB654J8D5EFNGHQ9CVF8DR4G"),
+            s(&["copilot", "--continue"])
+        );
+        let id = "f9926bc9-9ac8-44ff-b178-5100e6016abc";
+        assert_eq!(resume(id), s(&["copilot", &format!("--resume={id}")]));
+    }
+
+    #[test]
+    fn a_command_loses_its_prompt_and_keeps_its_options() {
+        for (cmd, want) in [
+            ("codex --no-daemon -m gpt words", "codex --no-daemon -m gpt"),
+            ("codex", "codex"),
+            ("codex exec words", ""),
+            ("codex -m gpt -- -words", "codex -m gpt"),
+            ("claude --model opus -- -words", "claude --model opus"),
+            (
+                "copilot --allow-tool shell -i words",
+                "copilot --allow-tool shell",
+            ),
+            ("claude --model opus words", "claude --model opus"),
+            ("claude -p words", ""),
+            ("gemini -m pro -i words", "gemini -m pro"),
+            ("gemini --yolo words", "gemini --yolo"),
+            ("vibe --agent plan -- words", "vibe --agent plan"),
+            ("vibe --workdir /tmp words", "vibe --workdir /tmp"),
+            (
+                "vibe --max-turns 3 --thinking high",
+                "vibe --max-turns 3 --thinking high",
+            ),
+            ("gemini -e x --worktree tree", "gemini -e x --worktree tree"),
+            ("gemini -s words", "gemini -s"),
+            ("opencode -s ses_1", "opencode -s ses_1"),
+            (
+                "cursor-agent --workspace /w words",
+                "cursor-agent --workspace /w",
+            ),
+            ("opencode --prompt words", "opencode"),
+            ("cursor-agent words", "cursor-agent"),
+            ("zsh -i", ""),
+        ] {
+            let v = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+            assert_eq!(without_prompt(&v(cmd)), v(want), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn only_a_command_that_opens_a_list_of_sessions_chooses_one() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        for id in [CODEX, CLAUDE] {
+            let flags = v("--model x");
+            let c = choose_session(id, get(id).unwrap(), &flags).unwrap();
+            assert!(chooses_session(&c), "{c:?}");
+        }
+        assert_eq!(choose_session(VIBE, get(VIBE).unwrap(), &[]), None);
+        for no in [
+            "codex",
+            "codex resume --last",
+            "codex resume id",
+            "claude --resume id",
+            "claude words --resume",
+            "zsh",
+        ] {
+            assert!(!chooses_session(&v(no)), "{no}");
+        }
     }
 
     #[test]

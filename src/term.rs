@@ -49,6 +49,14 @@ pub struct Info {
     pub workspace_id: Option<String>,
     pub resume: Option<(String, String)>,
     pub agent_pending: bool,
+    /// The command as it was started, when `cmd` hides the prompt in it.
+    pub run: Option<Arc<Vec<String>>>,
+}
+
+impl Info {
+    pub fn command(&self) -> &[String] {
+        self.run.as_ref().map_or(&self.cmd, |r| r)
+    }
 }
 
 impl From<Info> for crate::upgrade::SavedTerm {
@@ -74,6 +82,7 @@ impl From<Info> for crate::upgrade::SavedTerm {
             profile: i.profile,
             workspace_id: i.workspace_id,
             agent_pending: i.agent_pending,
+            run: i.run.map(|r| r.to_vec()),
             ..Default::default()
         }
     }
@@ -103,6 +112,7 @@ impl From<crate::upgrade::SavedTerm> for Info {
             workspace_id: s.workspace_id,
             resume: None,
             agent_pending: s.agent_pending,
+            run: s.run.map(Arc::new),
         }
     }
 }
@@ -193,12 +203,18 @@ struct Out {
     last_ms: i64,
     burst_ms: i64,
     submit_ms: i64,
+    submit_total: u64,
     prompted: bool,
     scan: crate::termtheme::Scanner,
     base: crate::termmodes::Modes,
     trimmed: u64,
     screen: Option<crate::screen::Screen>,
 }
+
+// Enter as terminals with the kitty keyboard protocol send it.
+const ENTER: &[u8] = b"\x1b[13u";
+#[cfg(unix)]
+const SUBMIT_UNKNOWN: i64 = -1;
 
 pub const TURN_GRACE_MS: i64 = 1_500;
 pub const TURN_QUIET_MS: i64 = 4_000;
@@ -697,6 +713,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
             exited: false,
             exit_code: None,
             agent_pending: s.session.is_some() && crate::agents::of_launch_argv(&s.cmd).is_some(),
+            run: s.shown.as_ref().map(|_| Arc::new(s.cmd.clone())),
             agent: crate::agents::of_launch_argv(&s.cmd).map(|a| a.id.to_string()),
             line_id: s.line_id,
             task_id: s.task_id,
@@ -891,6 +908,7 @@ impl Term {
             i.session = None;
             i.flags = vec![];
             i.resume = None;
+            i.run = None;
             i.agent_pending = false;
         }
         publish("term.updated", json!({"term": self.to_json()}));
@@ -918,6 +936,7 @@ impl Term {
             let mut i = lock(&self.info);
             i.pid = child.process_id().unwrap_or(0);
             i.cmd = argv;
+            i.run = None;
             i.exited = false;
             i.exit_code = None;
         }
@@ -1063,6 +1082,11 @@ impl Term {
         (o.submit_ms > 0).then(|| turn_busy(o.submit_ms, o.burst_ms, o.last_ms, now_ms))
     }
 
+    /// Whether Enter was ever pressed here; a terminal taken over from an older daemon may not know.
+    pub fn told_nothing(&self) -> bool {
+        lock(&self.out).submit_ms == 0
+    }
+
     /// The prompt was given on the command line: the turn counts from the first output.
     pub fn prompted(&self) {
         let mut o = lock(&self.out);
@@ -1094,6 +1118,18 @@ impl Term {
         *lock(&self.thread) = Some(id.to_string());
     }
 
+    /// How many characters the last Enter sent, if they were plainly typed.
+    pub fn sent(&self) -> Option<usize> {
+        lock(&self.draft).sent()
+    }
+
+    pub fn since_submit(&self) -> Vec<u8> {
+        let o = lock(&self.out);
+        let new = usize::try_from(o.total - o.submit_total).unwrap_or(usize::MAX);
+        let from = o.ring.len().saturating_sub(new);
+        o.ring.iter().skip(from).copied().collect()
+    }
+
     pub fn screen(&self) -> Vec<u8> {
         lock(&self.out).ring.iter().copied().collect()
     }
@@ -1113,8 +1149,10 @@ impl Term {
     }
 
     pub fn input(&self, b: &[u8]) -> std::io::Result<()> {
-        if b.contains(&b'\r') {
-            lock(&self.out).submit_ms = now_ms();
+        if b.contains(&b'\r') || b.windows(ENTER.len()).any(|w| w == ENTER) {
+            let mut o = lock(&self.out);
+            o.submit_ms = now_ms();
+            o.submit_total = o.total;
         }
         let mut w = lock(&self.writer);
         lock(&self.draft).feed(b);
@@ -1251,10 +1289,11 @@ impl Term {
             total: o.total,
             last_ms: o.last_ms,
             burst_ms: o.burst_ms,
-            submit_ms: o.submit_ms,
             prompted: o.prompted,
             closed: o.closed,
             ring,
+            thread: self.thread(),
+            submit_ms: Some(o.submit_ms),
             unsent: self.unsent(),
             unsent_loose: self.unsent_loose(),
             ..i.into()
@@ -1326,8 +1365,9 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         (Master::Gone, Box::new(std::io::sink()), None)
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
+    let (thread, submit_ms) = (s.thread.clone(), s.submit_ms.unwrap_or(SUBMIT_UNKNOWN));
     let (unsent, loose) = (s.unsent, s.unsent_loose);
-    let (burst_ms, submit_ms, prompted) = (s.burst_ms, s.submit_ms, s.prompted);
+    let (burst_ms, prompted) = (s.burst_ms, s.prompted);
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1354,7 +1394,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         gen: AtomicU64::new(0),
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
-        thread: Mutex::new(None),
+        thread: Mutex::new(thread),
         report: Mutex::new(None),
         late: Arc::default(),
     });
@@ -1731,6 +1771,7 @@ mod tests {
             workspace_id: Some("w".into()),
             resume: None,
             agent_pending: true,
+            run: Some(Arc::new(vec!["claude".into(), "the words".into()])),
         };
         let saved = crate::upgrade::SavedTerm::from(info);
         let again = crate::upgrade::SavedTerm::from(Info::from(saved.clone()));
@@ -1814,6 +1855,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            run: None,
         };
         assert!(may_resize(&i, Some("phone")));
         assert!(may_resize(&i, Some("desktop")));

@@ -55,6 +55,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--system-prompt",
     "--system-prompt-snapshot",
     "--teleport",
+    "--worktree",
+    "-w",
 ];
 
 const VARIADIC_FLAGS: &[&str] = &[
@@ -72,14 +74,56 @@ const VARIADIC_FLAGS: &[&str] = &[
 // Resume re-passes these options after `--resume`; a positional prompt left in them would be
 // submitted again on every relaunch.
 pub fn launch_flags(flags: &[String]) -> Vec<String> {
+    split(flags).0
+}
+
+/// The first message, when it is part of the command.
+pub fn prompt_of(argv: &[String]) -> Option<String> {
+    split(argv.get(1..)?).1
+}
+
+/// The session a command goes on with.
+#[derive(Debug, PartialEq)]
+pub enum GoesOn {
+    With(String),
+    Last,
+}
+
+pub fn goes_on(argv: &[String]) -> Option<GoesOn> {
+    let own = argv.iter().skip(1).take_while(|a| *a != "--");
+    let own: Vec<&str> = own.map(String::as_str).collect();
+    let named = own.iter().enumerate().find_map(|(i, a)| match *a {
+        "-r" | "--resume" => own.get(i + 1).copied().filter(|n| !n.starts_with('-')),
+        a => a.strip_prefix("--resume="),
+    });
+    if let Some(id) = named {
+        return Some(GoesOn::With(id.to_string()));
+    }
+    let last = own.iter().any(|a| matches!(*a, "-c" | "--continue"));
+    last.then_some(GoesOn::Last)
+}
+
+fn split(flags: &[String]) -> (Vec<String>, Option<String>) {
     let mut out = vec![];
+    let mut prompt = None;
     let mut it = flags.iter().peekable();
     while let Some(a) = it.next() {
+        if a == "--" {
+            prompt = prompt.or_else(|| it.next().cloned());
+            break;
+        }
         if !a.starts_with('-') {
+            prompt.get_or_insert_with(|| a.clone());
+            continue;
+        }
+        if a == "--session-id" {
+            it.next();
             continue;
         }
         out.push(a.clone());
-        if VALUE_FLAGS.contains(&a.as_str()) {
+        if matches!(a.as_str(), "-r" | "--resume") {
+            it.next_if(|n| !n.starts_with('-'));
+        } else if VALUE_FLAGS.contains(&a.as_str()) {
             if let Some(n) = it.next_if(|n| !n.starts_with('-')) {
                 out.push(n.clone());
             }
@@ -89,7 +133,7 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
             }
         }
     }
-    out
+    (out, prompt)
 }
 
 pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str, approved: &[&str]) -> Vec<String> {
@@ -529,6 +573,32 @@ mod tests {
     }
 
     #[test]
+    fn a_command_can_go_on_with_a_session_and_say_something_to_it() {
+        let go = |s: &str| {
+            let a = v(&s.split(' ').collect::<Vec<_>>());
+            (goes_on(&a), prompt_of(&a), launch_flags(&a[1..]).join(" "))
+        };
+        let with = |id: &str| Some(GoesOn::With(id.into()));
+        let words = || Some("words".to_string());
+        for (cmd, want) in [
+            ("claude -c words", (Some(GoesOn::Last), words(), "-c")),
+            ("claude -r x words", (with("x"), words(), "-r")),
+            ("claude --resume x", (with("x"), None, "--resume")),
+            (
+                "claude --resume=x words",
+                (with("x"), words(), "--resume=x"),
+            ),
+            ("claude --resume", (None, None, "--resume")),
+            ("claude words -- -c", (None, words(), "")),
+            ("claude --session-id x words", (None, words(), "")),
+            ("claude -w tree words", (None, words(), "-w tree")),
+        ] {
+            let (g, p, f) = go(cmd);
+            assert_eq!((g, p, f.as_str()), want, "{cmd}");
+        }
+    }
+
+    #[test]
     fn launch_flags_drop_the_positional_prompt() {
         assert_eq!(
             launch_flags(&v(&["--effort", "high", "fix the bug"])),
@@ -545,6 +615,12 @@ mod tests {
             v(&["--model", "opus", "-p", "--dangerously-skip-permissions"])
         );
         assert_eq!(launch_flags(&v(&["do it"])), Vec::<String>::new());
+        let dashed = v(&["claude", "--model", "opus", "--", "- do it"]);
+        assert_eq!(launch_flags(&dashed[1..]), v(&["--model", "opus"]));
+        assert_eq!(prompt_of(&dashed).as_deref(), Some("- do it"));
+        let tools = v(&["claude", "do it", "--tools", "Bash", "Read"]);
+        assert_eq!(prompt_of(&tools).as_deref(), Some("do it"));
+        assert_eq!(prompt_of(&v(&["claude", "--tools", "Bash", "Read"])), None);
         assert_eq!(
             launch_flags(&v(&["--settings={\"a\": 1}", "x"])),
             v(&["--settings={\"a\": 1}"])

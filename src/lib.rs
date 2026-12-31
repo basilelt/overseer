@@ -6,6 +6,7 @@ pub mod activity;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;
+pub mod begun;
 pub mod board;
 pub mod broadcast;
 pub mod chat;
@@ -738,7 +739,7 @@ fn codex_found(
             .or_else(|| {
                 (0..procs.len())
                     .filter(free)
-                    .find(|j| procs[*j].1.contains(&t.id))
+                    .find(|j| procs[*j].1.contains(&t.id) && !codex::forks(&procs[*j].1))
             });
         if let Some(j) = hit {
             claimed.insert(j);
@@ -777,33 +778,142 @@ fn codex_found(
         let s = terms[j].as_ref().map_or(0, |x| x.submit_ms());
         s > 0 && at.is_some_and(|at| (s - at).abs() <= CODEX_TYPED_MS)
     };
-    let mut cwds = BTreeMap::new();
-    let mut in_cwd = |pid: u32, cwd: &str| {
-        cwds.entry(pid)
-            .or_insert_with(|| ctx.probe.cwd(pid))
-            .as_deref()
-            == Some(cwd)
+    let places: Vec<std::cell::OnceCell<Option<codex::Place>>> =
+        vec![Default::default(); procs.len()];
+    let place = |j: usize| {
+        let of = || Some(codex::place(&procs[j].1, &ctx.probe.cwd(procs[j].0)?));
+        places[j].get_or_init(of).as_ref()
     };
+    let holds = |j: usize, t: &codex::Thread| {
+        let cwd = t.cwd.as_deref();
+        place(j)
+            .zip(cwd)
+            .is_some_and(|(p, c)| p.holds(&ctx.codex_dir, c))
+    };
+    // Several sessions can start in one folder at once: the prompt of the command tells whose is whose.
+    let words: Vec<Option<String>> = procs
+        .iter()
+        .map(|p| codex::prompt_of(&p.1).map(begun::opening))
+        .collect();
+    for j in 0..procs.len() {
+        let Some(want) = words[j].as_deref().filter(|_| !claimed.contains(&j)) else {
+            continue;
+        };
+        let start = &procs[j].2;
+        if place(j).is_none() {
+            continue;
+        }
+        let twin = |k: usize| {
+            k != j
+                && !claimed.contains(&k)
+                && words[k].as_deref() == Some(want)
+                && place(k) == place(j)
+        };
+        if (0..procs.len()).any(twin) {
+            continue;
+        }
+        let started = |i: &usize| {
+            let t = &threads[*i];
+            owner[*i].is_none()
+                && !t.headless
+                && holds(j, t)
+                && start
+                    .zip(t.started_ms)
+                    .is_some_and(|(s, c)| c + CODEX_SLACK_MS >= s)
+                && begun::of_codex(ctx, t).is_some_and(|f| begun::same(want, &f))
+        };
+        let mine: Vec<usize> = newest.iter().copied().filter(started).collect();
+        if let [i] = mine[..] {
+            if let Some(x) = &terms[j] {
+                x.bind_thread(&threads[i].id);
+            }
+            claimed.insert(j);
+            owner[i] = Some(j);
+        }
+    }
+    // Which session such a process runs only shows in what is sent to it, not in what is left over.
+    let vague: Vec<bool> = (0..procs.len())
+        .map(|j| {
+            let watched = terms[j].as_ref().is_some_and(|x| x.submit_ms() >= 0);
+            watched && (words[j].is_some() || codex::lists(&procs[j].1))
+        })
+        .collect();
+    let typed: Vec<Option<(i64, usize)>> = (0..procs.len())
+        .map(|j| {
+            let x = terms[j].as_ref().filter(|_| !claimed.contains(&j))?;
+            let sent = x.sent().filter(|n| *n > 0)?;
+            Some((x.submit_ms(), sent))
+        })
+        .collect();
+    for j in (0..procs.len()).filter(|j| vague[*j]) {
+        let (Some((at, count)), Some(term)) = (typed[j], &terms[j]) else {
+            continue;
+        };
+        // The same was typed in another one, whose session may not be written down yet.
+        let twin = |k: usize| {
+            let close =
+                |(other, n): (i64, usize)| n == count && (other - at).abs() <= 2 * CODEX_TYPED_MS;
+            k != j && typed[k].is_some_and(close) && place(k) == place(j)
+        };
+        if place(j).is_none() || (0..procs.len()).any(twin) {
+            continue;
+        }
+        let used = |i: &usize| {
+            let t = &threads[*i];
+            owner[*i].is_none()
+                && !t.headless
+                && holds(j, t)
+                && t.activity_ms + CODEX_TYPED_MS >= at
+        };
+        let mut used: Vec<usize> = newest.iter().copied().filter(used).collect();
+        if used.is_empty() {
+            continue;
+        }
+        let shown = std::cell::LazyCell::new(|| begun::letters(&term.since_submit()));
+        used.retain(|i| {
+            begun::sent_in(ctx, &threads[*i], at, |text| {
+                let text = begun::letters(text.as_bytes());
+                let start: String = text.chars().take(24).collect();
+                text.chars().count() == count && shown.contains(&start)
+            })
+        });
+        if let [i] = used[..] {
+            term.bind_thread(&threads[i].id);
+            claimed.insert(j);
+            owner[i] = Some(j);
+        }
+    }
+    // A fork names the session it starts from, and goes on in a new one.
+    let reopens = |argv: &[String]| codex::reopens(argv) && !codex::forks(argv);
+    let idle: Vec<bool> = (0..procs.len())
+        .map(|j| {
+            let new = words[j].is_none() && !reopens(&procs[j].1);
+            new && terms[j].as_ref().is_some_and(|x| x.told_nothing())
+        })
+        .collect();
     let mut fits_new = vec![vec![false; procs.len()]; threads.len()];
     let mut fits_used = fits_new.clone();
     for i in newest.iter().chain(recent.iter()).copied() {
         let t = &threads[i];
-        let cwd = t.cwd.as_deref().unwrap_or_default();
-        for (j, (pid, argv, start)) in procs.iter().enumerate() {
-            let other_kind = if codex::reopens(argv) {
+        for (j, (_, argv, start)) in procs.iter().enumerate() {
+            let other_kind = if reopens(argv) {
                 t.headless && !argv.contains(&t.id)
             } else {
                 t.headless != exec[j]
             };
-            if other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            let other = match codex::forks(argv) {
+                true => argv.contains(&t.id),
+                false => names_other(argv, &t.id),
+            };
+            if idle[j] || other_kind || other || !holds(j, t) {
                 continue;
             }
-            fits_new[i][j] = !codex::reopens(argv)
+            fits_new[i][j] = !reopens(argv)
                 && start
                     .zip(t.started_ms)
                     .is_none_or(|(s, c)| c + CODEX_SLACK_MS >= s);
-            fits_used[i][j] =
-                codex::reopens(argv) || start.is_none_or(|s| t.activity_ms + CODEX_SLACK_MS >= s);
+            fits_used[i][j] = reopens(argv)
+                || !codex::forks(argv) && start.is_none_or(|s| t.activity_ms + CODEX_SLACK_MS >= s);
         }
     }
     for (order, fits, stamp) in [(newest, &fits_new, true), (recent, &fits_used, false)] {
@@ -823,7 +933,8 @@ fn codex_found(
                 };
                 let typed: Vec<usize> = free.iter().copied().filter(|j| typed_at(*j, at)).collect();
                 let pick = match (free.as_slice(), typed.as_slice()) {
-                    ([j], _) | (_, [j]) => *j,
+                    (_, [j]) if !vague[*j] => *j,
+                    ([j], _) if !vague[*j] => *j,
                     _ => continue,
                 };
                 if let Some(x) = &terms[pick] {

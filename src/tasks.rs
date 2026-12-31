@@ -1531,6 +1531,7 @@ fn launch(
         workspace_id: None,
     })
     .map_err(|e| (409, e))?;
+    crate::lifecycle::remember(&ctx.state_dir, &term);
     t.term_id = Some(term.info().id);
     t.status = status::IN_PROGRESS.into();
     t.error = None;

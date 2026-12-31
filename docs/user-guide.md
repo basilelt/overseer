@@ -1794,7 +1794,12 @@ request, the event stream, every terminal and every forwarded port over that one
   task id and the `overseer` shim back in its environment.
   A task whose agent was cut off before it ever started its conversation (no transcript yet, so
   nothing to resume) is started again from scratch, in the same terminal, on the same session and
-  with its prompt. An agent cut off again while it was being resumed, before it came back up, is
+  with its prompt. A prompt the agent already has is never sent again. When the daemon stopped before
+  it knew which session a terminal runs (several Codex sessions started together, or a crash right
+  after the start), the session is found by its folder, its start time and its first message, and
+  resumed. When that is not certain, for example two sessions started with the same words, Codex and
+  Claude open their own list of sessions in the terminal so that you choose; the other agents start
+  without the prompt. An agent cut off again while it was being resumed, before it came back up, is
   resumed again; one that came back up and was then closed by you stays closed. The log says which it was
   (`machine rebooted` when the boot id changed, `/proc/sys/kernel/random/boot_id` or
   `kern.boottime` on macOS, `daemon restarted` otherwise). Settings → Server → **After a server

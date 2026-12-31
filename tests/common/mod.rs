@@ -534,18 +534,6 @@ pub fn wait(mut f: impl FnMut() -> bool) {
     }
 }
 
-#[cfg(unix)]
-/// None while the daemon replaces itself and drops connections.
-pub fn version(sock: &Path) -> Option<Value> {
-    let mut s = UnixStream::connect(sock).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    s.write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-        .ok()?;
-    let mut out = String::new();
-    s.read_to_string(&mut out).ok()?;
-    serde_json::from_str(out.split_once("\r\n\r\n")?.1).ok()
-}
-
 pub fn exchange(
     mut s: impl Read + Write,
     method: &str,
@@ -566,6 +554,17 @@ pub fn exchange(
     s.read_to_string(&mut out).unwrap();
     let code = out.split_whitespace().nth(1).unwrap().parse().unwrap();
     (code, out.split_once("\r\n\r\n").unwrap().1.to_string())
+}
+
+// None while a daemon is replaced by its next version.
+pub fn version(sock: &Path) -> Option<Value> {
+    let mut s = UnixStream::connect(sock).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        .ok()?;
+    let mut out = String::new();
+    s.read_to_string(&mut out).ok()?;
+    serde_json::from_str(out.split_once("\r\n\r\n")?.1).ok()
 }
 
 pub const ADMIN: &str = "admin-for-tests";
