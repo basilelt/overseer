@@ -1589,7 +1589,7 @@ fn an_agent_run_through_npx_starts_in_the_project_and_npx_in_an_empty_directory(
     script(
         "npx",
         format!(
-            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3\" > \"$0.args\"\nexport npm_config_call=\"$4\" npm_config_package=\"$2\"\nPATH=\"{}:$PATH\" sh -c \"$4\"\n",
+            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3 $4\" > \"$0.args\"\nexport npm_config_call=\"$5\" npm_config_package=\"$2\" npm_config_script_shell=/bin/sh\nPATH=\"{}:$PATH\" sh -c \"$5\"\n",
             d.join("bin").display()
         ),
     );

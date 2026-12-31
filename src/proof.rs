@@ -879,7 +879,10 @@ pub struct Approving(String);
 pub fn approving(task: &str) -> Res<Approving> {
     let mut g = APPROVING.lock().unwrap_or_else(|e| e.into_inner());
     if g.iter().any(|t| t == task) {
-        return Err((409, "an approval of this task is already running".into()));
+        return Err((
+            409,
+            "another review of this task is still running; try again in a moment".into(),
+        ));
     }
     g.push(task.to_string());
     Ok(Approving(task.to_string()))
@@ -1157,7 +1160,7 @@ fn copied_settings(list: &str) -> String {
             None => out.push_str(&format!("{name}\n")),
         }
     }
-    out + "[gc]\nauto = 0\n[maintenance]\nauto = false\n"
+    out + "[gc]\nauto = 0\n[maintenance]\nauto = false\n[core]\nsplitindex = false\n"
 }
 
 // A filtered fetch marks the repository it runs in as partial, so it runs in a throwaway one with the settings of the project.
@@ -1165,13 +1168,21 @@ struct Scratch<'a> {
     repo: &'a Path,
     work: &'a Path,
     until: Instant,
+    hash: String,
 }
 
 impl Scratch<'_> {
     fn new<'a>(repo: &'a Path, work: &'a Path, until: Instant) -> Result<Scratch<'a>, String> {
         let list = git_in(repo, &["config", "--list", "-z"], until)?;
         std::fs::write(work.join("config"), copied_settings(&list)).map_err(|e| e.to_string())?;
-        let s = Scratch { repo, work, until };
+        let hash = git_in(repo, &["rev-parse", "--show-object-format"], until)
+            .map_or_else(|_| "sha1".into(), |h| h.trim().to_string());
+        let s = Scratch {
+            repo,
+            work,
+            until,
+            hash,
+        };
         s.git(&["init", "-q", "--bare"])?;
         Ok(s)
     }
@@ -1183,6 +1194,7 @@ impl Scratch<'_> {
             .env("GIT_INDEX_FILE", self.work.join("index"))
             .env("GIT_CONFIG_GLOBAL", self.work.join("config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_DEFAULT_HASH", &self.hash)
             .env("GIT_AUTHOR_NAME", "Overseer")
             .env("GIT_AUTHOR_EMAIL", "overseer@localhost")
             .env("GIT_COMMITTER_NAME", "Overseer")
@@ -1280,6 +1292,11 @@ pub fn sweep(state: &Path, now: std::time::SystemTime) {
         return;
     };
     let reg = crate::registry::Registry::open(state).ok();
+    let idle = match PUBLISH.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
@@ -1293,7 +1310,8 @@ pub fn sweep(state: &Path, now: std::time::SystemTime) {
             && reg
                 .as_ref()
                 .is_some_and(|r| matches!(crate::tasks::get(r, &name), Err((404, _))));
-        if ((name.starts_with(".capture-") || name.starts_with(".publish-")) && stale) || orphan {
+        let left_over = name.starts_with(".publish-") && idle.is_some();
+        if (name.starts_with(".capture-") && stale) || left_over || orphan {
             let _ = std::fs::remove_dir_all(p);
         }
     }
@@ -1337,7 +1355,7 @@ mod tests {
             "[remote \"origin\"]\nurl = \"git@github.com:o/r.git\"\n\
              [url \"ssh://a.b/\"]\ninsteadof = \"https://a.b/\"\n\
              [credential]\nhelper = \"!f() { echo \\\"a\\\\b\\\"; }; f\"\n\
-             [http]\nsslverify\n[gc]\nauto = 0\n[maintenance]\nauto = false\n"
+             [http]\nsslverify\n[gc]\nauto = 0\n[maintenance]\nauto = false\n[core]\nsplitindex = false\n"
         );
     }
 
@@ -1515,11 +1533,16 @@ mod tests {
     fn sweep_removes_orphans_and_old_capture_scratch_but_not_fresh_work() {
         let state = tmp("sweep");
         let r = root(&state);
-        for n in ["orphan", ".capture-old"] {
+        for n in ["orphan", ".capture-old", ".publish-cut"] {
             std::fs::create_dir_all(r.join(n)).unwrap();
         }
+        let running = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
+        sweep(&state, std::time::SystemTime::now());
+        assert!(r.join(".publish-cut").exists(), "in use");
+        drop(running);
         sweep(&state, std::time::SystemTime::now());
         assert!(!r.join("orphan").exists());
+        assert!(!r.join(".publish-cut").exists());
         assert!(r.join(".capture-old").exists());
         sweep(
             &state,

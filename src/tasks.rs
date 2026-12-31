@@ -1400,9 +1400,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let _busy = (action == "approve")
-        .then(|| crate::proof::approving(id))
-        .transpose()?;
+    let _busy = crate::proof::approving(id)?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
     let mut was = t.status.clone();
@@ -1435,6 +1433,9 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                     out["imageError"] = json!(e);
                 }
                 t = get(&reg, id)?;
+                if status::is_done(&t.status) && !status::is_done(&was) {
+                    return Err((409, "the task ended while its proof images were being published, so it was not approved".into()));
+                }
                 was = t.status.clone();
                 let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);

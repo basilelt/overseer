@@ -679,6 +679,7 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
                 args: vec![
                     "--yes".into(),
                     format!("--package={spec}"),
+                    script_shell().into(),
                     "-c".into(),
                     in_session_dir(bin, e.args, cfg!(windows)),
                 ],
@@ -711,20 +712,28 @@ pub fn resolve(e: &Entry) -> Option<Launch> {
 
 pub const SESSION_DIR: &str = "OVERSEER_SESSION_DIR";
 
-// npx hands its own -c and --package down as npm_config_* variables, which break any npx the agent runs.
+// The line below is written for this shell, whatever script-shell the npm settings of the user name.
+fn script_shell() -> &'static str {
+    match cfg!(windows) {
+        true => "--script-shell=cmd.exe",
+        false => "--script-shell=/bin/sh",
+    }
+}
+
+// npx hands its own -c, --package and --script-shell down as npm_config_* variables, which break any npx the agent runs.
 // Without NoDefaultCurrentDirectoryInExePath, cmd.exe prefers a program of the session folder over the one npx picked.
 fn in_session_dir(bin: &str, args: &[&str], windows: bool) -> String {
     let words = std::iter::once(bin).chain(args.iter().copied());
     if windows {
         let run: Vec<String> = words.map(|w| format!("\"{w}\"")).collect();
         format!(
-            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & {})",
+            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"npm_config_script_shell=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & {})",
             run.join(" ")
         )
     } else {
         let run: Vec<String> = words.map(crate::util::shell_quote).collect();
         format!(
-            "cd \"${SESSION_DIR}\" && unset npm_config_call npm_config_package && exec {}",
+            "cd \"${SESSION_DIR}\" && unset npm_config_call npm_config_package npm_config_script_shell && exec {}",
             run.join(" ")
         )
     }
@@ -875,6 +884,7 @@ mod tests {
             [
                 "--yes",
                 "--package=autohand-cli@1.0.0",
+                script_shell(),
                 "-c",
                 &in_session_dir("autohand", &["--acp"], cfg!(windows))
             ]
@@ -902,6 +912,7 @@ mod tests {
             [
                 "--yes",
                 &format!("--package={spec}"),
+                script_shell(),
                 "-c",
                 &in_session_dir("gemini", &["--acp"], cfg!(windows))
             ]
@@ -912,11 +923,11 @@ mod tests {
     fn npx_goes_to_the_session_folder_before_it_starts_the_agent() {
         assert_eq!(
             in_session_dir("droid", &["exec", "acp daemon"], false),
-            "cd \"$OVERSEER_SESSION_DIR\" && unset npm_config_call npm_config_package && exec droid exec 'acp daemon'"
+            "cd \"$OVERSEER_SESSION_DIR\" && unset npm_config_call npm_config_package npm_config_script_shell && exec droid exec 'acp daemon'"
         );
         assert_eq!(
             in_session_dir("droid", &["exec", "acp daemon"], true),
-            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & \"droid\" \"exec\" \"acp daemon\")"
+            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"npm_config_script_shell=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & \"droid\" \"exec\" \"acp daemon\")"
         );
         for e in CATALOG.iter().filter(|e| !e.npx.is_empty()) {
             for w in e.npx.split(' ').chain(e.args.iter().copied()) {
@@ -936,7 +947,7 @@ mod tests {
         ] {
             let e = get(id).unwrap_or_else(|| panic!("{id}"));
             let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
-            assert_eq!(l.args[3], in_session_dir(bin, e.args, cfg!(windows)));
+            assert_eq!(l.args[4], in_session_dir(bin, e.args, cfg!(windows)));
         }
     }
 

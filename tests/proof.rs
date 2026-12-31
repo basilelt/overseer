@@ -719,15 +719,19 @@ fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile
     std::thread::scope(|s| {
         let first = s.spawn(|| approve(&app, &id));
         common::wait(|| !pids().is_empty());
-        let (code, v) = app.req(
-            "POST",
-            &format!("/v1/tasks/{id}/review"),
+        for body in [
             json!({"action": "approve", "approvePr": true, "merge": false}),
-        );
-        assert_eq!(
-            (code, v["error"].as_str().unwrap()),
-            (409, "an approval of this task is already running")
-        );
+            json!({"action": "reject", "message": "not yet"}),
+        ] {
+            let (code, v) = app.req("POST", &format!("/v1/tasks/{id}/review"), body);
+            assert_eq!(
+                (code, v["error"].as_str().unwrap()),
+                (
+                    409,
+                    "another review of this task is still running; try again in a moment"
+                )
+            );
+        }
         first.join().unwrap();
     });
     assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
@@ -741,6 +745,50 @@ fn an_approval_gives_up_on_a_slow_publication_and_refuses_a_second_one_meanwhile
     let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
     let said = v["imageError"].as_str().unwrap();
     assert!(said.contains("longer than 15 s"), "{said}");
+}
+
+#[test]
+fn a_task_completed_while_its_images_are_published_is_not_approved() {
+    let d = tempfile_dir("proof-ended");
+    script(
+        &d.join("bin"),
+        "git",
+        "case \" $* \" in\n*\" fetch \"*overseer-proofs*) touch \"$0.on\"; sleep 3;;\nesac\nexec /usr/bin/git \"$@\"",
+    );
+    let path = format!(
+        "{}:{}/tests/stubs:/usr/bin:/bin",
+        d.join("bin").display(),
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let (app, id, base, _bare) = app_with_env(
+        "proof-ended",
+        &shooter(&d),
+        true,
+        &[("PATH", &path), ("SB_GH_PRIVATE", "false")],
+    );
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, media("png", 16)).unwrap();
+    app.ok("POST", &base, json!({"path": f, "name": "home"}));
+    start_in_place(&app, &id);
+    std::thread::scope(|s| {
+        let first = s.spawn(|| {
+            app.req(
+                "POST",
+                &format!("/v1/tasks/{id}/review"),
+                json!({"action": "approve", "approvePr": true, "merge": false}),
+            )
+        });
+        common::wait(|| d.join("bin/git.on").exists());
+        app.ok(
+            "PATCH",
+            &format!("/v1/tasks/{id}"),
+            json!({"status": "completed"}),
+        );
+        let (code, v) = first.join().unwrap();
+        assert_eq!(code, 409, "{v}");
+        assert!(v["error"].as_str().unwrap().contains("ended while"), "{v}");
+    });
 }
 
 #[test]
@@ -913,6 +961,9 @@ fn publishing_uses_the_git_config_of_the_task_repository() {
             "fake://remote/x.git",
         ],
     );
+    git(&proj, &["config", "init.defaultObjectFormat", "sha256"]);
+    git(&proj, &["config", "core.splitIndex", "true"]);
+    git(&proj, &["config", "feature.manyFiles", "true"]);
     app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
     let f = d.join("a.png");
     std::fs::write(&f, media("png", 16)).unwrap();
@@ -925,6 +976,8 @@ fn publishing_uses_the_git_config_of_the_task_repository() {
         git(&bare, &["rev-list", "--count", "overseer-proofs"]).trim(),
         "1"
     );
+    let files = git(&bare, &["ls-tree", "-r", "--name-only", "overseer-proofs"]);
+    assert_eq!(files.lines().count(), 1, "{files}");
     assert!(git(&proj, &["for-each-ref", "refs/overseer"])
         .trim()
         .is_empty());
