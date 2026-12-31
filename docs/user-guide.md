@@ -381,6 +381,10 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
 
+A Codex session you started by hand resumes with its model, its reasoning effort and any option that
+makes it ask more. Its other `--ask-for-approval`, `--sandbox` and `-c` options are not repeated: add
+them again on the command line, or put them in the agent's start arguments in Settings.
+
 `--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
 shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
 character in it (a line break, for example) is refused, as no quoting carries it safely everywhere.
