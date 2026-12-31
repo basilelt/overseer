@@ -1319,18 +1319,17 @@ take() { rd >/dev/null; echo "$a" >> got; }
             "dialog",
             "draw ''; a=$(rd); printf '\\033[2J\\033[HProceed?\\n❯ 1. Yes\\n  2. No\\n'; sleep 5; draw \"$a\"; take; draw ''; a=$(rd); draw \"$a\"; take; draw ''",
         );
-        let t = f.t.clone();
-        let first = std::thread::spawn(move || {
-            when_started(
-                &t,
-                First {
-                    text: "Fix the login button please".into(),
-                    ..Default::default()
-                },
-            )
-        });
+        let first = First {
+            text: "Fix the login button please".into(),
+            ..Default::default()
+        };
+        when_started(&f.t, first);
+        assert!(first::get(&f.t.info().id).is_some());
         f.wait_got("Fix the login button please\n", 25);
-        first.join().unwrap();
+        let begin = Instant::now();
+        while first::get(&f.t.info().id).is_some() && begin.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert_eq!(f.send(TWO), Ok(()));
         f.wait_got(&format!("Fix the login button please\n{TWO}\n"), 5);
     }
