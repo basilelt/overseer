@@ -213,6 +213,31 @@ fn pr_of(root: &str, branch: &str, fresh: bool) -> Value {
     v["pr"].clone()
 }
 
+fn in_pr(root: &str, branch: &str, pr: &Value, fetch: bool) -> bool {
+    let head = pr["head"].as_str().unwrap_or_default();
+    if head.is_empty() {
+        return true;
+    }
+    let tip = format!("refs/heads/{branch}");
+    let Some(tip) = git(root, &["rev-parse", "-q", "--verify", &tip]) else {
+        return true;
+    };
+    let within = || git(root, &["merge-base", "--is-ancestor", &tip, head]).is_some();
+    if tip == head || within() {
+        return true;
+    }
+    let Some(n) = pr["number"].as_u64().filter(|_| fetch) else {
+        return false;
+    };
+    let known = || git(root, &["cat-file", "-e", head]).is_some();
+    if known() {
+        return false;
+    }
+    let pull = format!("refs/pull/{n}/head");
+    let args = ["fetch", "--quiet", "--no-tags", "origin", &pull];
+    git(root, &args).is_some() && within()
+}
+
 fn landing(root: &str, branch: &str, pr: &Value, fetch: bool) -> (bool, String) {
     let def = default_branch_cached(root);
     let base = pr["base"]
@@ -220,7 +245,7 @@ fn landing(root: &str, branch: &str, pr: &Value, fetch: bool) -> (bool, String) 
         .filter(|b| !b.is_empty())
         .unwrap_or(&def)
         .to_string();
-    if pr["state"] == "MERGED" {
+    if pr["state"] == "MERGED" && in_pr(root, branch, pr, fetch) {
         return (true, base);
     }
     if fetch && base != def {
@@ -361,6 +386,7 @@ pub struct New<'a> {
     pub base: Option<&'a str>,
     pub slug: Option<&'a str>,
     pub agent: Option<&'a str>,
+    pub skip_hooks: bool,
 }
 
 pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
@@ -423,27 +449,20 @@ pub fn create(ctx: &Ctx, path: &str, n: &New) -> Res<(String, String, String)> {
     }
     std::fs::create_dir_all(&store).map_err(|e| (500, format!("{}: {e}", store.display())))?;
     let d = dir.to_string_lossy();
+    let add = |args: &[&str]| {
+        let hooks: &[&str] = if n.skip_hooks {
+            &["-c", "core.hooksPath=/dev/null"]
+        } else {
+            &[]
+        };
+        git_out(&root, &[hooks, &["worktree", "add"], args].concat())
+    };
     let r = if has_ref(&root, &format!("refs/heads/{branch}")) {
-        git_out(&root, &["worktree", "add", &d, &branch])
+        add(&[&d, &branch])
     } else if explicit.is_some() && has_ref(&root, &format!("refs/remotes/origin/{branch}")) {
-        git_out(
-            &root,
-            &[
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                &branch,
-                &d,
-                &format!("origin/{branch}"),
-            ],
-        )
+        add(&["--track", "-b", &branch, &d, &format!("origin/{branch}")])
     } else {
-        git_out(
-            &root,
-            &["worktree", "add", "--no-track", "-b", &branch, &d, &start],
-        )
-        .inspect(|_| {
+        add(&["--no-track", "-b", &branch, &d, &start]).inspect(|_| {
             let key = format!("branch.{branch}.{}", crate::review::diff::BASE_KEY);
             let _ = git_out(&root, &["config", &key, &start]);
         })
@@ -1151,6 +1170,7 @@ pub fn for_term(ctx: &Ctx, cwd: &str, agent: &str, opt: &Value) -> Res<String> {
             base: s("base"),
             slug: s("slug"),
             agent: Some(agent),
+            ..Default::default()
         },
     )
     .map_err(|(c, e)| (if c == 400 { 400 } else { 409 }, e))?;
@@ -1175,6 +1195,7 @@ pub fn routes(ctx: &Ctx, method: &str, segs: &[&str], body: &Value) -> Option<(u
                     base: s("base"),
                     slug: s("slug"),
                     agent: s("agent"),
+                    ..Default::default()
                 },
             )
             .and_then(|(root, path, _)| {
@@ -1396,6 +1417,20 @@ mod tests {
             ),
             (true, "gone".into())
         );
+        let work = d.join("work");
+        let tip = git(w, &["rev-parse", "refs/heads/feat/x"]).unwrap();
+        let merged =
+            |head: &str| json!({"state": "MERGED", "base": "main", "head": head, "number": 7});
+        assert!(landing(w, "feat/x", &merged(&tip), false).0);
+        sh(&work, &["checkout", "-q", "feat/x"]);
+        std::fs::write(work.join("later.txt"), "later\n").unwrap();
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-q", "-m", "later"]);
+        assert!(!landing(w, "feat/x", &merged(&tip), false).0);
+        let newer = git(w, &["rev-parse", "HEAD"]).unwrap();
+        sh(&work, &["reset", "-q", "--hard", &tip]);
+        assert!(landing(w, "feat/x", &merged(&newer), false).0);
+        assert!(!landing(w, "feat/x", &merged(&"e".repeat(40)), false).0);
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -125,13 +125,27 @@ fn start(ctx: &Ctx, b: &Value) -> Res<Value> {
     if prompt.len() > MAX_PROMPT {
         return Err(bad("prompt is too long"));
     }
-    let agent = agent_for(b)?;
+    let agent = runner_for(b)?;
     let cwd = workdir(&ctx.state_dir, text(b, "cwd"))?;
     let files = attachments(b)?;
     let body = body.replace(ATTACHMENTS, &listed(&files, ""));
     let report = write_report(&ctx.state_dir, &body, SystemTime::now())?;
     let term = launch(ctx, agent, b, cwd, fill(prompt, &report), "Feedback")?;
     Ok(json!({ "term": term, "report": report.to_string_lossy() }))
+}
+
+pub fn runner_for(b: &Value) -> Res<&'static crate::agents::Agent> {
+    let agent = agent_for(b)?;
+    if b["autoApprove"] != true && crate::approval_cfg::never_asks(agent.id) {
+        return Err((
+            409,
+            format!(
+                "with its current settings {} does not ask before it runs commands: allow this run to run commands without asking, or choose another agent",
+                agent.name
+            ),
+        ));
+    }
+    Ok(agent)
 }
 
 pub fn agent_for(b: &Value) -> Res<&'static crate::agents::Agent> {
@@ -174,8 +188,17 @@ pub fn launch(
     } else {
         &[]
     };
-    let reg = crate::registry::db(ctx)?;
-    let auto_approve = crate::agents::auto_approve_enabled(&reg, agent.id).map_err(|e| (500, e))?;
+    let auto_approve = b["autoApprove"] == true;
+    let (mut asked, mut env) = (vec![], vec![]);
+    let kept;
+    let extra: &[String] = if auto_approve {
+        extra
+    } else {
+        kept = crate::agents::capped_args(agent.id, extra, false);
+        asked = crate::approval_cfg::ask_first(agent.id, &kept, Path::new(&cwd));
+        env = crate::agents::capped_env(agent.id, env);
+        &[kept, asked.clone()].concat()
+    };
     let mut cmd = agent.launch(&crate::agents::Launch {
         model,
         effort,
@@ -192,18 +215,24 @@ pub fn launch(
         by_flag.then(|| crate::agents::redact(&cmd, agent, Some(&prompt)))
     };
     let mut flags = agent.flags(model, effort);
+    flags.extend(asked);
     if auto_approve {
         flags.extend(crate::agents::auto_approve_flags(agent.id, extra));
+    }
+    if !auto_approve {
+        crate::lifecycle::will_ask(&ctx.state_dir, &cwd);
     }
     let term = crate::term::spawn(crate::term::Spec {
         cwd,
         shown,
         cmd,
+        env,
         cols,
         rows,
         title: Some(title.into()),
         session,
         flags,
+        asks: !auto_approve,
         ..Default::default()
     })
     .map_err(|e| (409, e))?;
@@ -294,7 +323,7 @@ fn gh(args: &[String]) -> Res<(bool, String, String)> {
         }
         RunError::Spawn(e) => (500, format!("gh: {e}")),
         RunError::TimedOut(_) => (504, "gh timed out".into()),
-        RunError::Wait(e) => (500, e.to_string()),
+        e => (500, e.to_string()),
     })?;
     Ok((
         out.status.success(),

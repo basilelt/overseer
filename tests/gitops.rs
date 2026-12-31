@@ -1339,4 +1339,15 @@ fn a_pull_never_merges_the_same_branch_of_another_remote() {
     assert_eq!(fetched("https://elsewhere.example/a/repo"), Ok(1));
     url("fork", "https://example.com/a/repo");
     assert_eq!(fetched("https://example.com/a/repo"), Ok(1));
+    git(&g.work, &["config", "remote.origin.promisor", "true"]);
+    let filter = "remote.origin.partialclonefilter";
+    git(&g.work, &["config", filter, "blob:none"]);
+    assert_eq!(fetched("https://example.com/a/repo"), Ok(1));
+    url("origin", "/x of o");
+    url("fork", "o");
+    assert_eq!(fetched("/x of o"), Ok(1));
+    url("fork", ".");
+    let line = format!("{}\t\tbranch 'main' of .\n", sha.trim());
+    std::fs::write(g.work.join(".git/FETCH_HEAD"), line).unwrap();
+    assert!(overseer::git::fetched(work, ".", &["refs/heads/main"], None).is_ok());
 }

@@ -155,7 +155,7 @@ export class ReviewStore {
         }
       }
       if (seq === this.seq) {
-        this.diff = { ...diff, files: keepUnchanged(this.diff?.files, diff.files) };
+        this.showDiff(diff);
         this.stale = false;
         this.revision++;
       }
@@ -214,7 +214,7 @@ export class ReviewStore {
     try {
       const diff = await this.fetchDiff();
       if (seq !== this.seq) return;
-      this.diff = { ...diff, files: keepUnchanged(this.diff?.files, diff.files) };
+      this.showDiff(diff);
       this.error = '';
       this.missing = false;
       this.stale = false;
@@ -354,6 +354,16 @@ export class ReviewStore {
   isCollapsed(path: string): boolean {
     const f = this.diff?.files.find((x) => x.path === path);
     return this.collapsed.get(path) ?? !!f?.viewed;
+  }
+
+  private showDiff(diff: ReviewDiff) {
+    const files = keepUnchanged(this.diff?.files, diff.files);
+    const now = new Map(files.map((f) => [f.path, f]));
+    for (const f of this.diff?.files ?? []) {
+      const next = now.get(f.path);
+      if (f.viewed && next && !next.viewed && next.hash !== f.hash) this.collapsed.delete(f.path);
+    }
+    this.diff = { ...diff, files };
   }
 
   private async run<T>(p: Promise<T>): Promise<T | null> {

@@ -62,6 +62,8 @@ pub struct Saved {
     pub busy: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unstarted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
 }
 
 impl From<&Info> for Saved {
@@ -83,6 +85,7 @@ impl From<&Info> for Saved {
             launch: vec![],
             busy: false,
             unstarted: false,
+            asks: i.asks,
         }
     }
 }
@@ -516,6 +519,24 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
+        let asker = crate::agents::of_launch_argv(&r.cmd).filter(|_| s.asks);
+        if let Some(a) = asker.filter(|a| crate::approval_cfg::never_asks(a.id)) {
+            crate::dlog::line(
+                "warn",
+                &format!(
+                    "overseer daemon: term {} not restored: it was started to ask before it runs commands, and {} does not ask with its current settings",
+                    s.id, a.name
+                ),
+            );
+            continue;
+        }
+        let applied = match asker {
+            Some(a) => crate::profiles::Applied {
+                env: crate::agents::capped_env(a.id, applied.env.clone()),
+                ..applied
+            },
+            None => applied,
+        };
         let env = match (how.get(&s.id), &s.task_id) {
             (Some(again), _) if !r.cmd.is_empty() => again.env(applied.env),
             (_, Some(task)) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
@@ -524,8 +545,12 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let spawned = crate::term::spawn(crate::term::Spec {
             id: Some(s.id.clone()),
             cwd: s.cwd.clone(),
-            cmd: r.cmd,
+            cmd: asker.map_or_else(
+                || r.cmd.clone(),
+                |a| crate::approval_cfg::keep_asking(a.id, &r.cmd, Path::new(&s.cwd)),
+            ),
             env,
+            asks: s.asks,
             cols: s.cols.max(20),
             rows: s.rows.max(5),
             title: Some(s.title.clone()).filter(|t| !t.is_empty()),
@@ -586,6 +611,36 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
     }
 }
 
+pub fn asks(state_dir: &Path, l: &Line) -> bool {
+    let known = Registry::open(state_dir).and_then(|r| {
+        let started = r.get(&asks_at(&l.cwd))?;
+        let started = started.and_then(|v| v.parse::<i64>().ok());
+        Ok(r.get(&asks_key(&l.id))?.is_some()
+            || started.is_some_and(|at| (at - 5_000..at + 600_000).contains(&l.last_activity_ms)))
+    });
+    known.unwrap_or(true)
+}
+
+fn asks_at(cwd: &str) -> String {
+    format!("asks-at:{cwd}")
+}
+
+// The line of a run is only known once its agent has written something.
+pub fn will_ask(state_dir: &Path, cwd: &str) {
+    let now = crate::util::now_ms().to_string();
+    let _ = Registry::open(state_dir).and_then(|r| r.put(&asks_at(cwd), &now));
+}
+
+pub fn asks_key(line: &str) -> String {
+    format!("asks:{line}")
+}
+
+// Another run of the same folder may not have its line yet.
+fn waited_for(infos: &[Info], lines: &[Line], cwd: &str) -> bool {
+    let known = |i: &Info| lines.iter().any(|l| l.term_id.as_ref() == Some(&i.id));
+    infos.iter().any(|i| i.asks && i.cwd == cwd && !known(i))
+}
+
 pub fn persist(state_dir: &Path, lines: &[Line]) {
     let infos: Vec<Info> = crate::term::all().iter().map(|t| t.info()).collect();
     let text = serde_json::to_string(&snapshot(&infos, lines)).unwrap_or_default();
@@ -593,8 +648,21 @@ pub fn persist(state_dir: &Path, lines: &[Line]) {
     if last.as_deref() == Some(text.as_str()) {
         return;
     }
+    let asking = lines.iter().filter(|l| {
+        infos
+            .iter()
+            .any(|i| i.asks && l.term_id.as_deref() == Some(i.id.as_str()))
+    });
     if Registry::open(state_dir)
-        .and_then(|r| r.put(TERMS_KEY, &text))
+        .and_then(|r| {
+            for l in asking {
+                r.put(&asks_key(&l.id), "true")?;
+                if !waited_for(&infos, lines, &l.cwd) {
+                    r.put(&asks_at(&l.cwd), "0")?;
+                }
+            }
+            r.put(TERMS_KEY, &text)
+        })
         .is_ok()
     {
         *last = Some(text);
@@ -655,6 +723,43 @@ mod tests {
     const FULL_SAVED: &str = r#"{"id":"t","cwd":"/w","title":"T","cols":80,"rows":24,"agent":"claude","session":"s","flags":["--x"],"lineId":"l","taskId":"k","workspaceId":"w1","titleOverride":"O","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"}}"#;
 
     #[test]
+    fn a_run_that_asks_is_known_before_its_line_is() {
+        let d = std::env::temp_dir().join(format!("sb-asks-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let line = |cwd: &str, at: i64| Line {
+            id: "claude:x".into(),
+            cwd: cwd.into(),
+            last_activity_ms: at,
+            ..Default::default()
+        };
+        let now = crate::util::now_ms();
+        assert!(!asks(&d, &line("/review", now)));
+        will_ask(&d, "/review");
+        assert!(asks(&d, &line("/review", now + 1_000)));
+        assert!(!asks(&d, &line("/other", now + 1_000)));
+        assert!(!asks(&d, &line("/review", now + 3_600_000)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_second_run_in_the_same_folder_stays_expected() {
+        let run = |id: &str| Info {
+            id: id.into(),
+            cwd: "/review".into(),
+            asks: true,
+            ..Default::default()
+        };
+        let line = Line {
+            term_id: Some("one".into()),
+            ..Default::default()
+        };
+        let lines = [line];
+        assert!(waited_for(&[run("one"), run("two")], &lines, "/review"));
+        assert!(!waited_for(&[run("one")], &lines, "/review"));
+        assert!(!waited_for(&[run("one"), run("two")], &lines, "/other"));
+    }
+
+    #[test]
     fn saved_json_is_pinned() {
         let sv = Saved {
             id: "t".into(),
@@ -678,6 +783,7 @@ mod tests {
             launch: vec![],
             busy: false,
             unstarted: false,
+            asks: false,
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -973,6 +1079,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            asks: false,
         }
     }
 

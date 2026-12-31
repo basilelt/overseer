@@ -3,6 +3,7 @@ pub mod acp_catalog;
 pub mod acp_stub;
 pub mod actions;
 pub mod activity;
+pub mod agent_files;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;
@@ -42,6 +43,7 @@ pub mod hooks;
 pub mod http;
 pub mod import;
 pub mod inbox;
+pub mod inside;
 pub mod install;
 pub mod layout;
 pub mod legacy;
@@ -72,6 +74,7 @@ pub mod scanner;
 pub mod screen;
 pub mod session_tasks;
 pub mod shellenv;
+pub mod started;
 pub mod status;
 pub mod statusline;
 pub mod submodules;
@@ -1206,7 +1209,12 @@ pub fn session_at_exit(t: &term::Info) -> Option<(String, String)> {
                 })
                 .max_by_key(|l| l.last_activity_ms)
         })?;
-    Some((pick.session_id.clone(), pick.resume_command.clone()))
+    let command = if t.asks {
+        actions::ask_again(pick)
+    } else {
+        pick.resume_command.clone()
+    };
+    Some((pick.session_id.clone(), command))
 }
 
 /// What the daemon saw one agent process show: the session it was started with (empty when not
@@ -1458,6 +1466,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     mkdir_private(&ctx.state_dir)
         .map_err(|e| format!("cannot create {}: {e}", ctx.state_dir.display()))?;
     let reg = registry::Registry::open(&ctx.state_dir)?;
+    let asking = reg.asking()?;
     // An empty process list is a failed probe (pid 1 always exists): it proves no loss.
     let listed = std::cell::OnceCell::new();
     let probe_ok = || *listed.get_or_init(|| !ctx.probe.list().is_empty());
@@ -1876,11 +1885,15 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 args = h.args;
             }
         }
-        l.resume_command = match in_limits {
-            true => format!("overseer resume {}", l.id),
-            false => resume_command(l.agent, &l.cwd, &l.session_id, &args),
-        };
         l.launch_args = args;
+        let asks = |t: &str| term::get(t).is_some_and(|t| t.info().asks);
+        l.resume_command = if in_limits {
+            format!("overseer resume {}", l.id)
+        } else if asking.contains(&l.id) || l.term_id.as_deref().is_some_and(asks) {
+            actions::ask_again(&l)
+        } else {
+            resume_command(l.agent, &l.cwd, &l.session_id, &l.launch_args)
+        };
         lines.push(l);
     }
     let mut wrote = vec![];

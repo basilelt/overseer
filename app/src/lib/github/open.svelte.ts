@@ -8,7 +8,9 @@ import { ui, isPhone } from '../mobile/ui.svelte';
 import { focusPane, openInFocused, split, update, type Layout } from '../workspace/workspace.svelte';
 import { gt } from './strings';
 import { githubApi } from './api';
+import { askConfig, asked, idOf, type Asked } from './ask.svelte';
 import type { ReviewRequest, StartedReview } from './types';
+import { DaemonError } from '../daemon/client';
 import type { Term } from '../types';
 import { hostKey } from '../window';
 import { termKey } from '../session/keys';
@@ -69,27 +71,46 @@ export function whenTerm(title: string, known: Set<string>, then: (t: Term) => v
   return stop;
 }
 
-export async function startReview(pr: ReviewRequest): Promise<StartedReview | null> {
+export async function startReview(pr: ReviewRequest, opts: { autoApprove?: boolean; acceptConfig?: string } = {}): Promise<StartedReview | null> {
   const client = app.requireClient();
   const agentId = pickAgent(app.agents, settings.defaultAgent);
   const agent = findAgent(app.agents, agentId);
   const [owner, name] = pr.repo.split('/');
   const known = new Set(app.data.terms.map((t) => t.id));
   const here = app.here();
-  const res = await githubApi(client).startReview(owner, name, pr.number, {
-    ...launchDefaults(agentId, app.agents),
-    ...DEFAULT_PTY,
-  });
+  const host = hostKey(app.conn.target);
+  const id = idOf(pr.repo, pr.number, host);
+  const mine: Asked = { pr, autoApprove: !!opts.autoApprove, host };
+  asked.set(id, mine);
+  const res = await githubApi(client)
+    .startReview(owner, name, pr.number, {
+      ...launchDefaults(agentId, app.agents),
+      ...DEFAULT_PTY,
+      ...opts,
+      baseRefName: pr.baseRefName,
+    })
+    .catch((e) => {
+      if (!(e instanceof DaemonError) || !e.status) throw e;
+      if (askConfig({ ...(e.body as object | undefined), repo: pr.repo, number: pr.number }, host)) return null;
+      asked.delete(id);
+      throw e;
+    });
+  if (!res) return null;
   const started = gt('started', { agent: agent?.name ?? agentId, n: pr.number });
-  if (!here()) return null;
+  if (!here()) {
+    if (!('pending' in res)) asked.delete(id);
+    return null;
+  }
   if ('pending' in res) {
     app.notify(gt('preparing', { n: pr.number }));
-    whenTerm(res.title, known, (t) => {
+    mine.stop = whenTerm(res.title, known, (t) => {
+      asked.delete(id);
       show(t, t.cwd, pr.baseRefName);
       app.notify(started);
     });
     return null;
   }
+  asked.delete(id);
   show(res.term, res.worktree, pr.baseRefName);
   app.notify(started);
   return res;

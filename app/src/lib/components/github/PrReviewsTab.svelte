@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import GitPullRequest from '@lucide/svelte/icons/git-pull-request';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Bot from '@lucide/svelte/icons/bot';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
@@ -46,11 +47,15 @@
     return () => window.removeEventListener('focus', onFocus);
   });
 
-  async function review(pr: ReviewRequest) {
+  function more(e: MouseEvent, pr: ReviewRequest) {
+    app.openMenu(e, gt('review'), [{ label: gt('reviewAuto'), run: () => void review(pr, true) }]);
+  }
+
+  async function review(pr: ReviewRequest, autoApprove = false) {
     const id = `${pr.repo}#${pr.number}`;
     busy = id;
     try {
-      await startReview(pr);
+      await startReview(pr, autoApprove ? { autoApprove } : {});
     } catch (e) {
       app.notify(gt('startFailed', { error: ghError(e).message }), 'error');
     } finally {
@@ -111,6 +116,7 @@
                 </div>
                 <div class="actions">
                   <button class="btn primary" disabled={!!busy || !app.connected} onclick={() => review(pr)}><Bot size={13} />{busy === `${pr.repo}#${pr.number}` ? gt('reviewing') : gt('review')}</button>
+                  <button class="icon-btn" disabled={!!busy || !app.connected} title={gt('reviewOptions')} aria-label={gt('reviewOptions')} aria-haspopup="menu" onclick={(e) => more(e, pr)}><ChevronDown size={15} /></button>
                   <button class="icon-btn" title={gt('openGithub')} aria-label={gt('openGithub')} onclick={() => openExternal(pr.url)}><ExternalLink size={15} /></button>
                 </div>
               </li>

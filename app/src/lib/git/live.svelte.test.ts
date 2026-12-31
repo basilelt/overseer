@@ -214,6 +214,8 @@ describe('primary action of the bar', () => {
     expect(primaryAction({ ...base, upstream: null }, '')).toMatchObject({ kind: 'publish', enabled: true });
     expect(primaryAction({ ...base, behind: 2, ahead: 1 }, '')).toMatchObject({ kind: 'pull', n: 2 });
     expect(primaryAction({ ...base, ahead: 3 }, '')).toMatchObject({ kind: 'push', n: 3 });
+    expect(primaryAction({ ...base, behind: null, ahead: null }, '')).toEqual({ kind: 'pull', n: '?', enabled: true });
+    expect(primaryAction({ ...base, ahead: null }, '')).toEqual({ kind: 'push', n: '?', enabled: true });
     expect(primaryAction(base, '')).toEqual({ kind: 'none', n: 0, enabled: false });
     expect(primaryAction({ ...base, branch: null, upstream: null }, '')).toEqual({ kind: 'none', n: 0, enabled: false });
     expect(primaryAction(null, 'x')).toEqual({ kind: 'none', n: 0, enabled: false });

@@ -6,8 +6,13 @@ import { ui } from '../mobile/ui.svelte';
 import { loadBase } from '../review/base';
 import { reviewKey } from '../review/keys';
 import { layoutFromTabs, split, workspace, type Layout } from '../workspace/workspace.svelte';
+import { DaemonError } from '../daemon/client';
+import { askConfig, review as prReview } from './ask.svelte';
 import { beside, newTerm, openPrReviews, PR_REVIEWS_KEY, startReview, waitStep } from './open.svelte';
+import { hostKey } from '../window';
 import type { ReviewRequest } from './types';
+
+const HOST = hostKey(app.conn.target);
 
 const term = (id: string, title: string) => ({ id, title, cwd: '/w' }) as Term;
 
@@ -121,7 +126,7 @@ describe('opening PR reviews', () => {
     const t = term('r1', 'PR #42');
     request.mockResolvedValue({ term: t, worktree: '/wt/42', project: '/p', branch: 'fix' });
     const res = await startReview(pr);
-    expect(request).toHaveBeenCalledWith('POST', '/v1/github/review-requests/acme/web%20app/42/review', { agent: 'claude', model: 'opus', effort: 'high', cols: 120, rows: 32 });
+    expect(request).toHaveBeenCalledWith('POST', '/v1/github/review-requests/acme/web%20app/42/review', { agent: 'claude', model: 'opus', effort: 'high', cols: 120, rows: 32, baseRefName: 'develop' });
     expect(res?.term).toBe(t);
     expect(app.data.terms.map((x) => x.id)).toEqual(['old', 'r1']);
     expect(app.selectedKey).toBe('term:r1');
@@ -153,6 +158,75 @@ describe('opening PR reviews', () => {
     request.mockResolvedValue({ term: term('r3', 'PR #42'), worktree: '/wt/42', project: '/p', branch: 'fix' });
     await startReview(pr);
     expect(request.mock.calls[0][2]).toMatchObject({ agent: 'claude', model: undefined, effort: undefined });
+  });
+
+  const config = { error: 'x', code: 'agent_config', files: ['.claude/settings.json'], accept: 'abc' };
+
+  it('asks before a pull request that changes agent files, then starts with that head', async () => {
+    request.mockRejectedValueOnce(new DaemonError(409, 'x', config));
+    expect(await startReview(pr, { autoApprove: true })).toBeNull();
+    expect(request.mock.calls[0][2]).toMatchObject({ autoApprove: true });
+    expect(prReview.of(HOST)).toEqual({ pr, autoApprove: true, files: config.files, partial: false, runsProject: false, accept: 'abc', host: HOST });
+    expect(askConfig({ ...config, repo: pr.repo, number: pr.number }, HOST)).toBe(true);
+    prReview.clear();
+    request.mockResolvedValue({ term: term('r4', 'PR #42'), worktree: '/wt/42', project: '/p', branch: 'fix' });
+    await startReview(pr, { acceptConfig: 'abc' });
+    expect(request.mock.calls[1][2]).toMatchObject({ acceptConfig: 'abc' });
+    expect(app.selectedKey).toBe('term:r4');
+    expect(askConfig({ ...config, repo: pr.repo, number: pr.number }, HOST)).toBe(false);
+  });
+
+  it('asks when the check ends after the daemon answered that it is preparing', async () => {
+    request.mockResolvedValue({ pending: true, title: 'PR #42' });
+    await startReview(pr);
+    expect(askConfig({ ...config, repo: pr.repo, number: pr.number }, HOST)).toBe(true);
+    expect(prReview.of(HOST)).toMatchObject({ files: config.files, accept: 'abc', autoApprove: false });
+    prReview.clear();
+  });
+
+  it('still asks when the app reloads while the review is being prepared', async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal('sessionStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    request.mockResolvedValue({ pending: true, title: 'PR #42' });
+    await startReview(pr, { autoApprove: true });
+    vi.resetModules();
+    const fresh = await import('./ask.svelte');
+    const event = { ...config, repo: pr.repo, number: pr.number };
+    expect(fresh.askConfig(event, HOST)).toBe(true);
+    expect(fresh.review.of(HOST)).toMatchObject({ pr: { number: pr.number }, autoApprove: true, accept: 'abc' });
+    expect(fresh.askConfig({ ...event, number: 7 }, HOST)).toBe(false);
+    vi.resetModules();
+    const later = await import('./ask.svelte');
+    expect(later.asked.size).toBe(0);
+    expect(later.review.of(HOST)).toMatchObject({ pr: { number: pr.number }, autoApprove: true, accept: 'abc' });
+    expect(askConfig(event, HOST)).toBe(true);
+    prReview.clear();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('asks only on the host the review was started on', async () => {
+    request.mockResolvedValue({ pending: true, title: 'PR #42' });
+    await startReview(pr);
+    const event = { ...config, repo: pr.repo, number: pr.number };
+    expect(askConfig(event, 'ssh:elsewhere')).toBe(false);
+    expect(prReview.of(HOST)).toBeNull();
+    expect(askConfig(event, HOST)).toBe(true);
+    expect(prReview.of(HOST)!.host).toBe(HOST);
+    prReview.clear();
+  });
+
+  it('still asks when the connection drops before the daemon answers', async () => {
+    request.mockRejectedValue(new DaemonError(0, 'Failed to fetch'));
+    await expect(startReview(pr)).rejects.toThrow('Failed to fetch');
+    expect(askConfig({ ...config, repo: pr.repo, number: pr.number }, HOST)).toBe(true);
+    prReview.clear();
+  });
+
+  it('passes other failures on', async () => {
+    request.mockRejectedValue(new DaemonError(502, 'no network', { error: 'no network', code: 'failed' }));
+    await expect(startReview(pr)).rejects.toThrow('no network');
+    expect(prReview.of(HOST)).toBeNull();
   });
 
   it('tells the user it is preparing when the clone is still running', async () => {

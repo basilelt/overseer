@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 const MAX_CACHED: usize = 512;
+const MAX_DECLARED: usize = 256;
 const MAX_BYTES: u64 = 1 << 20;
 
 type Stat = Option<(SystemTime, u64)>;
@@ -40,12 +41,16 @@ fn read(wt: &str) -> Option<Declared> {
         r"^submodule\..*\.path$",
     ];
     let mut paths: Vec<String> = vec![];
+    let mut seen = std::collections::HashSet::new();
     for p in git(wt, &args)?
         .split('\0')
         .filter_map(|e| Some(e.split_once('\n')?.1.trim_end_matches('/')))
     {
-        if plain(p) && !paths.iter().any(|x| x == p) {
+        if plain(p) && seen.insert(p.to_string()) {
             paths.push(p.to_string());
+        }
+        if paths.len() == MAX_DECLARED {
+            break;
         }
     }
     if paths.is_empty() {
@@ -211,6 +216,25 @@ mod tests {
             std::os::unix::fs::symlink(d.join("moved"), d.join("sup/vendor")).unwrap();
             assert!(names(&sup).is_empty());
         }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_huge_list_is_cut_and_a_repeated_path_counts_once() {
+        let (d, sup, _) = setup("caps");
+        let file = d.join("sup/.gitmodules");
+        let own = std::fs::read_to_string(&file).unwrap();
+        let entry = |i: usize, p: &str| format!("[submodule \"x{i}\"]\n\tpath = {p}\n\turl = x\n");
+        let twice: String = (0..500).map(|i| entry(i, "vendor/a")).collect();
+        std::fs::write(&file, format!("{own}{twice}")).unwrap();
+        let (list, runs) = counting::dirs(|| names(&sup));
+        assert_eq!((list.len(), runs.len()), (2, 2));
+        let many: String = (0..500).map(|i| entry(i, &format!("n{i}"))).collect();
+        std::fs::write(&file, format!("{own}{many}")).unwrap();
+        assert_eq!(names(&sup), ["vendor/a", "vendor/b"]);
+        assert_eq!(declared(&sup).paths.len(), MAX_DECLARED);
+        std::fs::write(&file, format!("{own}{}", "#\n".repeat(600_000))).unwrap();
+        assert!(names(&sup).is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 

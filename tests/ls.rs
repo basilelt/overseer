@@ -1574,3 +1574,21 @@ fn a_vibe_session_lives_on_the_tui_above_its_app_server_lease() {
     assert_eq!(l.pid, Some(7100));
     assert_eq!(l.launch_args, ["--auto-approve"]);
 }
+
+#[test]
+fn a_session_started_to_ask_still_asks_when_resumed_from_the_command_line() {
+    let fx = Fx::new();
+    fx.move_line(S4, "asks");
+    let print = || {
+        let out = fx.cli(&["resume", S4, "--print"]);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let id = find(&fx.scan(&fx.probe()), S4).id.clone();
+    let line = print();
+    assert!(line.contains("claude") && !line.contains("--permission-mode"));
+    overseer::registry::Registry::open(&fx.state())
+        .and_then(|r| r.put(&overseer::lifecycle::asks_key(&id), "true"))
+        .unwrap();
+    let line = print();
+    assert!(line.contains("--permission-mode default"), "{line}");
+}

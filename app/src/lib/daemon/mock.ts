@@ -1,4 +1,4 @@
-import { mockReviewRequests } from '../github/mock';
+import { mockAgentConfig, mockReviewRequests } from '../github/mock';
 import { mockUsage } from '../usage/mock';
 import { MockAcp } from '../acp/mock';
 import { DaemonError, type DaemonClient, type TermIO } from './client';
@@ -1032,6 +1032,7 @@ export class MockDaemon implements DaemonClient {
     }
     if (method === 'GET' && path === '/v1/github/review-requests') return mockReviewRequests();
     if ((r = m(/^\/v1\/github\/review-requests\/([^/]+)\/([^/]+)\/(\d+)\/review$/)) && method === 'POST') {
+      mockAgentConfig(`${r[1]}/${r[2]}`, Number(r[3]), body);
       const project = this.projects[0]?.path ?? '/tmp/review';
       const term = this.createTerm({ agent: body.agent, cwd: project, worktree: { branch: `review/pr-${r[3]}` }, title: `PR #${r[3]} ${r[1]}/${r[2]}` });
       return { term, worktree: term.cwd, project, branch: `review/pr-${r[3]}` };

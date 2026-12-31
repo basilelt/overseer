@@ -703,6 +703,7 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     let applied = crate::agents::get(l.agent)
         .map(|a| crate::profiles::for_resume(&ctx.state_dir, a, &plan.cwd))
         .unwrap_or_default();
+    let asks = crate::lifecycle::asks(&ctx.state_dir, l);
     let (env, flags) = match &plan.relaunch {
         Some(r) => (r.env(applied.env), r.flags.clone()),
         None => (applied.env, l.launch_args.clone()),
@@ -711,6 +712,7 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
         cwd: plan.cwd.clone(),
         cmd: plan.argv.clone(),
         env,
+        asks,
         cols: size.0,
         rows: size.1,
         title: l.title.clone(),

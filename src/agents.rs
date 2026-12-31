@@ -484,6 +484,43 @@ pub fn task_agent(id: &str) -> bool {
     get(id).is_some_and(Agent::coding)
 }
 
+pub const REPO_CONFIG: &[&str] = &[
+    ".claude",
+    ".mcp.json",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".codex",
+    ".agents",
+    "AGENTS.md",
+    "AGENTS.override.md",
+    ".gemini",
+    "GEMINI.md",
+    ".env",
+    ".agent",
+    ".opencode",
+    "opencode.json",
+    "opencode.jsonc",
+    ".amp",
+    "AGENT.md",
+    "CONTEXT.md",
+    ".copilot",
+    ".github/copilot-instructions.md",
+    ".github/instructions",
+    ".github/agents",
+    ".github/hooks",
+    ".github/extensions",
+    ".github/skills",
+    ".github/plugin",
+    ".github/prompts",
+    ".github/lsp.json",
+    ".github/copilot",
+    ".github/mcp.json",
+    ".vscode/mcp.json",
+    ".cursor",
+    ".cursorrules",
+    ".vibe",
+];
+
 pub(crate) fn base(arg: &str) -> &str {
     arg.rsplit(['/', '\\']).next().unwrap_or(arg)
 }
@@ -756,10 +793,19 @@ pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-const NEUTRAL_PERMISSION_ENV: &[(&str, &str)] = &[("opencode", "OPENCODE_PERMISSION")];
+const NEUTRAL_PERMISSION_ENV: &[(&str, &str, &str)] = &[
+    (
+        OPENCODE,
+        "OPENCODE_PERMISSION",
+        r#"{"*":"ask","bash":"ask","edit":"ask","task":"ask","webfetch":"ask","websearch":"ask","external_directory":"ask"}"#,
+    ),
+    (COPILOT, "COPILOT_ALLOW_ALL", ""),
+    (VIBE, "VIBE_BYPASS_TOOL_PERMISSIONS", "false"),
+    (VIBE, "VIBE_DEFAULT_APPROVAL_POLICY", "ask"),
+];
 
 pub fn asks_by_env(id: &str) -> bool {
-    NEUTRAL_PERMISSION_ENV.iter().any(|(a, _)| *a == id)
+    id == OPENCODE
 }
 
 pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -774,10 +820,10 @@ pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)>
             Some((k, v))
         })
         .collect();
-    for (agent, key) in NEUTRAL_PERMISSION_ENV {
+    for (agent, key, value) in NEUTRAL_PERMISSION_ENV {
         if *agent == id {
             out.retain(|(k, _)| k != key);
-            out.push(((*key).to_string(), "{\"*\":\"ask\"}".to_string()));
+            out.push(((*key).to_string(), (*value).to_string()));
         }
     }
     out

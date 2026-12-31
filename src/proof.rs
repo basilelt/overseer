@@ -814,7 +814,7 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
             504,
             "the browser timed out: the page never finished loading".into(),
         )),
-        Err(crate::exec::RunError::Wait(e)) => Err((500, e.to_string())),
+        Err(e) => Err((500, e.to_string())),
         Ok(o) if !o.status.success() || !shot.is_file() => {
             Err((502, browser_failure(&String::from_utf8_lossy(&o.stderr))))
         }

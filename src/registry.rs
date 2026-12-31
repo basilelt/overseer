@@ -614,6 +614,13 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
+    pub fn asking(&self) -> Result<std::collections::HashSet<String>, String> {
+        let sql = "SELECT substr(key, 6) FROM kv WHERE key >= 'asks:' AND key < 'asks;'";
+        let mut q = self.conn.prepare_cached(sql).map_err(|e| e.to_string())?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
+
     pub fn put(&self, key: &str, value: &str) -> Result<(), String> {
         self.conn
             .execute(

@@ -1,3 +1,4 @@
+use crate::agent_files::agent_config;
 use crate::exec::RunError;
 use crate::http::Request;
 use crate::Ctx;
@@ -8,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-type Res<T> = Result<T, (u16, String, &'static str)>;
+pub(crate) type Res<T> = Result<T, (u16, String, &'static str)>;
 
 const TTL: Duration = Duration::from_secs(60);
 const GH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -16,8 +17,9 @@ const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 const WAIT: Duration = Duration::from_secs(20);
 const SEARCH: &str = "is:pr is:open archived:false review-requested:@me";
-const QUERY: &str = "query($q:String!){viewer{login} search(query:$q,type:ISSUE,first:100){nodes{... on PullRequest{number title url isDraft updatedAt headRefName baseRefName additions deletions changedFiles reviewDecision author{login} repository{nameWithOwner} reviews(last:50){nodes{author{login} state}}}}}}";
+const QUERY: &str = "query($q:String!){viewer{login} search(query:$q,type:ISSUE,first:100){nodes{... on PullRequest{number title url isDraft updatedAt headRefName headRefOid baseRefName additions deletions changedFiles reviewDecision author{login} repository{nameWithOwner} reviews(last:50){nodes{author{login} state}}}}}}";
 
+const HEAD_KEY: &str = "overseer-head";
 const MAX_PENDING: usize = 4;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const JOURNAL: &str = "reviews-pending";
@@ -83,11 +85,18 @@ pub fn routes(ctx: &Ctx, r: &Request, segs: &[&str], body: &Value) -> Option<(u1
             list(ctx, "gh", r.is_one("refresh")).map(|v| (200, v))
         }
         ("POST", ["v1", "github", "review-requests", owner, repo, number, "review"]) => {
-            review(ctx, owner, repo, number, body)
+            return Some(match review(ctx, owner, repo, number, body) {
+                Ok(v) => v,
+                Err(v) => v,
+            })
         }
         _ => return None,
     };
-    Some(res.unwrap_or_else(|(c, e, code)| (c, json!({ "error": e, "code": code }))))
+    Some(res.unwrap_or_else(answer))
+}
+
+fn answer((c, e, code): (u16, String, &str)) -> (u16, Value) {
+    (c, json!({ "error": e, "code": code }))
 }
 
 pub fn run(bin: &str, dir: Option<&Path>, args: &[&str], timeout: Duration) -> Res<String> {
@@ -101,6 +110,8 @@ pub fn run_with(
     timeout: Duration,
     setup: impl FnOnce(&mut Command),
 ) -> Res<String> {
+    let set = usize::from(bin == "git" && args.first() == Some(&"-c"));
+    let name = args.get(2 * set).copied().unwrap_or_default();
     let mut cmd = Command::new(bin);
     setup(&mut cmd);
     if let Some(d) = dir {
@@ -117,8 +128,9 @@ pub fn run_with(
             "missing",
         ),
         RunError::Spawn(e) => (500, format!("{bin}: {e}"), "failed"),
-        RunError::TimedOut(_) => (504, format!("{bin} {} timed out", args[0]), "timeout"),
+        RunError::TimedOut(_) => (504, format!("{bin} {} timed out", name), "timeout"),
         RunError::Wait(e) => (500, e.to_string(), "failed"),
+        e @ RunError::TooLarge(_) => (502, format!("{bin} {}: {e}", name), "failed"),
     })?;
     let (status, stdout, stderr) = (out.status, out.stdout, out.stderr);
     if status.success() {
@@ -132,7 +144,7 @@ pub fn run_with(
         .unwrap_or("failed");
     Err((
         502,
-        crate::dlog::redact(&format!("{bin} {}: {first}", args[0])),
+        crate::dlog::redact(&format!("{bin} {}: {first}", name)),
         "failed",
     ))
 }
@@ -193,6 +205,7 @@ pub fn parse(v: &Value) -> Value {
                 "url": p["url"],
                 "author": p["author"]["login"],
                 "headRefName": p["headRefName"],
+                "headRefOid": p["headRefOid"],
                 "baseRefName": p["baseRefName"],
                 "updatedAt": p["updatedAt"],
                 "isDraft": p["isDraft"].as_bool().unwrap_or(false),
@@ -273,8 +286,142 @@ pub struct Prepared {
     pub branch: String,
 }
 
-fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
-    run("git", Some(Path::new(dir)), args, timeout)
+// A relative hooks folder is looked up in the checkout, which holds files of the pull request.
+pub(crate) fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
+    let args = [&["-c", "core.hooksPath=/dev/null"], args].concat();
+    run("git", Some(Path::new(dir)), &args, timeout)
+}
+
+fn verify(bin: &str, repo: &str, number: u64, sha: &str, expected: Option<&str>) -> Res<()> {
+    if expected == Some(sha) {
+        return Ok(());
+    }
+    let n = number.to_string();
+    let args = ["pr", "view", &n, "--repo", repo, "--json", "headRefOid"];
+    let now: Value = serde_json::from_str(&run(bin, None, &args, GH_TIMEOUT)?).unwrap_or_default();
+    if now["headRefOid"].as_str() == Some(sha) {
+        return Ok(());
+    }
+    Err((
+        409,
+        format!("the origin of this clone does not have the commit of {repo}#{number}"),
+        "failed",
+    ))
+}
+
+fn forward(
+    d: &str,
+    branch: &str,
+    fetched: Res<String>,
+    expected: Option<&str>,
+    verify: impl FnOnce(&str) -> Res<()>,
+    moving: impl FnOnce(&str) -> Res<()>,
+) -> Res<()> {
+    let head = git(d, &["rev-parse", "HEAD"], GH_TIMEOUT)?
+        .trim()
+        .to_string();
+    let sha = match fetched {
+        Ok(s) => s,
+        Err(_) if expected == Some(head.as_str()) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    verify(&sha)?;
+    if head != sha {
+        match ahead(d, branch, &head, &sha) {
+            Tip::Ours => return Err(own(d, "commits")),
+            Tip::OnTop => return Ok(()),
+            Tip::Theirs => {}
+        }
+        if crate::git::current_branch(d).is_some_and(|b| b != branch) {
+            return Err(own(d, "a branch"));
+        }
+        let edits = git(d, &["status", "--porcelain", "-uno"], GH_TIMEOUT)?;
+        if !edits.trim().is_empty() {
+            return Err(own(d, "changes"));
+        }
+        // Git replaces an ignored file without a word.
+        let added = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            &head,
+            &sha,
+        ];
+        let added = git(d, &added, GH_TIMEOUT)?;
+        let there: std::collections::BTreeSet<String> =
+            added.split('\0').filter_map(|p| on_disk(d, p)).collect();
+        let there: Vec<&str> = there.iter().map(String::as_str).collect();
+        for some in there.chunks(500) {
+            let others = ["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+            if !git(d, &[&others[..], some].concat(), GH_TIMEOUT)?.is_empty() {
+                return Err(own(d, "files"));
+            }
+        }
+        moving(&sha)?;
+        git(d, &["reset", "--quiet", "--keep", &sha], FETCH_TIMEOUT).map_err(|e| {
+            // Edits that `git status` was told to leave out.
+            let edits = ["not uptodate", "would be overwritten"];
+            if edits.iter().any(|w| e.1.contains(w)) {
+                return own(d, "changes");
+            }
+            e
+        })?;
+    }
+    remember(d, branch, &sha)
+}
+
+enum Tip {
+    Theirs,
+    OnTop,
+    Ours,
+}
+
+fn ahead(d: &str, branch: &str, tip: &str, sha: &str) -> Tip {
+    let within = |a, b| crate::git::git(d, &["merge-base", "--is-ancestor", a, b]).is_some();
+    let key = format!("branch.{branch}.{HEAD_KEY}");
+    let seen = crate::git::git(d, &["config", "--get", &key]);
+    if seen.as_deref() == Some(tip) || within(tip, sha) {
+        Tip::Theirs
+    } else if within(sha, tip) {
+        Tip::OnTop
+    } else {
+        Tip::Ours
+    }
+}
+
+fn remember(d: &str, branch: &str, sha: &str) -> Res<()> {
+    let key = format!("branch.{branch}.{HEAD_KEY}");
+    git(d, &["config", &key, sha], GH_TIMEOUT).map(drop)
+}
+
+fn on_disk(root: &str, path: &str) -> Option<String> {
+    let mut at = PathBuf::from(root);
+    let mut end = 0;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        at.push(part);
+        end += part.len() + usize::from(end > 0);
+        let there = at.symlink_metadata().ok()?;
+        if end == path.len() || !there.is_dir() {
+            return Some(path[..end].to_string());
+        }
+    }
+    None
+}
+
+fn own(at: &str, what: &str) -> (u16, String, &'static str) {
+    (
+        409,
+        format!("the pull request has new commits, but its checkout has {what} of its own: move or discard them in {at}, then start the review again"),
+        "failed",
+    )
+}
+
+pub struct Pull<'a> {
+    pub repo: &'a str,
+    pub number: u64,
+    pub head: Option<&'a str>,
 }
 
 pub fn prepare(
@@ -282,10 +429,10 @@ pub fn prepare(
     bin: &str,
     clones: &Path,
     local: Option<String>,
-    repo: &str,
-    number: u64,
+    pull: &Pull,
+    moving: &dyn Fn(&str, &str) -> Res<()>,
 ) -> Res<Prepared> {
-    let _g = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
+    let Pull { repo, number, head } = *pull;
     let root = match local.filter(|p| Path::new(p).is_dir()) {
         Some(p) => p,
         None => {
@@ -326,31 +473,26 @@ pub fn prepare(
         }
     };
     let (root, _) = crate::worktrees::project(&root).map_err(|(c, e)| (c, e, "failed"))?;
-    let pull = format!("pull/{number}/head");
+    let source = format!("pull/{number}/head");
     let branch = crate::layout::review_branch(number);
     let dir = crate::worktrees::store(ctx, &root).join(crate::layout::branch_dir_name(&branch));
+    let fetched = git(
+        &root,
+        &["fetch", "--quiet", "--no-tags", "origin", &source],
+        FETCH_TIMEOUT,
+    )
+    .and_then(|_| git(&root, &["rev-parse", "FETCH_HEAD"], GH_TIMEOUT))
+    .map(|s| s.trim().to_string());
     if dir.is_dir() {
         let d = dir.to_string_lossy().into_owned();
-        if git(
+        forward(
             &d,
-            &["fetch", "--quiet", "--no-tags", "origin", &pull],
-            FETCH_TIMEOUT,
-        )
-        .is_ok()
-        {
-            let _ = git(
-                &d,
-                &[
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "merge",
-                    "--ff-only",
-                    "--quiet",
-                    "FETCH_HEAD",
-                ],
-                FETCH_TIMEOUT,
-            );
-        }
+            &branch,
+            fetched,
+            head,
+            |sha| verify(bin, repo, number, sha, head),
+            |sha| moving(&d, sha),
+        )?;
         let path = dir.canonicalize().unwrap_or(dir);
         return Ok(Prepared {
             root,
@@ -358,25 +500,14 @@ pub fn prepare(
             branch,
         });
     }
-    git(
-        &root,
-        &["fetch", "--quiet", "--no-tags", "origin", &pull],
-        FETCH_TIMEOUT,
-    )?;
-    let sha = git(&root, &["rev-parse", "FETCH_HEAD"], FETCH_TIMEOUT)?
-        .trim()
-        .to_string();
-    if crate::git::git(
-        &root,
-        &[
-            "rev-parse",
-            "--verify",
-            "-q",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_some()
-    {
+    let sha = fetched?;
+    verify(bin, repo, number, &sha, head)?;
+    let tip = format!("refs/heads/{branch}");
+    if let Some(tip) = crate::git::git(&root, &["rev-parse", "--verify", "-q", &tip]) {
+        if !matches!(ahead(&root, &branch, &tip, &sha), Tip::Theirs) {
+            let at = format!("branch {branch} of {root}");
+            return Err(own(&at, "commits"));
+        }
         git(&root, &["branch", "-f", &branch, &sha], FETCH_TIMEOUT)?;
     }
     let (root, worktree, branch) = crate::worktrees::create(
@@ -385,10 +516,12 @@ pub fn prepare(
         &crate::worktrees::New {
             branch: Some(&branch),
             base: Some(&sha),
+            skip_hooks: true,
             ..Default::default()
         },
     )
     .map_err(|(c, e)| (c, e, "failed"))?;
+    remember(&root, &branch, &sha)?;
     crate::worktrees::announce(root.clone(), worktree.clone());
     Ok(Prepared {
         root,
@@ -400,9 +533,6 @@ pub fn prepare(
 pub fn prompt(repo: &str, number: u64, pr: Option<&Value>) -> String {
     let s = |k: &str| pr.and_then(|p| p[k].as_str()).unwrap_or("");
     let mut head = format!("You are reviewing GitHub pull request #{number} in {repo}");
-    if !s("title").is_empty() {
-        head.push_str(&format!(" \"{}\"", s("title")));
-    }
     if !s("author").is_empty() {
         head.push_str(&format!(" by @{}", s("author")));
     }
@@ -421,17 +551,58 @@ Only after my explicit go-ahead, post exactly what I agreed to: the summary with
     )
 }
 
-fn review(ctx: &Ctx, owner: &str, name: &str, number: &str, b: &Value) -> Res<(u16, Value)> {
+fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)> {
+    let base = [&job["pr"], &job["body"]]
+        .iter()
+        .find_map(|v| v["baseRefName"].as_str());
+    let found = agent_config(worktree, base, at).map_err(answer)?;
+    let accept = format!("{} {}", found.head, base.unwrap_or_default());
+    if found.files.is_empty() || job["body"]["acceptConfig"] == accept.as_str() {
+        return Ok(());
+    }
+    let names = found.files.join(", ");
+    let error = if found.runs_project {
+        let rest = match found.complete {
+            true => "",
+            false => ", not everything else that agents may start could be checked",
+        };
+        format!("a hook or server of this repository runs its tests or build{rest}, and the pull request changes: {names}")
+    } else if found.complete {
+        format!("the pull request changes files that agents load: {names}")
+    } else {
+        format!("not everything that agents may start in this repository could be checked, so any file the pull request changes may run: {names}")
+    };
+    Err((
+        409,
+        json!({
+            "error": error,
+            "partial": !found.complete,
+            "runsProject": found.runs_project,
+            "code": "agent_config",
+            "files": found.files,
+            "accept": accept,
+        }),
+    ))
+}
+
+fn review(
+    ctx: &Ctx,
+    owner: &str,
+    name: &str,
+    number: &str,
+    b: &Value,
+) -> Result<(u16, Value), (u16, Value)> {
+    let bad = |e: &str| answer((400, e.into(), "bad"));
     let repo = format!("{owner}/{name}");
     if !crate::feedback::valid_repo(&repo) {
-        return Err((400, "repo must look like owner/name".into(), "bad"));
+        return Err(bad("repo must look like owner/name"));
     }
-    let number: u64 = number.parse().ok().filter(|n| *n > 0).ok_or((
-        400,
-        "number must be a positive integer".into(),
-        "bad",
-    ))?;
-    let agent = crate::feedback::agent_for(b).map_err(|(c, e)| (c, e, "bad"))?;
+    let number: u64 = number
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| bad("number must be a positive integer"))?;
+    let agent = crate::feedback::runner_for(b).map_err(|(c, e)| answer((c, e, "bad")))?;
     let pr = cached(&repo, number);
     let local = pr
         .as_ref()
@@ -439,11 +610,11 @@ fn review(ctx: &Ctx, owner: &str, name: &str, number: &str, b: &Value) -> Res<(u
         .or_else(|| local_for(&projects(ctx), &repo));
     let title = format!("PR #{number} {repo}");
     let Some(slot) = Pending::take() else {
-        return Err((
+        return Err(answer((
             429,
             "too many PR reviews are being prepared; try again shortly".into(),
             "busy",
-        ));
+        )));
     };
     let job = json!({
         "title": title,
@@ -470,16 +641,31 @@ fn journal_path(dir: &Path, repo: &str, number: u64) -> PathBuf {
     dir.join(format!("{}-{number}.json", repo.replace('/', "__")))
 }
 
-fn failed(job: &Value, e: &str) {
+fn failed(job: &Value, why: &Value) {
     let title = job["title"].as_str().unwrap_or("PR review");
+    let e = why["error"].as_str().unwrap_or_default();
     crate::dlog::line("warn", &format!("review {title}: {e}"));
     crate::board::publish(
         "review.failed",
-        json!({"title": title, "repo": job["repo"], "number": job["number"], "error": e}),
+        json!({
+            "title": title,
+            "repo": job["repo"],
+            "number": job["number"],
+            "error": e,
+            "code": why["code"],
+            "files": why["files"],
+            "partial": why["partial"],
+            "runsProject": why["runsProject"],
+            "accept": why["accept"],
+        }),
     );
 }
 
-fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res<Value> {
+fn run_job(
+    dir: &Path,
+    job: &Value,
+    agent: &'static crate::agents::Agent,
+) -> Result<Value, (u16, Value)> {
     let repo = job["repo"].as_str().unwrap_or_default().to_string();
     let number = job["number"].as_u64().unwrap_or_default();
     let title = job["title"].as_str().unwrap_or_default().to_string();
@@ -497,15 +683,28 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
         None => {
             let probe = crate::procs::System;
             let ctx = Ctx::from_env(&probe);
+            let _g = PREPARE.lock().unwrap_or_else(|e| e.into_inner());
+            let refused = std::cell::RefCell::new(None);
             prepare(
                 &ctx,
                 "gh",
                 &crate::paths::reviews_dir(),
                 job["local"].as_str().map(String::from),
-                &repo,
-                number,
+                &Pull {
+                    repo: &repo,
+                    number,
+                    head: job["pr"]["headRefOid"].as_str(),
+                },
+                &|wt, sha| {
+                    unconfirmed(job, wt, sha).map_err(|why| {
+                        refused.replace(Some(why));
+                        (409, String::new(), "agent_config")
+                    })
+                },
             )
+            .map_err(|e| refused.take().unwrap_or_else(|| answer(e)))
             .and_then(|p| {
+                unconfirmed(job, &p.worktree, "HEAD")?;
                 let pr = Some(&job["pr"]).filter(|v| !v.is_null());
                 let prompt = prompt(&repo, number, pr);
                 crate::feedback::launch(
@@ -516,7 +715,7 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
                     prompt,
                     &title,
                 )
-                .map_err(|(c, e)| (c, e, "failed"))
+                .map_err(|(c, e)| answer((c, e, "failed")))
                 .map(|term| {
                     json!({
                         "term": term,
@@ -529,8 +728,8 @@ fn run_job(dir: &Path, job: &Value, agent: &'static crate::agents::Agent) -> Res
         }
     };
     let _ = std::fs::remove_file(&path);
-    if let Err((_, e, _)) = &r {
-        failed(job, e);
+    if let Err((_, why)) = &r {
+        failed(job, why);
     }
     r
 }
@@ -554,13 +753,13 @@ pub fn resume_pending(state_dir: &Path) {
         let fresh = job["startedAt"]
             .as_i64()
             .is_some_and(|t| now - t <= RESUME_MAX_MS);
-        let agent = crate::feedback::agent_for(&job["body"]).ok();
+        let agent = crate::feedback::runner_for(&job["body"]).ok();
         let (Some(agent), true) = (agent, fresh) else {
-            failed(&job, LOST);
+            failed(&job, &json!({ "error": LOST }));
             continue;
         };
         let Some(slot) = Pending::take() else {
-            failed(&job, LOST);
+            failed(&job, &json!({ "error": LOST }));
             continue;
         };
         let mut job = job;
@@ -586,7 +785,7 @@ mod tests {
             7,
             Some(&json!({"title": "Fix", "author": "bob", "baseRefName": "main"})),
         );
-        assert!(p.contains("#7 in acme/api \"Fix\" by @bob"));
+        assert!(p.contains("#7 in acme/api by @bob") && !p.contains("Fix"));
         assert!(p.contains("gh pr diff 7 --repo acme/api"));
         assert!(p.contains("origin/main"));
         assert!(p.contains("Never approve on your own initiative"));

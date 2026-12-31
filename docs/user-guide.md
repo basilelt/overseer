@@ -930,7 +930,9 @@ connection mode, the last 200 app and 100 server log lines, secrets masked and y
 and addresses replaced by labels (`host-1`, `user-1`, `address-1`; a host named after an ordinary
 word, such as `server`, keeps its name); once you switch it off it stays
 off for later reports. **Preview what will be sent** shows the exact text. **Let the agent investigate first** asks the agent to read the
-logs and code, read-only, and add a likely cause.
+logs and code, read-only, and add a likely cause. The agent asks before it runs a command; **Let the
+agent run commands without asking** lifts that for this report only, and is needed for a CLI that
+cannot ask.
 
 **Send with <agent>** opens a new tab on the active host running the CLI you chose for feedback
 (Settings > Feedback > **Send issues with**; your default agent unless you pick another one), in a
@@ -1319,7 +1321,11 @@ then Overseer rescans, so the agent is ready to start. On a phone the palette li
 **Auto-approve** in Settings → Agents chooses which supported CLIs Overseer starts with their
 native automatic permission mode. It is on by default for Claude Code, Codex, Gemini CLI,
 Antigravity, opencode, Copilot CLI, Cursor Agent and Mistral Vibe (`--auto-approve`). The settings are stored on the connected
-daemon host and apply to new sessions, task agents and feedback agents; changing a setting does
+daemon host and apply to new sessions and task agents; PR review and feedback agents ask first,
+also after a restart, unless you opt in for that run where you start it. Commands you allowed yourself
+in the CLI's own rules still run. A CLI that cannot be made to ask is not started for them without the
+opt-in: Amp, Cursor Agent when its approval mode is not **allowlist**, and Antigravity when its tool
+permission is not **request-review** or **strict**. Changing a setting does
 not change sessions that are already running. Amp currently auto-approves by default unless its
 own permission configuration enables a policy, so it has no Overseer toggle. The switch on the
 **Auto approve agent requests** row turns it on or off for every agent at once; it shows a mixed
@@ -1457,7 +1463,8 @@ and `completed` (Closed). Merged and Closed are both done; they start collapsed 
   branch (`origin/HEAD`, else `main`/`master`; `origin/<default>` when it is ahead of the local
   one): merged with a merge commit, fast-forwarded, rebased (same patches) or squashed (one
   commit with the branch's whole diff). A branch deleted after the merge is checked through
-  `origin/<branch>`. While such tasks exist, the daemon fetches the default branch at most every
+  `origin/<branch>`. A merged pull request counts when it holds the branch's last commit; one from
+  someone else's fork with the same branch name is ignored. While such tasks exist, the daemon fetches the default branch at most every
   5 minutes per repository, in the background (skipped when `worktreeFetch` is off, backed off
   for 10 minutes when offline). A task moved back by hand after that is left alone.
 - Agents move their own task through MCP `set_task_status`: `in_testing` when the work is ready
@@ -2361,7 +2368,9 @@ A GitHub-style review of what an agent changed, while it works (ADR 0030, contra
   branch only shows the entry, and one with only uncommitted changes is skipped. A folder counts
   as a submodule when `.gitmodules` names it, git tracks it as one and it is checked out there.
   File tree, unified or split diff, syntax highlighting, unchanged lines folded
-  (click to expand), a Viewed box per file (unticked again when the file changes). Past about a
+  (click to expand), a Viewed box per file (unticked and unfolded again when anything in the file changes, binary content, the part
+  past the size limit and the file kind included). A file that became executable or a symbolic link
+  says so above its diff; an untracked symbolic link shows where it points. Past about a
   million characters in one file the rest is shown without colours. A comment or string that spans tens of
   thousands of characters may lose its colour part way. Characters that do not show, or
   that reorder the text around them, appear as their code (`\u202e`) with a red outline, in the code
@@ -2504,7 +2513,27 @@ PR reviews") or, on the phone, More → PR reviews.
   then starts your default agent there and opens it next to a live review of that worktree. A
   first clone of a large repository can take a while: the tab says it is preparing and the agent
   opens by itself when it is ready. Running it again on the same PR reuses the worktree and
-  fast-forwards it to the latest head.
+  moves it to the latest head, also after a force push. When that checkout has commits or edits of
+  its own that the move would lose, the review does not start and the message says where they are.
+- The agent asks before it runs a command, whatever **Auto-approve** says in Settings, and the review
+  is refused when its CLI cannot be made to ask (see **Auto-approve**). To let one
+  review run them on its own, open the arrow next to the button and pick **Review, run commands
+  without asking**.
+- When the pull request changes files that agents load at start (`.claude/`, `.mcp.json`,
+  `CLAUDE.md`, `AGENTS.md`, `.codex/`, `.gemini/`, `.cursor/` and the like, or a file they link to,
+  import with `@path` or name by its path, such as the script of a hook, or a file in the folder
+  an MCP server or hook works in), nothing starts yet, not even the clone's own checkout hooks: a
+  dialog names the files, and **Start the review** goes on. It asks again if the author changes
+  the pull request in between. When a hook or MCP server of the repository runs its tests or build
+  (`cargo test`, `./gradlew build`), the pull request runs its own code as soon as that hook fires:
+  the dialog says so for every pull request that changes more than text and pictures. When
+  Overseer cannot check everything that the agent may start (too much code, a file that is too
+  large, a command with a build tool that is not a plain formatter call such as `cargo fmt`, or
+  `docker compose up` with a service that is built from the repository), the dialog says that and
+  lists every changed file. No dialog means that nothing
+  was found among the agent files and the code they start by name; it is no proof that the pull
+  request cannot run code. Unless you let that run approve on its own, the agent still asks before
+  it runs a command itself, but hooks and MCP servers start without asking.
 - The agent reads the description and the diff, reviews correctness, security and tests, and
   writes its findings in the chat. It is told never to post, approve, request changes, commit or
   push on its own: it waits for you to say what to post, then uses `gh pr review` for the summary

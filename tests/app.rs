@@ -4181,7 +4181,7 @@ fn a_restored_feedback_session_resumes_without_its_initial_prompt() {
         .unwrap()
         .to_string();
     wait(|| stub().contains("File this issue from"));
-    assert!(stub().contains("--permission-mode auto"), "{}", stub());
+    assert!(stub().contains("--permission-mode default"), "{}", stub());
     assert_eq!(stub().lines().count(), 1, "{}", stub());
     wait(|| {
         let (_, v) = fx.req("GET", "/v1/lines?all=true", "");
@@ -4194,6 +4194,7 @@ fn a_restored_feedback_session_resumes_without_its_initial_prompt() {
     let log = stub();
     let relaunch = log.lines().nth(1).unwrap();
     assert!(relaunch.contains("--resume"), "{log}");
+    assert!(relaunch.contains("--permission-mode default"), "{log}");
     assert!(relaunch.contains("--effort high"), "{log}");
     assert!(!relaunch.contains("File this issue"), "{log}");
     assert!(!relaunch.contains("do not ask"), "{log}");

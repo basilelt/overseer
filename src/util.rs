@@ -209,6 +209,10 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     } else {
         return Some(format!("local:{}", strip_git(url)));
     };
+    let odd = |c: char| matches!(c, '?' | '#') || c.is_control();
+    if host.contains(|c: char| odd(c) || c == '\\' || c.is_whitespace()) || path.contains(odd) {
+        return None;
+    }
     let host = host.rsplit('@').next().unwrap_or("");
     let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
     let path = strip_git(path.trim_matches('/'));
@@ -576,6 +580,16 @@ mod tests {
     #[test]
     fn remotes() {
         let n = |u| normalize_remote(u);
+        for odd in [
+            "https://evil.example?x@github.com/o/r",
+            "https://evil.example#@github.com/o/r",
+            "https://evil.example\\@github.com/o/r",
+            "https://github.com/o/r?x=1",
+            "https://github.com/o/r#x",
+            "evil example@github.com:o/r",
+        ] {
+            assert_eq!(n(odd), None, "{odd}");
+        }
         assert_eq!(
             n("git@github.com:Acme/widget.git").as_deref(),
             Some("github.com/Acme/widget")

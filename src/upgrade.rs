@@ -57,6 +57,8 @@ pub struct SavedTerm {
     pub unsent_loose: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_pending: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub burst_ms: i64,
     #[serde(skip_serializing_if = "is_zero")]
@@ -663,6 +665,7 @@ mod tests {
             unsent: Some(4),
             unsent_loose: false,
             agent_pending: false,
+            asks: false,
             burst_ms: 0,
             submit_ms: 0,
             prompted: false,

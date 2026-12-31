@@ -34,22 +34,22 @@ impl Commit {
     }
 }
 
-pub const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e";
+pub const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s";
 
 pub fn parse_log(s: &str) -> Vec<Commit> {
-    s.split('\x1e')
-        .filter_map(|rec| {
-            let mut f = rec.trim_start_matches('\n').split('\x1f');
-            let sha = f.next().filter(|x| !x.is_empty())?.to_string();
-            let parents = f.next()?.split_whitespace().map(str::to_string).collect();
-            Some(Commit {
-                sha,
-                parents,
-                author: f.next()?.to_string(),
-                email: f.next()?.to_string(),
-                at_ms: f.next()?.trim().parse::<i64>().unwrap_or(0) * 1000,
-                subject: f.next().unwrap_or_default().to_string(),
-            })
+    let fields: Vec<&str> = s.split('\0').collect();
+    fields
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .filter(|f| valid_sha(f[0]))
+        .map(|f| Commit {
+            sha: f[0].to_string(),
+            parents: f[1].split_whitespace().map(str::to_string).collect(),
+            author: f[2].to_string(),
+            email: f[3].to_string(),
+            at_ms: f[4].trim().parse::<i64>().unwrap_or(0) * 1000,
+            subject: f[5].to_string(),
         })
         .collect()
 }
@@ -247,7 +247,7 @@ pub fn log(root: &str, revs: &[String], skip: usize, n: usize) -> Vec<Commit> {
     }
     let skip = format!("--skip={skip}");
     let n = format!("-n{n}");
-    let mut args = vec!["log", "--date-order", LOG_FORMAT, &skip, &n];
+    let mut args = vec!["log", "-z", "--date-order", LOG_FORMAT, &skip, &n];
     args.extend(revs.iter().map(String::as_str));
     args.push("--");
     git(root, &args).map(|s| parse_log(&s)).unwrap_or_default()
@@ -385,12 +385,12 @@ pub fn commit(path: &str, sha: &str) -> Res<Value> {
         &[
             "show",
             "-s",
-            "--format=%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ct%x1f%s%x1f%b",
+            "--format=%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%s%x00%b",
             &full,
         ],
     )
     .ok_or_else(|| (404, format!("unknown commit {sha}")))?;
-    let f: Vec<&str> = meta.splitn(8, '\x1f').collect();
+    let f: Vec<&str> = meta.splitn(8, '\0').collect();
     let get = |i: usize| f.get(i).copied().unwrap_or_default();
     let secs = |i: usize| get(i).trim().parse::<i64>().unwrap_or(0) * 1000;
     let parents: Vec<&str> = get(0).split_whitespace().collect();
@@ -398,18 +398,14 @@ pub fn commit(path: &str, sha: &str) -> Res<Value> {
     let ns =
         git_out(&root, &["diff", "--name-status", "-z", "-M", from, &full]).unwrap_or_default();
     let num = git_out(&root, &["diff", "--numstat", "-z", "-M", from, &full]).unwrap_or_default();
-    let mut diff = git_out(
+    let (mut diff, truncated) = crate::git::git_cut(
         &root,
         &["diff", "-M", "--no-ext-diff", "--no-textconv", from, &full],
+        DIFF_CAP,
     )
     .unwrap_or_default();
-    let truncated = diff.len() > DIFF_CAP;
     if truncated {
-        let mut cut = DIFF_CAP;
-        while !diff.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let cut = diff[..cut].rfind('\n').map_or(cut, |i| i + 1);
+        let cut = diff.rfind('\n').map_or(0, |i| i + 1);
         diff.truncate(cut);
     }
     let names: Vec<String> = git(
@@ -593,13 +589,29 @@ mod tests {
 
     #[test]
     fn parses_log_records() {
-        let s = "a1\x1fp1 p2\x1fAda\x1fada@x\x1f1700000000\x1fMerge x\x1e\nb2\x1f\x1fBob\x1fb@x\x1f1\x1fRoot \x1f weird\x1e\n";
-        let c = parse_log(s);
+        let s = [
+            "a1b2",
+            "p1 p2",
+            "Ada",
+            "ada@x",
+            "1700000000",
+            "Merge x",
+            "b2c3",
+            "",
+            "Bob",
+            "b@x",
+            "1",
+            "Root \x1f weird",
+            "",
+        ]
+        .join("\0");
+        let c = parse_log(&s);
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].parents, vec!["p1", "p2"]);
         assert_eq!(c[0].at_ms, 1_700_000_000_000);
         assert!(c[1].parents.is_empty());
-        assert_eq!(c[1].subject, "Root ");
+        assert_eq!(c[1].subject, "Root \x1f weird");
+        assert!(parse_log("not a sha\0\0\0\0\0\0").is_empty());
     }
 
     #[test]

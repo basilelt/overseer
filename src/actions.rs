@@ -1018,6 +1018,13 @@ pub struct ResumePlan {
 }
 
 impl ResumePlan {
+    fn ask(&mut self, agent: &str) {
+        let cwd = std::path::Path::new(&self.cwd);
+        self.argv = crate::approval_cfg::keep_asking(agent, &self.argv, cwd);
+        let again = self.relaunch.take();
+        self.relaunch = Some(crate::delegation::Relaunch::asking(agent, again));
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"lineId": self.line_id, "argv": self.argv, "cwd": self.cwd, "where": self.r#where, "pane": self.pane, "session": self.session})
     }
@@ -1041,6 +1048,23 @@ impl ResumePlan {
             .chain(self.argv.iter().map(|a| shell_quote(a)))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+pub fn ask_again(l: &Line) -> String {
+    let mut plan = ResumePlan {
+        line_id: l.id.clone(),
+        argv: crate::resume_argv(l.agent, &l.session_id, &l.launch_args),
+        cwd: l.cwd.clone(),
+        r#where: "here",
+        pane: None,
+        session: None,
+        relaunch: None,
+    };
+    plan.ask(l.agent);
+    match plan.shell() {
+        Ok(command) if !crate::approval_cfg::never_asks(l.agent) => command,
+        _ => format!("overseer resume {}", l.id),
     }
 }
 
@@ -1101,6 +1125,15 @@ pub fn resume_plan(
         crate::delegation::relaunch(ctx, &reg, l.agent, task.as_ref(), &l.launch_args, &l.cwd)?;
     plan.argv = crate::resume_argv(l.agent, &l.session_id, &again.flags);
     plan.relaunch = Some(again);
+    if crate::lifecycle::asks(&ctx.state_dir, l) {
+        if crate::approval_cfg::never_asks(l.agent) {
+            let name = crate::agents::get(l.agent).map_or(l.agent, |a| a.name);
+            return Err(format!(
+                "this session was started to ask before it runs commands, and {name} does not ask with its current settings: change them, then resume it"
+            ));
+        }
+        plan.ask(l.agent);
+    }
     let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let sock = ctx.tmux.as_ref().is_some_and(|t| t.socket.is_some());
     (plan.r#where, plan.pane) = match &l.held_pane {
@@ -1444,6 +1477,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_command_carries_the_environment_of_a_session_that_asks() {
+        let mut plan = ResumePlan {
+            line_id: "l".into(),
+            argv: vec!["opencode".into(), "--continue".into()],
+            cwd: "/w".into(),
+            r#where: "here",
+            pane: None,
+            session: None,
+            relaunch: None,
+        };
+        assert_eq!(plan.shell().unwrap(), "cd /w && opencode --continue");
+        plan.ask("opencode");
+        let line = plan.shell().unwrap();
+        assert!(
+            line.starts_with(r#"cd /w && env 'OPENCODE_PERMISSION={"*":"ask""#),
+            "{line}"
+        );
+        assert!(line.ends_with(" opencode --continue"), "{line}");
+    }
 
     fn report(ok: bool, error: Option<&str>, pending: bool) -> Report {
         Report {

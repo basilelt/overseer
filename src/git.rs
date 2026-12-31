@@ -177,7 +177,18 @@ fn failure(out: &Output) -> String {
 }
 
 pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
-    let name = args.first().unwrap_or(&"");
+    match git_cut(dir, args, crate::exec::OUTPUT_CAP)? {
+        (out, false) => Ok(out),
+        (_, true) => Err(format!(
+            "git {}: {}",
+            subcommand(args),
+            crate::exec::RunError::TooLarge(crate::exec::OUTPUT_CAP)
+        )),
+    }
+}
+
+pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), String> {
+    let name = subcommand(args);
     let mut cmd = command("git", dir, args);
     cmd.args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
         .args(args);
@@ -185,9 +196,10 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
         true => git_read_env(&mut cmd),
         false => git_env(&mut cmd),
     };
-    let out = output_within(&mut cmd, limit_for(args)).map_err(|e| format!("git {name}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let (out, cut) = crate::exec::run_cut(&mut cmd, limit_for(args), cap, |_| ())
+        .map_err(|e| format!("git {name}: {e}"))?;
+    if cut || out.status.success() {
+        Ok((String::from_utf8_lossy(&out.stdout).into_owned(), cut))
     } else {
         Err(format!("git {name}: {}", failure(&out)))
     }
@@ -236,16 +248,19 @@ pub fn fetched(
     let urls = |ours: bool| -> Vec<&str> {
         remotes
             .lines()
-            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'))
+            .filter_map(|l| l.split_once(" (fetch)")?.0.split_once('\t'))
             .filter(|(name, _)| (*name == remote) == ours)
             .map(|(_, url)| url)
             .collect()
     };
     let from = |l: &str, urls: &[&str]| {
-        let at = l.rsplit_once(" of ").map(|(_, u)| u);
+        let at = l.split_once("' of ").map(|(_, u)| u);
         at.is_some_and(|at| urls.iter().any(|u| same_remote(u, at)))
     };
-    let (ours, others) = (urls(true), urls(false));
+    let (mut ours, others) = (urls(true), urls(false));
+    if remote == "." {
+        ours.push(".");
+    }
     let foreign = |l: &&str| from(l, &others) && !from(l, &ours);
     if lines.len() > wanted.len() || !lines.iter().all(named) || lines.iter().any(foreign) {
         return Err("another fetch ran during the pull: pull again".into());

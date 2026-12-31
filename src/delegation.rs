@@ -343,6 +343,16 @@ pub struct Relaunch {
 }
 
 impl Relaunch {
+    pub fn asking(agent: &str, again: Option<Relaunch>) -> Relaunch {
+        let (flags, task) = again.map(|r| (r.flags, r.task)).unwrap_or_default();
+        Relaunch {
+            agent: agent.into(),
+            flags,
+            task,
+            capped: true,
+        }
+    }
+
     pub fn env(&self, env: Vec<(String, String)>) -> Vec<(String, String)> {
         let env = match self.capped {
             true => crate::agents::capped_env(&self.agent, env),
