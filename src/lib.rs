@@ -1235,7 +1235,7 @@ impl Started {
     }
 }
 
-fn started_with(reg: &registry::Registry, l: &Line, argv: &[String]) -> Started {
+fn started_with(reg: &registry::Registry, l: &Line, argv: &[String]) -> Result<Started, String> {
     let is_id = |a: &&str| {
         a.len() >= 8
             && !a.starts_with('-')
@@ -1249,13 +1249,13 @@ fn started_with(reg: &registry::Registry, l: &Line, argv: &[String]) -> Started 
     };
     for session in values().filter(is_id) {
         if session == l.session_id {
-            return Started::Here;
+            return Ok(Started::Here);
         }
-        let known = || {
-            reg.home(l.agent, session).is_some() || reg.line_begun_with(l.agent, session).is_some()
-        };
-        if session == l.registry_key() || known() {
-            return Started::With(session.into());
+        if session == l.registry_key()
+            || reg.home(l.agent, session)?.is_some()
+            || reg.line_begun_with(l.agent, session)?.is_some()
+        {
+            return Ok(Started::With(session.into()));
         }
     }
     let named = |a: &String| {
@@ -1270,11 +1270,10 @@ fn started_with(reg: &registry::Registry, l: &Line, argv: &[String]) -> Started 
         ]
         .contains(&a)
     };
-    if argv.is_empty() || argv.iter().any(named) {
-        Started::Unknown
-    } else {
-        Started::Fresh
-    }
+    Ok(match argv.is_empty() || argv.iter().any(named) {
+        true => Started::Unknown,
+        false => Started::Fresh,
+    })
 }
 
 fn started_before(first_seen_ms: Option<i64>, ms: i64) -> bool {
@@ -1690,19 +1689,22 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         let begun = match pid.filter(|_| alive && process.is_none()) {
             Some(p) => {
                 let argvs = argvs.get_or_init(|| ctx.probe.list().into_iter().collect());
-                started_with(&reg, &l, argvs.get(&p).map_or(&[][..], |a| a))
+                started_with(&reg, &l, argvs.get(&p).map_or(&[][..], |a| a))?
             }
             None => Started::Unknown,
         };
-        let home = alive.then(|| reg.home(l.agent, &shows)).flatten();
+        let home = match alive {
+            true => reg.home(l.agent, &shows)?,
+            false => None,
+        };
         // The agent can move to another session in its terminal: a new one (/clear) goes on with
         // the task, one that was there before was only opened.
         let before = match process {
             Some(p) => Some(p.last.clone()),
             None => {
                 let line = place.line_id.as_ref().filter(|_| place.agent.is_some());
-                line.or(marks.id.as_ref().filter(|_| alive))
-                    .and_then(|b| reg.shown_by(b))
+                let line = line.or(marks.id.as_ref().filter(|_| alive));
+                line.map_or(Ok(None), |b| reg.shown_by(b))?
                     .filter(|b| b.0 == l.agent && b.2 != shows)
                     .map(|b| b.2)
                     .or_else(|| begun.session())
@@ -1718,6 +1720,10 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .filter(|t| !t.from_session())
             .map(|t| t.id),
         };
+        let origin = match (&home, &task) {
+            (None, Some(_)) => reg.line_begun_with(l.agent, &shows)?,
+            _ => None,
+        };
         let opened = task.as_ref().is_some_and(|t| {
             let own = match &home {
                 Some(h) => h.task != *t,
@@ -1727,8 +1733,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                         None => (watched && place.agent.is_none()).then_some(ctx.now_ms),
                     };
                     since.is_some_and(|since| {
-                        let line = reg.line_begun_with(l.agent, &shows);
-                        started_before(line.and_then(|l| l.1), since)
+                        started_before(origin.as_ref().and_then(|l| l.1), since)
                     })
                 }
             };
@@ -1794,17 +1799,21 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .any(|place| limited.contains(place));
         let mut args = args;
         if let Some(p) = pid.filter(|_| alive && scanner::shared()) {
-            let is_own = |b: &String| reg.home(l.agent, b).is_some_and(|h| h.task.is_empty());
-            let known = opened || !first.is_empty() || before.as_ref().is_some_and(is_own);
+            let known = opened
+                || !first.is_empty()
+                || match &before {
+                    Some(b) => reg.home(l.agent, b)?.is_some_and(|h| h.task.is_empty()),
+                    None => false,
+                };
             let whose = task
                 .clone()
                 .or(home.as_ref().map(|h| h.task.clone()))
                 .or(known.then(String::new));
             // Kept with the session: another line can show it later.
             let started = match (&home, &f.alive) {
-                (Some(h), _) if first != shows => h.args.clone(),
-                (None, _) if opened && !first_of_line => reg
-                    .line_begun_with(l.agent, &shows)
+                // A task's terminal restarts any session with the limits of the task.
+                (Some(h), _) if opened || first != shows => h.args.clone(),
+                (None, _) if opened && !first_of_line => origin
                     .and_then(|o| reg.sessions_of(&o.0))
                     .map(|o| o.2)
                     .unwrap_or_default(),
@@ -1831,7 +1840,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                     .is_ok_and(|t| t.is_some_and(|t| limited.contains(&t.id))),
             };
         if args.is_empty() || !first_of_line {
-            if let Some(h) = reg.home(l.agent, &shows) {
+            if let Some(h) = reg.home(l.agent, &shows)? {
                 args = h.args;
             }
         }
@@ -2060,7 +2069,7 @@ mod tests {
         reg.upsert_line(&line(known), None, None, 1000).unwrap();
         let started = |argv: &[&str]| {
             let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-            started_with(&reg, &line(now), &argv)
+            started_with(&reg, &line(now), &argv).unwrap()
         };
         assert_eq!(
             started(&["codex", "resume", "-c", "x=\"y\"", known]),

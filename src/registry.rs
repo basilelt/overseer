@@ -444,7 +444,7 @@ impl Registry {
     }
 
     /// Whom a session belongs to, and the arguments it was last started with.
-    pub fn home(&self, agent: &str, session: &str) -> Option<Home> {
+    pub fn home(&self, agent: &str, session: &str) -> Result<Option<Home>, String> {
         self.conn
             .prepare_cached(
                 "SELECT task_id, launch_args FROM session_home WHERE agent = ?1 AND session_id = ?2",
@@ -458,7 +458,8 @@ impl Registry {
                     })
                 })
             })
-            .ok()
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn set_home(&self, agent: &str, session: &str, h: &Home) -> Result<(), String> {
@@ -474,26 +475,34 @@ impl Registry {
     }
 
     /// The line that began with a session, and when it was first seen.
-    pub fn line_begun_with(&self, agent: &str, session: &str) -> Option<(String, Option<i64>)> {
+    pub fn line_begun_with(
+        &self,
+        agent: &str,
+        session: &str,
+    ) -> Result<Option<(String, Option<i64>)>, String> {
         self.conn
             .query_row(
                 "SELECT id, first_seen_at FROM lines WHERE agent = ?1 AND session_id = ?2",
                 [agent, session],
-                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+                |r| {
+                    let at: Option<String> = r.get(1)?;
+                    Ok((r.get(0)?, at.and_then(|at| crate::util::parse_rfc3339(&at))))
+                },
             )
-            .map(|(id, at)| (id, crate::util::parse_rfc3339(&at)))
-            .ok()
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     /// Agent, first session and session shown now of a line.
-    pub fn shown_by(&self, line: &str) -> Option<(String, String, String)> {
+    pub fn shown_by(&self, line: &str) -> Result<Option<(String, String, String)>, String> {
         self.conn
             .query_row(
                 "SELECT agent, session_id, COALESCE(session_now, session_id) FROM lines WHERE id = ?1",
                 [line],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .ok()
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
@@ -967,7 +976,7 @@ mod tests {
             "a session begun there"
         );
         reg.set_home("claude", "cleared", &home("t1")).unwrap();
-        assert_eq!(reg.home("claude", "cleared"), Some(home("t1")));
+        assert_eq!(reg.home("claude", "cleared"), Ok(Some(home("t1"))));
         show("own", "cleared", 300_000);
         assert_eq!(
             task_of(&own).as_deref(),
@@ -989,10 +998,18 @@ mod tests {
         reg.set_home("claude", "own", &home("")).unwrap();
         show("first", "own", 400_000);
         assert_eq!(task_of(&first), None, "known as the user's own");
-        assert_eq!(reg.home("claude", "none"), None);
+        assert_eq!(reg.home("claude", "none"), Ok(None));
         let limited = crate::tasks::limited_places(&reg).unwrap();
         assert!(limited.contains("claude/cleared") && limited.contains(&first));
         assert!(!limited.contains("claude/own"));
+        reg.conn
+            .execute_batch("ALTER TABLE session_home RENAME TO away")
+            .unwrap();
+        assert!(
+            reg.home("claude", "none").is_err(),
+            "unknown is not the user's own"
+        );
+        assert!(crate::tasks::of_line(&reg, &own).is_err());
         drop(reg);
         std::fs::remove_dir_all(dir).unwrap();
     }
