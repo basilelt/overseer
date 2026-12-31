@@ -310,6 +310,8 @@ pub fn open_nvidia(bus: &[String]) -> Option<Box<dyn Backend>> {
 }
 
 const RETRY_TICKS: u32 = 30;
+// By then the last known figures are gone too: a card that never answers must not keep the others awake.
+const GIVE_UP: u32 = 5;
 
 type Opener = Box<dyn FnMut(&[String]) -> Option<Box<dyn Backend>> + Send>;
 
@@ -319,6 +321,7 @@ pub struct Gated {
     inner: Option<Box<dyn Backend>>,
     open_set: Vec<usize>,
     wait: u32,
+    failed: u32,
     names: Vec<Option<String>>,
     rests: Rests,
     procs: Vec<GpuProc>,
@@ -335,6 +338,7 @@ impl Gated {
             inner: None,
             open_set: vec![],
             wait: 0,
+            failed: 0,
             names,
             procs: vec![],
         }
@@ -405,10 +409,13 @@ impl Backend for Gated {
             self.wait = RETRY_TICKS;
             inner = Reading::default();
         }
+        if self.inner.is_some() {
+            self.failed = if inner.failed { self.failed + 1 } else { 0 };
+        }
         for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
             g.id = format!("nvidia{i}");
             self.names[i] = Some(g.name.clone());
-            if !inner.failed {
+            if self.failed == 0 || self.failed >= GIVE_UP {
                 self.rests.note(i, &self.devs[i], g);
             }
         }
@@ -1859,10 +1866,21 @@ mod tests {
             let open: Opener =
                 Box::new(move |_| Some(Box::new(Failing(f.clone(), util)) as Box<dyn Backend>));
             let mut g = Gated::new(vec![a.clone()], open);
-            assert!(g.read().failed);
-            assert!(g.rests.at_rest(0).is_none());
+            for _ in 1..GIVE_UP {
+                assert!(g.read().failed);
+                assert!(g.rests.at_rest(0).is_none());
+            }
             failing.store(false, SeqCst);
             assert!(!g.read().failed);
+            assert!(g.rests.at_rest(0).is_some());
+            failing.store(true, SeqCst);
+            g.rests.last = vec![None];
+            for n in 1..=GIVE_UP {
+                assert!(g.read().failed);
+                assert_eq!(g.rests.at_rest(0).is_some(), n == GIVE_UP);
+            }
+            g.rests.last = vec![None];
+            g.read();
             assert!(g.rests.at_rest(0).is_some());
         }
     }

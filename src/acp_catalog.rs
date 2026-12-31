@@ -36,7 +36,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Amp",
         bin: "amp-acp",
         args: &[],
-        npx: "amp-acp",
+        npx: "amp-acp@0.15.0",
         uvx: "",
         home: "https://github.com/tao12345666333/amp-acp",
         agent: "amp",
@@ -62,7 +62,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Auggie CLI",
         bin: "auggie",
         args: &["--acp"],
-        npx: "@augmentcode/auggie",
+        npx: "@augmentcode/auggie@1.3.1",
         uvx: "",
         home: "https://github.com/augmentcode/auggie",
         agent: "",
@@ -75,7 +75,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Autohand Code",
         bin: "autohand",
         args: &["--acp"],
-        npx: "--package=autohand-cli autohand",
+        npx: "autohand-cli@0.9.16",
         uvx: "",
         home: "https://github.com/autohandai/code-cli",
         agent: "",
@@ -88,7 +88,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Bob",
         bin: "bob",
         args: &["acp"],
-        npx: "@ibm/bob",
+        npx: "@ibm/bob@2.2.0",
         uvx: "",
         home: "",
         agent: "",
@@ -101,7 +101,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Claude Agent",
         bin: "claude-agent-acp",
         args: &[],
-        npx: "@agentclientprotocol/claude-agent-acp",
+        npx: "@agentclientprotocol/claude-agent-acp@0.120.1",
         uvx: "",
         home: "https://github.com/agentclientprotocol/claude-agent-acp",
         agent: "claude",
@@ -114,7 +114,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Cline",
         bin: "cline",
         args: &["--acp"],
-        npx: "cline",
+        npx: "cline@3.0.77",
         uvx: "",
         home: "https://github.com/cline/cline",
         agent: "",
@@ -127,7 +127,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Codebuddy Code",
         bin: "codebuddy",
         args: &["--acp"],
-        npx: "@tencent-ai/codebuddy-code",
+        npx: "@tencent-ai/codebuddy-code@2.192.0",
         uvx: "",
         home: "",
         agent: "",
@@ -140,7 +140,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Codex",
         bin: "codex-acp",
         args: &[],
-        npx: "@agentclientprotocol/codex-acp",
+        npx: "@agentclientprotocol/codex-acp@2.18.0",
         uvx: "",
         home: "https://github.com/agentclientprotocol/codex-acp",
         agent: "codex",
@@ -205,7 +205,7 @@ pub static CATALOG: &[Entry] = &[
         name: "DeepAgents",
         bin: "deepagents-acp",
         args: &[],
-        npx: "deepagents-acp",
+        npx: "deepagents-acp@0.1.48",
         uvx: "",
         home: "https://github.com/langchain-ai/deepagentsjs",
         agent: "",
@@ -231,7 +231,7 @@ pub static CATALOG: &[Entry] = &[
         name: "DimCode",
         bin: "dimcode",
         args: &["acp"],
-        npx: "dimcode",
+        npx: "dimcode@0.5.50",
         uvx: "",
         home: "",
         agent: "",
@@ -244,7 +244,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Dirac",
         bin: "dirac",
         args: &["--acp"],
-        npx: "dirac-cli",
+        npx: "dirac-cli@0.6.9",
         uvx: "",
         home: "https://github.com/dirac-run/dirac",
         agent: "",
@@ -257,7 +257,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Factory Droid",
         bin: "droid",
         args: &["exec", "--output-format", "acp-daemon"],
-        npx: "droid",
+        npx: "droid@1.42.0",
         uvx: "",
         home: "",
         agent: "",
@@ -283,7 +283,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Gemini CLI",
         bin: "gemini",
         args: &["--acp"],
-        npx: "@google/gemini-cli",
+        npx: "@google/gemini-cli@0.74.1",
         uvx: "",
         home: "https://github.com/google-gemini/gemini-cli",
         agent: "gemini",
@@ -296,7 +296,7 @@ pub static CATALOG: &[Entry] = &[
         name: "GitHub Copilot",
         bin: "copilot",
         args: &["--acp"],
-        npx: "@github/copilot",
+        npx: "@github/copilot@1.0.129",
         uvx: "",
         home: "https://github.com/github/copilot-cli",
         agent: "copilot",
@@ -322,7 +322,7 @@ pub static CATALOG: &[Entry] = &[
         name: "GLM Agent",
         bin: "glm-acp-agent",
         args: &[],
-        npx: "glm-acp-agent",
+        npx: "glm-acp-agent@1.21.1",
         uvx: "",
         home: "https://github.com/stefandevo/glm-acp-agent",
         agent: "",
@@ -348,7 +348,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Grok Build",
         bin: "grok",
         args: &["agent", "stdio"],
-        npx: "@xai-official/grok",
+        npx: "@xai-official/grok@1.0.122",
         uvx: "",
         home: "",
         agent: "",
@@ -387,7 +387,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Kilo",
         bin: "kilo",
         args: &["acp"],
-        npx: "@kilocode/cli",
+        npx: "@kilocode/cli@7.11.3",
         uvx: "",
         home: "https://github.com/Kilo-Org/kilocode",
         agent: "",
@@ -426,7 +426,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Kimi Code",
         bin: "kimi-code",
         args: &["acp"],
-        npx: "@moonshot-ai/kimi-code",
+        npx: "@moonshot-ai/kimi-code@2.12.0 kimi",
         uvx: "",
         home: "https://github.com/MoonshotAI/kimi-code",
         agent: "",
@@ -452,7 +452,7 @@ pub static CATALOG: &[Entry] = &[
         name: "MiniMax Code",
         bin: "minimax-code",
         args: &["acp"],
-        npx: "@minimax-ai/code-acp",
+        npx: "@minimax-ai/code-acp@0.9.4 code-acp",
         uvx: "",
         home: "",
         agent: "",
@@ -504,7 +504,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Nova",
         bin: "nova",
         args: &["acp"],
-        npx: "@compass-ai/nova",
+        npx: "@compass-ai/nova@1.1.72",
         uvx: "",
         home: "https://github.com/Compass-Agentic-Platform/nova",
         agent: "",
@@ -530,7 +530,7 @@ pub static CATALOG: &[Entry] = &[
         name: "pi ACP",
         bin: "pi-acp",
         args: &[],
-        npx: "pi-acp",
+        npx: "pi-acp@0.0.36",
         uvx: "",
         home: "https://github.com/svkozak/pi-acp",
         agent: "",
@@ -556,7 +556,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Qoder CLI",
         bin: "qodercli",
         args: &["--acp"],
-        npx: "@qoder-ai/qodercli",
+        npx: "@qoder-ai/qodercli@1.2.8",
         uvx: "",
         home: "",
         agent: "",
@@ -569,7 +569,7 @@ pub static CATALOG: &[Entry] = &[
         name: "Qwen Code",
         bin: "qwen",
         args: &["--acp"],
-        npx: "@qwen-code/qwen-code",
+        npx: "@qwen-code/qwen-code@0.35.0",
         uvx: "",
         home: "https://github.com/QwenLM/qwen-code",
         agent: "",
@@ -582,7 +582,7 @@ pub static CATALOG: &[Entry] = &[
         name: "siGit Code",
         bin: "sigit",
         args: &[],
-        npx: "@smbcloud/sigit",
+        npx: "@smbcloud/sigit@1.7.13",
         uvx: "",
         home: "https://github.com/getsigit/sigit",
         agent: "",
@@ -673,12 +673,16 @@ pub fn resolve_with(e: &Entry, path: &str, custom: Option<&str>) -> Option<Launc
     }
     if !e.npx.is_empty() {
         if let Some(npx) = find("npx", path) {
-            let mut a = vec!["-y".to_string()];
-            a.extend(e.npx.split_whitespace().map(String::from));
-            a.extend(args);
+            let (spec, bin) = e.npx.split_once(' ').unwrap_or((e.npx, e.bin));
             return Some(Launch {
                 program: npx.to_string_lossy().into_owned(),
-                args: a,
+                args: vec![
+                    "--yes".into(),
+                    format!("--package={spec}"),
+                    script_shell().into(),
+                    "-c".into(),
+                    in_session_dir(bin, e.args, cfg!(windows)),
+                ],
                 source: Source::Npx,
             });
         }
@@ -706,9 +710,41 @@ pub fn resolve(e: &Entry) -> Option<Launch> {
     )
 }
 
+pub const SESSION_DIR: &str = "OVERSEER_SESSION_DIR";
+
+// The line below is written for this shell, whatever script-shell the npm settings of the user name.
+fn script_shell() -> &'static str {
+    match cfg!(windows) {
+        true => "--script-shell=cmd.exe",
+        false => "--script-shell=/bin/sh",
+    }
+}
+
+// npx hands its own -c, --package and --script-shell down as npm_config_* variables, which break any npx the agent runs.
+// Without NoDefaultCurrentDirectoryInExePath, cmd.exe prefers a program of the session folder over the one npx picked.
+fn in_session_dir(bin: &str, args: &[&str], windows: bool) -> String {
+    let words = std::iter::once(bin).chain(args.iter().copied());
+    if windows {
+        let run: Vec<String> = words.map(|w| format!("\"{w}\"")).collect();
+        format!(
+            "cd /d \"%{SESSION_DIR}%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"npm_config_script_shell=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & {})",
+            run.join(" ")
+        )
+    } else {
+        let run: Vec<String> = words.map(crate::util::shell_quote).collect();
+        format!(
+            "cd \"${SESSION_DIR}\" && unset npm_config_call npm_config_package npm_config_script_shell && exec {}",
+            run.join(" ")
+        )
+    }
+}
+
 fn pkg(spec: &str) -> &str {
     let spec = spec.split_whitespace().next().unwrap_or(spec);
-    spec.strip_prefix("--package=").unwrap_or(spec)
+    match spec.rfind('@') {
+        Some(i) if i > 0 => &spec[..i],
+        _ => spec,
+    }
 }
 
 pub fn install_hint(e: &Entry) -> String {
@@ -793,6 +829,23 @@ mod tests {
     }
 
     #[test]
+    fn every_npx_entry_names_an_exact_version() {
+        for e in CATALOG.iter().filter(|e| !e.npx.is_empty()) {
+            let spec = e.npx.split_whitespace().next().unwrap();
+            let version = spec.rsplit_once('@').map_or("", |(_, v)| v);
+            let numbers: Vec<_> = version.split('.').collect();
+            assert!(
+                numbers.len() == 3 && numbers.iter().all(|n| n.parse::<u32>().is_ok()),
+                "{}: {spec}",
+                e.id
+            );
+            assert!(!install_hint(e).contains(version), "{}", e.id);
+        }
+        assert_eq!(pkg("@scope/name@1.2.3"), "@scope/name");
+        assert_eq!(pkg("@scope/name"), "@scope/name");
+    }
+
+    #[test]
     fn uvx_entry_keeps_its_extra_arguments() {
         let d = tmp("uvx-with", &["uvx"]);
         let e = get("minion-code").unwrap();
@@ -816,7 +869,7 @@ mod tests {
             name: "X",
             bin: "x",
             args: &["--acp"],
-            npx: "--package=autohand-cli autohand",
+            npx: "autohand-cli@1.0.0 autohand",
             uvx: "",
             home: "",
             agent: "",
@@ -828,7 +881,13 @@ mod tests {
         assert_eq!(l.source, Source::Npx);
         assert_eq!(
             l.args,
-            vec!["-y", "--package=autohand-cli", "autohand", "--acp"]
+            [
+                "--yes",
+                "--package=autohand-cli@1.0.0",
+                script_shell(),
+                "-c",
+                &in_session_dir("autohand", &["--acp"], cfg!(windows))
+            ]
         );
         assert_eq!(install_hint(e), "npm install -g autohand-cli");
     }
@@ -846,7 +905,50 @@ mod tests {
         let d = tmp("npx", &["npx"]);
         let l = resolve_with(get("gemini").unwrap(), d.to_str().unwrap(), None).unwrap();
         assert_eq!(l.source, Source::Npx);
-        assert_eq!(l.args, vec!["-y", "@google/gemini-cli", "--acp"]);
+        let spec = get("gemini").unwrap().npx;
+        assert!(spec.starts_with("@google/gemini-cli@"), "{spec}");
+        assert_eq!(
+            l.args,
+            [
+                "--yes",
+                &format!("--package={spec}"),
+                script_shell(),
+                "-c",
+                &in_session_dir("gemini", &["--acp"], cfg!(windows))
+            ]
+        );
+    }
+
+    #[test]
+    fn npx_goes_to_the_session_folder_before_it_starts_the_agent() {
+        assert_eq!(
+            in_session_dir("droid", &["exec", "acp daemon"], false),
+            "cd \"$OVERSEER_SESSION_DIR\" && unset npm_config_call npm_config_package npm_config_script_shell && exec droid exec 'acp daemon'"
+        );
+        assert_eq!(
+            in_session_dir("droid", &["exec", "acp daemon"], true),
+            "cd /d \"%OVERSEER_SESSION_DIR%\" && (set \"npm_config_call=\" & set \"npm_config_package=\" & set \"npm_config_script_shell=\" & set \"NoDefaultCurrentDirectoryInExePath=1\" & \"droid\" \"exec\" \"acp daemon\")"
+        );
+        for e in CATALOG.iter().filter(|e| !e.npx.is_empty()) {
+            for w in e.npx.split(' ').chain(e.args.iter().copied()) {
+                assert!(!w.contains(['"', '%', '\'']), "{}: {w}", e.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_package_whose_command_has_another_name_says_which_one_to_run() {
+        let d = tmp("npx-bin", &["npx"]);
+        for (id, bin) in [
+            ("autohand", "autohand"),
+            ("codebuddy-code", "codebuddy"),
+            ("kimi-code", "kimi"),
+            ("minimax-code", "code-acp"),
+        ] {
+            let e = get(id).unwrap_or_else(|| panic!("{id}"));
+            let l = resolve_with(e, d.to_str().unwrap(), None).unwrap();
+            assert_eq!(l.args[4], in_session_dir(bin, e.args, cfg!(windows)));
+        }
     }
 
     #[test]
@@ -908,11 +1010,8 @@ mod tests {
         let p = tmp("third", &["npx", "uvx"]);
         let path = p.to_string_lossy();
         let npx = |id| resolve_with(get(id).unwrap(), &path, None).unwrap();
-        assert_eq!(npx("amp").args, ["-y", "amp-acp"]);
-        assert_eq!(
-            npx("autohand").args,
-            ["-y", "--package=autohand-cli", "autohand", "--acp"]
-        );
+        assert!(npx("amp").args[1].starts_with("--package=amp-acp@"));
+        assert!(npx("autohand").args[1].starts_with("--package=autohand-cli@"));
         assert_eq!(npx("crow-cli").args, ["crow-cli", "acp"]);
         assert_eq!(npx("crow-cli").source, Source::Uvx);
         assert!(resolve_with(get("vtcode").unwrap(), &path, None).is_none());

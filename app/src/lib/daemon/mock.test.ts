@@ -128,7 +128,7 @@ describe('MockDaemon', () => {
     const started = await a.startTask(t.id);
     expect(started.status).toBe('in_progress');
     expect(started.termId).toMatch(/\S/);
-    const done = await a.reviewTask(t.id, 'commit');
+    const { task: done } = await a.reviewTask(t.id, 'commit');
     expect(done.status).toBe('completed');
     expect(events.map((e) => e.type)).toEqual(['task.created', 'term.created', 'task.updated', 'task.updated']);
   });
@@ -172,7 +172,7 @@ describe('MockDaemon', () => {
     await expect(a.reviewTask(t.id, 'approve', undefined, { merge: true })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('the agent is not running') });
     expect((await a.tasks()).find((x) => x.id === t.id)?.status).toBe('pending');
     await a.startTask(t.id);
-    expect((await a.reviewTask(t.id, 'approve', undefined, { merge: true, approvePr: true })).status).toBe('completed');
+    expect((await a.reviewTask(t.id, 'approve', undefined, { merge: true, approvePr: true })).task.status).toBe('completed');
   });
 
   it('answers the protocol version', async () => {
