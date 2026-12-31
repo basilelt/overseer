@@ -406,7 +406,8 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
 fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
     let app = App::new("ll-clear", json!({"autoConcurrency": 6}));
     let root = asking_root(&app, "claude");
-    let t = started(&app, &id(&root), "claude");
+    let t = started(&app, &id(&root), "codex");
+    work(&app, t["termId"].as_str().unwrap(), "Ask Codex");
     let first = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
     let term = resume_here(&app, &t);
     let shown = || {
@@ -422,6 +423,7 @@ fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
     };
     wait_for(|| shown().filter(|(line, _)| *line == first));
     let mut ws = app.ws(&term);
+    read_until(&mut ws, "Ask Codex");
     send(&mut ws, "newsession\r");
     let (line, cmd) = wait_for(|| shown().filter(|(line, _)| *line != first));
     assert_eq!(cmd, format!("overseer resume {line}"));

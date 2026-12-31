@@ -22,7 +22,7 @@ thread() {
 hook() {
   [ -n "${SB_STUB_NO_HOOKS:-}" ] && return 0
   printf '{"session_id":"%s","cwd":"%s","hook_event_name":"%s"}' "$sid" "$PWD" "$1" |
-    "${SB_BIN:?}" hook codex "$1" 1
+    "${SB_BIN:?}" hook codex "$1" "${2:-1}"
 }
 [ -n "$sid" ] && thread && hook SessionStart
 tool=
@@ -47,6 +47,7 @@ while IFS= read -r l; do
       i=0; while [ $i -lt 14 ]; do printf 'Working (%ss)\r\n' $i; sleep 0.5; i=$((i+1)); done; hook Stop ;;
     mouse) printf '\033[?1049h\033[?1000h\033[?1002h\033[?1006h\r\n' ;;
     nomouse) printf '\033[?1006l\033[?1002l\033[?1000l\033[?1049l' ;;
+    newsession) sid=; rollout=; thread; hook SessionStart $$ ;;
     ask) hook PermissionRequest ;;
     approved) hook PostToolUse ;;
     done) [ -n "$rollout" ] && { echo '{}' >> "$rollout"; hook Stop; } ;;

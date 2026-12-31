@@ -66,8 +66,6 @@ while IFS= read -r line; do
     mouse) printf '\033[?1049h\033[?1000h\033[?1002h\033[?1006h\r\n' ;;
     nomouse) printf '\033[?1006l\033[?1002l\033[?1000l\033[?1049l' ;;
     ask) hook PermissionRequest ;;
-    newsession) sid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr A-Z a-z)
-      transcript; status idle; hook SessionStart ;;
     multiask)
       printf '%s\n' '←  ☐ Fruits  ✔ Submit  →' '' 'Which fruits do you like?' '' '❯ 1. [ ] Apple' '         red' '  2. [ ] Banana' '         yellow' \
         '  3. [ ] Type something' '     Submit' '────────────────────────' '  4. Chat about this' '' 'Enter to select · ↑/↓ to navigate · Esc to cancel'
