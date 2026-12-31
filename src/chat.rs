@@ -5,6 +5,7 @@ use crate::plan::TaskPlan;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -148,6 +149,8 @@ struct Chat {
     turns: u64,
     turn_mid: Option<String>,
     shell: Option<String>,
+    codex_prompt: Option<(bool, u64)>,
+    refused: HashSet<String>,
     line_at: Option<u64>,
     whole: bool,
     store: Option<crate::vibe::Store>,
@@ -191,6 +194,8 @@ impl Chat {
             turns: 0,
             turn_mid: None,
             shell: None,
+            codex_prompt: None,
+            refused: HashSet::new(),
             line_at: None,
             whole: false,
             store: None,
@@ -402,7 +407,7 @@ const MACHINE_TAGS: [&str; 31] = [
     "hook_context",
 ];
 
-fn machine_tag(s: &str) -> Option<&'static str> {
+pub(crate) fn machine_tag(s: &str) -> Option<&'static str> {
     let rest = s.strip_prefix('<')?;
     MACHINE_TAGS.into_iter().find(|t| {
         rest.strip_prefix(t)
@@ -443,7 +448,8 @@ fn user_text(s: &str, human: bool) -> UserText<'_> {
     if t.is_empty() || !human && t.starts_with("Caveat:") {
         return UserText::Skip;
     }
-    if t.starts_with("[Request interrupted") {
+    let whole = t.find(']') == Some(t.len() - 1);
+    if t.starts_with("[Request interrupted") && (!human || whole) {
         return UserText::Notice("Interrupted".into());
     }
     if human {
@@ -621,6 +627,18 @@ pub(crate) fn queued_prompt(v: &Value) -> Option<&Value> {
         .then_some(&a["prompt"])
 }
 
+fn only_editor(mut t: &str) -> bool {
+    while let Some(tag) = machine_tag(t) {
+        let editor =
+            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag);
+        let Some(end) = machine_block(t).filter(|_| editor) else {
+            return false;
+        };
+        t = t[end..].trim_start();
+    }
+    t.is_empty()
+}
+
 pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
     if let Some(s) = content.as_str() {
         return (s.to_string(), 0);
@@ -631,12 +649,7 @@ pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
         .filter_map(|c| c["text"].as_str())
         .collect();
     // An editor adds the open file or the selection as a part of its own, next to what the user typed.
-    let added = |t: &str| {
-        let editor = |tag: &str| {
-            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag)
-        };
-        human && machine_tag(t).is_some_and(editor) && machine_block(t) == Some(t.len())
-    };
+    let added = |t: &str| human && !t.is_empty() && only_editor(t);
     let images = parts().filter(|c| c["type"] == "image").count();
     let own: Vec<&str> = texts.iter().copied().filter(|t| !added(t.trim())).collect();
     match texts.last() {
@@ -895,6 +908,16 @@ impl Chat {
             t["state"] = json!(if failed { "failed" } else { "done" });
             set_output(t, out);
         });
+    }
+
+    // A command that outlives its call has its output first and its end later.
+    fn refuse(&mut self, call: &str) {
+        let state = |i: usize| self.entries[i].v["tool"]["state"].as_str();
+        if self.pos(call).and_then(state) == Some("done") {
+            self.update(call, |v| v["tool"]["state"] = json!("failed"));
+        } else {
+            self.refused.insert(call.to_string());
+        }
     }
 
     fn sync_sub(&mut self, id: &str) {
@@ -1308,10 +1331,32 @@ impl Chat {
                     self.model = Some(m.to_string());
                 }
             }
-            (Some("event_msg"), Some("user_message")) => {
+            (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
+                if let Some(call) = codex_refused(p) {
+                    self.refuse(call);
+                }
+                let Some((text, images)) = codex_prompt(p) else {
+                    return;
+                };
+                // A file may hold one prompt in both forms.
+                let form = (
+                    p["type"] == "item_completed",
+                    crate::util::fnv1a(text.as_bytes()),
+                );
+                if self
+                    .codex_prompt
+                    .take()
+                    .is_some_and(|(item, hash)| item != form.0 && hash == form.1)
+                {
+                    return;
+                }
                 let id = format!("u{}", self.next_seq);
-                let images = p["images"].as_array().map_or(0, Vec::len);
-                self.push_user(&id, at, p["message"].as_str().unwrap_or(""), images, false);
+                self.push_user(&id, at, &text, images.len(), false);
+                self.codex_prompt = Some(form);
+            }
+            (Some("event_msg"), Some("task_started")) => {
+                self.codex_prompt = None;
+                self.refused.clear();
             }
             (Some("event_msg"), Some("turn_aborted")) => {
                 let id = format!("n{}", self.next_seq);
@@ -1377,7 +1422,8 @@ impl Chat {
                     .pos(call)
                     .is_some_and(|i| self.entries[i].v["kind"] == "tool")
                 {
-                    self.finish(call, codex_failed(out), &text);
+                    let refused = self.refused.remove(call);
+                    self.finish(call, refused || codex_failed(out), &text);
                 }
             }
             _ => {}
@@ -1854,6 +1900,42 @@ fn read_jsonl(
     }
 }
 
+/// What the user sent to Codex, with the images as data URLs. Until about 0.160 it is saved as an
+/// event of its own, then as a completed item.
+pub(crate) fn codex_prompt(p: &Value) -> Option<(Cow<'_, str>, Vec<&str>)> {
+    fn list(v: &Value) -> std::slice::Iter<'_, Value> {
+        v.as_array().map_or(&[][..], Vec::as_slice).iter()
+    }
+    if p["type"] == "user_message" {
+        let text = p["message"].as_str().unwrap_or("");
+        let images = list(&p["images"]).map(|u| u.as_str().unwrap_or(""));
+        return Some((text.into(), images.collect()));
+    }
+    let item =
+        Some(&p["item"]).filter(|i| p["type"] == "item_completed" && i["type"] == "UserMessage")?;
+    let text: String = list(&item["content"])
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    let images = list(&item["content"]).filter(|c| c["type"] == "image");
+    Some((
+        text.into(),
+        images.filter_map(|c| c["image_url"].as_str()).collect(),
+    ))
+}
+
+/// The call that failed or that the user refused: its output says so in words only.
+pub(crate) fn codex_refused(p: &Value) -> Option<&str> {
+    let item = &p["item"];
+    match p["type"].as_str()? {
+        "item_completed" if item["status"] == "declined" || item["status"] == "failed" => {
+            item["id"].as_str()
+        }
+        "patch_apply_end" if p["success"] == false => p["call_id"].as_str(),
+        _ => None,
+    }
+}
+
 pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, String)> {
     let gone = || (404, format!("no image {i} at {at}"));
     let mut file = std::fs::File::open(path).map_err(|e| (404, e.to_string()))?;
@@ -1876,10 +1958,10 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
                 let s = &c["source"];
                 Some((s["media_type"].as_str()?.to_string(), s["data"].as_str()?))
             })
-    } else if v["type"] == "event_msg" && p["type"] == "user_message" {
-        p["images"]
-            .as_array()
-            .and_then(|a| a.get(i)?.as_str()?.strip_prefix("data:"))
+    } else if let Some((_, images)) = codex_prompt(p).filter(|_| v["type"] == "event_msg") {
+        images
+            .get(i)
+            .and_then(|u| u.strip_prefix("data:"))
             .and_then(|d| d.split_once(";base64,"))
             .map(|(m, d)| (m.to_string(), d))
     } else {
@@ -2228,8 +2310,10 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{}", std::process::id(), now_ms()));
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -2344,6 +2428,128 @@ mod tests {
         assert!(e[0].get("imagesAt").is_none());
         assert_eq!(e[1]["imagesAt"], a.len());
         assert_eq!(image(&p, a.len() as u64, 0).unwrap().1, vec![0, 0, 0]);
+    }
+
+    #[test]
+    fn prompts_replies_and_tools_of_a_paginated_codex_file_are_read() {
+        let d = tmp("codex-paginated");
+        let p = copy("chat/codex-paginated.jsonl", &d);
+        let v = page("codex", &p, tail()).unwrap();
+        assert_eq!(
+            kinds(&v),
+            [
+                "user",
+                "tool",
+                "tool",
+                "assistant",
+                "user",
+                "tool",
+                "tool",
+                "assistant"
+            ]
+        );
+        let e = entries(&v);
+        assert_eq!(
+            (&e[0]["text"], &e[4]["text"]),
+            (&json!("tidy the header"), &json!("and the footer"))
+        );
+        let states: Vec<_> = [1, 2, 5, 6]
+            .iter()
+            .map(|i| &e[*i]["tool"]["state"])
+            .collect();
+        assert_eq!(states, ["done", "done", "done", "failed"]);
+        assert_eq!((&e[4]["images"], e[0].get("images")), (&json!(1), None));
+        let at = e[4]["imagesAt"].as_u64().unwrap();
+        assert_eq!(
+            image(&p, at, 0).unwrap(),
+            ("image/png".to_string(), vec![0, 0, 0])
+        );
+        assert!(image(&p, at, 1).is_err());
+    }
+
+    #[test]
+    fn a_codex_prompt_saved_in_several_forms_shows_once() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let event = |s: &str| line("event_msg", json!({"type": "user_message", "message": s}));
+        let item = |s: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": s}]}}),
+            )
+        };
+        let raw = |s: &str| {
+            line(
+                "response_item",
+                json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": s}]}),
+            )
+        };
+        let turn = line("event_msg", json!({"type": "task_started"}));
+        let hook = line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "HookPrompt", "fragments": [{"text": "x"}]}}),
+        );
+        let context = raw("<environment_context>x</environment_context>") + &hook;
+        let d = tmp("codex-forms");
+        for (n, (file, want)) in [
+            (context + &event("a") + &raw("a") + &item("a"), vec!["a"]),
+            (raw("a") + &item("a") + &event("a"), vec!["a"]),
+            (item("a") + &item("a"), vec!["a", "a"]),
+            (event("a") + &event("a"), vec!["a", "a"]),
+            (event("a") + &item("b"), vec!["a", "b"]),
+            (event("a") + &turn + &raw("a") + &item("a"), vec!["a", "a"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = d.join(format!("{n}.jsonl"));
+            std::fs::write(&p, file).unwrap();
+            let v = page("codex", &p, tail()).unwrap();
+            let shown: Vec<_> = entries(&v)
+                .iter()
+                .map(|e| e["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(shown, want);
+        }
+    }
+
+    #[test]
+    fn a_codex_command_that_fails_after_its_first_output_shows_as_failed() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let call = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{\"cmd\":\"make\"}"}),
+            ) + &line(
+                "response_item",
+                json!({"type": "function_call_output", "call_id": id, "output": "Process running with session ID 7\nOutput:\nstart\n"}),
+            )
+        };
+        let end = |id: &str, status: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": status}}),
+            )
+        };
+        let d = tmp("codex-late");
+        let p = d.join("t.jsonl");
+        std::fs::write(&p, call("a") + &call("b")).unwrap();
+        let states = |v: &Value| -> Vec<(String, String)> {
+            let of = |e: &Value, k: &str| e["tool"][k].as_str().unwrap().to_string();
+            entries(v)
+                .iter()
+                .map(|e| (of(e, "state"), of(e, "output")))
+                .collect()
+        };
+        let first = page("codex", &p, tail()).unwrap();
+        assert!(states(&first).iter().all(|(s, _)| s == "done"));
+        let turn = line("event_msg", json!({"type": "task_started"}));
+        let next = end("c", "failed") + &turn + &end("b", "failed") + &call("c");
+        append(&p, &(end("a", "completed") + &next));
+        let v = page("codex", &p, tail()).unwrap();
+        let s = states(&v);
+        assert_eq!((s[0].0.as_str(), s[1].0.as_str()), ("done", "failed"));
+        assert!(s[1].1.contains("start"), "it keeps its output: {s:?}");
+        assert_eq!(s[2].0, "done", "an end in an earlier turn is dropped");
     }
 
     #[test]
@@ -3425,6 +3631,8 @@ mod tests {
             "<command-name>x</command-name> is shown raw",
             "<local-command-stdout>x</local-command-stdout> is shown raw",
             "<command-name>never closed",
+            "[Request interrupted by user] shows up twice",
+            "[Request interrupted by user] why [this]",
             "<ide_selection>x</ide_selection> is not mine",
         ] {
             assert_eq!(shown("tag-quote", text, true), is(&format!("user: {text}")));
@@ -3463,6 +3671,13 @@ mod tests {
         let typed = "<permissions>x</permissions>";
         for (parts, want, images) in [
             (json!([part(ide), png]), "", 1),
+            (json!([part(typed), png]), typed, 1),
+            (json!([part(&format!("{ide}\n{ide}")), png]), "", 1),
+            (
+                json!([part(&format!("{ide} why?")), png]),
+                &format!("{ide} why?"),
+                1,
+            ),
             (json!([part(ide), part(typed)]), typed, 0),
             (json!([part(ide), part(ide)]), ide, 0),
             (
