@@ -152,19 +152,6 @@ impl<T: Clone + Default> Kept<T> {
     }
 }
 
-impl<T: Clone> Kept<Option<T>> {
-    /// `v`, or the last answer while it is recent; the flag says which one.
-    fn or_last(&mut self, at: Instant, v: Option<T>) -> (Option<T>, bool) {
-        if v.is_some() {
-            self.note(at, &v);
-            return (v, false);
-        }
-        let last = self.recent();
-        let kept = last.is_some();
-        (last, kept)
-    }
-}
-
 // Reads the GPUs on a thread of its own, so that a hung driver costs the GPU figures and nothing else.
 pub struct Reader {
     ask: Sender<Ask>,
@@ -1074,6 +1061,19 @@ mod nvml {
         }
         let mut m = Mem::default();
         (v1(&mut m) == 0).then_some((m.used, m.total))
+    }
+
+    impl<T: Clone> Kept<Option<T>> {
+        /// `v`, or the last answer while it is recent; the flag says which one.
+        fn or_last(&mut self, at: Instant, v: Option<T>) -> (Option<T>, bool) {
+            if v.is_some() {
+                self.note(at, &v);
+                return (v, false);
+            }
+            let last = self.recent();
+            let kept = last.is_some();
+            (last, kept)
+        }
     }
 
     impl Backend for Nvml {
