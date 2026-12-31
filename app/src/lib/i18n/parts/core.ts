@@ -153,6 +153,7 @@ export const core = {
   'chat.moreLines': '{n} more line{s}',
   'chat.truncated': 'Output truncated',
   'chat.images': '{n} image{s}',
+  'chat.pasted': '{n} pasted line{s}',
   'chat.prompt.title': 'The agent is waiting for you',
   'chat.prompt.refresh': 'Read the screen again',
   'chat.prompt.changed': 'The prompt changed. Read it again before you answer.',

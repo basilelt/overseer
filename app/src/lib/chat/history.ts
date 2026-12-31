@@ -1,11 +1,12 @@
 import type { ChatEntry } from '../types';
+import { fullText } from './pastes';
 
 export function sentHistory(entries: ChatEntry[], max = 100): string[] {
   const out: string[] = [];
   for (let i = entries.length - 1; i >= 0 && out.length < max; i--) {
     const e = entries[i];
-    const text = e.kind === 'user' ? e.text?.trim() : undefined;
-    if (text && !text.startsWith('<') && text !== out[out.length - 1]) out.push(text);
+    const text = e.kind === 'user' && !e.pastes?.some((p) => p.truncated) ? fullText(e).trim() : '';
+    if (text && text !== out[out.length - 1]) out.push(text);
   }
   return out;
 }

@@ -5,9 +5,14 @@ import type { ChatEntry } from '../types';
 const e = (kind: ChatEntry['kind'], text: string, seq: number): ChatEntry => ({ id: String(seq), seq, rev: 0, at: null, kind, text });
 
 describe('composer history', () => {
-  it('lists sent messages newest first, skipping repeats, empties and injected tags', () => {
-    const entries = [e('user', 'first', 1), e('assistant', 'ok', 2), e('user', 'second', 3), e('user', 'second', 4), e('user', '<task-notification>x', 5), e('user', '  ', 6)];
-    expect(sentHistory(entries)).toEqual(['second', 'first']);
+  it('lists sent messages newest first, skipping repeats and empties', () => {
+    const entries = [e('user', 'first', 1), e('assistant', 'ok', 2), e('user', 'second', 3), e('user', 'second', 4), e('user', '<div> is misaligned', 5), e('user', '  ', 6)];
+    expect(sentHistory(entries)).toEqual(['<div> is misaligned', 'second', 'first']);
+  });
+
+  it('puts a paste back into the message, and leaves out one that was cut', () => {
+    const paste = (truncated: boolean, seq: number) => ({ ...e('user', '[Pasted text #1 +2 lines]\nwhy?', seq), pastes: [{ text: 'a\nb', truncated }] });
+    expect(sentHistory([paste(true, 1), paste(false, 2)])).toEqual(['a\nb\nwhy?']);
   });
 
   it('walks back with up, forward with down and restores the draft', () => {

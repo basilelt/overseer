@@ -47,6 +47,13 @@ function at(now: number, minutesAgo: number): string {
   return new Date(now - minutesAgo * 60_000).toISOString();
 }
 
+/** As the daemon shows a long message, which Claude receives as a paste. */
+export function folded(text: string): Pick<ChatEntry, 'text' | 'pastes'> {
+  const lines = text.replace(/\n$/, '').split('\n').length;
+  if (lines <= 10 && new TextEncoder().encode(text).length <= 800) return { text };
+  return { text: `[Pasted text #1 +${lines} lines]`, pastes: [{ text, truncated: false }] };
+}
+
 export function seedChat(now = Date.now()): ChatEntry[] {
   const e: Omit<ChatEntry, 'seq' | 'rev'>[] = [
     { id: 'u1', kind: 'user', at: at(now, 14), text: 'The PTY resize is too eager over SSH. Debounce it to 50 ms and add a test.', images: 2, imagesAt: 0 },

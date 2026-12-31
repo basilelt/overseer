@@ -923,6 +923,7 @@ export interface ChatEntry {
   model?: string;
   images?: number;
   imagesAt?: number;
+  pastes?: { text: string; truncated: boolean }[];
   tool?: ChatTool;
   todos?: { text: string; state: 'pending' | 'in_progress' | 'completed' }[];
 }

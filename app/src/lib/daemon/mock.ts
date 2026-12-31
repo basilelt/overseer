@@ -7,7 +7,7 @@ import { MockGit } from '../git/mockGit';
 import { MockScm } from '../git/mockScm';
 import { bigDiff, bigPatch, MockReview } from '../review/mock';
 import { MockExtensions } from '../extensions/mock';
-import { chatPage, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
+import { chatPage, folded, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
 import type { Proof, Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
 import { PROOF_DARK, PROOF_LIGHT } from '../proof/mock-images';
 import { checkAttach, checkCapture, MAX_COUNT, mimeOf } from '../proof/validate';
@@ -1133,7 +1133,7 @@ export class MockDaemon implements DaemonClient {
     const c = this.chats.get(id);
     if (!c) return;
     const rev = c.reduce((m, e) => Math.max(m, e.rev), 0) + 1;
-    c.push({ id: `u${rev}`, seq: c.length + 1, rev, kind: 'user', at: new Date().toISOString(), text });
+    c.push({ id: `u${rev}`, seq: c.length + 1, rev, kind: 'user', at: new Date().toISOString(), ...folded(text) });
     this.emit('line.chat', { lineId: id, cursor: rev });
   }
 

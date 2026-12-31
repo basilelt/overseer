@@ -2611,6 +2611,7 @@ choice is remembered per tab. Other agents always show the terminal.
   size and the "Fit" button.
 - **Messages**: your messages on the right; the agent's replies as Markdown with code blocks
   (copy button, highlighting loaded on demand); timestamps and the model. Thinking is hidden.
+  A long text pasted into Claude is folded to its first line; click it to read the rest.
 - **Select and copy**: message text, code blocks, tool output and sub-agent transcripts can be
   selected with the mouse (or a long-press on the phone) and copied with Cmd/Ctrl+C; buttons and
   chips stay out of the selection. Each message has a copy button next to its time (on hover on

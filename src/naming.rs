@@ -133,7 +133,11 @@ fn is_slash_command(s: &str) -> bool {
 }
 
 pub fn clean_prompt(s: &str) -> Option<String> {
-    let text = strip_placeholders(&strip_tags(s));
+    let (typed, pastes) = crate::chat::unwrap_pastes(s, (0, 0));
+    let mut text = strip_placeholders(&strip_tags(&typed));
+    if text.trim().is_empty() {
+        text = strip_placeholders(&strip_tags(&pastes.join("\n")));
+    }
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -524,6 +528,20 @@ mod tests {
             Some("Align the header with the sidebar")
         );
         assert_eq!(title_from_prompt("[Image #1]"), None);
+        let paste = |lines: usize| {
+            let body = "the export button hides the totals\n".repeat(lines);
+            format!("<pasted_content id=\"7a\">\n{body}</pasted_content id=\"7a\">\n")
+        };
+        for lines in [1, 30] {
+            assert_eq!(
+                title_from_prompt(&format!("{}\nexplain this crash", paste(lines))).as_deref(),
+                Some("Explain this crash")
+            );
+            assert_eq!(
+                title_from_prompt(&paste(lines)).as_deref(),
+                Some("The export button hides the totals")
+            );
+        }
         assert_eq!(
             title_from_prompt("look at [the docs] please").as_deref(),
             Some("Look at [the docs] please")
