@@ -3,13 +3,14 @@ use crate::plan::TaskPlan;
 use crate::usage::{Meter, Tokens};
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 500;
+const MAX_PASSED: usize = 50;
 const MAX_DIRS: usize = 256;
 const MAX_SWITCHES: usize = 50;
 
@@ -61,7 +62,7 @@ struct State {
     test_fails: HashMap<String, u32>,
     since_test: HashSet<String>,
     test_calls: HashSet<String>,
-    test_passed: Option<(String, HashSet<String>)>,
+    test_passed: VecDeque<(String, HashSet<String>)>,
     refused: HashSet<String>,
     meter: Meter,
     spend: Spend,
@@ -789,8 +790,11 @@ impl State {
             let edited = std::mem::take(&mut self.since_test);
             if failed {
                 self.test_failed(edited);
-            } else {
-                self.test_passed = Some((call.to_string(), edited));
+            } else if !edited.is_empty() {
+                self.test_passed.push_back((call.to_string(), edited));
+                if self.test_passed.len() > MAX_PASSED {
+                    self.test_passed.pop_front();
+                }
             }
         }
         for seq in self.calls.remove(call).unwrap_or_default() {
@@ -819,7 +823,8 @@ impl State {
                 e.at = ts;
                 ended = true;
             }
-            if let Some((_, edited)) = self.test_passed.take_if(|(c, _)| c == call) {
+            let run = self.test_passed.iter().position(|(c, _)| c == call);
+            if let Some((_, edited)) = run.and_then(|i| self.test_passed.remove(i)) {
                 self.test_failed(edited);
             }
         }
@@ -1574,7 +1579,7 @@ mod tests {
             line(3, "response_item", out("a")),
             line(4, "event_msg", failed("b")),
             line(4, "event_msg", json!({"type": "task_started"})),
-            line(5, "response_item", run("b", "ls")),
+            line(5, "response_item", run("b", "pnpm vitest")),
             line(6, "response_item", out("b")),
         ]
         .concat();
@@ -1592,7 +1597,10 @@ mod tests {
         text += &line(8, "event_msg", failed("a"));
         std::fs::write(&path, &text).unwrap();
         assert_eq!(since(6), ["a failed"]);
-        assert_eq!(stats(), [(1, 1)]);
+        assert_eq!(stats(), [(1, 1)], "another run in between changes nothing");
+        text += &line(9, "event_msg", failed("a"));
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(stats(), [(1, 1)], "a run told to have failed twice");
     }
 
     #[test]
