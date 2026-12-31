@@ -658,6 +658,7 @@ pub fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
+#[track_caller]
 pub fn wait_for<V>(mut f: impl FnMut() -> Option<V>) -> V {
     let end = Instant::now() + Duration::from_secs(30);
     loop {

@@ -280,10 +280,11 @@ pub fn allow_more(ctx: &Ctx, reg: &Registry, id: &str) {
     };
     v["allowedFrom"] = v["round"].clone();
     v["limit"] = json!(false);
-    tasks::logged(
-        "more review rounds not saved",
-        tasks::save_changes(ctx, reg, &before, &mut w, false),
-    );
+    let saved = tasks::save_changes(ctx, reg, &before, &mut w, false);
+    if saved.is_ok() {
+        back_to_work(ctx, reg, w);
+    }
+    tasks::logged("more review rounds not saved", saved);
 }
 
 pub fn on_ready(ctx: &Ctx, worker: &Task) {
@@ -309,6 +310,7 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
     match next_round(w.votes.as_ref(), work.as_ref()) {
         Next::Keep => return,
         Next::Unchanged => {
+            back_to_work(ctx, reg, w.clone());
             return tell(
                 ctx,
                 &root.id,
@@ -338,6 +340,13 @@ fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
         }
         Next::Open => stop_reviewers(ctx, reg, &w.id),
     }
+    let Ok(mut w) = tasks::get(reg, &worker.id) else {
+        return;
+    };
+    if w.status != worker.status {
+        return;
+    }
+    let before = w.clone();
     let reviewers = list(root.quorum.as_ref().unwrap_or(&Value::Null), "reviewers");
     let round = w
         .votes
@@ -504,13 +513,8 @@ fn record(
     state["outcome"] = json!(decided);
     let round = state["round"].as_u64().unwrap_or(1);
     tasks::save_changes(ctx, reg, &before, &mut w, false)?;
-    if decided == Some("rejected") && w.status == status::IN_TESTING && w.live_term().is_some() {
-        let (before, mut again) = (w.clone(), w.clone());
-        again.status = status::IN_PROGRESS.into();
-        again.started_ms = Some(crate::util::now_ms());
-        if tasks::save_changes(ctx, reg, &before, &mut again, true).is_ok() {
-            w = again;
-        }
+    if decided == Some("rejected") {
+        w = back_to_work(ctx, reg, w);
     }
     if let Some(o) = decided {
         stop_reviewers(ctx, reg, &w.id);
@@ -519,6 +523,20 @@ fn record(
         }
     }
     Ok(w)
+}
+
+// Work that was not accepted is still to do: the end of its next turn is looked at again.
+fn back_to_work(ctx: &Ctx, reg: &Registry, w: Task) -> Task {
+    if w.status != status::IN_TESTING || w.live_term().is_none() {
+        return w;
+    }
+    let mut again = w.clone();
+    again.status = status::IN_PROGRESS.into();
+    again.started_ms = Some(crate::util::now_ms());
+    match tasks::save_changes(ctx, reg, &w, &mut again, true) {
+        Ok(_) => again,
+        Err(_) => w,
+    }
 }
 
 fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> String {

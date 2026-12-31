@@ -171,7 +171,8 @@ fn a_ready_subtask_gets_reviewers_and_a_majority_accepts_it() {
     assert_eq!(
         w["votes"],
         json!({"round": 1, "voters": 3, "needed": 2, "votes": [], "outcome": null,
-               "reviewers": [id(&reviewers[0]), id(&reviewers[1])]})
+               "reviewers": [id(&reviewers[0]), id(&reviewers[1])],
+               "work": null, "allowedFrom": 0})
     );
     for (r, agent) in reviewers.iter().zip(["gemini", "codex"]) {
         assert_eq!(r["origin"], "reviewer");
@@ -447,6 +448,7 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
     };
     told("without changing the work that was rejected");
     assert_eq!(get()["votes"]["round"], 1, "nothing new to review");
+    assert_eq!(get()["status"], "in_progress", "the work is still to do");
 
     let dir = get()["worktreePath"].as_str().unwrap().to_string();
     let write = |text: &str| std::fs::write(format!("{dir}/part.txt"), text).unwrap();
@@ -457,7 +459,7 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
     wait_for(|| (children(&app, &wid).len() == 2).then_some(()));
 
     let work = get()["votes"]["work"].clone();
-    turn_from(&app, &wid, &mut ws);
+    turn(&mut ws);
     std::thread::sleep(std::time::Duration::from_secs(1));
     let v = get()["votes"].clone();
     assert_eq!(
@@ -469,7 +471,7 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
     let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
     db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     db.execute(
-        "UPDATE tasks SET votes = json_set(votes, '$.round', 5, '$.outcome', 'rejected') WHERE id = ?1",
+        "UPDATE tasks SET status = 'in_progress', votes = json_set(votes, '$.round', 5, '$.outcome', 'rejected') WHERE id = ?1",
         [&wid],
     )
     .unwrap();
@@ -485,6 +487,7 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
         json!({"body": "try once more"}),
     );
     assert_eq!(get()["votes"]["limit"], false);
+    assert_eq!(get()["status"], "in_progress");
     write("six");
     turn_from(&app, &wid, &mut ws);
     wait_for(|| (get()["votes"]["round"] == 6).then_some(()));
