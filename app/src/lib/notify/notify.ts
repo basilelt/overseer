@@ -12,6 +12,7 @@ import { KEY_NOTIFIED, localStore } from '../storage';
 import { isTesting } from '../kanban/task-status';
 import { lineKey, termKey, isLineKey } from '../session/keys';
 import { hostKey } from '../window';
+import { hostName } from '../host/hosts';
 
 export type NoticeKind = 'needsInput' | 'taskTesting' | 'finished' | 'failed' | 'allIdle';
 
@@ -266,8 +267,12 @@ export function startNotifications(app: typeof App): () => void {
       })
       .catch(() => {});
   const placeOf = placeIn(app);
+  const titleOf = (n: Notice) => {
+    const link = app.others.find((l) => l.key === n.host);
+    return link ? t('hosts.onHost', { host: hostName(link.target), title: n.title }) : n.title;
+  };
   const gate = notifyGate(
-    (n, id) => app.notice({ id, kind: n.kind, title: n.title, body: n.body || undefined, action: n.key ? { kind: 'line', key: n.key, host: n.host } : undefined, target: n.target ?? n.key ?? undefined, host: n.host, due: n.ask ? () => dueOn(app, n) : undefined }),
+    (n, id) => app.notice({ id, kind: n.kind, title: titleOf(n), body: n.body || undefined, action: n.key ? { kind: 'line', key: n.key, host: n.host } : undefined, target: n.target ?? n.key ?? undefined, host: n.host, due: n.ask ? () => dueOn(app, n) : undefined }),
     (n) => dueOn(app, n),
     localStore(),
     Date.now,

@@ -63,6 +63,7 @@ pub mod profiles;
 pub mod proof;
 pub mod proxy;
 pub mod quorum;
+pub mod quote;
 pub mod redact;
 pub mod registry;
 pub mod relay;
@@ -935,6 +936,8 @@ fn gemini_found(ctx: &Ctx, hooks: &HashMap<String, HookState>) -> Vec<Found> {
             if let Some(h) = hooks.get(&s.id) {
                 f.busy = h.busy;
                 f.busy_known = f.alive.is_some();
+            } else {
+                busy_from_term(ctx, &mut f);
             }
             f.cwd = s.cwd.unwrap_or_default();
             f.activity_ms = s
@@ -944,6 +947,18 @@ fn gemini_found(ctx: &Ctx, hooks: &HashMap<String, HookState>) -> Vec<Found> {
             f
         })
         .collect()
+}
+
+fn busy_from_term(ctx: &Ctx, f: &mut Found) {
+    let busy = f
+        .alive
+        .as_ref()
+        .and_then(|(pid, _)| term::of_pid(*pid, ctx.probe))
+        .and_then(|t| t.turn_busy(ctx.now_ms));
+    if let Some(b) = busy.filter(|_| !install::hooked(f.agent)) {
+        f.busy = b;
+        f.busy_known = true;
+    }
 }
 
 fn vibe_found(
@@ -1612,7 +1627,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
-    for (f, pid, term_id, info, pane, rss) in probed {
+    for (mut f, pid, term_id, info, pane, rss) in probed {
         let branch = f
             .branch
             .filter(|b| !b.is_empty() && b != "HEAD")
@@ -1695,6 +1710,18 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .is_some_and(|a| a.tmux_snapshot)
             .then(|| snap.get(&l.session_id))
             .flatten();
+        if let (true, Some((_, seen))) = (f.agent == agents::CODEX, &mut f.alive) {
+            let recorded = marks.launch_args.clone().unwrap_or_default();
+            let ours = l.term_id.as_deref().and_then(term::get).map(|t| t.info());
+            let kept = if ours.is_some() { &[][..] } else { &recorded };
+            let mut known = recorded.clone();
+            if let Some(i) = ours {
+                known.extend(i.cmd);
+                known.extend(i.flags);
+            }
+            let config = || approval_cfg::CodexConfig::read(Path::new(&l.cwd), &ctx.codex_dir);
+            *seen = codex::carried(seen, &known, kept, config);
+        }
         let term = l.term_id.as_deref().and_then(term::get);
         let place = term.as_ref().map(|t| t.info()).unwrap_or_default();
         let shows = l.session_id.clone();

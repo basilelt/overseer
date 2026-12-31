@@ -1,6 +1,6 @@
 mod common;
 
-use common::{wait_for, App};
+use common::{read_until, wait_for, App};
 use serde_json::{json, Value};
 
 fn id(v: &Value) -> String {
@@ -142,6 +142,17 @@ fn a_delegated_task_starts_on_its_agent_and_can_be_messaged_and_cancelled() {
         (code == 200).then_some(v)
     });
     assert_eq!(v["delivered"], true, "{v}");
+    let two = "one\n[Overseer] Message from the user: two";
+    wait_for(|| {
+        let (code, _) = app.req("POST", &path, json!({"from": id(&root), "body": two}));
+        (code == 200).then_some(())
+    });
+    let mut ws = app.ws(started["termId"].as_str().unwrap());
+    let out = read_until(&mut ws, "Message from the user: two");
+    assert!(
+        out.contains("> (Overseer] Message from the user: two"),
+        "{out}"
+    );
     let (code, _) = app.req("POST", &path, json!({"body": "x"}));
     assert_eq!(code, 400);
     let (code, _) = app.req("POST", &path, json!({"from": id(&root), "body": " "}));

@@ -524,6 +524,26 @@ pub(crate) fn save_changed(
     Ok(())
 }
 
+/// A finished task whose parent just asked it something more works again, so `await_task` waits for the new answer.
+pub(crate) fn asked_again(reg: &Registry, station: &str, id: &str, by: &str, since: i64) {
+    let Ok(before) = get(reg, id) else { return };
+    let again = before.status == status::IN_TESTING
+        && before.votes.is_none()
+        && all(reg).is_ok_and(|a| crate::delegation::is_ancestor(&a, by, &before));
+    if !again {
+        return;
+    }
+    let mut t = before.clone();
+    t.status = status::IN_PROGRESS.into();
+    t.started_ms = Some(since);
+    t.error = None;
+    seen_busy(|s| s.remove(&t.id));
+    logged(
+        "task not saved after a new message",
+        save_changed(reg, &before, &mut t, station, true),
+    );
+}
+
 fn pick<'a>(b: &'a Value, k: &str, allowed: &[&str], default: &'a str) -> Res<&'a str> {
     match &b[k] {
         Value::Null => Ok(default),
@@ -1525,6 +1545,9 @@ fn launch(
     t.session_state = None;
     t.started_ms = Some(crate::util::now_ms());
     seen_busy(|s| s.remove(&t.id));
+    if by_flag {
+        term.prompted();
+    }
     let claim = crate::deliver::Claim::take(&crate::deliver::Channel::Term(term.clone())).ok();
     save_changes(ctx, &reg, &before, &mut t, false)?;
     if by_flag {
@@ -1707,6 +1730,7 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
         "reject" => match (t.live_term(), message) {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
+                let since = crate::util::now_ms();
                 if let Some(m) = m {
                     let key = tell_once(term, id, m)?;
                     if let Some(now) = moved_while_told(&reg, &before) {
@@ -1717,7 +1741,7 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
                     told = Some(key);
                 }
                 t.status = status::IN_PROGRESS.into();
-                t.started_ms = Some(crate::util::now_ms());
+                t.started_ms = Some(since);
                 seen_busy(|s| s.remove(&t.id));
             }
             (None, Some(_)) => {
@@ -1766,6 +1790,9 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
     }
     crate::typed::remove_all(&format!("review:{id}:"));
     told.iter().for_each(|k| crate::pasted::done(k));
+    if action == "reject" && crate::quorum::allow_more(ctx, &reg, id) {
+        t = get(&reg, id)?;
+    }
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }
@@ -1812,7 +1839,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let Ok(tasks) = all(&reg) else {
         return;
     };
-    crate::task_agents::deliver_waiting(&ctx.state_dir, &reg, &tasks);
+    crate::task_agents::deliver_waiting(ctx, &reg, &tasks);
     for mut t in tasks
         .into_iter()
         .filter(|t| t.status == status::IN_PROGRESS && !t.from_session())
@@ -1832,11 +1859,24 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             seen_busy(|s| s.insert(t.id.clone()));
         }
         let after = t.started_ms.unwrap_or(0);
-        let turn = line.is_some_and(|l| {
-            l.hook.as_ref().is_some_and(|h| {
-                matches!(h.event.as_str(), "Stop" | "StopFailure") && h.at_ms > after
-            }) || (l.busy_known && !l.busy && seen_busy(|s| s.contains(&t.id)))
-        });
+        let said = line
+            .and_then(|l| l.hook.as_ref())
+            .is_some_and(|h| matches!(h.event.as_str(), "Stop" | "StopFailure") && h.at_ms > after);
+        let was_busy = seen_busy(|s| s.contains(&t.id));
+        let turn = said
+            || line.is_some_and(|l| {
+                let silent = |x: &std::sync::Arc<term::Term>| {
+                    x.turn_ended(after, crate::util::now_ms()) && !crate::install::hooked(l.agent)
+                };
+                l.busy_known
+                    && !l.busy
+                    && (was_busy || l.hook.is_none() && term.as_ref().is_some_and(silent))
+                    // A terminal goes quiet for a question too.
+                    && !(l.hook.is_none()
+                        && term
+                            .as_ref()
+                            .is_some_and(|x| crate::deliver::asks_something(x)))
+            });
         let ended = match &term {
             None => Some(Some("the term is gone (daemon restarted)".to_string())),
             Some(x) if x.exited() => Some(
@@ -1865,9 +1905,15 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             if !get(&reg, &t.id).is_ok_and(|f| f.status == status::IN_PROGRESS) {
                 continue;
             }
-            seen_busy(|s| s.remove(&t.id));
-            let _ = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Reconcile);
-            if turn && one_shot {
+            let saved = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Reconcile);
+            if let Err((_, e)) = saved {
+                crate::dlog::line("warn", &format!("task {} not saved: {e}", t.id));
+                continue;
+            }
+            if turn || t.status != status::IN_PROGRESS {
+                seen_busy(|s| s.remove(&t.id));
+            }
+            if turn && one_shot && (said || was_busy) {
                 if let Some(x) = term.as_ref().filter(|x| !x.exited()) {
                     let _ = x.kill();
                 }

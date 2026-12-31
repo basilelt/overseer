@@ -207,6 +207,7 @@ export interface TaskVotes {
   needed: number;
   votes: Vote[];
   outcome: 'accepted' | 'rejected' | null;
+  limit?: boolean;
 }
 export type TaskBadge = 'needs_input' | 'paused';
 
@@ -683,6 +684,7 @@ export interface AcpRow {
   ask?: number | null;
   error?: string | null;
   turnError?: string | null;
+  stopReason?: string | null;
   createdAt?: number;
   updatedAt?: number;
 }

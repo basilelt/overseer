@@ -63,6 +63,9 @@ export class ReviewStore {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pending: Set<string> | null | undefined;
   private seq = 0;
+  private loads = 0;
+  private scopes = 0;
+  private shownScope = 0;
   private scopeTimer: ReturnType<typeof setTimeout> | undefined;
 
   target: ReviewTarget;
@@ -139,6 +142,7 @@ export class ReviewStore {
     if (!app.client || this.notRepo) return;
     this.loading = !this.diff;
     let seq = ++this.seq;
+    const load = ++this.loads;
     try {
       let [diff, threads] = await Promise.all([this.fetchDiff(), this.target.branch ? Promise.resolve([]) : this.api.threads(this.target)]);
       if (!this.restored && !this.target.branch) {
@@ -155,6 +159,7 @@ export class ReviewStore {
         this.stale = false;
         this.revision++;
       }
+      if (load !== this.loads) return;
       this.threads = threads;
       this.error = '';
       this.missing = false;
@@ -163,18 +168,23 @@ export class ReviewStore {
       for (const path of this.expanded.keys()) this.fetchLines(path, true);
       this.loadScope();
     } catch (e) {
-      if (seq === this.seq) this.diff = null;
+      if (load !== this.loads || seq !== this.seq) return;
+      this.diff = null;
       this.fail(e);
     } finally {
-      this.loading = false;
+      if (load === this.loads) this.loading = false;
     }
   }
 
   async loadScope() {
     if (!app.client || this.notRepo) return;
     const t = this.worktree ? { worktree: this.worktree } : this.target;
+    const n = ++this.scopes;
     const related = await this.api.related(t).catch(() => null);
-    if (related) this.related = related;
+    if (related && n > this.shownScope) {
+      this.shownScope = n;
+      this.related = related;
+    }
   }
 
   private scopeSoon() {
@@ -389,7 +399,7 @@ export class ReviewStore {
     const t = await this.run(this.api.createThread({ ...D.toNewThread(d, target), base: this.base ?? undefined }));
     if (t) {
       this.put(t);
-      this.draft = null;
+      if (this.draft === d) this.draft = null;
     }
   }
 
@@ -401,7 +411,9 @@ export class ReviewStore {
   }
 
   async edit(commentId: string, body: string) {
-    this.put(await this.run(this.api.editComment(commentId, body)));
+    const t = await this.run(this.api.editComment(commentId, body));
+    this.put(t);
+    return !!t;
   }
 
   async setStatus(t: Thread, action: 'resolve' | 'reopen') {

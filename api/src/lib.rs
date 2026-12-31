@@ -36,6 +36,7 @@ const KINDS: [&str; 3] = ["mac", "vm", "runner"];
 const CONTENT_ARGS: [&str; 2] = ["message", "prompt"];
 
 const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS station_marks (station_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, mark INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS stations (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

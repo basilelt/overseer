@@ -611,6 +611,11 @@ impl Planned {
     }
 }
 
+/// Whether Overseer's hooks are set up for an agent, so that it reports its turns itself.
+pub fn hooked(agent: &str) -> bool {
+    targets().iter().any(|t| t.agent == agent && installed(t))
+}
+
 pub fn installed(t: &Target) -> bool {
     std::fs::read_to_string(&t.path).is_ok_and(|s| s.contains(MARKER))
 }

@@ -755,7 +755,7 @@ fn attach_pane(
     cmd.extend([
         "attach-session".to_string(),
         "-t".to_string(),
-        session.clone(),
+        crate::tmux::argument(&session),
     ]);
     if dry {
         return (
@@ -837,6 +837,15 @@ fn activity(ctx: &Ctx, r: &Request, id: &str) -> (u16, Value) {
         || json!({"workLog": [], "todos": [], "editedFiles": [], "lastAssistantText": ""}),
     );
     a["transcript"] = json!(transcript);
+    if r.param("reply").as_deref() == Some("full") {
+        if let Some((text, cut)) = path
+            .as_deref()
+            .and_then(|p| crate::activity::last_reply(l.agent, p))
+        {
+            a["lastReply"] = json!(text);
+            a["replyCut"] = json!(cut);
+        }
+    }
     if let Some(c) = cost {
         a["cost"] = c;
     }

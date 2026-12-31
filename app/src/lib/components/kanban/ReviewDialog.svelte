@@ -1,5 +1,6 @@
 <script lang="ts">
   import '../../i18n/parts/review.use';
+  import { tick } from 'svelte';
   import Check from '@lucide/svelte/icons/check';
   import X from '@lucide/svelte/icons/x';
   import GitCommit from '@lucide/svelte/icons/git-commit-horizontal';
@@ -21,6 +22,7 @@
   const task = $derived(app.data.tasks.find((x) => x.id === app.overlayArg));
   const reviewable = $derived(!!task && !!(task.lineId || task.worktreePath));
   let busy = $state<Action | null>(null);
+  let frame = $state<HTMLElement>();
   let approvePr = $state(false);
   let merge = $state(false);
 
@@ -40,8 +42,10 @@
     }
   }
 
-  function submitted(kind: string) {
-    if (kind === 'request_changes') onclose();
+  async function submitted(kind: string) {
+    await tick();
+    const typing = [...(frame?.querySelectorAll('textarea') ?? [])].some((a) => a.value.trim());
+    if (kind === 'request_changes' && !typing) onclose();
   }
 </script>
 
@@ -64,7 +68,7 @@
     {#if !reviewable}
       <div class="state faint">{t('review.noLine')}</div>
     {:else}
-      <div class="frame">
+      <div class="frame" bind:this={frame}>
         {#await reviewView() then { default: ReviewView }}<ReviewView target={{ taskId: task.id }} embedded onsubmitted={submitted} />{/await}
       </div>
     {/if}

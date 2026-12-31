@@ -219,8 +219,11 @@ The station id comes from `config.json`, and so does `owner`: set it to your API
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
 deltas, last pushed lines): an outage is replayed from the outbox, which
-keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost, the current state is
-sent as one snapshot. While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
+keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost
+or the state folder went back to an older copy (a restored backup or machine snapshot), the current state is
+sent as one snapshot. A send that takes too long for its size ends the connection; the next one allows
+twice as much, down to a link of 4 KiB a second. `--once` allows that much from the start, so with a lot
+to send it can wait long for an API that does not answer (about 5 minutes for 1 MiB). While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
 station is not synced, since when if it was connected before, and how many updates wait.
 
 ### 3.5 Login (user token)
@@ -382,6 +385,13 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 1. in the pane that shows the held stub of that line;
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
+
+A Codex session you started by hand resumes with its model, its reasoning effort, and the
+`--ask-for-approval`, `--sandbox` or `--profile` option that lets it do no more than your Codex settings
+already do (a project's own `.codex/config.toml` never counts for more than yours). The others (`--yolo`, `--add-dir`, a wider sandbox, other `-c` options) are not repeated: add
+them again on the command line, or put them in the agent's start arguments in Settings. An option that
+makes a session ask more stays with it, also when you reopen it outside Overseer without that option.
+A profile is recognised when your `~/.codex/config.toml` has it as a `[profiles.name]` table.
 
 `--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
 shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
@@ -1538,8 +1548,16 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   you name, in its own worktree and in the caller's project, started at once; the same as
   `create_task` with `status: auto` and the caller as parent), `await_task` (wait up to 50 s,
   30 s by default, for it to reach Review, Merged or Closed, or to fail to start, and return its
-  status, error, cost and last message; call it again to keep waiting), `cancel_task` (stop a task
-  you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
+  status, error, cost and last message; call it again to keep waiting). The last message comes whole
+  up to 64 KB; a longer one has `truncated: true` and a note on how to ask for the rest. CLIs without
+  a transcript that Overseer can read (opencode, Copilot, Cursor, Amp, Antigravity) give
+  `lastMessage: null` with a note instead. A task that has not started because of its `dependsOn`
+  lists them in `blockedBy`: a dependency counts once it is merged or closed, not when it is in
+  review. When the agent that delegated a task sends it another message with `send_message` after it
+  finished, the task goes back to In progress and `await_task` waits for the new answer.
+  An agent CLI that reports nothing itself (Antigravity, or one whose hooks are not installed) counts as
+  finished when its terminal has been quiet for a while and shows no question.
+  It also gives `cancel_task` (stop a task you delegated and what it delegated; the tasks end Closed with the error `cancelled`, and cascade to everything they delegated) and
   `send_session_message` (type a message into another running session of the project that is not
   waiting for an answer, `POST /v1/lines/{id}/agent-message {"from": "<task>", "body": "..."}`).
   Every ACP session gets the same server through ACP `mcpServers` (stdio, which every ACP agent
@@ -1562,7 +1580,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost), ACP sessions included (titled by the session or its agent, Running, Needs input, Done, Stopped or Failed; a click opens its ACP tab).
-  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), under a delegating agent that has to ask they are put in their asking mode or refused with a 409 when they have none, and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task, with the same rule: under an agent that has to ask, it needs a mode that asks first over ACP. A plan mode you chose yourself in a delegated session is kept. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
+  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), under a delegating agent that has to ask they are put in their asking mode or refused with a 409 when they have none, and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  A delegated ACP agent whose turn failed, that crashed, or that a restart of the daemon interrupted is returned by `await_task` with `status: failed` and the reason in `error`; `stopReason` is the one of its last turn, and its result stays available after a restart. When an agent takes longer than 45 s to start (a first `npx` download, for example), `delegate_task` returns with `state: starting` and the agent gets its task once it has started; another message sent meanwhile is refused with a 409 that says so. A message that never reached the agent (it was stopped, or the daemon restarted, while it started again) is reported as `failed`, never with the answer to the message before it. `send_message` works from and to ACP agents of the same project too; one that is working on a turn refuses it with a 409 that says to try again. An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task, with the same rule: under an agent that has to ask, it needs a mode that asks first over ACP. A plan mode you chose yourself in a delegated session is kept. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
   agent does with a bug or improvement it finds outside its task while working, merging or
@@ -1610,6 +1628,11 @@ opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot 
 - When the orchestrator has to ask before it acts, its reviewers and at least one worker must be
   agents that can be made to ask (Claude Code, Codex, Gemini, opencode, Vibe); otherwise the start
   is refused and says which agent to change.
+- A round is about one state of the work. A worker that ends its turn without changing anything keeps
+  its votes; a new commit or edit starts a new round, and so does a turn that ends after a reviewer was
+  cancelled or deleted. A vote cast after a new commit is not counted. After 5 rounds without an
+  agreement the agents stop and the orchestrator asks you: review the work yourself, or send the
+  subtask itself a message, or send it back in Review, to allow another 5 rounds.
 - While it waits for subtasks, the orchestrator's card can sit in Review between its turns; its
   messages still reach it.
 - Agents that have the Overseer MCP (Claude Code, Codex) create subtasks with `create_task`, vote
@@ -2604,8 +2627,10 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
   `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog. In a script,
   `install --replace` replaces without asking; `--keep-data` or `--clear-data` decides on the data.
-- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, keepData?}` (409 with
-  `replaces` when the id is taken and `replace` is not `true`, or when `id` is not the one in the folder),
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, shown?, keepData?}` (409 with
+  `replaces` when the id is taken and `replace` is not `true`, when `id` is not the one in the folder, or when
+  `shown`, taken from an earlier `replaces`, no longer matches the files of the folder and the installed
+  version; without `replaces` when nothing is installed under the id that is now in the folder),
   `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
   409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,

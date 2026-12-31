@@ -9,6 +9,7 @@ import { MOCK_ROOT, MOCK_WORKTREE } from './mock';
 import { ReviewStore } from './store.svelte';
 import { suggestionsOf } from './threads';
 import type { Delivery, ReviewFile, ReviewTarget, Thread } from './types';
+import { deferred } from '../../test/deferred';
 
 let d: MockDaemon;
 let notify: ReturnType<typeof vi.spyOn>;
@@ -123,6 +124,57 @@ describe('ReviewStore loading', () => {
     expect(s.revision).toBe(1);
     await s.reloadDiff();
     expect(s.revision).toBe(2);
+  });
+
+  it('ignores the answer and the error of a load that a newer one replaced', async () => {
+    const s = await loaded();
+    const threads = s.threads;
+    const old = deferred<Thread[]>();
+    const api = vi.spyOn(d, 'request');
+    const real = MockDaemon.prototype.request.bind(d);
+    const hold = (answer: Promise<unknown>) => {
+      let first = true;
+      api.mockImplementation((m: string, p: string, b?: unknown) => {
+        if (!first || !p.startsWith('/v1/review/comments')) return real(m, p, b) as never;
+        first = false;
+        return answer as never;
+      });
+    };
+    hold(old.promise);
+    const late = s.load();
+    await s.load();
+    expect(s.loading).toBe(false);
+    old.resolve([]);
+    await late;
+    expect(s.threads).toEqual(threads);
+    const failing = deferred<Thread[]>();
+    hold(failing.promise);
+    const broken = s.load();
+    await s.load();
+    failing.reject(new Error('late failure'));
+    await broken;
+    expect(s.error).toBe('');
+    expect(s.diff).not.toBeNull();
+    expect(s.live).toBe(true);
+  });
+
+  it('keeps the newest list of worktrees when an older answer comes last', async () => {
+    const s = await loaded();
+    const real = MockDaemon.prototype.request.bind(d);
+    const old = deferred<unknown>();
+    let first = true;
+    vi.spyOn(d, 'request').mockImplementation((m: string, p: string, b?: unknown) => {
+      if (!first || !p.startsWith('/v1/review/worktrees')) return real(m, p, b) as never;
+      first = false;
+      return old.promise as never;
+    });
+    const late = s.loadScope();
+    await s.loadScope();
+    const shown = s.related;
+    old.resolve({ worktrees: [] });
+    await late;
+    expect(first).toBe(false);
+    expect(s.related).toBe(shown);
   });
 
   it('keeps the last diff on a failed reload but marks the review offline', async () => {
@@ -565,6 +617,16 @@ describe('ReviewStore drafts and comments', () => {
     const t = s.threads.find((x) => x.comments.some((c) => c.body === 'why?'))!;
     expect(t.status).toBe('pending');
     expect(reviewCounts.threads.get(t.id)?.status).toBe('pending');
+  });
+
+  it('keeps a comment started while another one is being saved', async () => {
+    const s = await loaded();
+    s.draft = draft('first');
+    const saving = s.addDraft();
+    s.draft = { ...draft('second'), anchor: 31, start: 31, end: 31 };
+    await saving;
+    expect(s.threads.some((t) => t.comments.some((c) => c.body === 'first'))).toBe(true);
+    expect(s.draft?.body).toBe('second');
   });
 
   it('ignores an empty draft and a second submit while the first is in flight', async () => {

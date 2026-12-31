@@ -4,6 +4,7 @@ use crate::procs::mem_bytes;
 use crate::registry::Registry;
 use crate::sys::CommandExt;
 use crate::sys::OpenOptionsExt;
+use crate::tmux::literal;
 use crate::util::{format_rfc3339, printable, shell_quote, ticket_exact};
 use crate::{scan, Ctx, Line};
 use serde_json::{json, Value};
@@ -271,10 +272,13 @@ fn terminate(_pid: u32, t: &std::sync::Arc<crate::term::Term>) -> bool {
 }
 
 fn record_held(ctx: &Ctx, reg: &Registry, l: &Line, pid: u32) -> Result<(), String> {
-    reg.set_mark(&l.id, "held_by_user", Some(&pid.to_string()))?;
-    reg.set_mark(&l.id, "state", Some(crate::wire::STATE_HELD))?;
-    reg.set_mark(&l.id, "held_at", Some(&format_rfc3339(ctx.now_ms)))?;
-    reg.set_mark(&l.id, "hold_pending", None)
+    let record = || {
+        reg.set_mark(&l.id, "held_by_user", Some(&pid.to_string()))?;
+        reg.set_mark(&l.id, "state", Some(crate::wire::STATE_HELD))?;
+        reg.set_mark(&l.id, "held_at", Some(&format_rfc3339(ctx.now_ms)))?;
+        reg.set_mark(&l.id, "hold_pending", None)
+    };
+    record().inspect_err(|_| revert_held(reg, l))
 }
 
 fn revert_held(reg: &Registry, l: &Line) {
@@ -508,22 +512,26 @@ fn execute_hold(
     let start = ctx.probe.info(pid).and_then(|i| i.start);
     let tree = descendants(ctx, pid);
     let mut done = vec![];
+    let prev_remain = tmux.pane_option(pane, "remain-on-exit");
+    let restore_remain = || tmux.set_pane_option(pane, "remain-on-exit", prev_remain.as_deref());
+    let undo = || {
+        revert_held(reg, l);
+        let _ = tmux.set_pane_option(pane, "@sb_held", None);
+        let _ = restore_remain();
+    };
     record_held(ctx, reg, l, pid)?;
     done.push(format!("recorded {} as held(user)", l.id));
-    tmux.set_pane_option(pane, "@sb_held", Some(&l.id))?;
+    tmux.set_pane_option(pane, "@sb_held", Some(&l.id))
+        .and_then(|_| tmux.set_pane_option(pane, "remain-on-exit", Some("on")))
+        .inspect_err(|_| undo())?;
     done.push(format!("set @sb_held on {pane}"));
-    let prev_remain = tmux.pane_option(pane, "remain-on-exit");
-    tmux.set_pane_option(pane, "remain-on-exit", Some("on"))?;
-    let restore_remain = || tmux.set_pane_option(pane, "remain-on-exit", prev_remain.as_deref());
     let killed = crate::exec::output_within(
         std::process::Command::new("kill").args(["-TERM", &pid.to_string()]),
         crate::exec::PROBE_TIMEOUT,
     )
     .is_ok_and(|o| o.status.success());
     if !killed || !wait_exit(ctx, pid, &start) {
-        revert_held(reg, l);
-        let _ = tmux.set_pane_option(pane, "@sb_held", None);
-        let _ = restore_remain();
+        undo();
         return Err(format!(
             "agent pid {pid} did not exit; reverted the registry and the pane option"
         ));
@@ -533,7 +541,8 @@ fn execute_hold(
     let now = tmux.panes().into_iter().find(|p| p.id == pane);
     let stub = stub_command(ctx, &l.id);
     let cwd = if l.cwd_missing { "/" } else { l.cwd.as_str() };
-    let mut args = vec!["respawn-pane", "-t", pane, "-c", cwd];
+    let dir = literal(cwd);
+    let mut args = vec!["respawn-pane", "-t", pane, "-c", &dir];
     let env_state = format!("OVERSEER_STATE_DIR={}", ctx.state_dir.display());
     let env_sock = tmux
         .socket
@@ -546,13 +555,13 @@ fn execute_hold(
     match now {
         Some(p) if p.dead => {
             args.push(&stub);
-            tmux.ok(&args)?;
+            tmux.ok(&args).inspect_err(|_| drop(restore_remain()))?;
             done.push(format!("started the held stub in {pane}"));
         }
         Some(p) if ctx.probe.children(p.pid).is_empty() => {
             args.insert(1, "-k");
             args.push(&stub);
-            tmux.ok(&args)?;
+            tmux.ok(&args).inspect_err(|_| drop(restore_remain()))?;
             done.push(format!(
                 "replaced the idle shell in {pane} with the held stub"
             ));
@@ -1155,20 +1164,21 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
     let cmd = format!("{}; {}", plan.command(), crate::util::SHELL_FALLBACK);
+    let dir = literal(&plan.cwd);
     match plan.r#where {
         "tmux-pane" => {
             let pane = plan.pane.clone().unwrap_or_default();
-            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &dir, &cmd])?;
             tmux.set_pane_option(&pane, "@sb_held", None)?;
             plan.session = tmux.session_of(&pane);
         }
         "tmux-window" => {
             let name = l.ticket.clone().unwrap_or_else(|| l.agent.to_string());
-            tmux.ok(&["new-window", "-n", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-window", "-n", &literal(&name), "-c", &dir, &cmd])?;
         }
         "tmux-session" => {
             let name = format!("sb-{}", &l.id[l.id.len().saturating_sub(6)..]);
-            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &dir, &cmd])?;
             plan.session = Some(name);
         }
         _ => {

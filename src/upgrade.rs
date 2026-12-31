@@ -59,6 +59,16 @@ pub struct SavedTerm {
     pub agent_pending: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub asks: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub burst_ms: i64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub submit_ms: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prompted: bool,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 pub fn version_json() -> Value {
@@ -656,6 +666,9 @@ mod tests {
             unsent_loose: false,
             agent_pending: false,
             asks: false,
+            burst_ms: 0,
+            submit_ms: 0,
+            prompted: false,
         };
         let want: Value = serde_json::from_str(FULL_TERM).unwrap();
         assert_eq!(serde_json::to_value(&st).unwrap(), want);
