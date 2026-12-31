@@ -127,11 +127,12 @@ impl Draft {
             b'\r' if !self.paste && (matches!(word, b'@' | b'/') || last == b'\\') => {
                 self.loose = true;
             }
+            // Some agents delete only the current line, or only what is before the cursor.
             b'\r' | 0x03 | 0x15 if !self.paste => {
                 self.count = 0;
                 self.words.clear();
                 self.unknown = false;
-                self.loose = false;
+                self.loose = c == 0x15;
             }
             0x08 | 0x7f => {
                 self.count = self.count.saturating_sub(1);
@@ -210,6 +211,12 @@ mod tests {
         assert!(d.loose(), "an agent can keep the text before the slash");
         d.feed(b"\r");
         assert!(!d.loose());
+        for clear in [&b"one\x15"[..], b"one\x1b[117;5u"] {
+            d.feed(clear);
+            assert!(d.loose(), "an agent can keep the other lines");
+            d.feed(b"\x03");
+            assert!(!d.loose());
+        }
     }
 
     #[test]

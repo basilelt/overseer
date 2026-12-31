@@ -48,12 +48,22 @@ impl Drop for Typing<'_> {
     }
 }
 
-fn deliver_job(q: &Job, ch: &Channel, tmux: Option<&Tmux>, buffer: &str) -> Result<(), SendError> {
+fn deliver_job(
+    q: &Job,
+    ch: &Channel,
+    tmux: Option<&Tmux>,
+    buffer: &str,
+    again: bool,
+) -> Result<(), SendError> {
     let _typing = Typing(q);
+    if let Some(why) = again.then(|| deliver::still_held(ch, tmux)).flatten() {
+        return Err(SendError::NotReady(why));
+    }
     deliver::active().and_then(|_active| {
         let r = deliver::send_job(ch, &q.text, tmux, buffer, &q.id);
         if !matches!(r, Err(SendError::NotReady(_))) {
             QUEUE.take(q);
+            crate::pasted::done_in(&ch.label(), &q.id);
         }
         r
     })
@@ -238,7 +248,7 @@ pub fn post(ctx: &Ctx, b: &Value) -> Res<Value> {
             jobs.push((
                 results.len(),
                 std::thread::spawn(move || match queue {
-                    true => deliver_job(&job, &ch, tmux.as_ref(), &buffer),
+                    true => deliver_job(&job, &ch, tmux.as_ref(), &buffer, false),
                     false => deliver::send(&ch, &job.text, tmux.as_ref(), &buffer),
                 }),
             ));
@@ -310,10 +320,12 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                 let buffer = format!("sb-{}-q{i}", q.id);
                 let q = q.clone();
                 start(&q);
-                std::thread::spawn(move || match deliver_job(&q, &ch, tmux.as_ref(), &buffer) {
-                    Ok(()) => delivered(&q, "sent", None),
-                    Err(SendError::NotReady(_)) => {}
-                    Err(e) => delivered(&q, "dropped", Some(&e.to_string())),
+                std::thread::spawn(move || {
+                    match deliver_job(&q, &ch, tmux.as_ref(), &buffer, true) {
+                        Ok(()) => delivered(&q, "sent", None),
+                        Err(SendError::NotReady(_)) => {}
+                        Err(e) => delivered(&q, "dropped", Some(&e.to_string())),
+                    }
                 });
                 return true;
             }

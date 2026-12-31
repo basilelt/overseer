@@ -127,10 +127,11 @@ pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
                 crate::typed::add(std::slice::from_ref(&m.id));
             }
         };
+        crate::pasted::done(&m.id);
     }
 }
 
-/// The agent got these messages with its first prompt.
+/// The agent got these texts, though the daemon that typed them did not write it down.
 pub fn typed(dir: &Path, ids: &[String]) {
     crate::typed::add(ids);
     let Ok(reg) = Registry::open(dir) else {
@@ -147,6 +148,7 @@ pub fn typed(dir: &Path, ids: &[String]) {
                 m.delivered = true;
                 publish("task.message", json!({"message": m.to_json()}));
             }
+            Ok(None) if id.starts_with("review:") || crate::review::is_queued(&reg, id) => {}
             Ok(None) => crate::typed::remove(id),
             Err(_) => {}
         }
@@ -494,7 +496,11 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
     }
     if let Some(term) = target.live_term() {
         m.held = hand_over(reg, id, &term, Some(&m.id)).err();
-        m.delivered = m.held.is_none();
+        // Another sender can have handed this one over before a later one was held.
+        m.delivered = m.held.is_none() || !undelivered(reg, id)?.iter().any(|w| w.id == m.id);
+        if m.delivered {
+            m.held = None;
+        }
     }
     publish("task.message", json!({"message": m.to_json()}));
     Ok(m)

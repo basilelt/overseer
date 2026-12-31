@@ -617,10 +617,31 @@ fn type_in(
 ) -> Result<(), SendError> {
     let _active = active()?;
     let r = put_and_enter(ch, who, text, tmux, buffer, job, startup);
-    if !matches!(&r, Err(SendError::NotReady(_))) {
+    // A daemon that ends before it wrote down that a job is delivered must leave a trace of it.
+    let kept = r.is_ok() && job.is_some_and(|j| j != FIRST);
+    if !kept && !matches!(&r, Err(SendError::NotReady(_))) {
         pasted::forget(&ch.label());
     }
     r
+}
+
+/// A text the agent took just before the last daemon ended, which could not write it down, counts
+/// as delivered.
+pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) {
+    let Some(p) = pasted::last_entered(&format!("term:{term}")) else {
+        return;
+    };
+    let Some(job) = p.job.filter(|j| j != FIRST) else {
+        return;
+    };
+    let got = match agent.and_then(|a| a.transcript) {
+        Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
+        None => true,
+    };
+    if let (true, Some(dir)) = (got, first::dir()) {
+        crate::task_agents::typed(&dir, std::slice::from_ref(&job));
+    }
+    pasted::done(&job);
 }
 
 // The agent can open a dialog between the paste and the Enter, and an Enter would answer it.
@@ -919,7 +940,7 @@ pub fn resume_first() {
 pub fn unfinished(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) -> Option<First> {
     let first = first::get(term)?;
     let got = match agent.and_then(|a| a.transcript) {
-        Some(_) => transcript.is_some_and(|t| first::said(t, &first.text, first.at_ms)),
+        Some(_) => transcript.is_some_and(|t| first::said(t, &first.text, first.at_ms, false)),
         None => pasted::was_entered(&format!("term:{term}"), FIRST),
     };
     if !got {
@@ -1888,5 +1909,37 @@ take() { rd >/dev/null; echo "$a" >> got; }
         assert!(!q.contains("a") && q.contains("b"));
         q.remove("b");
         assert!(!q.contains("b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_that_ctrl_u_deletes_only_in_part_still_holds_a_message() {
+        for (tag, keys, seen, left) in [
+            (
+                "ctrlu-cursor",
+                "fix the bug\x1b[H\x15",
+                "bug",
+                "fix the bug",
+            ),
+            (
+                "ctrlu-line",
+                "\x1b[200~first line of mine\nsecond\x1b[201~\x15",
+                "mine",
+                "first line of mine",
+            ),
+        ] {
+            let f = Fake::of(
+                "gemini",
+                tag,
+                &format!("{HINT} rd >/dev/null; p '{left}'; b=$(rd); echo \"$b\" >> got"),
+            );
+            wait_screen(&f.t, "Type here");
+            f.t.input(keys.as_bytes()).unwrap();
+            wait_screen(&f.t, seen);
+            assert!(
+                matches!(f.send(ONE), Err(SendError::NotReady(BOX_FULL))),
+                "{tag}"
+            );
+        }
     }
 }

@@ -318,6 +318,11 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
         .optional())
 }
 
+pub fn is_queued(reg: &Registry, id: &str) -> bool {
+    let sql = "SELECT 1 FROM review_deliveries WHERE id = ?1 AND status = 'queued'";
+    reg.conn.query_row(sql, [id], |_| Ok(())).is_ok()
+}
+
 pub fn to_json(reg: &Registry, t: &Thread) -> Res<Value> {
     let cs: Vec<Value> = comments(reg, &t.id)?
         .iter()
@@ -1469,10 +1474,14 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
     // The agent has the text: only the row is left to write, on a later tick.
     let unmarked = st == "delivered" && saved.is_err();
     if unmarked && !crate::typed::add(&[id.to_string()]) {
+        crate::pasted::done(id);
         return true;
     }
     if !unmarked && st == "delivered" {
         crate::typed::remove(id);
+    }
+    if st == "delivered" {
+        crate::pasted::done(id);
     }
     if let Ok(Some(d)) = delivery_json(reg, id) {
         publish("review.delivery", json!({"delivery": d, "worktree": wt}));

@@ -513,6 +513,9 @@ pub(crate) fn save_changed(
             ),
         ));
     }
+    if before.status != t.status {
+        crate::typed::remove_all(&format!("review:{}:", t.id));
+    }
     *t = get(reg, &t.id)?;
     published(t, station);
     Ok(())
@@ -1573,7 +1576,8 @@ fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
     let hash = crate::util::fnv1a(text.as_bytes());
     let key = format!("review:{id}:{}:{hash:x}", term.info().id);
     if !crate::typed::has(&key) {
-        crate::deliver::send(&crate::deliver::Channel::Term(term), text, None, "")?;
+        let ch = crate::deliver::Channel::Term(term);
+        crate::deliver::send_job(&ch, text, None, "", &key)?;
     }
     Ok(key)
 }
@@ -1649,7 +1653,7 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
                 t.term_id = Some(term.info().id);
                 let key = tell_once(term, id, &text)?;
                 if let Some(now) = moved_while_told(&reg, &before) {
-                    crate::typed::remove(&key);
+                    crate::pasted::done(&key);
                     out["task"] = now.to_json(&ctx.config.station_id);
                     return Ok(out);
                 }
@@ -1664,7 +1668,7 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
                 if let Some(m) = m {
                     let key = tell_once(term, id, m)?;
                     if let Some(now) = moved_while_told(&reg, &before) {
-                        crate::typed::remove(&key);
+                        crate::pasted::done(&key);
                         out["task"] = now.to_json(&ctx.config.station_id);
                         return Ok(out);
                     }
@@ -1715,9 +1719,11 @@ pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approvi
     }
     if let Err(e) = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review) {
         crate::typed::add(told.as_slice());
+        told.iter().for_each(|k| crate::pasted::done(k));
         return Err(e);
     }
     crate::typed::remove_all(&format!("review:{id}:"));
+    told.iter().for_each(|k| crate::pasted::done(k));
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }

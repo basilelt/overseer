@@ -102,31 +102,48 @@ pub fn forget(term: &str) {
 const HEAD: u64 = 16 << 20;
 
 /// Whether the user said this text in a session's transcript. The folder and the branch written
-/// there are named after the task, so only what the user said counts. A first prompt is near the start.
-pub fn said(transcript: &Path, text: &str, since_ms: i64) -> bool {
+/// there are named after the task, so only what the user said counts. A first prompt is near the
+/// start, and any later text near the end.
+pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool {
     use crate::pasted::squash;
-    use std::io::Read;
-    // A command is written there as the text it stands for.
-    if text.starts_with('/') {
-        return true;
-    }
+    use std::io::{Read, Seek, SeekFrom};
     let file = match transcript.is_dir() {
         true => transcript.join("messages.jsonl"),
         false => transcript.to_path_buf(),
     };
     let mut raw = vec![];
-    let read = std::fs::File::open(file).and_then(|f| f.take(HEAD).read_to_end(&mut raw));
+    let read = std::fs::File::open(file).and_then(|mut f| {
+        let len = f.metadata()?.len();
+        if lately && len > HEAD {
+            f.seek(SeekFrom::Start(len - HEAD))?;
+        }
+        f.take(HEAD).read_to_end(&mut raw)
+    });
     if read.is_err() {
         return false;
     }
-    fn is(said: &str, want: &str) -> bool {
+    // Claude writes a command there as its name and what follows it.
+    fn command(said: &str) -> Option<String> {
+        let part = |tag: &str| {
+            let (_, rest) = said.split_once(&format!("<{tag}>"))?;
+            Some(rest.split_once(&format!("</{tag}>"))?.0)
+        };
+        let args = part("command-args").unwrap_or_default();
+        Some(format!("{} {args}", part("command-name")?))
+    }
+    fn is(said: &str, text: &str) -> bool {
+        let want = &squash(text);
+        if said.trim_start().starts_with('<') && !text.trim_start().starts_with('<') {
+            return text.starts_with('/') && command(said).is_some_and(|c| squash(&c) == *want);
+        }
         let text = squash(said);
-        text == want
-            || (want.chars().count() >= 12 && (text.starts_with(want) || text.ends_with(want)))
+        text == *want
+            || (want.chars().count() >= 12
+                && (text.starts_with(want.as_str()) || text.ends_with(want.as_str())))
     }
     fn holds(v: &Value, want: &str, since_ms: i64, user: bool) -> bool {
         match v {
-            Value::String(s) => user && !s.trim_start().starts_with('<') && is(s, want),
+            Value::String(s) => user && is(s, want),
             Value::Array(a) => a.iter().any(|v| holds(v, want, since_ms, user)),
             Value::Object(o) => {
                 let kind = |k: &str| o.get(k).and_then(Value::as_str);
@@ -151,14 +168,18 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64) -> bool {
             _ => false,
         }
     }
-    let (raw, want) = (String::from_utf8_lossy(&raw), squash(text));
-    let json = |s: &str| serde_json::from_str(s).is_ok_and(|v| holds(&v, &want, since_ms, false));
+    let raw = String::from_utf8_lossy(&raw);
+    let json = |s: &str| serde_json::from_str(s).is_ok_and(|v| holds(&v, text, since_ms, false));
     raw.lines().any(json) || json(&raw)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn said(f: &Path, text: &str, since_ms: i64) -> bool {
+        super::said(f, text, since_ms, false)
+    }
 
     #[test]
     fn a_text_is_found_in_what_the_user_said_whatever_the_layout() {
@@ -169,7 +190,7 @@ mod tests {
         let f = dir.join("messages.jsonl");
         assert!(!said(&f, text, 0));
         std::fs::write(&f, "{\"type\":\"system\"}\nnot json\n").unwrap();
-        assert!(!said(&f, text, 0) && said(&f, "/review", 0));
+        assert!(!said(&f, text, 0) && !said(&f, "/review", 0));
         let typed = format!("{text}\n");
         for line in [
             json!({"type": "user", "cwd": "/w", "message": {"role": "user", "content": typed}}),
@@ -188,6 +209,51 @@ mod tests {
             assert!(said(&f, text, 0), "{line}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_that_starts_like_a_command_or_a_tag_counts_only_once_it_is_there() {
+        use serde_json::json;
+        let f = std::env::temp_dir().join(format!("sb-said-cmd-{}", std::process::id()));
+        let write = |s: &str| {
+            let v = json!({"type": "user", "message": {"role": "user", "content": s}});
+            std::fs::write(&f, v.to_string()).unwrap();
+        };
+        write("hello");
+        assert!(!said(&f, "/settings page crashes on load", 0));
+        assert!(!said(&f, "<Button> does nothing", 0));
+        write("/settings page crashes on load");
+        assert!(said(&f, "/settings page crashes on load", 0));
+        write("<Button> does nothing");
+        assert!(said(&f, "<Button> does nothing", 0));
+        write("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the login</command-args>");
+        assert!(said(&f, "/review the login", 0));
+        assert!(!said(&f, "/review", 0) && !said(&f, "review the login", 0));
+        write("<command-name>/review</command-name>");
+        assert!(said(&f, "/review", 0));
+        std::fs::remove_file(f).unwrap();
+    }
+
+    #[test]
+    fn a_later_text_is_searched_near_the_end_of_a_long_transcript() {
+        use serde_json::json;
+        use std::io::Write;
+        let f = std::env::temp_dir().join(format!("sb-said-long-{}", std::process::id()));
+        let user = |s: &str| json!({"type": "user", "message": {"role": "user", "content": s}});
+        let mut w = std::fs::File::create(&f).unwrap();
+        writeln!(w, "{}", user("the first words")).unwrap();
+        let filler = format!("{{\"x\":\"{}\"}}\n", "y".repeat(1 << 20));
+        for _ in 0..17 {
+            w.write_all(filler.as_bytes()).unwrap();
+        }
+        writeln!(w, "{}", user("the last words")).unwrap();
+        for (lately, there, gone) in [
+            (false, "the first words", "the last words"),
+            (true, "the last words", "the first words"),
+        ] {
+            assert!(super::said(&f, there, 0, lately) && !super::said(&f, gone, 0, lately));
+        }
+        std::fs::remove_file(f).unwrap();
     }
 
     #[test]

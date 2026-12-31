@@ -490,6 +490,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let written = agent
             .zip(s.session.as_deref())
             .and_then(|(a, sid)| transcript(a.id, sid));
+        crate::deliver::settle_taken(&s.id, agent, written.as_deref());
         let Some(first) = crate::deliver::unfinished(&s.id, agent, written.as_deref()) else {
             continue;
         };

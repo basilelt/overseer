@@ -733,3 +733,140 @@ fn a_message_sent_back_again_after_a_failed_save_is_typed_once() {
     app.ok("POST", &format!("{path}/review"), back);
     wait(|| times(&app, &l, "one more thing") == 2);
 }
+
+/// Runs `act` and gives the records of the text that was entered meanwhile, as a daemon that ends
+/// right then leaves them.
+fn entered_while(app: &App, words: &str, act: impl FnOnce() + Send) -> String {
+    let path = app.fx.state.join("deliveries.json");
+    std::thread::scope(|s| {
+        s.spawn(act);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match std::fs::read_to_string(&path) {
+                Ok(v) if v.contains("\"entered\":true") && v.contains(words) => return v,
+                v => assert!(std::time::Instant::now() < end, "{words}: {v:?}"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    })
+}
+
+#[test]
+fn texts_the_agent_took_right_before_a_crash_are_not_typed_again() {
+    let mut app = App::with_env(
+        "ready-taken-late",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_SAID", "1"), ("SB_STUB_PASTE", "1")],
+    );
+    let t = started(&app, "worker");
+    let (id, path) = (text(&t["id"]), format!("/v1/tasks/{}", text(&t["id"])));
+    let records = app.fx.state.join("deliveries.json");
+    let mark = "UPDATE task_messages SET delivered = 0";
+
+    let kept = entered_while(&app, "only once", || {
+        app.ok(
+            "POST",
+            &format!("{path}/messages"),
+            json!({"body": "only once"}),
+        );
+    });
+    assert_eq!(got(&app, &path, "only once"), 1);
+    app.kill_daemon();
+    std::fs::write(&records, &kept).unwrap();
+    sql(&app, mark);
+    app.crash_and_restart();
+    let marked =
+        |app: &App| app.ok("GET", &format!("{path}/messages"), Value::Null)[0]["delivered"] == true;
+    wait(|| marked(&app));
+    pause();
+    let l = text(&app.ok("GET", &path, Value::Null)["lineId"]);
+    assert_eq!(got(&app, &path, "only once"), 0, "{}", screen(&app, &l));
+    assert!(!app.fx.state.join("typed.json").exists());
+
+    app.kill_daemon();
+    std::fs::write(&records, kept.replace("only once", "never seen")).unwrap();
+    sql(
+        &app,
+        &format!("{mark}; UPDATE task_messages SET body = 'never seen'"),
+    );
+    app.crash_and_restart();
+    wait(|| got(&app, &path, "never seen") == 1);
+    wait(|| marked(&app));
+
+    let wt = text(&app.task(&id)["worktreePath"]);
+    std::fs::write(std::path::Path::new(&wt).join("a.txt"), "one\nzzz\n").unwrap();
+    app.ok("GET", &format!("/v1/review?task={id}"), Value::Null);
+    let note = json!({"taskId": id, "path": "a.txt", "line": 2, "body": "Spell it"});
+    app.ok("POST", "/v1/review/comments", note);
+    let before = std::sync::Mutex::new(String::new());
+    let kept = entered_while(&app, "Code review", || {
+        let ask = json!({"taskId": id, "kind": "request_changes"});
+        let r = app.ok("POST", "/v1/review/submit", ask);
+        *before.lock().unwrap() = text(&r["text"]);
+    });
+    wait(|| got(&app, &path, "Code review") == 1);
+    app.kill_daemon();
+    std::fs::write(&records, kept).unwrap();
+    let text_ = before.into_inner().unwrap().replace('\'', "''");
+    sql(
+        &app,
+        &format!("UPDATE review_deliveries SET status = 'queued', text = '{text_}'"),
+    );
+    app.crash_and_restart();
+    let queued = || {
+        let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+        db.query_row("SELECT status FROM review_deliveries", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    wait(|| queued() == "delivered");
+    pause();
+    assert_eq!(got(&app, &path, "Code review"), 0);
+}
+
+#[test]
+fn a_held_first_prompt_that_starts_with_a_slash_is_typed_after_a_crash() {
+    let mut app = App::with_env(
+        "ready-slash",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_LAZY", "1"), ("SB_STUB_SAID", "1")],
+    );
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let title = "/settings crash";
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": title, "project": wt, "agent": "claude"}),
+    );
+    let path = format!("/v1/tasks/{}", text(&t["id"]));
+    let early = json!({"body": "early message"});
+    app.ok("POST", &format!("{path}/messages"), early);
+    let t = app.ok("POST", &format!("{path}/start"), json!({}));
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    read_until(&mut ws, "❯");
+    send(&mut ws, "multiask\r");
+    read_until(&mut ws, "Enter to select");
+    pause();
+    drop(ws);
+    app.crash_and_restart();
+    wait(|| got(&app, &path, title) == 1);
+    assert_eq!(got(&app, &path, "early message"), 1);
+}
+
+#[test]
+fn feedback_sent_back_after_the_task_was_moved_by_hand_is_not_dropped() {
+    let app = App::new("ready-moved-by-hand", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    refuse(&app, "tasks", "NEW.status = 'in_progress'");
+    let back = json!({"action": "reject", "message": "one more thing"});
+    let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+    assert_eq!(code, 500, "{v}");
+    sql(&app, "DROP TRIGGER nope");
+    app.ok("PATCH", &path, json!({"status": "in_progress"}));
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    app.ok("POST", &format!("{path}/review"), back);
+    wait(|| times(&app, &l, "one more thing") == 2);
+}
