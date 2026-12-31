@@ -2460,7 +2460,7 @@ PR reviews") or, on the phone, More → PR reviews.
   and lists every changed file. No dialog means that nothing was found among the agent files and
   the code they start by name; it is no proof that the pull request cannot run code, for example
   through the project's own tests or build. Unless you let that run approve on its own, the agent still asks before it
-  runs a command.
+  runs a command itself, but hooks and MCP servers start without asking.
 - The agent reads the description and the diff, reviews correctness, security and tests, and
   writes its findings in the chat. It is told never to post, approve, request changes, commit or
   push on its own: it waits for you to say what to post, then uses `gh pr review` for the summary
