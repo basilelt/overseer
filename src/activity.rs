@@ -196,13 +196,7 @@ pub fn edit_stats(agent: &str, path: &Path) -> HashMap<String, (u32, u32)> {
 
 fn transcripts(path: &Path) -> Vec<std::path::PathBuf> {
     let mut files = vec![path.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(crate::claude::subagents_dir(path)) {
-        files.extend(
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "jsonl")),
-        );
-    }
+    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
     files
 }
 
@@ -293,8 +287,7 @@ thread_local! {
 
 pub fn spend(agent: &str, path: &Path) -> Option<Spend> {
     let mut out: Option<Spend> = None;
-    let mut files = vec![path.to_path_buf()];
-    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
+    let files = transcripts(path);
     for (i, f) in files.iter().enumerate() {
         let Some(s) = with_state(agent, f, |st| st.spend.clone()) else {
             continue;
@@ -712,12 +705,16 @@ impl State {
                 self.todos.clear();
             }
         }
-        self.first(s);
+        self.first(s, human);
     }
 
-    fn first(&mut self, s: &str) {
+    fn first(&mut self, s: &str, typed: bool) {
         if self.first_prompt.is_none() {
-            self.first_prompt = crate::naming::clean_prompt(s);
+            self.first_prompt = if typed {
+                crate::naming::clean_typed(s)
+            } else {
+                crate::naming::clean_prompt(s)
+            };
         }
     }
 
@@ -953,7 +950,7 @@ impl State {
                 for c in p["content"].as_array().into_iter().flatten() {
                     let t = c["text"].as_str().unwrap_or("");
                     match p["role"].as_str() {
-                        Some("user") => self.first(t),
+                        Some("user") => self.first(t, false),
                         Some("assistant") => self.text(t),
                         _ => {}
                     }
@@ -1168,6 +1165,8 @@ mod tests {
             left("f.jsonl", done.clone() + &typed(json!([{"type": "image"}]))),
             0
         );
+        let quoted = json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": "[Request interrupted by user] shows twice"}});
+        assert_eq!(left("quoted.jsonl", done.clone() + &line(quoted)), 0);
         let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
         assert_eq!(left("g.jsonl", done.clone() + &line(summary)), 2);
         let queued = |mode: &str, meta: bool| {
@@ -1597,6 +1596,29 @@ mod tests {
     }
 
     #[test]
+    fn what_an_agent_tells_itself_in_a_tag_is_not_the_title() {
+        let dir = tmp_dir("naming-tags");
+        let path = dir.join("t.jsonl");
+        let typed = "<task>fix the login</task>";
+        for own in ["codex_internal_context", "realtime_delegation"] {
+            let own = format!("<{own}>\nContinue\n</{own}>");
+            let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": own}]}});
+            let event =
+                json!({"type": "event_msg", "payload": {"type": "user_message", "message": own}});
+            std::fs::write(&path, format!("{item}\n{event}\n")).unwrap();
+            let v = activity("codex", &path, None).unwrap();
+            assert_eq!((&v["title"], &v["goal"]), (&Value::Null, &Value::Null));
+        }
+        for (kind, title) in [("human", json!("fix the login")), ("peer", Value::Null)] {
+            let v =
+                json!({"type": "user", "origin": {"kind": kind}, "message": {"content": typed}});
+            let p = dir.join(kind);
+            std::fs::write(&p, format!("{v}\n")).unwrap();
+            assert_eq!(activity("claude", &p, None).unwrap()["title"], title);
+        }
+    }
+
+    #[test]
     fn title_from_a_heading_prompt_drops_markers_and_keeps_html_text() {
         let dir = tmp_dir("naming-heading");
         let path = dir.join("t.jsonl");
@@ -1708,6 +1730,19 @@ mod tests {
         assert_eq!(v["cost"], 20.5);
         assert_eq!(v["models"][0]["model"], "claude-opus-5-5");
         assert_eq!(v["model"], "claude-opus-5-5");
+    }
+
+    #[test]
+    fn files_edited_by_nested_sub_agents_are_touched_by_the_session() {
+        let d = tmp_dir("touched-nested");
+        let f = d.join("s.jsonl");
+        std::fs::write(&f, "").unwrap();
+        let wf = d.join("s").join("subagents").join("workflows").join("wf_1");
+        std::fs::create_dir_all(&wf).unwrap();
+        let edit = json!({"type": "assistant", "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/w/deep.rs", "old_string": "a", "new_string": "b"}}]}});
+        std::fs::write(wf.join("agent-b.jsonl"), format!("{edit}\n")).unwrap();
+        assert_eq!(touched("claude", &f).0, ["/w/deep.rs"]);
     }
 
     #[test]

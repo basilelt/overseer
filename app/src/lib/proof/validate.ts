@@ -93,7 +93,7 @@ export interface AttachArgs {
   ext: string;
 }
 
-export function checkAttach(body: unknown, files: Record<string, number>): AttachArgs & { size: number } {
+export function checkAttach(body: unknown, files: Record<string, number>, worktree = '/tmp'): AttachArgs & { size: number } {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const raw = typeof b.path === 'string' && b.path ? b.path : '';
   if (!raw) throw bad('path required');
@@ -104,6 +104,9 @@ export function checkAttach(body: unknown, files: Record<string, number>): Attac
   if (!mimeOf(ext)) throw bad('a proof is a png, jpg, gif, webp, webm or mp4 file');
   const size = files[raw];
   if (size === undefined) throw bad(`${raw}: no such file`);
+  if (!raw.startsWith('/tmp/') && !raw.startsWith(`${worktree}/`)) {
+    throw new DaemonError(403, `${raw} is outside the task's worktree and the temporary directory: copy the file into ${worktree} and attach the copy`);
+  }
   if (size === 0) throw bad('the file is empty');
   if (size > MAX_FILE) throw new DaemonError(413, 'a proof file may not exceed 8 MB');
   return { path: raw, ext, size, name: cleanText(b.name, 80) ?? base.slice(0, dot > 0 ? dot : undefined), note: cleanText(b.note, 500) };

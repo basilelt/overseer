@@ -440,6 +440,10 @@ fn terms(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
 fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Value)> {
     use crate::tasks;
     let st = ctx.config.station_id.as_str();
+    let from = r.param("from");
+    if let Err((code, e)) = crate::task_agents::check_read(ctx, r, segs) {
+        return Some(err(code, e));
+    }
     Some(match (r.method.as_str(), segs) {
         ("GET", ["v1", "tasks"]) => {
             let project = r.param("project");
@@ -450,11 +454,9 @@ fn tasks(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u16, Va
                 .unwrap_or_default();
             res(
                 200,
-                crate::registry::db(ctx)
-                    .and_then(|reg| tasks::all(&reg))
+                crate::task_agents::list_tasks(ctx, from.as_deref(), project.as_deref())
                     .map(|ts| {
                         ts.iter()
-                            .filter(|t| project.as_ref().is_none_or(|p| *p == t.project))
                             .filter(|t| wanted.is_empty() || wanted.contains(&t.status.as_str()))
                             .map(|t| t.to_json(st))
                             .collect()
@@ -799,6 +801,14 @@ fn activity(ctx: &Ctx, r: &Request, id: &str) -> (u16, Value) {
         Ok(l) => l,
         Err(e) => return err(404, e),
     };
+    if let Some(from) = r.param("from") {
+        let scoped = crate::registry::db(ctx)
+            .and_then(|reg| crate::task_agents::scope(ctx, &reg, Some(&from)))
+            .and_then(|s| s.map_or(Ok(()), |s| s.read_line(l)));
+        if let Err((code, e)) = scoped {
+            return err(code, e);
+        }
+    }
     let since = match r.param("since") {
         None => None,
         Some(s) => match crate::util::parse_rfc3339(&s) {
@@ -1040,9 +1050,9 @@ pub fn handle(ctx: &Ctx, r: &Request) -> (u16, Value) {
             Ok(lines) => {
                 let filter = crate::LineFilter::new(
                     r.is_true("all"),
-                    q(r, "ticketKey"),
-                    q(r, "repo"),
-                    q(r, "state"),
+                    r.param("ticketKey").as_deref(),
+                    r.param("repo").as_deref(),
+                    r.param("state").as_deref(),
                 );
                 let v: Vec<Value> = lines
                     .iter()
@@ -1469,7 +1479,7 @@ fn watch_transcripts(claude_dir: PathBuf, codex_dir: PathBuf, gemini_dir: PathBu
     loop {
         std::thread::sleep(Duration::from_millis(if quiet { 1000 } else { 250 }));
         let lines = WATCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let watched = crate::board::subscribers() > 0;
+        let watched = crate::board::clients() > 0;
         quiet = lines.is_empty() || !watched;
         if watched && crate::usage::tap_changed(&state_dir, &mut tap_seen) {
             crate::usage::poke(false);
