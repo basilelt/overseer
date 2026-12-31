@@ -1560,6 +1560,44 @@ fn an_admin_lists_users_and_webhooks_without_their_secrets() {
 }
 
 #[test]
+fn the_hello_reply_names_the_last_update_that_was_applied() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let hello = || srv.station("vm", &t).unwrap().hello("vm", 0);
+    let mut s = srv.station("vm", &t).unwrap();
+    assert!(s.hello("vm", 0).get("mark").is_none());
+    s.send(json!({ "kind": "snapshot", "seq": 1, "mark": 11, "lines": [] }));
+    assert_eq!(s.recv()["seq"], 1);
+    s.send(json!({ "kind": "delta", "seq": 2, "mark": 22, "upsert": [] }));
+    assert_eq!(s.recv()["seq"], 2);
+    s.send(json!({ "kind": "delta", "seq": 2, "mark": 33, "upsert": [] }));
+    assert_eq!(s.recv()["seq"], 2);
+    let ack = hello();
+    assert_eq!((&ack["seq"], &ack["mark"]), (&json!(2), &json!(22)));
+    let send = |frame: Value| {
+        let mut s = srv.station("vm", &t).unwrap();
+        s.hello("vm", 2);
+        s.send(frame.clone());
+        assert_eq!(s.recv()["seq"], frame["seq"]);
+    };
+    send(json!({ "kind": "delta", "seq": 3, "upsert": [] }));
+    assert!(hello().get("mark").is_none(), "a station that sends none");
+    send(json!({ "kind": "snapshot", "seq": 9, "mark": 99, "lines": [] }));
+    assert_eq!(hello()["mark"], 99);
+    send(json!({ "kind": "snapshot", "seq": 9, "lines": [] }));
+    assert!(hello().get("mark").is_none(), "the same seq again");
+    send(json!({ "kind": "delta", "seq": 10, "mark": 100, "upsert": [] }));
+    assert_eq!(hello()["mark"], 100);
+    srv.db()
+        .execute("UPDATE stations SET last_seq = 11", [])
+        .unwrap();
+    assert!(
+        hello().get("mark").is_none(),
+        "an older api applied one since"
+    );
+}
+
+#[test]
 fn a_result_is_announced_and_confirmed_only_once_it_is_stored() {
     let srv = Srv::start();
     let t = srv.enrol("vm", "vm");
