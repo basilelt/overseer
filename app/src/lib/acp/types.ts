@@ -47,6 +47,8 @@ export interface AcpSession {
   state: AcpState;
   needsInput?: boolean;
   error?: string | null;
+  turnError?: string | null;
+  unsent?: string | null;
   title?: string | null;
   agentInfo?: { name?: string; version?: string } | null;
   authMethods?: AcpAuthMethod[] | null;
@@ -95,10 +97,11 @@ export type AcpToolContent =
 export interface AcpEvent {
   seq: number;
   at?: number;
-  t: 'state' | 'prompt' | 'update' | 'permission' | 'permission_resolved' | 'turn_end' | 'notice' | 'error' | string;
+  t: 'state' | 'prompt' | 'update' | 'permission' | 'permission_resolved' | 'turn_end' | 'sent' | 'taken_back' | 'notice' | 'error' | string;
   state?: string;
   error?: string;
   turn?: number;
+  from?: number;
   content?: { type: string; text?: string }[];
   update?: { sessionUpdate: string; [k: string]: unknown };
   reqId?: string;
@@ -107,6 +110,7 @@ export interface AcpEvent {
   outcome?: unknown;
   stopReason?: string;
   text?: string;
+  unsent?: boolean;
   message?: string;
 }
 

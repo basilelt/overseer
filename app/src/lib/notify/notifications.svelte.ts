@@ -1,7 +1,7 @@
 import { addEntry, loadEntries, markSubjectRead, saveEntries, storageKey, unreadCount, type Entry, type EntryInput } from './notifications';
 import { untrack } from 'svelte';
 import type { KV } from './notify';
-import { t } from '../i18n.svelte';
+import { serverText } from '../daemon/server';
 import type { app as App } from '../state.svelte';
 import { updater, ut } from '../updater.svelte';
 import { hostKey } from '../window';
@@ -80,7 +80,7 @@ export function startCenter(app: typeof App): () => void {
     });
     $effect(() => {
       const s = app.conn.server;
-      if (s) untrack(() => app.notice({ id: `server:${s.installed}`, kind: 'update', title: t(s.terms === 0 ? 'server.updateIdle' : s.terms === 1 ? 'server.updateOne' : 'server.update', { version: s.installed, n: s.terms }) }));
+      if (s) untrack(() => app.notice({ id: `server:${s.installed}`, kind: 'update', title: serverText(s) }));
     });
   });
   return () => {
@@ -89,15 +89,18 @@ export function startCenter(app: typeof App): () => void {
   };
 }
 
+export function selectOn(app: typeof App, key: string, host?: string) {
+  if (host && app.others?.some((l) => l.key === host)) void app.switchHost(host).then(() => app.select(key));
+  else app.select(key);
+}
+
 export function runEntry(app: typeof App, e: Entry) {
   center.markRead(e.id);
   const a = e.action;
   if (!a) return;
   app.open(null);
   if (a.kind === 'line') {
-    const host = a.host;
-    if (host && host !== app.link?.key && app.others.some((l) => l.key === host)) void app.switchHost(host).then(() => app.select(a.key));
-    else app.select(a.key);
+    selectOn(app, a.key, a.host);
   }
   else if (a.kind === 'url') app.openUrl(a.url);
   else updater.dialog = true;

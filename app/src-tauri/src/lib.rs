@@ -2,6 +2,7 @@
 #[cfg_attr(desktop, allow(dead_code))]
 mod apk_update;
 pub mod askpass;
+mod backup;
 #[cfg(desktop)]
 mod browser;
 #[cfg(desktop)]
@@ -20,6 +21,8 @@ pub mod diag;
 mod direct;
 #[cfg(test)]
 mod distribution;
+#[cfg(target_os = "linux")]
+mod echo_cancel;
 mod forward;
 mod http;
 mod install;
@@ -32,6 +35,7 @@ mod mediaperm;
 mod mux;
 #[cfg_attr(desktop, allow(dead_code))]
 mod native;
+#[path = "../../../src/peer.rs"]
 mod peer;
 pub mod relay;
 mod release_http;
@@ -83,6 +87,8 @@ pub fn run() {
             clipguard::install();
             #[cfg(all(unix, desktop))]
             diag::quit_on_signals(app.handle().clone());
+            #[cfg(mobile)]
+            direct::start(app.handle());
             Ok(())
         })
         .on_page_load(|wv, p| {
@@ -90,7 +96,10 @@ pub fn run() {
                 && wv.label() == wv.window().label()
             {
                 #[cfg(target_os = "linux")]
-                mediaperm::allow_microphone(wv);
+                {
+                    mediaperm::allow_microphone(wv);
+                    echo_cancel::stop(wv.label());
+                }
                 if let Some(state) = tauri::Manager::try_state::<commands::AppState>(wv) {
                     state.page_reloaded(wv.label());
                 }
@@ -108,7 +117,10 @@ pub fn run() {
             }
             tauri::WindowEvent::Destroyed => {
                 #[cfg(target_os = "linux")]
-                mediaperm::forget(w.label());
+                {
+                    mediaperm::forget(w.label());
+                    echo_cancel::stop(w.label());
+                }
                 if w.label() == MAIN {
                     diag::focus(false);
                     diag::visibility(false);
@@ -147,6 +159,7 @@ pub fn run() {
             commands::conn_drop_slots,
             voice_http::voice_post,
             voice_http::voice_probe,
+            voice_http::voice_echo_free,
             commands::conn_wake,
             commands::conn_restart_server,
             commands::ssh_hosts,
@@ -180,6 +193,7 @@ pub fn run() {
             localnet::open_local_network_settings,
             updater::update_relaunch,
             direct::app_platform,
+            direct::direct_keystore_state,
             direct::direct_device_key,
             direct::direct_device_key_new,
             direct::direct_device_key_forget_previous,
@@ -224,6 +238,7 @@ pub fn run() {
         commands::conn_answer,
         voice_http::voice_post,
         voice_http::voice_probe,
+        voice_http::voice_echo_free,
         commands::conn_wake,
         commands::conn_restart_server,
         commands::upload_file,
@@ -235,6 +250,7 @@ pub fn run() {
         commands::ports_forward,
         commands::ports_unforward,
         direct::app_platform,
+        direct::direct_keystore_state,
         direct::direct_device_key,
         direct::direct_device_key_new,
         direct::direct_device_key_forget_previous,

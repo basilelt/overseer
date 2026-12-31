@@ -210,6 +210,13 @@ impl Stub {
                     o["result"]["output"].as_str().unwrap_or("").trim()
                 ));
             }
+            "background" => {
+                self.ask(
+                    "terminal/create",
+                    json!({"sessionId": self.sid, "command": "sleep", "args": [a]}),
+                );
+                self.say("started");
+            }
             "mcp-servers" => {
                 let v = self.mcp.to_string();
                 self.say(&v);
@@ -348,9 +355,15 @@ fn mcp_call(servers: &Value, tool: &str, args: &str) -> String {
 pub fn run(args: &[String]) -> i32 {
     let flag = |f: &str| args.iter().any(|a| a == f);
     let (tx, rx) = channel();
+    let deaf = flag("--deaf");
     std::thread::spawn(move || {
         for l in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&l) {
+                if deaf && v["method"] == "session/new" {
+                    let _ = tx.send(v);
+                    std::thread::sleep(Duration::from_secs(60));
+                    break;
+                }
                 if tx.send(v).is_err() {
                     break;
                 }
@@ -371,7 +384,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("Agent Client Protocol integration is disabled");
         return 1;
     }
-    if flag("--die") {
+    if flag("--die") || (flag("--die-if") && std::path::Path::new("stub-die").exists()) {
         eprintln!("stub refuses to start");
         return 2;
     }
@@ -391,7 +404,8 @@ pub fn run(args: &[String]) -> i32 {
             );
         }
     }
-    let mut authed = !flag("--auth");
+    let locked = flag("--auth-if") && std::path::Path::new("stub-auth").exists();
+    let mut authed = !flag("--auth") && !locked;
     let mut prompt_authed = !(flag("--auth-on-prompt") || flag("--auth-on-prompt-no-methods"));
     let mut sessions = 0;
     while let Some(m) = s.pump(Duration::from_secs(3600)) {
@@ -416,12 +430,11 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--resume-only") || flag("--load-only-fails") {
                     caps["sessionCapabilities"] = json!({"resume": {}});
                 }
-                let methods =
-                    if flag("--auth") || flag("--auth-on-prompt") || flag("--busy-on-prompt") {
-                        json!([{"id": "key", "name": "API key"}])
-                    } else {
-                        json!([])
-                    };
+                let methods = if !authed || flag("--auth-on-prompt") || flag("--busy-on-prompt") {
+                    json!([{"id": "key", "name": "API key"}])
+                } else {
+                    json!([])
+                };
                 s.reply(id, json!({"protocolVersion": version, "agentCapabilities": caps, "agentInfo": {"name": "stub", "version": "0"}, "authMethods": methods}));
             }
             Some("authenticate") => {
@@ -441,6 +454,9 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--no-mcp") && p["mcpServers"].as_array().is_some_and(|a| !a.is_empty()) {
                     s.fail(id, -32602, "mcpServers not supported");
                     continue;
+                }
+                if flag("--ask-first") {
+                    s.ask("session/request_permission", json!({"toolCall": {"toolCallId": "trust", "title": "Trust this folder"}, "options": [{"optionId": "yes", "name": "Yes", "kind": "allow_once"}]}));
                 }
                 s.mcp = p["mcpServers"].clone();
                 sessions += 1;
@@ -509,6 +525,13 @@ pub fn run(args: &[String]) -> i32 {
                 s.fail(id, -32000, "Server overloaded, retry later");
             }
             Some("session/prompt") if !prompt_authed => {
+                let text = p["prompt"][0]["text"].as_str().unwrap_or("").to_string();
+                s.cancelled = false;
+                if text.starts_with("slow") {
+                    s.hold();
+                } else if text.starts_with("perm") {
+                    s.ask("session/request_permission", json!({"sessionId": s.sid, "toolCall": {"toolCallId": "c2", "title": "Edit file"}, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]}));
+                }
                 s.fail(
                     id,
                     -32000,
@@ -516,7 +539,13 @@ pub fn run(args: &[String]) -> i32 {
                 );
             }
             Some("session/prompt") => {
-                let text = p["prompt"][0]["text"].as_str().unwrap_or("").to_string();
+                let text = p["prompt"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 s.prompt(id, &text);
             }
             Some("session/cancel") => s.cancelled = true,

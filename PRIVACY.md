@@ -1,6 +1,6 @@
 # Privacy policy
 
-Effective date: 5 November 2026
+Effective date: 30 December 2026
 
 This policy covers the Overseer apps for Android, iOS, macOS, Windows and Linux, published by
 Basile Le Thiec ("we"). Overseer is open source: https://github.com/basilelt/overseer.
@@ -21,6 +21,10 @@ The app contains no analytics, no advertising and no tracking.
   to us.
 - **Logs and crash reports**: kept on your device and your server. They leave them only when you
   copy them yourself or include them in a feedback report (see below). Secrets are masked.
+- **Voice**: the microphone is open only while hands-free voice is on. What you say is transcribed by
+  your browser's own speech recognition (whose provider may receive it) or by the transcription server
+  you set. A recording that could not be transcribed is kept on your device so that you can retry, and
+  is deleted once it is sent, once you discard it, or when the app opens again after a day.
 
 ## Third parties
 

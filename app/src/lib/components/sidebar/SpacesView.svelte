@@ -30,8 +30,8 @@
 
   onMount(() => visibleClock((n) => (now = n)));
 
-  const nodes = $derived(folderSpaces(spaces(app.ws.workspaces, app.items, app.itemWs, filter, showArchived), app.ws.folders, filter));
-  const banner = $derived(attention(app.items, app.itemWs));
+  const nodes = $derived(folderSpaces(spaces(app.ws.workspaces, app.listed, app.listedWs, filter, showArchived), app.ws.folders, filter));
+  const banner = $derived(attention(app.listed, app.listedWs));
   const trail = $derived(spaceTrail(app.ws));
   const hk = $derived(hostKey(app.conn.target));
   const saved = $derived(settings.spacesOpen?.[hk]);

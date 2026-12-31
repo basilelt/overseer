@@ -156,4 +156,3 @@ export function refocusReview(pane: Element | null | undefined, target: Element 
   return document.activeElement === review;
 }
 
-export const coarsePointer =() => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;

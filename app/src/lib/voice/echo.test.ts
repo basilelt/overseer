@@ -102,6 +102,7 @@ describe('the reply heard back through the microphone', () => {
     [PR, 'appointment.'],
     [PR, 'Thank you very much.'],
     [PR, 'I hope you enjoyed this video. Thank you very much.'],
+    [PR, "I'll see you guys next time."],
     [CI, 'Sure.'],
   ])('does not send the start of %j heard as %j, and shows it instead', (reply, heard) => {
     expect(hear(reply, heard, { at: 100, after: 100 })).toEqual({ text: '', ignored: heard });
@@ -221,6 +222,11 @@ describe('the reply heard back through the microphone', () => {
     ['I committed the changes and merged main into your branch.', 'I can make a bit sure.', 300],
     ['The API returns 200 OK now.', 'The API returns two hundred okay', 1000],
     ['The pipeline is now green.', 'The pipeline is now now', 1000],
+    ['The button is wider and brighter, and the label no longer wraps.', 'button is wider and right.', 750],
+    ['He corregido dos errores en el módulo.', 'He corregido los errores', 900],
+    ['I ran the tests and they all pass now. You can go ahead and merge.', 'you can go ahead.', 3000],
+    ['I fixed the first one. I will continue with the other two files.', 'I will continue with.', 2000],
+    ['The tests pass on every platform. Do you want me to open the pull request?', 'Do you want me to', 2600],
     ['I removed the cache from the pipeline.', 'I removed a cash', 1000],
     ['The build is green. I pushed the fix.', 'The build is green. The build is green.', 1200],
     ["J'ai corrigé le bug dans le module.", "J'ai corrigé un bogue. Merci.", 1000],
@@ -257,10 +263,10 @@ describe('the reply heard back through the microphone', () => {
     g.begin(LOGIN);
     t = 1400;
     g.end();
-    const judge = g.hold({ from: 1100, after: 100 });
+    const over = JSON.parse(JSON.stringify(g.over({ from: 1100, after: 100 })));
     t = 90_000;
     g.begin(PR);
-    expect(judge('I edit.')).toEqual({ text: '', ignored: 'I edit.' });
+    expect(EchoGuard.judge(over, 'I edit.')).toEqual({ text: '', ignored: 'I edit.' });
   });
 
   it('does not send the last words that ring on when the reply ends', () => {

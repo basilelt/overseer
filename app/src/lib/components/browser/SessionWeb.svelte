@@ -143,7 +143,7 @@
           aria-selected={p.id === page?.id}
           title={p.url}
           onclick={() => pages.select(sessionKey, p.id)}
-          onkeydown={(e) => e.key === 'Enter' && pages.select(sessionKey, p.id)}
+          onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && pages.select(sessionKey, p.id)}
           onauxclick={(e) => e.button === 1 && closePage(e, p.id)}
         >
           {#if pages.loading.has(p.id)}<span class="spin"><Loader size={12} /></span>{:else}<Globe size={12} />{/if}

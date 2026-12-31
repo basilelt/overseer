@@ -60,6 +60,19 @@ describe('weak key prompt', () => {
     expect(weakKey.kind).toBe('ed25519');
   });
 
+  it('says at once that the previous key cannot be read, even while snoozed', async () => {
+    store.set(KEY_WEAK_KEY_SNOOZE, String(Date.now() + 100_000));
+    const m = app.client as unknown as MockDaemon;
+    const key = await m.deviceKey();
+    m.deviceKey = async () => ({ ...key, previousError: 'not a key' });
+    const said = vi.spyOn(app, 'notify').mockImplementation(() => {});
+    weakKey.sync();
+    await vi.waitFor(() => expect(said).toHaveBeenCalledWith(expect.stringContaining('previous device key cannot be read'), 'error'));
+    weakKey.sync();
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(weakKey.open).toBe(false);
+  });
+
   it('stays closed for a strong key', async () => {
     await (app.client as unknown as MockDaemon).newDeviceKey('mldsa44-ed25519');
     weakKey.sync();
@@ -68,12 +81,15 @@ describe('weak key prompt', () => {
     expect(weakKey.open).toBe(false);
   });
 
-  it('stays closed and does not even read the key while snoozed', async () => {
+  it('stays closed while snoozed, reading the key once per start', async () => {
     store.set(KEY_WEAK_KEY_SNOOZE, String(Date.now() + 1000));
     const spy = vi.spyOn(app.client as MockDaemon, 'deviceKey');
     weakKey.sync();
+    weakKey.sync();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(weakKey.open).toBe(false);
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('stays closed in the demo, while the tour or an auth prompt is open, and off the phone app', () => {
