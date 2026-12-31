@@ -147,14 +147,6 @@ fn follows_a_session(agent: &str, start: Value, options: &[&str], resume: &str, 
     hook(&app, agent, "Stop", pid, json!({"session_id": sid}));
     now((false, false));
 
-    let init = home(&app).join(".config/maki/init.lua");
-    write(init.clone(), "maki.setup({ always_yolo = true })\n");
-    let part = json!({"title": "part", "project": project, "parentId": root["id"],
-        "origin": "agent", "agent": "maki", "status": "auto"});
-    let (code, v) = app.req("POST", "/v1/tasks", part);
-    assert_eq!(code, 409, "{v}");
-    assert!(v["error"].as_str().unwrap().contains("init.lua"), "{v}");
-    std::fs::remove_file(init).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(3));
     app.crash_and_restart();
     let again = wait_for(|| {
@@ -410,6 +402,14 @@ fn a_read_only_task_gives_them_their_reading_tools_and_a_restart_keeps_them() {
         wait(|| line(&app, agent, &sid).is_some_and(|l| l["local"]["termId"] == tid.as_str()));
         terms.push((tid, flag, tools));
     }
+    let init = home(&app).join(".config/maki/init.lua");
+    write(init.clone(), "maki.setup({ always_yolo = true })\n");
+    let part = json!({"title": "part", "project": project, "parentId": root["id"],
+        "origin": "agent", "agent": "maki", "status": "auto"});
+    let (code, v) = app.req("POST", "/v1/tasks", part);
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("init.lua"), "{v}");
+    std::fs::remove_file(init).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(3));
     app.crash_and_restart();
     for (tid, flag, tools) in terms {

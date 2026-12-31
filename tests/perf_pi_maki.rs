@@ -8,6 +8,10 @@ static LINES: AtomicUsize = AtomicUsize::new(0);
 struct Count;
 
 impl Digest for Count {
+    fn begun(&self) -> bool {
+        true
+    }
+
     fn line(&mut self, _: &[u8]) {
         LINES.fetch_add(1, Ordering::SeqCst);
     }
