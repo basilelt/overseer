@@ -38,8 +38,12 @@
     if (sending) return;
     sending = true;
     const sent = reply;
-    const ok = await store.reply(thread.id, sent);
-    sending = false;
+    let ok = false;
+    try {
+      ok = await store.reply(thread.id, sent);
+    } finally {
+      sending = false;
+    }
     if (!ok || reply !== sent) return;
     reply = '';
     replying = false;
@@ -49,8 +53,12 @@
     if (sending) return;
     sending = true;
     const sent = editBody;
-    const ok = await store.edit(id, sent);
-    sending = false;
+    let ok = false;
+    try {
+      ok = await store.edit(id, sent);
+    } finally {
+      sending = false;
+    }
     if (!ok) return;
     if (editing === id && editBody === sent) editing = null;
   }
