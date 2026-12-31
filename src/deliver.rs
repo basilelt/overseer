@@ -638,16 +638,32 @@ pub fn forget_left(term: &str) {
 /// A text the agent took just before the last daemon ended, which could not write it down, counts
 /// as delivered.
 pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) {
-    let Some(p) = pasted::last_entered(&format!("term:{term}")) else {
+    let Some(p) = pasted::last(&format!("term:{term}")) else {
         return;
     };
     let Some(job) = p.job.filter(|j| j != FIRST) else {
         return;
     };
     let got = match agent.and_then(|a| a.transcript) {
+        // The Enter is written down after it is pressed, so the transcript counts for more.
         Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
-        None => agent.is_some(),
+        None => agent.is_some() && p.entered,
     };
+    if !got && !p.entered {
+        return;
+    }
+    settled(job, got);
+}
+
+/// The same for an agent whose session is not known: nothing can say that it missed an Enter.
+pub fn settle_unknown(term: &str) {
+    let last = pasted::last(&format!("term:{term}")).filter(|p| p.entered);
+    if let Some(job) = last.and_then(|p| p.job).filter(|j| j != FIRST) {
+        settled(job, true);
+    }
+}
+
+fn settled(job: String, got: bool) {
     if let (true, Some(dir)) = (got, first::dir()) {
         crate::task_agents::typed(&dir, std::slice::from_ref(&job));
     }
@@ -946,6 +962,14 @@ pub fn resume_first() {
             _ => first::forget(&id),
         }
     }
+}
+
+/// Whether the first text of a terminal is still kept and was never put in its input box.
+pub fn never_typed(term: &str) -> bool {
+    first::get(term).is_some_and(|f| {
+        let last = pasted::last(&format!("term:{term}"));
+        !last.is_some_and(|p| p.job.as_deref() == Some(FIRST) && p.at_ms >= f.at_ms)
+    })
 }
 
 /// The text a terminal was still waiting for when the last daemon ended. `transcript` is what its

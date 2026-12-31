@@ -99,9 +99,9 @@ pub fn was_entered(label: &str, job: &str) -> bool {
     })
 }
 
-/// The job whose Enter was pressed here before this daemon started, in whatever process ran then.
-pub fn last_entered(label: &str) -> Option<Pasted> {
-    store(|s| s.map.get(label).filter(|p| p.entered).cloned())
+/// What was typed here last, in whatever process ran then.
+pub fn last(label: &str) -> Option<Pasted> {
+    store(|s| s.map.get(label).cloned())
 }
 
 /// The job is recorded as delivered, so its text needs no trace here any more.

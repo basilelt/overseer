@@ -55,6 +55,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--system-prompt",
     "--system-prompt-snapshot",
     "--teleport",
+    "--worktree",
+    "-w",
 ];
 
 const VARIADIC_FLAGS: &[&str] = &[
@@ -80,6 +82,27 @@ pub fn prompt_of(argv: &[String]) -> Option<String> {
     split(argv.get(1..)?).1
 }
 
+/// The session a command goes on with.
+#[derive(Debug, PartialEq)]
+pub enum GoesOn {
+    With(String),
+    Last,
+}
+
+pub fn goes_on(argv: &[String]) -> Option<GoesOn> {
+    let own = argv.iter().skip(1).take_while(|a| *a != "--");
+    let own: Vec<&str> = own.map(String::as_str).collect();
+    let named = own.iter().enumerate().find_map(|(i, a)| match *a {
+        "-r" | "--resume" => own.get(i + 1).copied().filter(|n| !n.starts_with('-')),
+        a => a.strip_prefix("--resume="),
+    });
+    if let Some(id) = named {
+        return Some(GoesOn::With(id.to_string()));
+    }
+    let last = own.iter().any(|a| matches!(*a, "-c" | "--continue"));
+    last.then_some(GoesOn::Last)
+}
+
 fn split(flags: &[String]) -> (Vec<String>, Option<String>) {
     let mut out = vec![];
     let mut prompt = None;
@@ -93,8 +116,14 @@ fn split(flags: &[String]) -> (Vec<String>, Option<String>) {
             prompt.get_or_insert_with(|| a.clone());
             continue;
         }
+        if a == "--session-id" {
+            it.next();
+            continue;
+        }
         out.push(a.clone());
-        if VALUE_FLAGS.contains(&a.as_str()) {
+        if matches!(a.as_str(), "-r" | "--resume") {
+            it.next_if(|n| !n.starts_with('-'));
+        } else if VALUE_FLAGS.contains(&a.as_str()) {
             if let Some(n) = it.next_if(|n| !n.starts_with('-')) {
                 out.push(n.clone());
             }
@@ -541,6 +570,32 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_command_can_go_on_with_a_session_and_say_something_to_it() {
+        let go = |s: &str| {
+            let a = v(&s.split(' ').collect::<Vec<_>>());
+            (goes_on(&a), prompt_of(&a), launch_flags(&a[1..]).join(" "))
+        };
+        let with = |id: &str| Some(GoesOn::With(id.into()));
+        let words = || Some("words".to_string());
+        for (cmd, want) in [
+            ("claude -c words", (Some(GoesOn::Last), words(), "-c")),
+            ("claude -r x words", (with("x"), words(), "-r")),
+            ("claude --resume x", (with("x"), None, "--resume")),
+            (
+                "claude --resume=x words",
+                (with("x"), words(), "--resume=x"),
+            ),
+            ("claude --resume", (None, None, "--resume")),
+            ("claude words -- -c", (None, words(), "")),
+            ("claude --session-id x words", (None, words(), "")),
+            ("claude -w tree words", (None, words(), "-w tree")),
+        ] {
+            let (g, p, f) = go(cmd);
+            assert_eq!((g, p, f.as_str()), want, "{cmd}");
+        }
     }
 
     #[test]

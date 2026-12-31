@@ -49,6 +49,14 @@ pub struct Info {
     pub workspace_id: Option<String>,
     pub resume: Option<(String, String)>,
     pub agent_pending: bool,
+    /// The command as it was started, when `cmd` hides the prompt in it.
+    pub run: Option<Arc<Vec<String>>>,
+}
+
+impl Info {
+    pub fn command(&self) -> &[String] {
+        self.run.as_ref().map_or(&self.cmd, |r| r)
+    }
 }
 
 impl From<Info> for crate::upgrade::SavedTerm {
@@ -74,6 +82,7 @@ impl From<Info> for crate::upgrade::SavedTerm {
             profile: i.profile,
             workspace_id: i.workspace_id,
             agent_pending: i.agent_pending,
+            run: i.run.map(|r| r.to_vec()),
             ..Default::default()
         }
     }
@@ -103,6 +112,7 @@ impl From<crate::upgrade::SavedTerm> for Info {
             workspace_id: s.workspace_id,
             resume: None,
             agent_pending: s.agent_pending,
+            run: s.run.map(Arc::new),
         }
     }
 }
@@ -193,6 +203,7 @@ struct Out {
     last_ms: i64,
     burst_ms: i64,
     submit_ms: i64,
+    submit_total: u64,
     scan: crate::termtheme::Scanner,
     base: crate::termmodes::Modes,
     trimmed: u64,
@@ -701,6 +712,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
             exited: false,
             exit_code: None,
             agent_pending: s.session.is_some() && crate::agents::of_launch_argv(&s.cmd).is_some(),
+            run: s.shown.as_ref().map(|_| Arc::new(s.cmd.clone())),
             agent: crate::agents::of_launch_argv(&s.cmd).map(|a| a.id.to_string()),
             line_id: s.line_id,
             task_id: s.task_id,
@@ -895,6 +907,7 @@ impl Term {
             i.session = None;
             i.flags = vec![];
             i.resume = None;
+            i.run = None;
             i.agent_pending = false;
         }
         publish("term.updated", json!({"term": self.to_json()}));
@@ -922,6 +935,7 @@ impl Term {
             let mut i = lock(&self.info);
             i.pid = child.process_id().unwrap_or(0);
             i.cmd = argv;
+            i.run = None;
             i.exited = false;
             i.exit_code = None;
         }
@@ -1081,6 +1095,18 @@ impl Term {
         *lock(&self.thread) = Some(id.to_string());
     }
 
+    /// How many characters the last Enter sent, if they were plainly typed.
+    pub fn sent(&self) -> Option<usize> {
+        lock(&self.draft).sent()
+    }
+
+    pub fn since_submit(&self) -> Vec<u8> {
+        let o = lock(&self.out);
+        let new = usize::try_from(o.total - o.submit_total).unwrap_or(usize::MAX);
+        let from = o.ring.len().saturating_sub(new);
+        o.ring.iter().skip(from).copied().collect()
+    }
+
     pub fn screen(&self) -> Vec<u8> {
         lock(&self.out).ring.iter().copied().collect()
     }
@@ -1101,7 +1127,9 @@ impl Term {
 
     pub fn input(&self, b: &[u8]) -> std::io::Result<()> {
         if b.contains(&b'\r') || b.windows(ENTER.len()).any(|w| w == ENTER) {
-            lock(&self.out).submit_ms = now_ms();
+            let mut o = lock(&self.out);
+            o.submit_ms = now_ms();
+            o.submit_total = o.total;
         }
         let mut w = lock(&self.writer);
         lock(&self.draft).feed(b);
@@ -1715,6 +1743,7 @@ mod tests {
             workspace_id: Some("w".into()),
             resume: None,
             agent_pending: true,
+            run: Some(Arc::new(vec!["claude".into(), "the words".into()])),
         };
         let saved = crate::upgrade::SavedTerm::from(info);
         let again = crate::upgrade::SavedTerm::from(Info::from(saved.clone()));
@@ -1798,6 +1827,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            run: None,
         };
         assert!(may_resize(&i, Some("phone")));
         assert!(may_resize(&i, Some("desktop")));

@@ -374,17 +374,29 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Sessions whose file changed since then, which the state database may not list yet: the folder
-/// and the start of each, unknown while its file is still empty.
-pub fn written_since(codex_dir: &Path, ms: i64) -> Vec<(String, Option<(String, i64)>)> {
-    let mut files = vec![];
+pub struct Written {
+    pub id: String,
+    pub changed_ms: i64,
+    /// The folder and the start, unknown while its file is still empty.
+    pub at: Option<(String, i64)>,
+    pub archived: bool,
+}
+
+/// Sessions whose file changed since then, which the state database may not list yet.
+pub fn written_since(codex_dir: &Path, ms: i64) -> Vec<Written> {
+    let (mut files, mut old) = (vec![], vec![]);
     collect(&codex_dir.join("sessions"), 4, &mut files);
-    files.retain(|p| mtime_ms(p) >= ms);
+    let archive = codex_dir.join("archived_sessions");
+    if archive.is_dir() {
+        collect(&archive, 1, &mut old);
+    }
+    let files = files.into_iter().map(|p| (p, false));
     files
-        .iter()
-        .filter_map(|path| {
+        .chain(old.into_iter().map(|p| (p, true)))
+        .filter_map(|(path, archived)| {
+            let changed_ms = Some(mtime_ms(&path)).filter(|m| *m >= ms)?;
             let mut line = String::new();
-            let mut file = BufReader::new(std::fs::File::open(path).ok()?);
+            let mut file = BufReader::new(std::fs::File::open(&path).ok()?);
             file.read_line(&mut line).ok()?;
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
             let p = &v["payload"];
@@ -395,7 +407,12 @@ pub fn written_since(codex_dir: &Path, ms: i64) -> Vec<(String, Option<(String, 
             let at = p["cwd"].as_str().map(str::to_string).zip(started);
             let name = path.file_stem()?.to_str()?;
             let id = name.get(name.len().checked_sub(36)?..)?;
-            Some((id.to_string(), at))
+            Some(Written {
+                id: id.to_string(),
+                changed_ms,
+                at,
+                archived,
+            })
         })
         .collect()
 }
@@ -469,8 +486,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--disable",
     "--remote",
     "--remote-auth-token-env",
-    "-i",
-    "--image",
+    "--env",
     "-m",
     "--model",
     "--local-provider",
@@ -484,6 +500,8 @@ const VALUE_FLAGS: &[&str] = &[
     "-a",
     "--ask-for-approval",
 ];
+
+const IMAGES: &[&str] = &["-i", "--image"];
 
 // codex is the program itself or the script of a JS runtime or shell. Anywhere else it is an argument:
 // the Linux sandbox runs every tool call as `bwrap … -- …/bin/codex --sandbox-policy-cwd …`.
@@ -534,7 +552,16 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
         if VALUE_FLAGS.contains(&a.as_str()) {
             out.push(a.clone());
             out.extend(it.next().cloned());
-        } else if a.starts_with('-') && !matches!(a.as_str(), "--last" | "--all") {
+        } else if IMAGES.contains(&a.as_str()) {
+            // They went with the first message.
+            while it.clone().next().is_some_and(|n| !n.starts_with('-')) {
+                it.next();
+            }
+        } else if a.starts_with('-')
+            && !a.starts_with("--image=")
+            // The session is in its worktree already; with this it would get another one.
+            && !matches!(a.as_str(), "--last" | "--all" | "--worktree")
+        {
             out.push(a.clone());
         }
     }
@@ -542,15 +569,8 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
 }
 
 fn subcommand(rest: &[String]) -> Option<&str> {
-    let mut it = rest.iter();
-    while let Some(a) = it.next().filter(|a| *a != "--") {
-        if VALUE_FLAGS.contains(&a.as_str()) {
-            it.next();
-        } else if !a.starts_with('-') {
-            return Some(a);
-        }
-    }
-    None
+    let i = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+    positionals(&rest[..i]).first().map(|a| a.as_str())
 }
 
 pub fn is_session(argv: &[String]) -> bool {
@@ -590,11 +610,64 @@ fn positionals(rest: &[String]) -> Vec<&String> {
         }
         if VALUE_FLAGS.contains(&a.as_str()) {
             it.next();
+        } else if IMAGES.contains(&a.as_str()) {
+            while it.clone().next().is_some_and(|n| !n.starts_with('-')) {
+                it.next();
+            }
         } else if !a.starts_with('-') {
             out.push(a);
         }
     }
     out
+}
+
+/// Where the sessions of a command are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    Dir(String),
+    /// In a worktree that Codex makes for the session.
+    Tree,
+}
+
+pub fn place(argv: &[String], cwd: &str) -> Place {
+    let rest = args(argv).unwrap_or_default();
+    let own: Vec<&str> = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .map(String::as_str)
+        .collect();
+    if own.contains(&"--worktree") {
+        return Place::Tree;
+    }
+    let dir = own.iter().enumerate().find_map(|(i, a)| match *a {
+        "-C" | "--cd" => own.get(i + 1).copied(),
+        a => a.strip_prefix("--cd=").or_else(|| {
+            let joined = a.strip_prefix("-C")?;
+            Some(joined.strip_prefix('=').unwrap_or(joined))
+        }),
+    });
+    let Some(dir) = dir else {
+        return Place::Dir(cwd.to_string());
+    };
+    let dir = Path::new(cwd).join(dir);
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    Place::Dir(dir.to_string_lossy().into_owned())
+}
+
+impl Place {
+    pub fn holds(&self, codex_dir: &Path, cwd: &str) -> bool {
+        match self {
+            Place::Dir(d) => d == cwd,
+            Place::Tree => Path::new(cwd).starts_with(codex_dir.join("worktrees")),
+        }
+    }
+}
+
+/// Its sessions are kept on another machine.
+pub fn remote(argv: &[String]) -> bool {
+    let rest = args(argv).unwrap_or_default();
+    let mut own = rest.iter().take_while(|a| *a != "--");
+    own.any(|a| a == "--cloud" || a == "--remote" || a.starts_with("--remote="))
 }
 
 // `codex resume` alone shows a list: which session it reopens is not known before something is sent.
@@ -670,6 +743,10 @@ mod tests {
             ("codex -- resume", Some("resume"), false),
             ("codex -m gpt -- -hello", Some("-hello"), false),
             ("codex --", None, false),
+            ("codex -i a.png b.png -- hello", Some("hello"), false),
+            ("codex -i a.png -m gpt hello", Some("hello"), false),
+            ("codex --env one hello", Some("hello"), false),
+            ("codex -i a.png resume", None, false),
         ] {
             assert_eq!(
                 (prompt_of(&v(cmd)), lists(&v(cmd))),
@@ -677,6 +754,29 @@ mod tests {
                 "{cmd}"
             );
         }
+    }
+
+    #[test]
+    fn a_command_says_where_its_sessions_are() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let dir = |d: &str| Place::Dir(d.into());
+        for (cmd, want) in [
+            ("codex hello", dir("/w")),
+            ("codex -C /no/such hello", dir("/no/such")),
+            ("codex --cd=sub hello", dir("/w/sub")),
+            ("codex -C/no/such hello", dir("/no/such")),
+            ("codex --worktree hello", Place::Tree),
+            ("codex -- --worktree", dir("/w")),
+        ] {
+            assert_eq!(place(&v(cmd), "/w"), want, "{cmd}");
+        }
+        let home = Path::new("/h");
+        assert!(Place::Tree.holds(home, "/h/worktrees/1a/w"));
+        assert!(!Place::Tree.holds(home, "/w"));
+        assert!(remote(&v("codex --remote ws://x hello")) && remote(&v("codex --cloud hello")));
+        assert!(!remote(&v("codex -- --cloud")));
+        let kept = launch_flags(&v("--worktree -m gpt -i a.png b.png -C /x hello"));
+        assert_eq!(kept, v("-m gpt -C /x"));
     }
 
     fn session(cmd: &str) -> bool {

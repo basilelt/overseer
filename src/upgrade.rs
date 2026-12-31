@@ -58,6 +58,8 @@ pub struct SavedTerm {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub submit_ms: Option<i64>,
@@ -625,7 +627,7 @@ mod tests {
         }
     }
 
-    const FULL_TERM: &str = r#"{"id":"t","pid":4,"fd":5,"cwd":"/w","cmd":["a","b"],"title":"T","title_override":"O","cols":80,"rows":24,"created_ms":99,"exited":true,"exit_code":3,"line_id":"l","task_id":"k","agent":"claude","session":"s","flags":["--x"],"sized_by":"web","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"},"workspace_id":"w1","total":7,"last_ms":8,"closed":true,"ring":"ab","unsent":4}"#;
+    const FULL_TERM: &str = r#"{"id":"t","pid":4,"fd":5,"cwd":"/w","cmd":["a","b"],"title":"T","title_override":"O","cols":80,"rows":24,"created_ms":99,"exited":true,"exit_code":3,"line_id":"l","task_id":"k","agent":"claude","session":"s","flags":["--x"],"sized_by":"web","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"},"workspace_id":"w1","total":7,"last_ms":8,"closed":true,"ring":"ab","unsent":4,"run":["codex","the words"]}"#;
 
     #[test]
     fn saved_term_json_is_pinned() {
@@ -657,6 +659,7 @@ mod tests {
             unsent: Some(4),
             unsent_loose: false,
             agent_pending: false,
+            run: Some(vec!["codex".into(), "the words".into()]),
             thread: None,
             submit_ms: None,
         };

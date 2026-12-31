@@ -1023,6 +1023,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--sandbox",
     "--port",
     "--hostname",
+    "--session-id",
 ];
 
 /// The first message of a session, when it is a word of its command.
@@ -1050,9 +1051,13 @@ pub fn without_prompt(argv: &[String]) -> Vec<String> {
             let mut value = false;
             for f in crate::without_prompt(rest) {
                 if value || f.starts_with('-') {
-                    value = !value && VALUE_OPTIONS.contains(&f.as_str());
+                    let on_its_own = a.id == GEMINI && f == "--sandbox";
+                    value = !value && !on_its_own && VALUE_OPTIONS.contains(&f.as_str());
                     out.push(f);
                 }
+            }
+            if let Some(i) = out.iter().position(|f| f == "--session-id") {
+                out.drain(i..(i + 2).min(out.len()));
             }
             out
         }

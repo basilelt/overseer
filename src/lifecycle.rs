@@ -67,6 +67,9 @@ pub struct Saved {
     /// Whether something was sent to it, if only the Enter of a prompt.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub told: bool,
+    /// What is shown instead of the command, which has a prompt that the user did not write in it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<String>,
 }
 
 fn undated(ms: &i64) -> bool {
@@ -94,11 +97,13 @@ impl From<&Info> for Saved {
             unstarted: false,
             created_ms: 0,
             told: false,
+            shown: vec![],
         }
     }
 }
 
-fn fresh_launch(cmd: &[String]) -> Vec<String> {
+fn fresh_launch(i: &Info) -> Vec<String> {
+    let cmd = i.command();
     let name = cmd
         .first()
         .and_then(|c| c.rsplit('/').next())
@@ -110,7 +115,11 @@ fn fresh_launch(cmd: &[String]) -> Vec<String> {
     let pinned = cmd
         .iter()
         .any(|a| a == "--resume" || a == "resume" || a.starts_with("--session-id"));
-    if agent.is_some() && !pinned {
+    // Whether it began the session named in its command, and so got the prompt, can be looked up.
+    let known = i.run.is_some()
+        && agent.is_some_and(|a| a.transcript.is_some())
+        && crate::begun::session_id(cmd).is_some();
+    if agent.is_some() && (known || !pinned) {
         cmd.to_vec()
     } else {
         vec![]
@@ -184,7 +193,7 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
             if line.is_none() && never_seen(i) {
                 return Some(Saved {
                     unstarted: true,
-                    launch: fresh_launch(&i.cmd),
+                    launch: fresh_launch(i),
                     ..Saved::from(i)
                 });
             }
@@ -199,7 +208,7 @@ pub fn snapshot(terms: &[Info], lines: &[Line]) -> Vec<Saved> {
                     .filter(|_| line.is_some() || i.agent.is_some()),
                 busy: line.is_some_and(|l| l.busy_known && l.busy && !l.needs_input),
                 launch: if line.is_none() {
-                    fresh_launch(&i.cmd)
+                    fresh_launch(i)
                 } else {
                     vec![]
                 },
@@ -528,6 +537,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     for s in &mut saved {
         if begun.contains(&s.id) {
             crate::deliver::first_taken(&s.id);
+            crate::deliver::settle_unknown(&s.id);
             continue;
         }
         let agent = s.agent.as_deref().and_then(crate::agents::get);
@@ -574,6 +584,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let spawned = crate::term::spawn(crate::term::Spec {
             id: Some(s.id.clone()),
             cwd: s.cwd.clone(),
+            shown: Some(s.shown.clone()).filter(|c| !c.is_empty() && launched),
             cmd: r.cmd,
             env,
             cols: s.cols.max(20),
@@ -639,16 +650,39 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
 }
 
 pub fn persist(state_dir: &Path, lines: &[Line]) {
-    let terms = crate::term::all();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = saved_of(&crate::term::all(), lines);
+    write(state_dir, &saved, &mut last);
+}
+
+/// A terminal that was just started, before the next scan sees it.
+pub fn remember(state_dir: &Path, term: &std::sync::Arc<crate::term::Term>) {
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let known = last.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let mut saved: Vec<Saved> = known.unwrap_or_default();
+    let id = term.info().id;
+    saved.retain(|s| s.id != id);
+    saved.extend(saved_of(std::slice::from_ref(term), &[]));
+    write(state_dir, &saved, &mut last);
+}
+
+fn saved_of(terms: &[std::sync::Arc<crate::term::Term>], lines: &[Line]) -> Vec<Saved> {
     let infos: Vec<Info> = terms.iter().map(|t| t.info()).collect();
     let mut saved = snapshot(&infos, lines);
     for s in saved.iter_mut().filter(|s| !s.launch.is_empty()) {
         let term = terms.iter().find(|t| t.info().id == s.id);
         s.told = term.is_some_and(|t| !t.told_nothing());
         s.created_ms = term.map_or(0, |t| t.info().created_ms);
+        s.shown = term
+            .map(|t| t.info())
+            .filter(|i| i.run.is_some())
+            .map_or(vec![], |i| i.cmd);
     }
-    let text = serde_json::to_string(&saved).unwrap_or_default();
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    saved
+}
+
+fn write(state_dir: &Path, saved: &[Saved], last: &mut Option<String>) {
+    let text = serde_json::to_string(saved).unwrap_or_default();
     if last.as_deref() == Some(text.as_str()) {
         return;
     }
@@ -739,6 +773,7 @@ mod tests {
             unstarted: false,
             created_ms: 0,
             told: false,
+            shown: vec![],
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -1034,6 +1069,7 @@ mod tests {
             workspace_id: None,
             resume: None,
             agent_pending: false,
+            run: None,
         }
     }
 
