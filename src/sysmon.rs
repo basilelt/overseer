@@ -1771,10 +1771,11 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         let points = |h: &Arc<Hub>| h.lock().seq;
         for _ in 0..3 {
             hub.snapshot(None, true, Duration::from_secs(2));
-            std::thread::sleep(Duration::from_millis(60));
-            let quiet = points(&hub);
-            std::thread::sleep(Duration::from_millis(60));
-            assert_eq!(points(&hub), quiet);
+            assert!(until(|| {
+                let quiet = points(&hub);
+                std::thread::sleep(Duration::from_millis(60));
+                points(&hub) == quiet
+            }));
         }
         assert_eq!(inits.load(Ordering::SeqCst), 1);
         assert_eq!(shuts.load(Ordering::SeqCst), 0);

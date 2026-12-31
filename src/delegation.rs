@@ -171,6 +171,13 @@ fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level,
     }
     let auto = crate::agents::auto_approve_enabled(reg, &t.agent)?;
     let level = crate::agents::approval_level(agent.id, &extra, auto);
+    let running = t
+        .live_term()
+        .map(|x| x.info().cmd)
+        .filter(|c| crate::agents::of_launch_argv(c).is_some_and(|a| a.id == agent.id));
+    let level = running.map_or(level, |c| {
+        level.min(crate::agents::approval_level(agent.id, &c[1..], false))
+    });
     let cwd = t.worktree_path.as_deref().unwrap_or(&t.project);
     if level == crate::agents::Level::Ask
         && crate::approval_cfg::config_read_only(agent.id, &extra, std::path::Path::new(cwd))
@@ -915,8 +922,12 @@ pub fn message_line(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .map(|x| format!("\nReply with the send_session_message tool (to: {x}) if needed."))
         .unwrap_or_default();
     let text = format!(
-        "[Overseer] Message from {} task #{} \"{}\" (id {}): {body}{reply}",
-        sender.agent, sender.number, sender.title, sender.id
+        "[Overseer] Message from {} task #{} \"{}\" (id {}):{}{reply}",
+        sender.agent,
+        sender.number,
+        crate::quote::line(&sender.title),
+        sender.id,
+        crate::quote::body(body)
     );
     crate::deliver::send(&ch, &text, ctx.tmux.as_ref(), "overseer-agent-msg").map_err(
         |e| match e {

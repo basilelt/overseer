@@ -10,6 +10,7 @@ export const extEn = {
   'ext.replaceFrom': 'Installed from: {path}',
   'ext.clearData': 'Delete its data',
   'ext.replaceConfirm': 'Replace',
+  'ext.replaceChanged': 'This changed since you were asked. Check it again.',
   'ext.linkAsk': 'This extension wants to open this address in your browser:',
   'ext.linkOpen': 'Open',
   'ext.enable': 'Enable',

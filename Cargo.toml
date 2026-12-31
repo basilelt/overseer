@@ -7,6 +7,7 @@ repository = "https://github.com/basilelt/overseer"
 publish = false
 
 [dependencies]
+sha2 = "0.11"
 notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 portable-pty = "0.9.0"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -17,7 +18,6 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 [dev-dependencies]
 libc = "0.2"
 hmac = "0.13"
-sha2 = "0.11"
 overseer-api = { path = "api" }
 overseer-ext = { path = "ext/sdk" }
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }

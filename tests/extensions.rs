@@ -1133,6 +1133,186 @@ fn data_set_aside_without_a_note_or_a_version_leaves_no_other_extension_with_it(
 }
 
 #[test]
+fn a_confirmation_only_holds_for_what_was_shown() {
+    let app = App::new("ext-shown", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let next = source(&app, "next", |m| m["version"] = json!("2.0.0"));
+    let install = |more: Value| {
+        let mut body = json!({"path": next});
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        app.req("POST", "/v1/extensions/install", body)
+    };
+    let ask = || {
+        let (code, v) = install(json!({}));
+        assert_eq!(code, 409, "{v}");
+        v["replaces"]["shown"].clone()
+    };
+    let yes = |shown: &Value| install(json!({"replace": true, "id": "hello", "shown": shown}));
+    let version = || state_of(&app)["version"].clone();
+    let first = ask();
+    assert_eq!(ask(), first, "nothing changed");
+
+    std::fs::write(Path::new(&next).join("hello"), "other content").unwrap();
+    let (code, v) = yes(&first);
+    assert_eq!((code, version()), (409, json!("0.1.0")), "{v}");
+    let error = v["error"].as_str().unwrap();
+    assert!(error.contains("changed since it was shown"), "{error}");
+    let second = v["replaces"]["shown"].clone();
+    assert_eq!(second, ask());
+    let left = std::fs::read_dir(app.fx.base.join("home/.overseer/extensions")).unwrap();
+    assert_eq!(left.count(), 1, "nothing of the refused install");
+
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    std::fs::write(dir.join("hello"), "written by the extension itself").unwrap();
+    assert_eq!(ask(), second);
+    let again = json!({"path": app.fx.base.join("src-hello"), "replace": true, "id": "hello"});
+    app.ok("POST", "/v1/extensions/install", again);
+    assert_eq!(yes(&second).0, 409, "the same version, installed again");
+    let before = ask();
+    with_data(&app);
+    assert_eq!(yes(&before).0, 409, "it has data now");
+    let third = ask();
+    assert_eq!(yes(&third).0, 201);
+    assert_eq!(version(), "2.0.0");
+
+    std::fs::write(Path::new(&next).join("hello"), "newer").unwrap();
+    assert_eq!(
+        install(json!({"replace": true, "id": "hello"})).0,
+        201,
+        "an older app"
+    );
+    let left = std::fs::read_dir(dir.parent().unwrap()).unwrap();
+    assert_eq!(left.count(), 1);
+}
+
+#[test]
+fn a_confirmation_does_not_install_another_extension_instead() {
+    let app = App::new("ext-shown-other", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let next = source(&app, "next", |m| m["id"] = json!("other"));
+    let (code, v) = app.req(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": next, "replace": true, "id": "hello"}),
+    );
+    assert_eq!((code, &v["replaces"]), (409, &Value::Null));
+    let error = v["error"].as_str().unwrap();
+    assert!(
+        error.contains("holds the extension other, not hello"),
+        "{error}"
+    );
+    let all = app.ok("GET", "/v1/extensions", Value::Null);
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    app.ok(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": next, "id": "other"}),
+    );
+}
+
+#[test]
+fn a_pipe_in_an_extension_folder_does_not_hold_up_an_install() {
+    let app = App::new("ext-pipe", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let pipe = |p: PathBuf| assert!(Command::new("mkfifo").arg(p).status().unwrap().success());
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    pipe(dir.join("p"));
+    std::fs::remove_file(dir.join("hello")).unwrap();
+    pipe(dir.join("hello"));
+    let next = source(&app, "next", |m| m["include"] = json!(["lib"]));
+    std::fs::create_dir(Path::new(&next).join("lib")).unwrap();
+    pipe(Path::new(&next).join("lib/p"));
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": next}));
+    assert_eq!(code, 409, "{v}");
+    let shown = &v["replaces"]["shown"];
+    let yes = json!({"path": next, "replace": true, "id": "hello", "shown": shown});
+    app.ok("POST", "/v1/extensions/install", yes);
+
+    std::fs::remove_file(dir.join("overseer-extension.json")).unwrap();
+    pipe(dir.join("overseer-extension.json"));
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": next}));
+    assert_eq!(code, 409, "{v}");
+    let yes =
+        json!({"path": next, "replace": true, "id": "hello", "shown": v["replaces"]["shown"]});
+    app.ok("POST", "/v1/extensions/install", yes);
+
+    let bad = source(&app, "bad", |m| m["include"] = json!(["p"]));
+    pipe(Path::new(&bad).join("p"));
+    let (code, v) = app.req(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": bad, "replace": true}),
+    );
+    assert!(code >= 400, "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("p is not a file"),
+        "{v}"
+    );
+    assert_eq!(std::fs::read_dir(dir.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_confirmation_notices_that_a_file_became_a_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::new("ext-shown-mode", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let next = source(&app, "next", |m| m["include"] = json!(["tool"]));
+    let tool = Path::new(&next).join("tool");
+    std::fs::write(&tool, "#!/bin/sh").unwrap();
+    let (_, v) = app.req("POST", "/v1/extensions/install", json!({"path": next}));
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let yes =
+        json!({"path": next, "replace": true, "id": "hello", "shown": v["replaces"]["shown"]});
+    assert_eq!(app.req("POST", "/v1/extensions/install", yes).0, 409);
+}
+
+#[test]
+fn the_cli_asks_again_when_the_folder_changed_since_its_question() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::{Read, Write};
+    let app = App::new("ext-cli-again", json!({"autoConcurrency": 0}));
+    installed(&app);
+    let next = source(&app, "next", |m| m["version"] = json!("2.0.0"));
+    let mut plain = Command::new(common::bin());
+    app.fx.env(&mut plain);
+    let mut c = CommandBuilder::new(common::bin());
+    c.env_clear();
+    for (k, v) in plain.get_envs() {
+        if let Some(v) = v {
+            c.env(k, v);
+        }
+    }
+    c.args(["ext", "install", &next]);
+    let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+    let mut child = pty.slave.spawn_command(c).unwrap();
+    drop(pty.slave);
+    let mut from = pty.master.try_clone_reader().unwrap();
+    let mut to = pty.master.take_writer().unwrap();
+    let mut until = |what: &str| {
+        let (mut all, mut b) = (String::new(), [0u8; 256]);
+        while !all.contains(what) {
+            let n = from.read(&mut b).unwrap_or(0);
+            assert!(n > 0, "no {what} in {all}");
+            all.push_str(&String::from_utf8_lossy(&b[..n]));
+        }
+        all
+    };
+    until("[y/N]");
+    source(&app, "next", |m| m["version"] = json!("3.0.0"));
+    to.write_all(b"y\n").unwrap();
+    let second = until("[y/N]");
+    assert!(second.contains("changed since the question"), "{second}");
+    assert!(second.contains("3.0.0"), "{second}");
+    assert_eq!(state_of(&app)["version"], "0.1.0");
+    to.write_all(b"y\n").unwrap();
+    until("installed hello 3.0.0");
+    assert!(child.wait().unwrap().success());
+    assert_eq!(state_of(&app)["version"], "3.0.0");
+}
+
+#[test]
 fn of_two_installs_at_once_the_second_asks() {
     let app = App::new("ext-two-at-once", json!({"autoConcurrency": 0}));
     let from = [

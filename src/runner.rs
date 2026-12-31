@@ -223,7 +223,7 @@ fn launch(ctx: &Ctx, reg: &Registry, line_id: &str, args: &Value, p: &Plan) -> R
         "-s",
         &p.session,
         "-c",
-        &wt_top.to_string_lossy(),
+        &crate::tmux::literal(&wt_top.to_string_lossy()),
         &cmd,
     ])?;
     deliver(&tmux, &p.session, line_id, &s("prompt"))
@@ -458,7 +458,7 @@ pub fn patch_local(ctx: &Ctx, l: &Line, print: bool) -> Result<String, String> {
         "-s",
         &session,
         "-c",
-        &top.to_string_lossy(),
+        &crate::tmux::literal(&top.to_string_lossy()),
         &cmd,
     ])?;
     deliver(&tmux, &session, &id, &text)?;

@@ -91,29 +91,37 @@ fn install(folder: &Path, mut body: Value) -> Result<Value, String> {
     use std::io::IsTerminal;
     body["path"] = json!(folder);
     let target = "/v1/extensions/install";
-    let (code, v) = call("POST", target, Some(&body))?;
-    let r = &v["replaces"];
-    if code != 409 || r.is_null() {
-        return if code >= 400 {
-            Err(error_of(&v))
-        } else {
-            Ok(v)
-        };
+    let given = body["keepData"].as_bool();
+    let mut again = false;
+    loop {
+        let (code, v) = call("POST", target, Some(&body))?;
+        let r = &v["replaces"];
+        if code != 409 || r.is_null() {
+            return if code >= 400 {
+                Err(error_of(&v))
+            } else {
+                Ok(v)
+            };
+        }
+        if again {
+            eprintln!("it changed since the question, so here it is again");
+        }
+        let keep = given.unwrap_or(r["keepData"] == true);
+        let question = replace_question(r, keep);
+        if !std::io::stdin().is_terminal() {
+            return Err(format!(
+                "{question} Not a terminal; pass --replace to do it"
+            ));
+        }
+        if !crate::util::answers_yes(&question) {
+            return Err("nothing was changed".into());
+        }
+        body["replace"] = json!(true);
+        body["id"] = r["id"].clone();
+        body["shown"] = r["shown"].clone();
+        body["keepData"] = json!(keep);
+        again = true;
     }
-    let keep = body["keepData"].as_bool().unwrap_or(r["keepData"] == true);
-    let question = replace_question(r, keep);
-    if !std::io::stdin().is_terminal() {
-        return Err(format!(
-            "{question} Not a terminal; pass --replace to do it"
-        ));
-    }
-    if !crate::util::answers_yes(&question) {
-        return Err("nothing was changed".into());
-    }
-    body["replace"] = json!(true);
-    body["id"] = r["id"].clone();
-    body["keepData"] = json!(keep);
-    ask("POST", target, Some(&body))
 }
 
 pub fn scaffold(dir: &Path, name: &str) -> Result<(), String> {

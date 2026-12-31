@@ -17,17 +17,73 @@ fn read(path: &Path) -> Result<Option<String>, ()> {
     }
 }
 
-fn strip_comment(line: &str) -> &str {
-    let mut quote = None;
-    for (i, c) in line.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(q), c) if c == q => quote = None,
-            (None, '#') => return &line[..i],
+struct Line<'a> {
+    /// The line without its comment.
+    text: &'a str,
+    /// How many more lists it opens than it closes.
+    opened: i32,
+    /// The quotes of a string that goes on after the line.
+    string: Option<&'a str>,
+}
+
+fn read_line(line: &str) -> Line<'_> {
+    let mut opened = 0;
+    let mut i = 0;
+    while let Some(c) = line[i..].chars().next() {
+        match c {
+            '#' => break,
+            '[' => opened += 1,
+            ']' => opened -= 1,
+            '"' | '\'' => {
+                let run = line[i..].chars().take(3).take_while(|x| *x == c).count();
+                let quotes = &line[i..i + if run >= 3 { 3 } else { 1 }];
+                match end_of_string(&line[i + quotes.len()..], quotes) {
+                    Some(n) => i += quotes.len() + n,
+                    None => {
+                        return Line {
+                            text: line,
+                            opened,
+                            string: Some(quotes),
+                        }
+                    }
+                }
+                continue;
+            }
             _ => {}
         }
+        i += c.len_utf8();
     }
-    line
+    Line {
+        text: &line[..i],
+        opened,
+        string: None,
+    }
+}
+
+/// Where the string that `rest` is in ends, after its quotes.
+fn end_of_string(rest: &str, quotes: &str) -> Option<usize> {
+    let mut i = 0;
+    while let Some(c) = rest[i..].chars().next() {
+        if rest[i..].starts_with(quotes) {
+            let more = |s: &str| {
+                s.chars()
+                    .take(5)
+                    .take_while(|x| quotes.starts_with(*x))
+                    .count()
+            };
+            let own = if quotes.len() == 3 {
+                more(&rest[i..])
+            } else {
+                1
+            };
+            return Some(i + own);
+        }
+        i += c.len_utf8();
+        if c == '\\' && quotes.starts_with('"') {
+            i += rest[i..].chars().next().map_or(0, char::len_utf8);
+        }
+    }
+    None
 }
 
 fn unquote(s: &str) -> String {
@@ -43,26 +99,43 @@ fn path_of(table: &str, key: &str) -> String {
     }
 }
 
+/// The value of a key, or `{}` for a table, as far as this reader can follow the file.
 fn toml_get(text: &str, wanted: &str) -> Found {
     let mut table = String::new();
     let mut out = Found::Missing;
-    let mut multiline = false;
+    let mut string = None;
+    let mut lists = 0;
     for raw in text.lines() {
-        if multiline {
-            if raw.contains("\"\"\"") || raw.contains("'''") {
-                multiline = false;
+        if let Some(quotes) = string {
+            if end_of_string(raw, quotes).is_some() {
+                string = None;
             }
             continue;
         }
-        let line = strip_comment(raw).trim();
+        let read = read_line(raw);
+        let line = read.text.trim();
+        if lists > 0 {
+            if read.string.is_some() {
+                return Found::Unsure;
+            }
+            lists += read.opened;
+            continue;
+        }
         if line.is_empty() {
             continue;
         }
+        let inside = |name: &str| {
+            name.strip_prefix(wanted)
+                .is_some_and(|r| r.is_empty() || r.starts_with('.'))
+        };
         if let Some(h) = line.strip_prefix('[') {
             let name = h.trim_start_matches('[').split(']').next().unwrap_or("");
             table = path_of("", name);
             if line.starts_with("[[") && wanted.starts_with(&format!("{table}.")) {
                 return Found::Unsure;
+            }
+            if inside(&table) {
+                out = Found::Value("{}".into());
             }
             continue;
         }
@@ -74,12 +147,11 @@ fn toml_get(text: &str, wanted: &str) -> Found {
         }
         let full = path_of(&table, k.trim());
         let v = v.trim();
-        if v.starts_with("\"\"\"") || v.starts_with("'''") {
-            let rest = &v[3..];
-            if !(rest.contains("\"\"\"") || rest.contains("'''")) {
-                multiline = true;
-            }
+        string = read.string;
+        if string.is_some_and(|q| q.len() < 3 || read.opened != 0 || !v.starts_with(q)) {
+            return Found::Unsure;
         }
+        lists = read.opened;
         if full == wanted {
             if v.contains('\\') {
                 return Found::Unsure;
@@ -91,11 +163,16 @@ fn toml_get(text: &str, wanted: &str) -> Found {
             } else {
                 v.split_whitespace().next().unwrap_or("").to_string()
             });
+        } else if inside(&full) {
+            out = Found::Value("{}".into());
         } else if wanted.starts_with(&format!("{full}.")) {
             return Found::Unsure;
         }
     }
-    out
+    match lists > 0 || string.is_some() {
+        true => Found::Unsure,
+        false => out,
+    }
 }
 
 fn dot_get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
@@ -142,23 +219,131 @@ fn ancestors_with(cwd: &Path, rel: &str) -> Vec<PathBuf> {
     v
 }
 
-fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
-    let mut files = vec![home.join("config.toml")];
-    files.extend(ancestors_with(cwd, ".codex/config.toml"));
-    let mut texts = vec![];
-    for f in files {
-        texts.push(read(&f).ok()?);
-    }
-    let lookup = |key: &str| -> Found {
-        let mut out = Found::Missing;
-        for t in texts.iter().flatten() {
-            match toml_get(t, key) {
-                Found::Missing => {}
-                f => out = f,
-            }
+/// The settings of Codex's own files: the user's, then the project's.
+pub struct CodexConfig {
+    texts: Vec<String>,
+    users: usize,
+}
+
+fn lookup(texts: &[String], key: &str) -> Found {
+    let mut out = Found::Missing;
+    for t in texts {
+        match toml_get(t, key) {
+            Found::Missing => {}
+            f => out = f,
         }
-        out
+    }
+    out
+}
+
+fn of_profile(texts: &[String], profile: &str, key: &str) -> Found {
+    if !profile.is_empty() {
+        match lookup(texts, &format!("profiles.{profile}.{key}")) {
+            Found::Missing => {}
+            f => return f,
+        }
+    }
+    lookup(texts, key)
+}
+
+/// Stands for a file that is there but can't be read: every key in it is `Unsure`.
+const UNREADABLE: &str = "?";
+
+impl CodexConfig {
+    pub fn read(cwd: &Path, home: &Path) -> CodexConfig {
+        let text = |f: &Path| read(f).unwrap_or(Some(UNREADABLE.into()));
+        let mut texts: Vec<_> = text(&home.join("config.toml")).into_iter().collect();
+        let users = texts.len();
+        let project = ancestors_with(cwd, ".codex/config.toml");
+        texts.extend(project.iter().filter_map(|f| text(f)));
+        CodexConfig { texts, users }
+    }
+
+    fn user(&self) -> &[String] {
+        &self.texts[..self.users]
+    }
+
+    /// Whether a value read from a process lets a session do no more than it would without it. An agent
+    /// can write the project's settings, so they never count for more than the user's own, also when
+    /// they can't be read.
+    pub fn allows_value(&self, key: &str, value: &str) -> bool {
+        let user = default_rank(self.user(), key).unwrap_or(0);
+        let all = default_rank(&self.texts, key).or(codex_rank(key, &Found::Missing));
+        let then = codex_rank(key, &Found::Value(value.into()));
+        then.is_some_and(|v| v <= user) && then <= all
+    }
+
+    pub fn allows_profile(&self, profile: &str) -> bool {
+        let no_more = |key: &str| {
+            let then = |texts| codex_rank(key, &of_profile(texts, profile, key));
+            let widest = then(self.user())?.max(then(&self.texts)?);
+            Some(widest <= self.strictest(key)?)
+        };
+        matches!(self.defines(profile), Found::Value(_)) && RANKED.map(no_more) == [Some(true); 2]
+    }
+
+    fn strictest(&self, key: &str) -> Option<usize> {
+        Some(default_rank(self.user(), key)?.min(default_rank(&self.texts, key)?))
+    }
+
+    /// Whether a recorded value still keeps a session from doing more. Only the user's own settings
+    /// count, and when they can't be read, every value but the widest does.
+    pub fn keeps_value(&self, key: &str, value: &str) -> bool {
+        let value = codex_rank(key, &Found::Value(value.into()));
+        let now = default_rank(self.user(), key).unwrap_or(order(key).len() - 2);
+        value.is_some_and(|v| v <= now)
+    }
+
+    pub fn keeps_profile(&self, profile: &str) -> bool {
+        let compare = |key: &str| {
+            let then = codex_rank(key, &of_profile(self.user(), profile, key))?;
+            Some(then.cmp(&default_rank(self.user(), key)?))
+        };
+        match (self.defines(profile), RANKED.map(compare)) {
+            (Found::Missing, _) => false,
+            (Found::Value(_), [Some(a), Some(b)]) => a.is_le() && b.is_le() && a.min(b).is_lt(),
+            _ => true,
+        }
+    }
+
+    fn defines(&self, profile: &str) -> Found {
+        lookup(self.user(), &format!("profiles.{profile}"))
+    }
+}
+
+const RANKED: [&str; 2] = ["approval_policy", "sandbox_mode"];
+
+/// The values of a setting, from the one that asks most to the one that does most.
+fn order(key: &str) -> &'static [&'static str] {
+    match key {
+        "approval_policy" => &["untrusted", "on-request", "on-failure", "never"],
+        _ => &["read-only", "workspace-write", "danger-full-access"],
+    }
+}
+
+fn codex_rank(key: &str, value: &Found) -> Option<usize> {
+    match value {
+        Found::Missing => Some(usize::from(key == "approval_policy")),
+        Found::Unsure => None,
+        Found::Value(v) => order(key).iter().position(|o| o.eq_ignore_ascii_case(v)),
+    }
+}
+
+/// What a session does without asking when it is started without options.
+fn default_rank(texts: &[String], key: &str) -> Option<usize> {
+    let profile = match lookup(texts, "profile") {
+        Found::Value(p) => p,
+        Found::Missing => String::new(),
+        Found::Unsure => return None,
     };
+    codex_rank(key, &of_profile(texts, &profile, key))
+}
+
+fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
+    let config = CodexConfig::read(cwd, home);
+    if config.texts.iter().any(|t| t == UNREADABLE) {
+        return None;
+    }
     let mut cfg = flag_values(args, &["-c", "--config"]);
     for a in args {
         if let Some(v) = a
@@ -179,20 +364,13 @@ fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
         .next_back();
     let profile = match flag_values(args, &["-p", "--profile"]).pop().or(via_config) {
         Some(p) => p,
-        None => match lookup("profile") {
+        None => match lookup(&config.texts, "profile") {
             Found::Value(p) => p,
             Found::Missing => String::new(),
             Found::Unsure => return None,
         },
     };
-    let mut policy = lookup("approval_policy");
-    if !profile.is_empty() {
-        match lookup(&format!("profiles.{profile}.approval_policy")) {
-            Found::Missing => {}
-            f => policy = f,
-        }
-    }
-    match policy {
+    match of_profile(&config.texts, &profile, "approval_policy") {
         Found::Unsure => None,
         Found::Missing => Some(Level::Ask),
         Found::Value(v) if v.eq_ignore_ascii_case("never") => Some(Level::Permissive),
@@ -374,7 +552,70 @@ mod tests {
 
     #[test]
     fn a_hash_inside_a_string_is_not_a_comment() {
+        let strip_comment = |line| read_line(line).text;
         assert_eq!(strip_comment("a = \"x#y\" # c"), "a = \"x#y\" ");
+        assert_eq!(strip_comment(r##"a = "\"#y" # c"##), r##"a = "\"#y" "##);
+    }
+
+    #[test]
+    fn a_value_over_several_lines_does_not_hide_the_other_keys() {
+        for value in [
+            "[ # [\n  \"a]\", \"\\\"]\",\n  [\n    'approval_policy = \"never\"', # don't\n  ],\n]",
+            "[\n  \"\"\"a]\"b\"\"\"\", ''']''',\n]",
+            "{ a = [\n  \"b\",\n] }",
+            "\"\"\"\n''' ]\napproval_policy = \"never\"\n\"\"\"",
+            "''' \"\"\"\napproval_policy = \"never\"\n'''",
+        ] {
+            for t in [
+                format!("sandbox_mode = \"read-only\"\nx = {value}\n"),
+                format!("x = {value}\nsandbox_mode = \"read-only\"\n"),
+            ] {
+                let read_only = Found::Value("read-only".into());
+                assert_eq!(toml_get(&t, "sandbox_mode"), read_only, "{t}");
+                assert_eq!(toml_get(&t, "approval_policy"), Found::Missing, "{t}");
+            }
+        }
+        for t in [
+            "x = [\n\"a\"\n",
+            "x = \"\"\"\na\n",
+            "x = \"a\nsandbox_mode = \"read-only\"",
+            "x = [\n\"\"\"\n]\nsandbox_mode = \"read-only\"\n\"\"\"]",
+        ] {
+            assert_eq!(toml_get(t, "sandbox_mode"), Found::Unsure, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_many_quotes_is_read_in_one_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for quote in ["\"", "'"] {
+                let text = format!("x = {}\n", quote.repeat(1_000_000));
+                let _ = tx.send(toml_get(&text, "sandbox_mode"));
+            }
+        });
+        for _ in 0..2 {
+            let found = rx.recv_timeout(std::time::Duration::from_secs(60));
+            assert!(
+                found.is_ok(),
+                "the time must not grow with the square of the length"
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_is_found_by_its_name() {
+        let t = "[profiles.calm]\nmodel = \"o3\"\n[profiles.\"my p\".tools]\nx = 1\n[profiles]\ndot.model = \"o3\"\n";
+        for (name, there) in [
+            ("dot", true),
+            ("calm", true),
+            ("my p", true),
+            ("cal", false),
+            ("o3", false),
+        ] {
+            let found = toml_get(t, &format!("profiles.{name}"));
+            assert_eq!(found != Found::Missing, there, "{name}");
+        }
     }
 
     #[test]
