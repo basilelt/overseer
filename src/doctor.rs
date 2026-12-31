@@ -222,6 +222,11 @@ fn codex_trust_item(hooks: &Path, config: &Path, events: &[&str]) -> Item {
     }
 }
 
+// Doctor runs on slow, loaded machines too, where a CLI can take seconds to start.
+fn version(bin: &str) -> Option<String> {
+    agents::version_within(bin, crate::exec::PROBE_TIMEOUT)
+}
+
 fn agent_bin(id: &str) -> &'static str {
     agents::get(id).map_or("", |a| a.bin)
 }
@@ -305,11 +310,11 @@ pub fn run(ctx: &Ctx) -> Vec<Item> {
             ));
         }
     }
-    out.push(match agents::version(agent_bin("claude")) {
+    out.push(match version(agent_bin("claude")) {
         Some(v) => item("ok", "claude", v),
         None => item("warn", "claude", "not on PATH"),
     });
-    out.push(match agents::version(agent_bin("codex")) {
+    out.push(match version(agent_bin("codex")) {
         Some(v) => item("ok", "codex", v),
         None => item("warn", "codex", "not runnable on this station"),
     });
@@ -457,7 +462,7 @@ fn private_tmux_toolkit(ctx: &Ctx, claude_settings: &Path, out: &mut Vec<Item>) 
 
 fn runner(ctx: &Ctx) -> Item {
     let mut missing = vec![];
-    if agents::version(agent_bin("claude")).is_none() {
+    if version(agent_bin("claude")).is_none() {
         missing.push("claude not on PATH".to_string());
     }
     if ctx.tmux.as_ref().and_then(|t| t.version()).is_none() {
