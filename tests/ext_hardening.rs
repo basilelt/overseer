@@ -789,6 +789,55 @@ fn a_child_left_by_an_uninstalled_extension_does_not_bring_its_log_back() {
 }
 
 #[test]
+fn a_child_left_by_the_version_before_writes_nothing_to_the_log_of_the_new_one() {
+    for (n, (keep, by_hand)) in [
+        (json!(false), false),
+        (json!(true), false),
+        (Value::Null, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let app = App::new(&format!("ext-oldchild{n}"), json!({"autoConcurrency": 0}));
+        let (go, done) = (app.fx.base.join("go"), app.fx.base.join("done"));
+        let child = format!(
+            "setsid sh -c 'echo child >&2; while [ ! -e {} ]; do sleep 0.05; done; echo ghost >&2; head -c 300000 /dev/zero >&2; touch {}' </dev/null >/dev/null &\n",
+            go.display(),
+            done.display()
+        );
+        let serve = |word: &str| format!("while read l; do echo {word} >&2; {ANSWER}; done\n");
+        let old = serve("before");
+        named_ext(&app, "heir", &format!("{INIT}{child}{old}"), json!([]));
+        let run = || app.ok("POST", "/v1/extensions/heir/commands/go", json!({}));
+        let shown = || app.ok("GET", "/v1/extensions/heir/log", Value::Null)["log"].to_string();
+        run();
+        wait(|| shown().contains("child") && shown().contains("before"));
+        if by_hand {
+            std::fs::remove_dir_all(app.fx.base.join("home/.overseer/extensions/heir")).unwrap();
+        }
+        let src = app.fx.base.join("src-heir");
+        std::fs::write(
+            src.join("run.sh"),
+            format!("#!/bin/sh\n{INIT}{}", serve("after")),
+        )
+        .unwrap();
+        let body = json!({"path": src, "replace": !by_hand, "keepData": keep});
+        app.ok("POST", "/v1/extensions/install", body);
+        app.ok("POST", "/v1/extensions/heir/enable", Value::Null);
+        run();
+        wait(|| shown().contains("after"));
+        std::fs::write(&go, "").unwrap();
+        wait(|| done.exists());
+        run();
+        wait(|| shown().matches("after").count() == 2);
+        let log = shown();
+        assert!(!log.contains("ghost"), "case {n}: {log}");
+        let of_before = log.contains("child") && log.contains("before");
+        assert_eq!(of_before, keep == json!(true), "case {n}: {log}");
+    }
+}
+
+#[test]
 fn a_new_process_on_a_nearly_full_log_keeps_the_newest_lines() {
     let app = App::new("ext-nearlyfull", json!({"autoConcurrency": 0}));
     let body = format!("{INIT}echo started >&2\nwhile read l; do {ANSWER}; done\n");
