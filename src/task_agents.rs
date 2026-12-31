@@ -454,7 +454,7 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     if from.is_none() || r.method != "GET" {
         return Ok(());
     }
-    let scoped = || {
+    let scoped = || -> Res<_> {
         let reg = db(ctx)?;
         Ok((scope(ctx, &reg, from.as_deref())?, reg))
     };
