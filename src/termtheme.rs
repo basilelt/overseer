@@ -214,7 +214,7 @@ fn classify(s: &[u8]) -> Seq {
 pub struct Scanner {
     carry: Vec<u8>,
     graphics: bool,
-    pub deferred: bool,
+    pub deferred: usize,
     pub notify: bool,
 }
 
@@ -259,8 +259,8 @@ impl Scanner {
                 }
                 Seq::Graphics => self.graphics = true,
                 Seq::Da1(n) => {
-                    if self.graphics && attached {
-                        self.deferred = true;
+                    if attached && (self.graphics || self.deferred > 0) {
+                        self.deferred += 1;
                     } else {
                         out.extend_from_slice(DA1);
                     }
@@ -398,10 +398,18 @@ mod tests {
     fn leaves_da1_to_the_attached_client_after_a_graphics_query() {
         let mut s = Scanner::default();
         assert!(s.feed(ICAT, None, true).is_empty());
-        assert!(s.deferred);
-        s.deferred = false;
+        assert_eq!(std::mem::take(&mut s.deferred), 1);
         assert_eq!(s.feed(b"\x1b[c", None, true), DA1.to_vec());
-        assert!(!s.deferred);
+        assert_eq!(s.deferred, 0);
+    }
+
+    #[test]
+    fn counts_every_da1_it_leaves_for_later_in_one_read() {
+        let mut s = Scanner::default();
+        assert!(s.feed(&[ICAT, ICAT].concat(), None, true).is_empty());
+        assert_eq!(std::mem::take(&mut s.deferred), 2);
+        assert!(s.feed(&[ICAT, b"\x1b[c"].concat(), None, true).is_empty());
+        assert_eq!(s.deferred, 2);
     }
 
     #[test]

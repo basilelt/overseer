@@ -88,7 +88,7 @@ base) and sets one output per job. Each job `needs: changes` and runs only when 
 | `windows` | `src/`, `api/` (path dependency), `tests/`, `board/`, `app/src-tauri/`, `Cargo.toml`, `Cargo.lock`, `build.rs` |
 | `android` | `app/src-tauri/` (including `gen/android/`), `app/package.json`, `app/pnpm-lock.yaml`, `scripts/android-*.sh` |
 | `macos` (signing steps) | `.github/workflows/release.yml`, `scripts/macos-sign.sh`, `app/src-tauri/tauri*.conf.json`, `app/src-tauri/Info.plist` |
-| `macos` (`procs`/`ports`/`review::watch` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `app/src-tauri/src/backup.rs`, `Cargo.toml` |
+| `macos` (`procs`/`ports`/`review::watch`/`sysmon`/`gpumon` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `src/sysmon.rs`, `src/gpumon.rs`, `app/src-tauri/src/backup.rs`, `Cargo.toml` |
 | `actionlint` | `.github/` |
 | `store-guard` | `.github/`, `scripts/`, `Makefile` (what `scripts/store-guard.sh` scans), `app/fastlane/` and the iOS app icons |
 | `tap` | `scripts/update-tap.sh`, `scripts/update-tap.test.sh` |

@@ -148,6 +148,16 @@ describe('delegated children in the strip', () => {
     expect(withDelegated(once, [task('a', 'auto')]).agents).toHaveLength(1);
   });
 
+  it('drops children that ended before the current request and keeps running ones', () => {
+    const user = (at: string): ChatEntry => ({ id: at, seq: 1, rev: 1, at, kind: 'user', text: 'go' });
+    const kids = [task('old', 'completed', { error: 'boom' }), task('run', 'in_progress'), task('new', 'completed', { error: 'boom', updatedAt: '2026-01-01T00:20:00Z' }), acp('gone', 'failed')];
+    const p = deriveProgress([user('2026-01-01T00:00:00Z'), user('2026-01-01T00:10:00Z')], null, kids);
+    expect(p.agents.map((a) => a.id)).toEqual(['task:run', 'task:new']);
+    expect(p.failed).toBe(1);
+    const tail = deriveProgress([{ ...user('2026-01-01T00:10:00Z'), kind: 'assistant' }], null, kids);
+    expect(tail.agents).toHaveLength(4);
+  });
+
   it('tolerates unparseable dates', () => {
     const p = deriveProgress([], null, [task('a', 'auto', { createdAt: 'nope' })]);
     expect(p.agents[0].startedAt).toBeNull();

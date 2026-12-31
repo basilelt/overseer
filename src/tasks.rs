@@ -515,6 +515,9 @@ pub(crate) fn save_changed(
     }
     if before.status != t.status {
         crate::typed::remove_all(&format!("review:{}:", t.id));
+        t.term_id
+            .iter()
+            .for_each(|id| crate::deliver::forget_left(id));
     }
     *t = get(reg, &t.id)?;
     published(t, station);
@@ -1605,7 +1608,10 @@ fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
     let key = format!("review:{id}:{}:{hash:x}", term.info().id);
     if !crate::typed::has(&key) {
         let ch = crate::deliver::Channel::Term(term);
-        crate::deliver::send_job(&ch, text, None, "", &key)?;
+        if let Err(e) = crate::deliver::send_job(&ch, text, None, "", &key) {
+            crate::pasted::give_up(&key);
+            return Err(e.into());
+        }
     }
     Ok(key)
 }

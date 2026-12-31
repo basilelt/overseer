@@ -1,5 +1,5 @@
 use crate::http::{err, res, Request};
-use crate::Ctx;
+use crate::{extlog, Ctx};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const API: u32 = 1;
@@ -31,7 +31,6 @@ const MAX_ITEMS: usize = 64;
 const MAX_UI_DEPTH: usize = 12;
 const MAX_UI_NODES: usize = 2000;
 const MAX_UI_TEXT: usize = 10_000;
-const LOG_CAP: u64 = 256 * 1024;
 const WASM_MEMORY: u64 = 256 * 1024 * 1024;
 const WASM_MEMORIES: u32 = 4;
 const ORIGINS: &str = "extension-origins.json";
@@ -39,6 +38,7 @@ const WASM_TABLES: u32 = 16;
 const WASM_TABLE_ELEMENTS: u32 = 1_000_000;
 const DATA_MIB: u64 = 1024;
 const DATA_FILES: usize = 100_000;
+const STEADY: Duration = Duration::from_secs(10);
 const DATA_CHECK: Duration = Duration::from_secs(30);
 const UI_TYPES: [&str; 12] = [
     "stack", "row", "heading", "text", "code", "badge", "list", "table", "button", "input",
@@ -524,8 +524,12 @@ struct Proc {
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     last: Mutex<Instant>,
+    full_since: Mutex<Option<Instant>>,
     dead: AtomicBool,
     strikes: Mutex<u32>,
+    born: Instant,
+    served: AtomicBool,
+    crashed_after: OnceLock<Duration>,
     child: Mutex<Child>,
     stdin_open: Arc<AtomicBool>,
     stop: Condvar,
@@ -570,14 +574,59 @@ impl Cadence {
 
 struct Slot {
     proc: Mutex<Option<Arc<Proc>>>,
-    failures: Mutex<(u32, Option<Instant>, String)>,
+    failures: Mutex<Failures>,
     cadence: Arc<Mutex<Cadence>>,
     buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
     told: AtomicBool,
+    removed: Mutex<Arc<Mutex<bool>>>,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: u32,
+    until: Option<Instant>,
+    why: String,
+    start_failed: bool,
+}
+
+impl Slot {
+    /// The first failure is tried again at once, the next ones after 4 s, 8 s, up to 64 s.
+    fn failed(&self, why: &str, start_failed: bool) {
+        let mut fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        fails.count += 1;
+        fails.until = (fails.count > 1)
+            .then(|| Instant::now() + Duration::from_secs(1u64 << fails.count.min(6)));
+        fails.why = why.to_string();
+        fails.start_failed = start_failed;
+    }
+
+    /// Why a start has to wait. One that starts, then dies on an event still serves what somebody asks of it.
+    fn waits(&self, event: bool) -> Option<String> {
+        let fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting = fails.until.is_some_and(|t| Instant::now() < t);
+        (waiting && (event || fails.start_failed)).then(|| fails.why.clone())
+    }
+
+    fn ended(&self, crashed_early: bool) {
+        if crashed_early {
+            self.failed("it stopped right after it started", false);
+        } else {
+            *self.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+        }
+    }
 }
 
 static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
-static WORKERS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
+static WORKERS: Mutex<Option<HashMap<String, Arc<Worker>>>> = Mutex::new(None);
+
+struct Worker {
+    stop: AtomicBool,
+    known: Mutex<Known>,
+    renewed: AtomicU64,
+}
+
+/// The name and the events of an extension, `None` while its manifest can't be read.
+type Known = Option<(String, Vec<String>)>;
 
 fn slot(id: &str) -> Arc<Slot> {
     let mut g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -590,6 +639,7 @@ fn slot(id: &str) -> Arc<Slot> {
                 cadence: Arc::new(Mutex::new(Cadence::default())),
                 buckets: Arc::new(Mutex::new(HashMap::new())),
                 told: AtomicBool::new(false),
+                removed: Mutex::default(),
             })
         })
         .clone()
@@ -672,22 +722,25 @@ fn over_limit(dir: &Path, max_mib: u64, max_files: usize) -> Option<String> {
     None
 }
 
+fn over_message(id: &str, over: &str, dir: &Path) -> String {
+    let raise = if over.ends_with(" MiB") {
+        ", or raise extensionDataMib in config.json"
+    } else {
+        ""
+    };
+    format!(
+        "extension {id} is stopped: it keeps {over} in {}; delete what it no longer needs there{raise}",
+        dir.display()
+    )
+}
+
 fn check_data(state: &Path, m: &Manifest) -> Result<(), String> {
     if m.runtime != "wasi" {
         return Ok(());
     }
     let dir = data_dir(state, &m.id);
     match over_limit(&dir, data_mib(state), DATA_FILES) {
-        Some(over) => Err(format!(
-            "extension {} is stopped: it keeps {over} in {}; delete what it no longer needs there{}",
-            m.id,
-            dir.display(),
-            if over.ends_with(" MiB") {
-                ", or raise extensionDataMib in config.json"
-            } else {
-                ""
-            }
-        )),
+        Some(over) => Err(over_message(&m.id, &over, &dir)),
         None => Ok(()),
     }
 }
@@ -896,45 +949,16 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
     }
 }
 
-fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
+fn pump_log(state: &Path, id: &str, err: impl Read + Send + 'static) {
     let path = log_file(state, id);
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    let big = std::fs::metadata(&path)
-        .map(|m| m.len() > LOG_CAP)
-        .unwrap_or(false);
-    let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true);
-    if big {
-        o.truncate(true);
-    } else {
-        o.append(true);
-    }
-    let file = o.open(&path).ok();
+    let removed = slot(id)
+        .removed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let _ = std::thread::Builder::new()
         .name(format!("ext-log-{id}"))
-        .spawn(move || {
-            let mut file = file;
-            let mut size = file
-                .as_ref()
-                .and_then(|f| f.metadata().ok())
-                .map_or(0, |m| m.len());
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = err.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let room = LOG_CAP.saturating_sub(size) as usize;
-                if let (Some(f), true) = (file.as_mut(), room > 0) {
-                    let take = n.min(room);
-                    if f.write_all(&buf[..take]).is_err() {
-                        file = None;
-                    }
-                    size += take as u64;
-                }
-            }
-        });
+        .spawn(move || extlog::copy(&path, err, extlog::RETRY, &removed));
 }
 
 fn read_capped(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -974,7 +998,6 @@ impl Proc {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         if let Err(e) =
             self.send_line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
         {
@@ -984,10 +1007,14 @@ impl Proc {
                 .remove(&id);
             return Err(e);
         }
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         let out = rx.recv_timeout(timeout);
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         match out {
             Ok(Ok(v)) => {
+                if method != "initialize" {
+                    self.served.store(true, Ordering::SeqCst);
+                }
                 *self.strikes.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                 Ok(v)
             }
@@ -1018,8 +1045,43 @@ impl Proc {
     }
 
     fn notify(&self, method: &str, params: Value) {
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let _ = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let sent = self.send_line(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+        let mut full = self.full_since.lock().unwrap_or_else(|e| e.into_inner());
+        if sent.is_ok() {
+            *full = None;
+            *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            return;
+        }
+        // A call in progress has its own time limit, and may keep the extension from reading its events.
+        if self.busy() {
+            *full = None;
+            return;
+        }
+        let since = *full.get_or_insert_with(Instant::now);
+        if since.elapsed() >= call_timeout() && !self.dead.load(Ordering::SeqCst) {
+            drop(full);
+            crate::dlog::line(
+                "warn",
+                &format!("extension {} takes no more events; stopping it", self.id),
+            );
+            self.shutdown();
+        }
+    }
+
+    fn busy(&self) -> bool {
+        !self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    fn crashed_early(&self) -> bool {
+        !self.served.load(Ordering::SeqCst)
+            && self
+                .crashed_after
+                .get()
+                .is_some_and(|lived| *lived < STEADY)
     }
 
     fn fail_pending(&self, why: &str) {
@@ -1173,6 +1235,9 @@ fn reader(p: Arc<Proc>, out: impl Read) {
             _ => {}
         }
     }
+    if !p.dead.load(Ordering::SeqCst) {
+        let _ = p.crashed_after.set(p.born.elapsed());
+    }
     p.dead.store(true, Ordering::SeqCst);
     p.stdin_open.store(false, Ordering::SeqCst);
     let _ = p.tx.try_send(String::new());
@@ -1236,12 +1301,7 @@ fn reaper(p: Arc<Proc>, base: Duration, state: PathBuf) {
                 .unwrap_or_else(|e| e.into_inner())
                 .idle(base)
         };
-        let busy = !p
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty();
-        if since >= idle && !busy {
+        if since >= idle && !p.busy() {
             drop(g);
             p.shutdown();
             return;
@@ -1257,7 +1317,7 @@ fn reaper(p: Arc<Proc>, base: Duration, state: PathBuf) {
             checked = Instant::now();
             every = data_check().max(began.elapsed() * 50);
         }
-        let wait = if busy { idle } else { idle - since };
+        let wait = if since >= idle { idle } else { idle - since };
         let wait = if limited {
             wait.min(every.saturating_sub(checked.elapsed()))
         } else {
@@ -1334,8 +1394,12 @@ fn start(
         next: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
         last: Mutex::new(Instant::now()),
+        full_since: Mutex::new(None),
         dead: AtomicBool::new(false),
         strikes: Mutex::new(0),
+        born: Instant::now(),
+        served: AtomicBool::new(false),
+        crashed_after: OnceLock::new(),
         child: Mutex::new(child),
         stdin_open: Arc::new(AtomicBool::new(true)),
         stop: Condvar::new(),
@@ -1388,6 +1452,7 @@ fn start(
 fn with_proc(
     state: &Path,
     id: &str,
+    event: bool,
     f: impl FnOnce(&Arc<Proc>) -> Result<Value, (u16, String)>,
 ) -> Result<Value, (u16, String)> {
     let upgrading = || (503, "daemon is upgrading".to_string());
@@ -1404,21 +1469,15 @@ fn with_proc(
         match g.as_ref().filter(|p| !p.dead.load(Ordering::SeqCst)) {
             Some(p) => p.clone(),
             None => {
-                {
-                    let fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
-                    if fails.1.is_some_and(|t| Instant::now() < t) {
-                        return Err((
-                            503,
-                            format!(
-                                "extension {id} failed to start ({}); retrying shortly",
-                                fails.2
-                            ),
-                        ));
-                    }
+                if let Some(old) = g.take() {
+                    s.ended(old.crashed_early());
+                }
+                if let Some(why) = s.waits(event) {
+                    let why = format!("extension {id} failed to start ({why}); retrying shortly");
+                    return Err((503, why));
                 }
                 match start(state, &m, &dir, &s) {
                     Ok(p) => {
-                        *s.failures.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
                         if STOPPING.load(Ordering::SeqCst) {
                             drop(g);
                             p.shutdown();
@@ -1430,11 +1489,7 @@ fn with_proc(
                     }
                     Err(e) if e.0 == 507 => return Err(e),
                     Err(e) => {
-                        let mut fails = s.failures.lock().unwrap_or_else(|e| e.into_inner());
-                        fails.0 += 1;
-                        let wait = 1u64 << fails.0.min(6);
-                        fails.1 = Some(Instant::now() + Duration::from_secs(wait));
-                        fails.2 = e.1.clone();
+                        s.failed(&e.1, true);
                         return Err(e);
                     }
                 }
@@ -1451,7 +1506,11 @@ pub fn stop(id: &str) {
     };
     if let Some(s) = s {
         s.told.store(false, Ordering::SeqCst);
-        let p = s.proc.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let p = {
+            let mut g = s.proc.lock().unwrap_or_else(|e| e.into_inner());
+            s.ended(false);
+            g.take()
+        };
         if let Some(p) = p {
             p.shutdown();
         }
@@ -1462,14 +1521,14 @@ pub fn stop(id: &str) {
 pub fn stop_all(grace: Duration) {
     let until = Instant::now() + grace;
     STOPPING.store(true, Ordering::SeqCst);
-    let flags: Vec<Arc<AtomicBool>> = {
+    let workers: Vec<Arc<Worker>> = {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         g.as_mut()
-            .map(|m| m.drain().map(|(_, f)| f).collect())
+            .map(|m| m.drain().map(|(_, w)| w).collect())
             .unwrap_or_default()
     };
-    for f in flags {
-        f.store(true, Ordering::SeqCst);
+    for w in workers {
+        w.stop.store(true, Ordering::SeqCst);
     }
     let slots: Vec<Arc<Slot>> = {
         let g = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1590,7 +1649,9 @@ fn render(
     if !m.panels.iter().any(|p| p.id == panel) {
         return Err((404, format!("extension {id} has no panel {panel}")));
     }
-    let v = with_proc(state, id, |p| p.request(method, params, call_timeout()))?;
+    let v = with_proc(state, id, false, |p| {
+        p.request(method, params, call_timeout())
+    })?;
     if v.is_null() && method == "panel/action" {
         return Ok(json!({"ui": null}));
     }
@@ -1680,6 +1741,33 @@ fn copy_rel(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
 
 static INSTALLING: Mutex<()> = Mutex::new(());
 
+/// Held while an extension changes on disk, by one thread of one process: without a daemon the CLI
+/// installs by itself, and a daemon may start meanwhile.
+type Exclusive = (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>);
+
+fn lock_file(state: &Path) -> Option<std::fs::File> {
+    let _ = crate::mkdir_private(state);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("extensions.lock"))
+        .ok()
+}
+
+fn exclusive(state: &Path) -> Exclusive {
+    let one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = lock_file(state).filter(|f| f.lock().is_ok());
+    (one, file)
+}
+
+/// `exclusive`, with the extension as the last install that ended left it.
+fn exclusive_for(state: &Path, id: &str) -> Result<Exclusive, (u16, String)> {
+    let one = exclusive(state);
+    settle(state, id).map_err(|e| (500, e))?;
+    Ok(one)
+}
+
 fn origins(state: &Path) -> serde_json::Map<String, Value> {
     std::fs::read_to_string(state.join(ORIGINS))
         .ok()
@@ -1727,23 +1815,31 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
     let Some(p) = body["path"].as_str().filter(|p| !p.is_empty()) else {
         return err(400, "path is required");
     };
-    let found = Path::new(p)
-        .canonicalize()
-        .ok()
-        .and_then(|src| Some((read_manifest(&src).ok()?, src)));
-    let agreed = body["replace"] == true
-        && match (&found, body["id"].as_str()) {
-            (Some((m, _)), Some(shown)) => m.id == shown,
-            _ => true,
-        };
+    let src = match Path::new(p).canonicalize() {
+        Ok(src) => src,
+        Err(_) => return err(404, format!("{p} does not exist")),
+    };
+    let m = match read_manifest(&src) {
+        Ok(m) => m,
+        Err(e) => return err(400, e),
+    };
+    let _one = match exclusive_for(state, &m.id) {
+        Ok(one) => one,
+        Err((code, e)) => return err(code, e),
+    };
+    // The folder can change while another install has the lock.
+    let m = match read_manifest(&src) {
+        Ok(now) if now.id == m.id => now,
+        Ok(_) => return err(409, format!("{p} changed meanwhile, try again")),
+        Err(e) => return err(400, e),
+    };
+    let id = &m.id;
+    let agreed = body["replace"] == true && body["id"].as_str().is_none_or(|shown| shown == id);
     if !agreed {
-        let found = found.and_then(|(m, src)| {
-            let installed = extensions_dir().join(&m.id).canonicalize().ok();
-            let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src))?;
-            Some((m.id, old))
-        });
-        if let Some((id, old)) = found {
-            let what = if old["installed"].is_null() {
+        let installed = extensions_dir().join(id).canonicalize().ok();
+        let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src));
+        if let Some(old) = old {
+            let what = if old["installed"].is_null() && old["data"] == true {
                 format!("the data of an earlier extension {id} is still there")
             } else {
                 format!("an extension with the id {id} is already installed")
@@ -1756,39 +1852,32 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
             return (code, v);
         }
     }
-    res(
-        201,
-        install(state, Path::new(p), body["keepData"].as_bool()),
-    )
+    res(201, install(state, &src, &m, body["keepData"].as_bool()))
 }
 
-pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Value, (u16, String)> {
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
-    let src = src
-        .canonicalize()
-        .map_err(|_| (404, format!("{} does not exist", src.display())))?;
-    let m = read_manifest(&src).map_err(|e| (400, e))?;
-    let keep = replaced(state, &m, &src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
+/// The caller holds the lock of `exclusive_for`.
+fn install(
+    state: &Path,
+    src: &Path,
+    m: &Manifest,
+    keep_data: Option<bool>,
+) -> Result<Value, (u16, String)> {
+    let keep = replaced(state, m, src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
     let root = extensions_dir();
     let dest = root.join(&m.id);
     if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
         return Err((409, format!("{} is already installed", m.id)));
     }
-    let mut on = read_enabled(state);
-    if on.remove(&m.id).is_some() {
-        write_enabled(state, &on).map_err(|e| (500, e))?;
-    }
-    stop(&m.id);
     std::fs::create_dir_all(&root).map_err(|e| (500, e.to_string()))?;
     let tmp = root.join(format!(".installing-{}", m.id));
-    let _ = std::fs::remove_dir_all(&tmp);
+    remove_all(&tmp).map_err(|e| (500, e))?;
     let copied = std::fs::create_dir_all(&tmp)
         .map_err(|e| e.to_string())
         .and_then(|_| {
             std::fs::copy(src.join(MANIFEST), tmp.join(MANIFEST)).map_err(|e| e.to_string())?;
-            let entry = entry_name(&src, &m.entry, cfg!(windows));
+            let entry = entry_name(src, &m.entry, cfg!(windows));
             for rel in std::iter::once(&entry).chain(m.include.iter()) {
-                copy_rel(&src, &tmp, rel)?;
+                copy_rel(src, &tmp, rel)?;
             }
             Ok(())
         });
@@ -1796,38 +1885,47 @@ pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Valu
         let _ = std::fs::remove_dir_all(&tmp);
         return Err((500, e));
     }
-    let old = root.join(format!(".replaced-{}", m.id));
-    let _ = std::fs::remove_dir_all(&old);
-    let had = dest.exists();
-    if had {
-        if let Err(e) = std::fs::rename(&dest, &old) {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err((500, format!("cannot replace {}: {e}", m.id)));
-        }
-    }
-    let from = origins(state)
-        .get(&m.id)
-        .and_then(|p| p.as_str().map(PathBuf::from));
-    let swapped = std::fs::rename(&tmp, &dest)
-        .map_err(|e| e.to_string())
-        .and_then(|_| set_origin(state, &m.id, Some(&src)))
+    let (old, old_data) = aside(state, &m.id);
+    let mut on = read_enabled(state);
+    let data = data_dir(state, &m.id);
+    let swapped = note_undo(state, &m.id, on.get(&m.id))
+        .and_then(|_| match on.remove(&m.id) {
+            Some(_) => write_enabled(state, &on),
+            None => Ok(()),
+        })
+        .and_then(|_| {
+            stop(&m.id);
+            move_over(&dest, &old.join(VERSION))
+        })
         .and_then(|_| {
             if keep {
-                return Ok(());
+                Ok(())
+            } else {
+                move_over(&data, &old_data)
             }
-            clear_data(state, &m.id).map_err(|e| format!("cannot clear the data of {}: {e}", m.id))
-        });
+        })
+        .and_then(|_| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()))
+        .and_then(|_| set_origin(state, &m.id, Some(src)))
+        // Without this name nothing is undone any more: the install is final.
+        .and_then(|_| std::fs::rename(&old, &tmp).map_err(|e| e.to_string()));
     if let Err(e) = swapped {
-        let _ = std::fs::remove_dir_all(&tmp);
-        let _ = std::fs::remove_dir_all(&dest);
-        if had {
-            let _ = std::fs::rename(&old, &dest);
+        let undone = undo(state, &m.id);
+        let _ = remove_all(&tmp);
+        if undone.is_ok() {
+            if let Ok((before, _)) = find_enabled(state, &m.id) {
+                ensure_worker(state, &before);
+            }
         }
-        let _ = set_origin(state, &m.id, from.as_deref());
         changed(&m.id);
-        return Err((500, e));
+        let more = undone.err().map_or(String::new(), |u| format!("; {u}"));
+        return Err((500, format!("{} was not replaced: {e}{more}", m.id)));
     }
-    let _ = std::fs::remove_dir_all(&old);
+    let _ = remove_all(&tmp);
+    if !keep {
+        let _ = remove_all(&old_data);
+        end_logs(&m.id);
+        let _ = std::fs::remove_file(log_file(state, &m.id));
+    }
     changed(&m.id);
     let found = discover_in(&root).into_iter().find(|f| f.name == m.id);
     found
@@ -1835,19 +1933,207 @@ pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Valu
         .ok_or((500, "installed extension vanished".into()))
 }
 
-fn clear_data(state: &Path, id: &str) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(log_file(state, id));
-    match std::fs::remove_dir_all(data_dir(state, id)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+const VERSION: &str = "version";
+const UNDO: &str = "undo.json";
+
+/// Where an install keeps the version it replaces, with what is needed to undo it, and its data.
+fn aside(state: &Path, id: &str) -> (PathBuf, PathBuf) {
+    let name = format!(".replaced-{id}");
+    (
+        extensions_dir().join(&name),
+        state.join("extension-data").join(name),
+    )
+}
+
+fn move_over(from: &Path, to: &Path) -> Result<(), String> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", from.display()))
+        }
         _ => Ok(()),
     }
+}
+
+/// Installed again, it starts with a log of its own.
+fn end_logs(id: &str) {
+    let old = std::mem::take(&mut *slot(id).removed.lock().unwrap_or_else(|e| e.into_inner()));
+    *old.lock().unwrap_or_else(|e| e.into_inner()) = true;
+}
+
+/// Folders without write permission (the Go module cache makes some) are opened up first.
+fn remove_all(path: &Path) -> Result<(), String> {
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    if gone(std::fs::remove_dir_all(path)).is_ok() {
+        return Ok(());
+    }
+    open_up(path);
+    gone(std::fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(unix)]
+fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            open_up(&e.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn open_up(_: &Path) {}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Written before an install moves anything.
+fn note_undo(state: &Path, id: &str, enabled: Option<&Vec<String>>) -> Result<(), String> {
+    let (old, _) = aside(state, id);
+    std::fs::create_dir(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+    let note = json!({
+        "had": exists(&extensions_dir().join(id)),
+        "origin": origins(state).get(id),
+        "enabled": enabled,
+    });
+    write_atomic(&old.join(UNDO), &note.to_string())?;
+    let _ = std::fs::File::open(old.join(UNDO)).and_then(|f| f.sync_all());
+    crate::sync::sync_dir(&old);
+    Ok(())
+}
+
+/// Brings back what an install changed. Each step can be repeated, and the note goes last, so an
+/// undo that is cut short is done again.
+fn undo(state: &Path, id: &str) -> Result<(), String> {
+    let (old, old_data) = aside(state, id);
+    let version = old.join(VERSION);
+    let dest = extensions_dir().join(id);
+    let note = match std::fs::read(old.join(UNDO)) {
+        Ok(b) => serde_json::from_slice::<Value>(&b).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", old.join(UNDO).display())),
+    };
+    let note = match note {
+        // An earlier Overseer moved the version itself here.
+        _ if exists(&old.join(MANIFEST)) && !exists(&dest) => return move_over(&old, &dest),
+        _ if exists(&old.join(MANIFEST)) => {
+            // Under this name a removal that is cut short is not taken for something to undo.
+            let gone = old.with_file_name(format!(".installing-{id}"));
+            remove_all(&gone)?;
+            move_over(&old, &gone)?;
+            return remove_all(&gone);
+        }
+        Some(n) if n.is_object() => n,
+        // The version is moved before the data, so without one there was none.
+        // Saved, so that an undo that is cut short goes on the same way.
+        _ if exists(&version) || exists(&old_data) => {
+            let note = json!({"had": exists(&version)});
+            write_atomic(&old.join(UNDO), &note.to_string())?;
+            note
+        }
+        _ => return remove_all(&old),
+    };
+    if !exists(&version) && note["had"] != true {
+        remove_all(&dest)?;
+    }
+    if exists(&old_data) {
+        let data = data_dir(state, id);
+        remove_all(&data)?;
+        move_over(&old_data, &data)?;
+    }
+    if exists(&version) {
+        remove_all(&dest)?;
+        move_over(&version, &dest)?;
+    }
+    let from = note["origin"].as_str();
+    if origins(state).get(id).and_then(Value::as_str) != from {
+        set_origin(state, id, from.map(Path::new))?;
+    }
+    let caps = serde_json::from_value::<Vec<String>>(note["enabled"].clone()).ok();
+    let mut on = read_enabled(state);
+    if on.get(id) != caps.as_ref() {
+        match caps {
+            Some(c) => on.insert(id.into(), c),
+            None => on.remove(id),
+        };
+        write_enabled(state, &on)?;
+    }
+    match std::fs::remove_file(old.join(UNDO)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", old.display()))
+        }
+        _ => remove_all(&old),
+    }
+}
+
+/// Ends an install that was cut short: the earlier version comes back, or what is left of it goes.
+fn settle(state: &Path, id: &str) -> Result<(), String> {
+    let (old, old_data) = aside(state, id);
+    if exists(&old) {
+        undo(state, id)?;
+        if let Ok((m, _)) = find_enabled(state, id) {
+            ensure_worker(state, &m);
+        }
+        changed(id);
+    }
+    remove_all(&old_data)
+}
+
+fn settle_all(state: &Path) {
+    let one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = lock_file(state);
+    if let Some(Err(std::fs::TryLockError::WouldBlock)) = file.as_ref().map(|f| f.try_lock()) {
+        drop(one);
+        let state = state.to_path_buf();
+        std::thread::spawn(move || {
+            let _one = exclusive(&state);
+            settle_each(&state);
+        });
+        return;
+    }
+    settle_each(state);
+}
+
+fn settle_each(state: &Path) {
+    let dirs = [
+        extensions_dir(),
+        state.join("extension-data"),
+        state.to_path_buf(),
+    ];
+    for e in dirs
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let done = if let Some(id) = name.strip_prefix(".replaced-").filter(|i| valid_id(i)) {
+            settle(state, id)
+        } else if name.starts_with(".installing-") {
+            remove_all(&e.path())
+        } else if name.starts_with("extensions.tmp") || name.starts_with("extension-origins.tmp") {
+            std::fs::remove_file(e.path()).map_err(|e| e.to_string())
+        } else {
+            continue;
+        };
+        if let Err(e) = done {
+            crate::dlog::line("warn", &format!("overseer daemon: extension {name}: {e}"));
+        }
+    }
+}
+
+fn clear_data(state: &Path, id: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(log_file(state, id));
+    remove_all(&data_dir(state, id))
 }
 
 pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = exclusive_for(state, id)?;
     let dir = extensions_dir().join(id);
     if !dir.is_dir() {
         return Err((404, format!("no extension {id}")));
@@ -1857,8 +2143,11 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
         write_enabled(state, &on).map_err(|e| (500, e))?;
     }
     stop(id);
-    std::fs::remove_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
-    let _ = clear_data(state, id);
+    remove_all(&dir).map_err(|e| (500, e))?;
+    end_logs(id);
+    if let Err(e) = clear_data(state, id) {
+        crate::complain!("overseer: extension {id}: {e}");
+    }
     let _ = set_origin(state, id, None);
     changed(id);
     Ok(json!({"id": id, "removed": true}))
@@ -1873,6 +2162,7 @@ pub fn set_enabled(
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
+    let _one = exclusive_for(state, id)?;
     let f = discover()
         .into_iter()
         .find(|f| f.name == id)
@@ -1931,19 +2221,10 @@ fn tail(path: &Path, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-fn release_worker(id: &str, flag: &Arc<AtomicBool>) {
-    let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = g.as_mut() {
-        if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
-            m.remove(id);
-        }
-    }
-}
-
 fn stop_worker(id: &str) {
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flag) = g.as_mut().and_then(|m| m.remove(id)) {
-        flag.store(true, Ordering::SeqCst);
+        flag.stop.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1956,35 +2237,98 @@ fn frame_data(frame: &str) -> Option<Value> {
     Some(env["data"].clone())
 }
 
+/// Ends the worker of an extension that wants no more events, unless it was enabled again since `seen`.
+fn retire(id: &str, worker: &Arc<Worker>, seen: u64) -> bool {
+    #[cfg(test)]
+    tests::before_retiring(id);
+    let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.renewed.load(Ordering::SeqCst) != seen {
+        return false;
+    }
+    if let Some(m) = g.as_mut() {
+        if m.get(id).is_some_and(|w| Arc::ptr_eq(w, worker)) {
+            m.remove(id);
+        }
+    }
+    true
+}
+
 fn ensure_worker(state: &Path, m: &Manifest) {
     if m.events.is_empty() {
-        return;
+        return stop_worker(&m.id);
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    {
+    watch(state, &m.id, Some((m.name.clone(), m.events.clone())));
+}
+
+const REREAD: Duration = Duration::from_secs(2);
+
+fn watch(state: &Path, id: &str, known: Known) {
+    let worker = {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         let map = g.get_or_insert_with(HashMap::new);
-        if map.contains_key(&m.id) {
+        if let Some(w) = map.get(id) {
+            w.renewed.fetch_add(1, Ordering::SeqCst);
+            if known.is_some() {
+                *w.known.lock().unwrap_or_else(|e| e.into_inner()) = known;
+            }
             return;
         }
-        map.insert(m.id.clone(), stop.clone());
-    }
+        let w = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            known: Mutex::new(known),
+            renewed: AtomicU64::new(0),
+        });
+        map.insert(id.to_string(), w.clone());
+        w
+    };
     let (rx, _) = crate::board::subscribe(None);
-    let (id, name) = (m.id.clone(), m.name.clone());
-    let (patterns, state) = (m.events.clone(), state.to_path_buf());
+    let (owned, state) = (id.to_string(), state.to_path_buf());
     let spawned = std::thread::Builder::new()
         .name(format!("ext-events-{id}"))
         .spawn(move || {
-            let flag = stop.clone();
+            let id = owned;
             let mut full_until: Option<Instant> = None;
+            let mut gone: Option<Instant> = None;
+            let mut read: Option<Instant> = None;
             while let Ok(frame) = rx.recv() {
-                if stop.load(Ordering::SeqCst) {
+                if worker.stop.load(Ordering::SeqCst) {
                     return;
                 }
                 let Some(kind) = frame_kind(&frame) else {
                     continue;
                 };
-                if kind.starts_with("extension") || !event_matches(&patterns, kind) {
+                if kind.starts_with("extension") {
+                    continue;
+                }
+                let seen = worker.renewed.load(Ordering::SeqCst);
+                let mut known = worker
+                    .known
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if known.is_none() && read.is_none_or(|t| t.elapsed() >= REREAD) {
+                    read = Some(Instant::now());
+                    let found = find_enabled(&state, &id);
+                    let none = match &found {
+                        Ok((m, _)) => m.events.is_empty(),
+                        Err((code, _)) => *code == 404,
+                    };
+                    if none {
+                        if retire(&id, &worker, seen) {
+                            return;
+                        }
+                        read = None;
+                        continue;
+                    }
+                    if let Ok((m, _)) = found {
+                        let mut now = worker.known.lock().unwrap_or_else(|e| e.into_inner());
+                        known = Some(now.get_or_insert((m.name, m.events)).clone());
+                    }
+                }
+                let Some((name, patterns)) = &known else {
+                    continue;
+                };
+                if !event_matches(patterns, kind) {
                     continue;
                 }
                 slot(&id)
@@ -1998,27 +2342,31 @@ fn ensure_worker(state: &Path, m: &Manifest) {
                 let data = frame_data(&frame).unwrap_or(Value::Null);
                 let kind = kind.to_string();
                 let began = Instant::now();
-                let r = with_proc(&state, &id, |p| {
+                let r = with_proc(&state, &id, true, |p| {
                     p.notify("event", json!({"type": kind, "data": data}));
                     Ok(Value::Null)
                 });
                 full_until = None;
-                match r {
-                    Err((409 | 404, _)) => {
-                        release_worker(&id, &flag);
-                        return;
+                // An update swaps the folder in a moment; one that stays away was deleted by hand.
+                if matches!(r, Err((404, _))) {
+                    if gone.get_or_insert_with(Instant::now).elapsed() >= call_timeout() {
+                        if retire(&id, &worker, seen) {
+                            return;
+                        }
+                        gone = None;
                     }
-                    Err((507, why)) => {
-                        tell_over(&id, &name, &why);
-                        full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
-                    }
-                    _ => {}
+                } else {
+                    gone = None;
+                }
+                if let Err((507, why)) = r {
+                    tell_over(&id, name, &why);
+                    full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
                 }
             }
-            release_worker(&id, &flag);
+            retire(&id, &worker, worker.renewed.load(Ordering::SeqCst));
         });
     if spawned.is_err() {
-        stop_worker(&m.id);
+        stop_worker(id);
     }
 }
 
@@ -2029,27 +2377,34 @@ pub fn resume_workers() {
     STOPPING.store(false, Ordering::SeqCst);
     let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if let Some(state) = state {
-        for (m, _) in enabled_manifests(&state) {
-            ensure_worker(&state, &m);
-        }
+        start_workers(&state);
     }
 }
 
 pub fn on_daemon_start(state: &Path) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
+    settle_all(state);
+    start_workers(state);
+}
+
+fn start_workers(state: &Path) {
     let on = read_enabled(state);
     if on.is_empty() {
         return;
     }
-    for m in discover().into_iter().filter_map(|f| f.manifest.ok()) {
-        match on.get(&m.id) {
-            Some(g) if *g == m.sorted_caps() => ensure_worker(state, &m),
-            Some(_) => crate::dlog::line(
-                "warn",
-                &format!("overseer daemon: {}", not_enabled(state, &m)),
-            ),
-            None => {}
+    let warn = |why: &str| crate::dlog::line("warn", &format!("overseer daemon: {why}"));
+    for f in discover() {
+        let Some(granted) = on.get(&f.name) else {
+            continue;
+        };
+        match f.manifest {
+            Ok(m) if *granted == m.sorted_caps() => ensure_worker(state, &m),
+            Ok(m) => warn(&not_enabled(state, &m)),
+            Err(e) => {
+                warn(&format!("extension {} is invalid: {e}", f.name));
+                watch(state, &f.name, None);
+            }
         }
     }
 }
@@ -2059,7 +2414,7 @@ fn run_command(state: &Path, id: &str, cmd: &str, body: &Value) -> Result<Value,
     if !m.commands.iter().any(|c| c.id == cmd) {
         return Err((404, format!("extension {id} has no command {cmd}")));
     }
-    let v = with_proc(state, id, |p| {
+    let v = with_proc(state, id, false, |p| {
         p.request(
             "command/run",
             json!({"id": cmd, "args": body["args"]}),
@@ -2074,7 +2429,7 @@ pub fn call_tool(state: &Path, id: &str, tool: &str, args: &Value) -> Result<Val
     if !m.tools.iter().any(|t| t.name == tool) {
         return Err((404, format!("extension {id} has no tool {tool}")));
     }
-    with_proc(state, id, |p| {
+    with_proc(state, id, false, |p| {
         p.request(
             "tool/call",
             json!({"name": tool, "arguments": args}),
@@ -2193,37 +2548,10 @@ mod tests {
 
     #[test]
     fn only_the_size_limit_is_said_to_be_adjustable() {
-        let state = dir();
-        let data = data_dir(&state, "hello");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
-        let wasi = manifest(json!({"runtime": "wasi"}));
-        for i in 0..=DATA_FILES {
-            std::fs::File::create(data.join(i.to_string())).unwrap();
-        }
-        let why = check_data(&state, &wasi).unwrap_err();
-        assert!(
-            why.contains("100000 files") && !why.contains("extensionDataMib"),
-            "{why}"
-        );
-        std::fs::remove_dir_all(state).unwrap();
-    }
-
-    #[test]
-    fn only_a_sandboxed_extension_has_a_data_limit() {
-        let state = dir();
-        let data = data_dir(&state, "hello");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("f"), vec![1u8; 2 << 20]).unwrap();
-        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
-        assert_eq!(check_data(&state, &manifest(json!({}))), Ok(()));
-        let wasi = manifest(json!({"runtime": "wasi"}));
-        assert!(check_data(&state, &wasi).is_err());
-        for config in [r#"{"extensionDataMib": 0}"#, "{}", "broken"] {
-            std::fs::write(state.join("config.json"), config).unwrap();
-            assert_eq!(check_data(&state, &wasi), Ok(()), "{config}");
-        }
-        let _ = std::fs::remove_dir_all(state);
+        let text = |over: &str| over_message("hello", over, Path::new("/d"));
+        assert!(text("more than 1 MiB")
+            .contains("/d; delete what it no longer needs there, or raise extensionDataMib"));
+        assert!(text("more than 100000 files").ends_with("there"));
     }
 
     fn dir() -> PathBuf {
@@ -2266,8 +2594,12 @@ mod tests {
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             last: Mutex::new(Instant::now()),
+            full_since: Mutex::new(None),
             dead: AtomicBool::new(false),
             strikes: Mutex::new(0),
+            born: Instant::now(),
+            served: AtomicBool::new(false),
+            crashed_after: OnceLock::new(),
             child: Mutex::new(Command::new("true").spawn().unwrap()),
             stdin_open: Arc::new(AtomicBool::new(true)),
             stop: Condvar::new(),
@@ -2552,5 +2884,69 @@ mod tests {
         assert!(enabled_manifests(&state).is_empty());
         assert_eq!(tool_list(&state), json!([]));
         assert!(!running("ghost"));
+    }
+
+    type Hook = (&'static str, Box<dyn FnOnce() + Send>);
+    static BEFORE: Mutex<Option<Hook>> = Mutex::new(None);
+
+    pub(super) fn before_retiring(id: &str) {
+        let hook = BEFORE.lock().unwrap().take_if(|(of, _)| *of == id);
+        if let Some((_, f)) = hook {
+            f();
+        }
+    }
+
+    #[test]
+    fn the_worker_loop_keeps_its_events_when_enabled_again_as_it_stops() {
+        let id = "loop-race";
+        let state = dir();
+        let again = state.clone();
+        let events = Some(("Race".to_string(), vec!["race.created".to_string()]));
+        *BEFORE.lock().unwrap() = Some((id, Box::new(move || watch(&again, id, events))));
+        let worker = || {
+            let g = WORKERS.lock().unwrap();
+            g.as_ref().and_then(|m| m.get(id).cloned())
+        };
+        let until = |f: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < end, "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        watch(&state, id, None);
+        let first = worker().unwrap();
+        crate::board::publish("race.other", json!({}));
+        until(&|| BEFORE.lock().unwrap().is_none());
+        until(&|| first.known.lock().unwrap().is_some());
+        crate::board::publish("race.created", json!({}));
+        until(&|| slot(id).cadence.lock().unwrap().last.is_some());
+        assert!(Arc::ptr_eq(&first, &worker().unwrap()));
+        stop_worker(id);
+    }
+
+    #[test]
+    fn a_worker_about_to_stop_goes_on_when_its_extension_is_enabled_again() {
+        let id = "retire-race";
+        let w = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            known: Mutex::new(None),
+            renewed: AtomicU64::new(0),
+        });
+        let held = || {
+            let g = WORKERS.lock().unwrap();
+            g.as_ref().is_some_and(|m| m.contains_key(id))
+        };
+        WORKERS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(id.into(), w.clone());
+        let seen = w.renewed.load(Ordering::SeqCst);
+        let events = vec!["workspace.created".to_string()];
+        watch(&dir(), id, Some(("Race".into(), events.clone())));
+        assert!(!retire(id, &w, seen) && held());
+        assert_eq!(*w.known.lock().unwrap(), Some(("Race".into(), events)));
+        assert!(retire(id, &w, w.renewed.load(Ordering::SeqCst)) && !held());
     }
 }

@@ -1285,11 +1285,13 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
 pub fn status(ctx: &Ctx, lines: &[Line]) -> Value {
     let count = |s: &str| lines.iter().filter(|l| l.state == s).count();
     let rss: u64 = lines.iter().filter_map(|l| l.rss).sum();
+    let link = crate::sync::link(&ctx.state_dir, ctx.probe);
     let mut v = json!({
         "stationId": ctx.config.station_id,
         "version": env!("CARGO_PKG_VERSION"),
-        "apiConnected": false,
-        "outboxPending": 0,
+        "apiConnected": link.as_ref().is_some_and(|l| l.connected),
+        "outboxPending": link.as_ref().map_or(0, |l| l.waiting),
+        "apiBehind": link.as_ref().is_some_and(|l| l.behind),
         "activeCount": count(crate::wire::STATE_ACTIVE),
         "idleCount": count(crate::wire::STATE_IDLE),
         "heldCount": count(crate::wire::STATE_HELD),
@@ -1298,6 +1300,9 @@ pub fn status(ctx: &Ctx, lines: &[Line]) -> Value {
         "duplicates": lines.iter().filter(|l| l.duplicate).map(|l| l.id.clone()).collect::<Vec<_>>(),
         "agentRssBytes": rss,
     });
+    if let Some(ms) = link.and_then(|l| l.lost_ms) {
+        v["apiLostAt"] = json!(crate::util::format_rfc3339(ms));
+    }
     if let Some((total, avail)) = mem_bytes() {
         v["memTotalBytes"] = json!(total);
         if let Some(a) = avail {
@@ -1389,6 +1394,15 @@ pub fn status_line(v: &Value) -> String {
     if d > 0 {
         s.push_str(&format!("; {d} DUPLICATE(S)"));
     }
+    if v["apiBehind"] == true {
+        s.push_str("; not synced with the API");
+        if let Some(t) = v["apiLostAt"].as_str() {
+            s.push_str(&format!(" since {t}"));
+        }
+        if n("outboxPending") > 0 {
+            s.push_str(&format!(", {} updates waiting", n("outboxPending")));
+        }
+    }
     if let Some(m) = memory_line(v) {
         s.push_str(&format!("\n{m}"));
     }
@@ -1397,6 +1411,19 @@ pub fn status_line(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_status_line_says_when_the_station_is_behind_its_api() {
+        let line = |behind: bool| {
+            status_line(&json!({
+                "stationId": "vm", "apiBehind": behind,
+                "outboxPending": 12, "apiLostAt": "2026-12-30T10:00:00Z",
+            }))
+        };
+        let behind = "; not synced with the API since 2026-12-30T10:00:00Z, 12 updates waiting";
+        assert!(line(true).ends_with(behind));
+        assert!(!line(false).contains("synced"));
+    }
+
     #[test]
     fn strip_deleted_drops_the_kernel_suffix_of_a_replaced_binary() {
         assert_eq!(super::strip_deleted("/x/overseer (deleted)"), "/x/overseer");

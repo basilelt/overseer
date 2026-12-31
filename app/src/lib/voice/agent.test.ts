@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { folded } from '../chat/mock';
 import type { BroadcastRequest, ChatEntry, ChatPage } from '../types';
 import { awaitReply, sendTo, type AgentPort } from './agent';
 import { NoSession } from './core';
@@ -156,6 +157,13 @@ describe('awaitReply', () => {
     it('goes back page by page to the message and reads its reply', async () => {
       expect(await wait(all, { text: 'continue', last: 2000, queued: true })).toEqual({ reply: 'done', calls: 4 });
       expect(await wait(all, { text: 'continue' })).toMatchObject({ reply: 'done' });
+    });
+
+    it('knows a message whose text the chat folds as a paste', async () => {
+      const text = Array.from({ length: 40 }, (_, i) => `row ${i}`).join('\n');
+      const long = all.map((e) => (e.kind === 'user' ? { ...e, ...folded(text) } : e));
+      expect(await wait(long, { text, last: 2000, queued: true })).toMatchObject({ reply: 'done' });
+      expect(await wait(long, { text })).toEqual({ reply: 'done', calls: 3 });
     });
 
     it('goes on paging after a page that failed', async () => {

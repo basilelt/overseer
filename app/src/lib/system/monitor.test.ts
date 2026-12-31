@@ -54,6 +54,26 @@ describe('SystemMonitor', () => {
     expect(c.calls).toHaveLength(4);
   });
 
+  it('leaves the GPU alone while the chip does not show it', async () => {
+    const m = new SystemMonitor(() => true);
+    const c = client();
+    let gpu = false;
+    const chip = m.use('ssh:a', c, 'chip', () => gpu);
+    await vi.advanceTimersByTimeAsync(CHIP_MS);
+    expect(c.calls[0]).toBe('/v1/system?gpu=0');
+    expect(c.calls[1]).toMatch(/^\/v1\/system\?since=\d+&gpu=0$/);
+    const live = m.use('ssh:a', c, 'live');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.calls[2]).not.toContain('gpu=0');
+    live();
+    await vi.advanceTimersByTimeAsync(CHIP_MS);
+    expect(c.calls[3]).toContain('gpu=0');
+    gpu = true;
+    await vi.advanceTimersByTimeAsync(CHIP_MS);
+    expect(c.calls[4]).not.toContain('gpu=0');
+    chip();
+  });
+
   it('pauses while hidden or unfocused', async () => {
     let visible = false;
     const m = new SystemMonitor(() => visible);

@@ -308,6 +308,9 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             return true;
         }
         if now - q.at_ms > QUEUE_TTL_MS {
+            if let Check::Idle(ch) | Check::Busy(ch, _) = check(&q.target, &lines) {
+                crate::pasted::done_in(&ch.label(), &q.id);
+            }
             delivered(q, "dropped", Some("expired"));
             return false;
         }

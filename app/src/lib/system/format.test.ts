@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadLocale, setLocale } from '../i18n.svelte';
-import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, allSystemHidden, gpuPct, mergeHistory, niceMax, systemMetrics, toggleSystemHidden, vramPct } from './format';
+import { agentLabel, chartPaths, chipLevel, chipText, formatBytes, formatPct, formatRate, formatUptime, allSystemHidden, wantsGpu, gpuPct, mergeHistory, niceMax, systemMetrics, toggleSystemHidden, vramPct } from './format';
 import { level } from '../severity';
 import { mockSystem } from './mock';
 import { systemSession } from './session';
@@ -195,6 +195,7 @@ describe('gpu metrics', () => {
   it('tells when every metric is hidden so the chip does not poll', () => {
     expect(allSystemHidden(['cpu', 'ram', 'gpu', 'vram'])).toBe(true);
     expect(allSystemHidden(['cpu', 'ram', 'gpu'])).toBe(false);
+    expect([wantsGpu(), wantsGpu(['gpu']), wantsGpu(['vram']), wantsGpu(['gpu', 'vram'])]).toEqual([true, true, true, false]);
     expect(allSystemHidden(undefined)).toBe(false);
   });
 

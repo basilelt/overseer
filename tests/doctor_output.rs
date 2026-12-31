@@ -59,7 +59,9 @@ fn lines(base: &Path, home: &Path, probe: &Nobody) -> Vec<String> {
             let detail = if i.name == "api reachable" && i.level == "fail" {
                 "<error>".to_string()
             } else if i.name == "lines" {
-                i.detail.split("; memory").next().unwrap().to_string()
+                let parts = i.detail.split("; ");
+                let kept: Vec<_> = parts.filter(|p| !p.starts_with("memory ")).collect();
+                kept.join("; ")
             } else {
                 i.detail.replace(&base_s, "$BASE")
             };
