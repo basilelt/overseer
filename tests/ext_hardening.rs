@@ -568,7 +568,7 @@ fn an_extension_deleted_by_hand_leaves_no_thread_behind() {
         &format!("{INIT}exec cat\n"),
         json!(["workspace.deleted"]),
     );
-    assert_eq!(event_threads(&app), 1);
+    wait(|| event_threads(&app) == 1);
     std::fs::remove_dir_all(app.fx.base.join("home/.overseer/extensions/lost")).unwrap();
     wait(|| {
         poke_workspace(&app, "x");
