@@ -4,10 +4,13 @@ import { errorText } from '../error-text';
 
 export type SendOutcome = { kind: 'none' } | { kind: 'ask' } | { kind: 'busy' } | { kind: 'sent' | 'queued'; text: string } | { kind: 'failed'; reason: string };
 
+const SHORT = new Set(['busy', 'needs input']);
+
 export class ChatSender {
   sending = $state(false);
   asking = $state(false);
   queued = $state(false);
+  reason = $state('');
   private line = '';
 
   constructor(private broadcast: (req: BroadcastRequest) => Promise<BroadcastResponse>) {}
@@ -16,6 +19,7 @@ export class ChatSender {
     this.line = lineId;
     this.asking = false;
     this.queued = false;
+    this.reason = '';
   }
 
   async send(text: string, lineId: string, local: LineLocal | undefined, mode: SendMode): Promise<SendOutcome> {
@@ -24,6 +28,7 @@ export class ChatSender {
     if (mode === 'idle' && startMode(local) === 'ask' && !this.asking) {
       if (!text.trim()) return { kind: 'none' };
       this.asking = true;
+      this.reason = '';
       return { kind: 'ask' };
     }
     const req = sendRequest(text, lineId, mode);
@@ -33,7 +38,10 @@ export class ChatSender {
       const out = sendResult((await this.broadcast(req)).results);
       const here = this.line === lineId;
       if (out.kind === 'busy') {
-        if (here) this.asking = true;
+        if (here) {
+          this.asking = true;
+          this.reason = SHORT.has(out.reason) ? '' : out.reason;
+        }
         return { kind: 'busy' };
       }
       if (out.kind === 'failed') return out;

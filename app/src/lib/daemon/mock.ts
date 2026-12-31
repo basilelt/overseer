@@ -849,6 +849,7 @@ function mockDeviceKey(kind: string, gen: number, previous: KeyInfo[] = []): Dev
   return { kind, weak: keys[0].weak, publicKey: keys[0].publicKey, fingerprint: keys[0].fingerprint, installCommand: installCommand(keys), keys, previous, hosts: [] };
 }
 
+const ASKING = 'the agent is waiting for your answer: answer it in its terminal first';
 const PRIVATE_REPO = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
 
 export class MockDaemon implements DaemonClient {
@@ -1448,7 +1449,8 @@ export class MockDaemon implements DaemonClient {
     const results: BroadcastResult[] = this.targetsOf(b).map((target) => {
       const why = this.busyReason(target);
       if (why === 'gone') return { target, result: 'refused', reason: 'not running' };
-      if (!why || !onlyIdle) {
+      if (!onlyIdle && why === 'needs input' && !b.queue) return { target, result: 'skipped', reason: ASKING };
+      if (!why || (!onlyIdle && why === 'busy')) {
         this.delivered.push({ target, text });
         this.chatSent(target, text);
         return { target, result: 'sent' };
@@ -1463,6 +1465,7 @@ export class MockDaemon implements DaemonClient {
   }
 
   drainQueue() {
+    this.deliverHeld();
     const keep: typeof this.queued = [];
     for (const q of this.queued) {
       const why = this.busyReason(q.target);
@@ -2064,6 +2067,20 @@ export class MockDaemon implements DaemonClient {
     return structuredClone(meta);
   }
 
+  private askingLine(t: Task): boolean {
+    return this.lines.some((l) => (l.line.id === t.lineId || (!!t.termId && l.local?.termId === t.termId)) && !!l.local?.needsInput);
+  }
+
+  private deliverHeld() {
+    for (const m of this.messages) {
+      const t = m.held ? this.tasks.find((x) => x.id === m.taskId) : undefined;
+      if (!t || this.askingLine(t)) continue;
+      m.delivered = true;
+      delete m.held;
+      this.emit('task.message', { message: m });
+    }
+  }
+
   private messagesRoute(method: string, id: string, body: any): unknown {
     const t = this.findTask(id);
     if (method === 'GET') return structuredClone(this.messages.filter((m) => m.taskId === id || m.from === id));
@@ -2072,6 +2089,7 @@ export class MockDaemon implements DaemonClient {
     const sender = body?.from ? this.findTask(body.from) : null;
     if (sender && sender.project !== t.project) throw new DaemonError(403, `task ${t.id} belongs to another project (${t.project}): agents may only message tasks of their own project. Do not retry.`);
     const live = isRunning(t.status) && !!t.termId;
+    const held = this.askingLine(t) ? ASKING : null;
     const m: TaskMessage = {
       id: `msg_${Math.random().toString(36).slice(2, 8)}`,
       taskId: id,
@@ -2079,7 +2097,8 @@ export class MockDaemon implements DaemonClient {
       ...(sender ? { fromNumber: sender.number, fromTitle: sender.title } : {}),
       body: text,
       createdAt: new Date().toISOString(),
-      delivered: live,
+      delivered: live && !held,
+      ...(live && held ? { held } : {}),
     };
     this.messages.push(m);
     this.emit('task.message', { message: m });
@@ -2308,6 +2327,8 @@ export class MockDaemon implements DaemonClient {
     }
     if (action === 'review') {
       if (body?.action === 'approve' && (body.merge === true || body.approvePr === true) && !t.termId) throw new DaemonError(409, 'the agent is not running; start the task again');
+      const told = body?.action === 'approve' ? body.merge === true || body.approvePr === true : body?.action === 'reject' && !!String(body.message ?? '').trim();
+      if (told && t.termId && this.askingLine(t)) throw new DaemonError(409, ASKING);
       const images = body?.action === 'approve' && (body.merge === true || body.approvePr === true) && this.proofImagesInPr && (this.proofs.get(t.id) ?? []).some((p) => p.meta.kind === 'image');
       const imageError = images ? (this.proofRepoPrivate ? PRIVATE_REPO : this.proofPublishError) : null;
       if (images && !imageError) {

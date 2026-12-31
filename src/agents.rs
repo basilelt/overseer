@@ -146,7 +146,7 @@ pub struct Agent {
     pub resume: Option<&'static [&'static str]>,
     pub cont: Option<&'static [&'static str]>,
     pub startup_prompt: Option<StartupPrompt>,
-    pub await_prompt: bool,
+    pub reads_box: bool,
 }
 
 const NONE: Agent = Agent {
@@ -186,12 +186,13 @@ const NONE: Agent = Agent {
     resume: None,
     cont: None,
     startup_prompt: None,
-    await_prompt: false,
+    reads_box: false,
 };
 
 pub static AGENTS: &[Agent] = &[
     Agent {
         id: CLAUDE,
+        reads_box: true,
         startup_prompt: Some(StartupPrompt {
             marker: "Itrustthisfolder",
             cursor: '❯',
@@ -249,7 +250,7 @@ pub static AGENTS: &[Agent] = &[
         profile: ProfileKind::Codex,
         repair: Repair::Codex,
         positional_prompt: true,
-        await_prompt: true,
+        reads_box: true,
         auto_approve: Some(&["--ask-for-approval", "never"]),
         approval_overrides: &[
             "--ask-for-approval",
@@ -552,7 +553,7 @@ pub fn task_agent(id: &str) -> bool {
     get(id).is_some_and(Agent::coding)
 }
 
-fn base(arg: &str) -> &str {
+pub(crate) fn base(arg: &str) -> &str {
     arg.rsplit(['/', '\\']).next().unwrap_or(arg)
 }
 

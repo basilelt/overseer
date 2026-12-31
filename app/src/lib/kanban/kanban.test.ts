@@ -463,6 +463,7 @@ describe('mergeMessage', () => {
     const list = [a];
     expect(mergeMessage(list, { ...a })).toBe(list);
     expect(mergeMessage(list, { ...a, delivered: true })[0].delivered).toBe(true);
+    expect(mergeMessage(list, { ...a, held: 'busy' })[0].held).toBe('busy');
   });
 });
 

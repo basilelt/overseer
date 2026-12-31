@@ -525,6 +525,12 @@ fn start_in_place(app: &App, id: &str) -> String {
         &format!("/v1/tasks/{id}/start"),
         json!({"inPlace": true}),
     );
+    let screen = format!("/v1/lines/{}/screen", t["lineId"].as_str().unwrap());
+    common::wait(|| {
+        let v = app.req("GET", &screen, Value::Null).1;
+        let text = v["text"].as_str().unwrap_or_default();
+        text.contains("got: ") && text.trim_end().ends_with('❯')
+    });
     t["termId"].as_str().unwrap().to_string()
 }
 

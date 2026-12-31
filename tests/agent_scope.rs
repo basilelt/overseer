@@ -481,3 +481,45 @@ fn organizers_and_callers_without_a_task_see_every_project() {
     );
     assert_eq!(code, 400, "{v}");
 }
+
+#[test]
+fn an_agent_answers_comments_that_were_sent_to_a_later_session_of_its_own() {
+    let w = world("scope-later");
+    let side = w.app.fx.base.join("side");
+    let home = std::path::Path::new(&w.home);
+    let to = side.to_str().unwrap();
+    git(home, &["worktree", "add", "-q", "-b", "side", to]);
+    std::fs::write(side.join("b.txt"), "three\n").unwrap();
+    let side = side.canonicalize().unwrap();
+    let sent = delivered_thread(&w.app, side.to_str().unwrap(), &w.near_line);
+    let db = rusqlite::Connection::open(w.app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TEMP TABLE later AS SELECT * FROM lines WHERE id = '{line}';
+         UPDATE later SET id = 'later', session_id = 'later-session', session_now = NULL;
+         INSERT INTO lines SELECT * FROM later;
+         UPDATE review_threads SET line_id = 'later' WHERE id = '{sent}';
+         UPDATE review_deliveries SET line_id = 'later', task_id = NULL;",
+        line = w.near_line
+    ))
+    .unwrap();
+    let answer = json!({"id": sent, "note": "done"});
+    refused(&w.app, &w.me, &[("resolve_review_comment", answer.clone())]);
+    let belongs = |session: &str| {
+        db.execute(
+            "INSERT INTO session_home (agent, session_id, task_id, launch_args)
+             SELECT agent, ?2, ?1, '[]' FROM lines WHERE id = 'later'",
+            [w.me.as_str(), session],
+        )
+        .unwrap();
+    };
+    belongs("opened");
+    db.execute(
+        "UPDATE lines SET session_now = 'opened' WHERE id = 'later'",
+        [],
+    )
+    .unwrap();
+    refused(&w.app, &w.me, &[("resolve_review_comment", answer.clone())]);
+    belongs("later-session");
+    allowed(&w.app, Some(&w.me), &[("resolve_review_comment", answer)]);
+}
