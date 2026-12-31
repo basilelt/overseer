@@ -1189,8 +1189,8 @@ pub fn session_at_exit(t: &term::Info) -> Option<(String, String)> {
     Some((pick.session_id.clone(), pick.resume_command.clone()))
 }
 
-/// What the daemon saw one agent process show: the line it was started with (empty when it already
-/// ran before the daemon did), the last one, and since when.
+/// What the daemon saw one agent process show: the line it was started with (empty when not known),
+/// the last one, and since when.
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
     first: String,
@@ -1201,20 +1201,67 @@ struct Shown {
 static SHOWN: std::sync::Mutex<Option<HashMap<u32, Shown>>> = std::sync::Mutex::new(None);
 
 impl Shown {
-    fn next(before: Option<&Shown>, watched: bool, line: &str, now_ms: i64) -> Shown {
+    fn next(before: Option<&Shown>, first: String, line: &str, now_ms: i64) -> Shown {
         match before {
             Some(b) if b.last == line => b.clone(),
-            Some(b) => Shown {
-                first: b.first.clone(),
-                last: line.into(),
-                since_ms: now_ms,
-            },
-            None => Shown {
-                first: if watched { line.into() } else { String::new() },
+            _ => Shown {
+                first,
                 last: line.into(),
                 since_ms: now_ms,
             },
         }
+    }
+}
+
+/// How an agent process was started, from its command line.
+#[derive(Debug, PartialEq)]
+enum Started {
+    /// On the session of a line that was already known.
+    With(String),
+    /// On the session it shows.
+    Here,
+    /// Without naming a session.
+    Fresh,
+    /// On a session Overseer does not know, or the command line cannot be read.
+    Unknown,
+}
+
+fn started_with(reg: &registry::Registry, l: &Line, argv: &[String]) -> Started {
+    let is_id = |a: &&str| {
+        a.len() >= 8
+            && !a.starts_with('-')
+            && a.bytes().any(|b| b.is_ascii_digit())
+            && a.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let values = || {
+        argv.iter()
+            .map(|a| a.split_once('=').map_or(&a[..], |v| v.1))
+    };
+    for session in values().filter(is_id) {
+        if session == l.registry_key() {
+            return Started::Here;
+        }
+        if let Some(line) = reg.line_of_session(l.agent, session) {
+            return Started::With(line);
+        }
+    }
+    let named = |a: &String| {
+        let a = a.split_once('=').map_or(&a[..], |v| v.0);
+        [
+            "resume",
+            "--resume",
+            "-r",
+            "fork",
+            "--session",
+            "--session-id",
+        ]
+        .contains(&a)
+    };
+    if argv.is_empty() || argv.iter().any(named) {
+        Started::Unknown
+    } else {
+        Started::Fresh
     }
 }
 
@@ -1536,6 +1583,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         .as_ref()
         .map_or((false, HashMap::new()), |m| (true, m.clone()));
     let mut showing = HashMap::new();
+    let argvs: std::cell::OnceCell<HashMap<u32, Vec<String>>> = std::cell::OnceCell::new();
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
@@ -1626,11 +1674,25 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         let place = term.as_ref().map(|t| t.info()).unwrap_or_default();
         let here = |l: &String| marks.id.as_ref() == Some(l);
         let process = pid.filter(|_| alive).and_then(|p| shown.get(&p));
+        let begun = match pid.filter(|_| alive && process.is_none()) {
+            Some(p) => {
+                let argvs = argvs.get_or_init(|| ctx.probe.list().into_iter().collect());
+                started_with(&reg, &l, argvs.get(&p).map_or(&[][..], |a| a))
+            }
+            None => Started::Unknown,
+        };
         // The agent can move to another session in its terminal: a new one (/clear) goes on with
         // the task, one that was there before was only opened.
         let before = match process {
             Some(p) => Some(p.last.clone()),
-            None => place.line_id.clone().filter(|_| place.agent.is_some()),
+            None => place
+                .line_id
+                .clone()
+                .filter(|_| place.agent.is_some())
+                .or_else(|| match &begun {
+                    Started::With(line) => Some(line.clone()),
+                    _ => None,
+                }),
         }
         .filter(|b| !here(b));
         let task = match &place.task_id {
@@ -1663,8 +1725,13 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         // The arguments of a process are those of the session it was started with.
         let own_args = marks.launch_args.as_ref().filter(|_| {
             opened && place.agent.is_some()
-                || process.is_some_and(|p| !here(&p.first))
-                || process.is_none() && !watched && scanner::shared()
+                || match (process, &begun) {
+                    (Some(p), _) => !here(&p.first),
+                    (None, Started::With(line)) => !here(line),
+                    (None, Started::Here) => false,
+                    (None, Started::Fresh) => !watched,
+                    (None, Started::Unknown) => true,
+                }
         });
         let alive_args = f.alive.as_ref().map(|a| own_args.unwrap_or(&a.1));
         let (id, args) = upsert_once(ctx, &reg, &l, alive_args, fallback, db, &mut upserted)?;
@@ -1704,18 +1771,30 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             }
         }
         let task = task.filter(|_| !opened);
+        let first = match (process, &begun) {
+            (Some(p), _) => p.first.clone(),
+            (None, Started::With(line)) => line.clone(),
+            (None, Started::Here) => l.id.clone(),
+            (None, Started::Fresh) if watched => l.id.clone(),
+            _ => String::new(),
+        };
+        let own = || !first.is_empty() || before.as_ref().is_some_and(|b| reg.is_own(b));
         let home = match &task {
             Some(t) => Some(t.as_str()),
-            None => (alive && marks.task_id.is_none() && scanner::shared()).then_some(""),
+            None => (alive && marks.task_id.is_none() && scanner::shared() && own()).then_some(""),
         };
         if home.is_some() && home != marks.task_id.as_deref() {
             reg.set_mark(&l.id, "task_id", home)?;
         }
         if let Some(p) = pid.filter(|_| alive && scanner::shared()) {
-            let now = Shown::next(process, watched, &l.id, ctx.now_ms);
+            let now = Shown::next(process, first, &l.id, ctx.now_ms);
             showing.insert(p, now);
         }
-        let in_limits = [Some(&l.id), l.term_id.as_ref(), task.as_ref()]
+        let from = Some(&l.session_id)
+            .filter(|s| *s != l.registry_key())
+            .and_then(|_| reg.opened_from(&l.id));
+        let (line, args) = from.unwrap_or_else(|| (l.id.clone(), args));
+        let in_limits = [Some(&line), l.term_id.as_ref(), task.as_ref()]
             .into_iter()
             .flatten()
             .any(|place| limited.contains(place));
@@ -1916,23 +1995,52 @@ mod tests {
 
     #[test]
     fn a_process_remembers_the_line_it_started_with_and_since_when_it_shows_the_last() {
-        let shown = |first: &str, last: &str, since_ms| Shown {
-            first: first.into(),
-            last: last.into(),
-            since_ms,
-        };
-        let a = Shown::next(None, true, "a", 10);
-        assert_eq!(a, shown("a", "a", 10));
-        assert_eq!(Shown::next(Some(&a), true, "a", 20), a);
-        assert_eq!(Shown::next(Some(&a), true, "b", 30), shown("a", "b", 30));
-        assert_eq!(
-            Shown::next(None, false, "c", 40),
-            shown("", "c", 40),
-            "it ran before the daemon: its first line is not known"
-        );
+        let a = Shown::next(None, "a".into(), "a", 10);
+        assert_eq!(Shown::next(Some(&a), "a".into(), "a", 20), a);
+        let b = Shown::next(Some(&a), a.first.clone(), "b", 30);
+        assert_eq!((&b.first[..], &b.last[..], b.since_ms), ("a", "b", 30));
         assert!(started_before(Some(1_000), 10_000));
         assert!(!started_before(Some(9_000), 10_000), "one scan late");
         assert!(!started_before(None, 10_000));
+    }
+
+    #[test]
+    fn the_command_line_tells_the_session_a_process_was_started_on() {
+        let dir = std::env::temp_dir().join(format!("sb-started-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = registry::Registry::open(&dir).unwrap();
+        let line = |s: &str| Line {
+            agent: agents::CODEX,
+            session_id: s.into(),
+            state: "idle",
+            ..Default::default()
+        };
+        let (known, now) = (
+            "0199aaaa-1111-7000-8000-000000000001",
+            "0199aaaa-1111-7000-8000-000000000002",
+        );
+        let (id, _) = reg.upsert_line(&line(known), None, None, 1000).unwrap();
+        let started = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+            started_with(&reg, &line(now), &argv)
+        };
+        assert_eq!(
+            started(&["codex", "resume", "-c", "x=\"y\"", known]),
+            Started::With(id)
+        );
+        assert_eq!(started(&["codex", "resume", now]), Started::Here);
+        assert_eq!(
+            started(&["claude", &format!("--session-id={now}")]),
+            Started::Here
+        );
+        let other = "0199aaaa-1111-7000-8000-000000000003";
+        assert_eq!(started(&["codex", "resume", other]), Started::Unknown);
+        assert_eq!(started(&["codex", "resume", "--last"]), Started::Unknown);
+        assert_eq!(started(&[]), Started::Unknown);
+        assert_eq!(started(&["codex", "-m", "gpt-5.4"]), Started::Fresh);
+        drop(reg);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

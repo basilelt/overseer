@@ -281,11 +281,6 @@ impl Store {
 
     pub fn save_host(&self, host: SavedHost) -> Result<Vec<SavedHost>, String> {
         let old = self.hosts().get(&host.id);
-        if host.remember_password {
-            for who in host.logins() {
-                self.secrets().keep(&password_name(&who));
-            }
-        }
         if let Some(old) = old.as_ref().filter(|o| {
             o.remember_password && !(host.remember_password && o.logins() == host.logins())
         }) {
@@ -1130,6 +1125,24 @@ mod tests {
 
         s.secrets().leaving(&name);
         s.hosts().delete(&host.id).unwrap();
+        assert_eq!(s.keystore_state(), KeystoreState::default());
+        assert!(s.secrets().get(&name).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    #[test]
+    fn a_kept_password_stays_listed_when_its_host_cannot_be_saved_again() {
+        let (s, fake) = on_keystore("unsaved");
+        let host = s.save_host(remembering("a", None)).unwrap().remove(0);
+        let name = password_name("u@a:22");
+        s.secrets().set(&name, "x").unwrap();
+        fake.refuse(Some(&name));
+        s.delete_host(&host.id).unwrap_err();
+        let tmp = s.hosts().path.with_extension("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        s.save_host(remembering("a", None)).unwrap_err();
+        assert_eq!(s.keystore_state().passwords, ["u@a:22"]);
+        fake.refuse(None);
         assert_eq!(s.keystore_state(), KeystoreState::default());
         assert!(s.secrets().get(&name).unwrap().is_none());
         let _ = std::fs::remove_dir_all(&s.dir);
