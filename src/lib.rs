@@ -728,6 +728,7 @@ fn codex_found(
         let hit = hooks
             .get(&t.id)
             .and_then(|h| h.pid)
+            .filter(|_| !t.stray)
             .and_then(|p| (0..procs.len()).filter(free).find(|j| procs[*j].0 == p))
             .or_else(|| {
                 (0..procs.len())
@@ -758,7 +759,8 @@ fn codex_found(
     }
     let bound: HashSet<String> = term::all().iter().filter_map(|x| x.thread()).collect();
     let open = |i: usize| {
-        !threads[i].archived && threads[i].cwd.is_some() && !bound.contains(&threads[i].id)
+        let t = &threads[i];
+        !t.archived && !t.stray && t.cwd.is_some() && !bound.contains(&t.id)
     };
     let exec: Vec<bool> = procs.iter().map(|p| codex::is_exec(&p.1)).collect();
     let names_other =
@@ -1397,6 +1399,7 @@ fn hide_headless(
     ctx: &Ctx,
     reg: &registry::Registry,
     found: Vec<Found>,
+    folded: &HashMap<String, String>,
     probe_ok: bool,
 ) -> Result<Vec<Found>, String> {
     let kept = reg.kept_sessions()?;
@@ -1427,7 +1430,9 @@ fn hide_headless(
         return Ok(shown);
     }
     for (task, agent, session) in reg.session_tasks()? {
-        if hidden.contains(&(agent, session)) {
+        let id = (agent, session);
+        let in_root = id.0 == agents::CODEX && folded.contains_key(&id.1) && !kept.contains(&id);
+        if in_root || hidden.contains(&id) {
             tasks::discard(ctx, reg, &task);
         }
     }
@@ -1538,8 +1543,8 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         }
     }
     found.extend(term_found(&term_hooks, ctx.now_ms));
-    if found.iter().any(|f| f.headless || f.resumed) {
-        found = hide_headless(ctx, &reg, found, probe_ok())?;
+    if !codex_parents.is_empty() || found.iter().any(|f| f.headless || f.resumed) {
+        found = hide_headless(ctx, &reg, found, &codex_parents, probe_ok())?;
     }
     let probed: Vec<_> = found
         .into_iter()

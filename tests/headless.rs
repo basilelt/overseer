@@ -548,3 +548,136 @@ fn headless_runs_started_inside_an_overseer_terminal_get_no_row() {
     let terms = app.ok("GET", "/v1/terms", Value::Null);
     assert!(terms[0]["lineId"].is_null(), "{terms}");
 }
+
+fn codex_thread(app: &App, id: &str, extra: Value) {
+    let path = rollout(app, id, "cli");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (k, v) in extra.as_object().unwrap() {
+        meta["payload"][k] = v.clone();
+    }
+    std::fs::write(&path, format!("{meta}\n")).unwrap();
+}
+
+const CODEX_SUB: &str = "01a00000-0000-7000-8000-000000000004";
+
+#[test]
+fn codex_sub_agents_get_no_row_whether_or_not_their_parent_is_known() {
+    let app = App::new("headless-codex-sub", json!({}));
+    let spawned = |parent: &str| {
+        json!({
+            "source": {"subagent": {"thread_spawn": {"parent_thread_id": parent, "depth": 1}}},
+            "thread_source": "subagent",
+        })
+    };
+    codex_thread(&app, CODEX_TYPED, json!({"thread_source": "user"}));
+    codex_thread(&app, CODEX_OTHER, json!({"forked_from_id": CODEX_TYPED}));
+    codex_thread(&app, CODEX_SUB, spawned(CODEX_TYPED));
+    let others = [
+        json!({"source": {"subagent": "review"}}),
+        json!({"source": {"subagent": {"other": "guardian"}}, "thread_source": "guardian_review"}),
+        json!({"source": "cli", "thread_source": "subagent"}),
+        json!({"source": {"internal": "memory_consolidation"}}),
+        spawned("01a00000-0000-7000-8000-0000000000ff"),
+    ];
+    for (i, extra) in others.into_iter().enumerate() {
+        codex_thread(
+            &app,
+            &format!("01a00000-0000-7000-8000-0000000000a{i}"),
+            extra,
+        );
+    }
+    shows(&app, &[CODEX_TYPED, CODEX_OTHER]);
+}
+
+fn codex_db(app: &App, rows: &[(&str, &str)]) {
+    let dir = app.fx.base.join("home/.codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = rusqlite::Connection::open(dir.join("state_5.sqlite")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER,
+           updated_at INTEGER, source TEXT, cwd TEXT, title TEXT, archived INTEGER, git_branch TEXT)",
+    )
+    .unwrap();
+    let now = overseer::util::now_ms() / 1000;
+    for (id, source) in rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO threads VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?1, 0, NULL)",
+            rusqlite::params![
+                id,
+                dir.join(format!("sessions/rollout-{id}.jsonl.zst"))
+                    .to_string_lossy(),
+                now,
+                source,
+                cwd(app)
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+}
+
+#[test]
+fn rows_of_codex_sub_agents_with_a_compressed_rollout_go_away_with_their_tasks() {
+    let app = App::new("headless-codex-db", json!({}));
+    let review = CODEX_OTHER;
+    codex_db(
+        &app,
+        &[(CODEX_TYPED, "cli"), (CODEX_SUB, "cli"), (review, "cli")],
+    );
+    wait_until(|| task_lines(&app).len() == 3);
+    let typed = line_id(&app, CODEX_TYPED);
+    app.ok(
+        "PUT",
+        &format!("/v1/lines/{typed}/title"),
+        json!({"title": "my session"}),
+    );
+    let spawn =
+        json!({"subagent": {"thread_spawn": {"parent_thread_id": CODEX_TYPED}}}).to_string();
+    let source = r#"{"subagent":"review"}"#;
+    codex_db(&app, &[(CODEX_SUB, &spawn), (review, source)]);
+    shows(&app, &[CODEX_TYPED]);
+    assert_eq!(line_id(&app, CODEX_TYPED), typed);
+    assert_eq!(lines(&app)[0]["local"]["titleOverride"], "my session");
+    wait_until(|| task_lines(&app).len() == 1);
+    assert_eq!(task_lines(&app), [typed]);
+}
+
+fn teammate(app: &App, sid: &str) {
+    let mut e: Value = serde_json::from_str(&entry(app, sid, Some("cli"))).unwrap();
+    e["type"] = json!("attachment");
+    e["message"] = Value::Null;
+    let team =
+        r#"{"type":"team_context","agentId":"bob@crew","agentName":"bob","teamName":"crew"}"#;
+    let context = e
+        .to_string()
+        .replacen('{', &format!("{{\"attachment\":{team},"), 1);
+    let text = format!("{}{context}\n", entry(app, sid, Some("cli")));
+    std::fs::write(transcript_path(app, sid), text).unwrap();
+}
+
+#[test]
+fn members_of_an_agent_team_get_no_row_until_the_user_opens_one() {
+    let app = App::new("headless-team", json!({}));
+    let mut quote: Value = serde_json::from_str(&entry(&app, "lead", Some("cli"))).unwrap();
+    quote["message"]["content"] =
+        json!(r#"what is {"attachment":{"type":"team_context","agentId":"x"}}?"#);
+    std::fs::write(transcript_path(&app, "lead"), format!("{quote}\n")).unwrap();
+    teammate(&app, "member");
+    shows(&app, &["lead"]);
+    let args = ["--agent-id", "eve@crew", "--agent-name", "eve"];
+    let _live = run_claude(&app, "running", &args, true);
+    std::thread::sleep(Duration::from_secs(2));
+    shows(&app, &["lead"]);
+    let _tui = run_claude(&app, "member", &["--resume", "member"], true);
+    shows(&app, &["lead", "member"]);
+}
+
+#[test]
+fn a_terminal_session_opened_from_an_agents_shell_stays_listed() {
+    let app = App::new("headless-nested", json!({}));
+    let mut e: Value = serde_json::from_str(&entry(&app, "nested", Some("cli"))).unwrap();
+    e["nestedSession"] = json!(true);
+    std::fs::write(transcript_path(&app, "nested"), format!("{e}\n")).unwrap();
+    shows(&app, &["nested"]);
+}

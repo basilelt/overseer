@@ -139,6 +139,9 @@ struct Entry {
     entrypoint: Option<String>,
 }
 
+// The first turn of an agent team's member carries this; its lead and quoted text never do.
+const TEAMMATE: &str = r#""attachment":{"type":"team_context","agentId":"#;
+
 fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
 }
@@ -201,7 +204,8 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
         mtime_ms: mtime_ms(path),
         ..Default::default()
     };
-    let head = entries(&read_at(&mut f, 0, CHUNK), false, &sid);
+    let start = read_at(&mut f, 0, CHUNK);
+    let head = entries(&start, false, &sid);
     for e in &head {
         if t.cwd.is_none() {
             t.cwd = e.cwd.clone().filter(|c| !c.is_empty());
@@ -245,7 +249,8 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
         .peekable();
     t.headless = entrypoints.peek().is_some()
         && entrypoints.all(headless)
-        && opened.is_none_or(|o| o.entrypoint.is_some());
+        && opened.is_none_or(|o| o.entrypoint.is_some())
+        || String::from_utf8_lossy(&start).contains(TEAMMATE);
     Some(t)
 }
 
@@ -442,8 +447,12 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
-        let headless = v["entrypoint"].as_str().is_some_and(headless)
-            && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
+        let teammate = flags
+            .as_deref()
+            .is_some_and(|f| f.iter().any(|a| a == "--agent-id"));
+        let headless = teammate
+            || v["entrypoint"].as_str().is_some_and(headless)
+                && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
         out.push(Live {
             pid,
