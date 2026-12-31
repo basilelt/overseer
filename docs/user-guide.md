@@ -1301,7 +1301,7 @@ answer; to skip the question next time, start `vibe` once in the project and tru
 `$PI_CODING_AGENT_SESSION_DIR` and `sessionDir` of Pi's settings are followed). The chat shows the
 branch of the session tree that Pi is on. Pi has no approval mode: it runs commands and edits files
 without asking, so Overseer has no auto-approve switch for it, starts it with its reading tools only
-(`--tools read,grep,find,ls`) when a task has to be read-only, and refuses it where an agent has to
+(`--tools read,grep,find,ls`) and without the project's extensions when a task has to be read-only, and refuses it where an agent has to
 ask. Pi hides the options it was started with, so for a Pi started by hand in another terminal
 Overseer knows them only when the Pi extension is installed (Settings → Agents → Agent hooks).
 
@@ -1309,10 +1309,21 @@ Overseer knows them only when the Pi extension is installed (Settings → Agents
 Windows). Overseer starts it with `--yolo` when auto-approve is on. Without it Maki asks before
 commands, but still edits files of the project by itself, and its own settings can allow more, so
 Overseer also refuses it where an agent has to ask; a read-only task starts it with
-`--allowed-tools` limited to reading. Maki takes no reasoning effort at launch.
+`--allowed-tools` limited to reading. That list does not cover the tools of MCP servers. Maki asks
+before it uses those, unless `always_yolo` in a Lua file or a default of `allow` in
+`permissions.toml` turns asking off: Overseer then refuses to run it read-only and names the file.
+Maki takes no reasoning effort at launch.
+
+When you switch to another session inside Maki (`/sessions`), the first one goes on in the
+background. Overseer shows it as working or waiting, but without a terminal: it cannot be messaged,
+closed or resumed until you switch back to it in Maki.
 
 A task on Pi or Maki trusts its new worktree (`--approve`, `--trust`) only when you already trusted
-the project's folder in that tool; otherwise the tool asks in the task's terminal.
+the project's folder in that tool; otherwise the tool asks in the task's terminal. A read-only task
+never trusts it.
+
+Overseer does not write the hooks of Pi or Maki through a link: when their configuration folder, or
+the file, is a link to your dotfiles, switching the hooks on fails and says which path is linked.
 
 Detection uses the daemon's `PATH`. A daemon started over SSH by the app gets a minimal
 environment, so at start it asks the login shell for the real one (`$SHELL -l -i -c`, 5 s

@@ -598,8 +598,8 @@ pub fn plugin_js(agent: &str, bin: &Path, state_dir: &Path) -> String {
 const LUA_END: &str = "-- end #overseer-hook\n";
 
 const LUA_EVENTS: &str = r#"pcall(function()
-  local seen, last = false, ""
-  local function send(event, session)
+  local seen, last, doing = false, "", {}
+  local function send(event, session, behind)
     pcall(function()
       local id = maki.fn.jobstart({ BIN, "hook", "maki", event, "parent" }, {
         env = { OVERSEER_STATE_DIR = STATE },
@@ -609,7 +609,7 @@ const LUA_EVENTS: &str = r#"pcall(function()
         scope = "plugin",
       })
       if not id then return end
-      maki.fn.chansend(id, '{"session_id":"' .. session .. '"}')
+      maki.fn.chansend(id, '{"session_id":"' .. session .. '","behind":' .. tostring(behind == true) .. "}")
       maki.fn.chanclose(id, "stdin")
     end)
   end
@@ -623,16 +623,21 @@ const LUA_EVENTS: &str = r#"pcall(function()
     seen = true
     if last ~= d.session_id then
       last = d.session_id
-      send("SessionStart", d.session_id)
+      send(doing[last] or "SessionStart", last)
     end
   end)
   on("SessionStatusChanged", function(d)
     seen = true
     local event = ({ working = "UserPromptSubmit", needs_input = "PermissionRequest", idle = "Stop" })[d.status]
-    if event then send(event, d.session_id) end
+    if not event then return end
+    doing[d.session_id] = event ~= "Stop" and event or nil
+    send(event, d.session_id, d.focused == false)
   end)
   on("TurnEnd", function(d) if not seen then send("Headless", d.session_id) end end)
-  on("SessionEnd", function(d) if seen then send("SessionEnd", d.session_id) end end)
+  on("SessionEnd", function(d)
+    doing[d.session_id] = nil
+    if seen then send("SessionEnd", d.session_id, d.session_id ~= last) end
+  end)
 end)
 "#;
 
@@ -660,13 +665,33 @@ fn maki_lua(bin: &Path, state_dir: &Path) -> String {
     format!("-- begin {MARKER}, written by Overseer\n{events}{LUA_END}")
 }
 
-/// `text` without the block of Overseer, and whether it had one.
+/// `text` without the blocks of Overseer, and whether it had one. None when one is not whole.
 fn without_block(text: &str) -> Option<(String, bool)> {
-    let Some(start) = text.find(&format!("-- begin {MARKER}")) else {
-        return Some((text.to_string(), false));
-    };
-    let end = start + text[start..].find(LUA_END)? + LUA_END.len();
-    Some((format!("{}{}", &text[..start], &text[end..]), true))
+    let begin = format!("-- begin {MARKER}");
+    let end = LUA_END.trim_end();
+    let (mut own, mut had, mut rest) = (String::new(), false, text);
+    loop {
+        let (from, to) = match (rest.find(&begin), rest.find(end)) {
+            (None, None) => return Some((own + rest, had)),
+            (Some(from), Some(to)) if from < to => (from, to),
+            _ => return None,
+        };
+        if rest[from + begin.len()..to].contains(&begin) {
+            return None;
+        }
+        own.push_str(&rest[..from]);
+        rest = &rest[to + end.len()..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+        had = true;
+    }
+}
+
+/// The link on the way to a file of an agent, from the home folder on.
+fn linked(t: &Target) -> Option<PathBuf> {
+    let home = crate::home();
+    let ours = |p: &&Path| p.starts_with(&t.home) || *p != home && p.starts_with(&home);
+    let mut at = t.path.ancestors().take_while(ours);
+    at.find(|p| p.is_symlink()).map(Path::to_path_buf)
 }
 
 fn plan_block(
@@ -678,10 +703,8 @@ fn plan_block(
 ) -> Result<Planned, String> {
     let shown = t.path.display();
     let side = t.path.with_file_name(beside);
-    for p in [&t.path, &side] {
-        if p.is_symlink() {
-            return Err(format!("{} is a link; not touching it", p.display()));
-        }
+    if side.is_symlink() {
+        return Err(format!("{} is a link; not touching it", side.display()));
     }
     let before_text = text.clone().unwrap_or_default();
     let (own, had) = without_block(&before_text)
@@ -801,6 +824,11 @@ pub fn installed(t: &Target) -> bool {
 }
 
 pub fn plan(t: &Target, uninstall: bool, bin: &Path, state_dir: &Path) -> Result<Planned, String> {
+    if [agents::PI, agents::MAKI].contains(&t.agent) {
+        if let Some(p) = linked(t) {
+            return Err(format!("{} is a link; not touching it", p.display()));
+        }
+    }
     let text = match std::fs::read_to_string(&t.path) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1642,8 +1670,25 @@ mod tests {
         std::fs::write(d.join("plugin.toml"), "[permissions]\nrun = false\n").unwrap();
         refused("does not grant `run`");
         std::fs::remove_file(d.join("plugin.toml")).unwrap();
-        std::fs::write(d.join("init.lua"), format!("-- begin {MARKER}\nx\n")).unwrap();
-        refused("half of Overseer's block");
+        std::fs::write(d.join("plugin.toml"), "[permissions\nrun = true\n").unwrap();
+        refused("does not grant `run`");
+        std::fs::remove_file(d.join("plugin.toml")).unwrap();
+        let whole = format!("-- begin {MARKER}\nx\n{LUA_END}");
+        for half in [
+            format!("-- begin {MARKER}\nx\n"),
+            format!("x\n{LUA_END}"),
+            format!("-- begin {MARKER}\nx\nmine()\n{whole}"),
+            format!("{whole}mine()\nx\n{LUA_END}"),
+        ] {
+            std::fs::write(d.join("init.lua"), &half).unwrap();
+            refused("half of Overseer's block");
+            let o = go(&t, Mode::Uninstall, Path::new("/sb"), &d);
+            assert!(o[0].error.is_some(), "{half}");
+            assert_eq!(std::fs::read_to_string(d.join("init.lua")).unwrap(), half);
+        }
+        let twice = format!("one()\n{whole}two()\n{whole}three()\n");
+        let own = "one()\ntwo()\nthree()\n".to_string();
+        assert_eq!(without_block(&twice), Some((own, true)));
         #[cfg(unix)]
         {
             std::fs::remove_file(d.join("init.lua")).unwrap();
@@ -1652,6 +1697,25 @@ mod tests {
             refused("is a link");
             assert_eq!(std::fs::read_to_string(d.join("dot.lua")).unwrap(), "mine");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_linked_folder_of_pi_or_maki() {
+        let d = dir("linked");
+        let dots = d.join("dots");
+        std::fs::create_dir_all(&dots).unwrap();
+        std::os::unix::fs::symlink(&dots, d.join("maki")).unwrap();
+        let mut pi = targets().into_iter().find(|t| t.agent == "pi").unwrap();
+        pi.home = d.join("agent");
+        pi.path = pi.home.join("extensions/overseer.js");
+        std::fs::create_dir_all(&pi.home).unwrap();
+        std::os::unix::fs::symlink(&dots, pi.home.join("extensions")).unwrap();
+        for t in [maki_in(&d.join("maki")), pi] {
+            let o = go(&[t], Mode::Install, Path::new("/sb"), &d);
+            assert!(o[0].error.as_deref().unwrap().contains("is a link"));
+        }
+        assert_eq!(std::fs::read_dir(&dots).unwrap().count(), 0);
     }
 
     #[test]

@@ -123,6 +123,9 @@ pub fn line_term(l: &Line) -> Option<Arc<Term>> {
 }
 
 pub fn channel(l: &Line) -> Option<Channel> {
+    if l.behind {
+        return None;
+    }
     match (line_term(l), &l.pane) {
         (Some(t), _) => Some(Channel::Term(t)),
         (None, Some(p)) => Some(Channel::Pane(p.clone())),

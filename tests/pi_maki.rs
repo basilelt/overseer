@@ -147,6 +147,14 @@ fn follows_a_session(agent: &str, start: Value, options: &[&str], resume: &str, 
     hook(&app, agent, "Stop", pid, json!({"session_id": sid}));
     now((false, false));
 
+    let init = home(&app).join(".config/maki/init.lua");
+    write(init.clone(), "maki.setup({ always_yolo = true })\n");
+    let part = json!({"title": "part", "project": project, "parentId": root["id"],
+        "origin": "agent", "agent": "maki", "status": "auto"});
+    let (code, v) = app.req("POST", "/v1/tasks", part);
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("init.lua"), "{v}");
+    std::fs::remove_file(init).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(3));
     app.crash_and_restart();
     let again = wait_for(|| {
@@ -203,6 +211,58 @@ fn a_run_nobody_can_type_in_is_not_a_session() {
         );
         wait(|| line(&app, agent, id).is_none());
     }
+}
+
+#[test]
+fn a_maki_session_out_of_sight_keeps_its_state_and_gets_nothing_typed() {
+    let app = App::new("maki-behind", json!({}));
+    let cwd = wt(&app);
+    let t = app.ok("POST", "/v1/terms", json!({"agent": "maki", "cwd": cwd}));
+    let tid = t["id"].as_str().unwrap().to_string();
+    let own = pid(&app, &tid);
+    let (front, back) = ("8YmYUAC5", "9YmYUAC6");
+    for id in [front, back] {
+        record(&app, "maki", id, &cwd);
+    }
+    let send = |event: &str, id: &str, behind: bool| {
+        let v = json!({"session_id": id, "cwd": cwd, "behind": behind});
+        hook(&app, "maki", event, own, v);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let at = |id: &str| line(&app, "maki", id).map_or(Value::Null, |l| l["local"].clone());
+    send("SessionStart", back, false);
+    send("UserPromptSubmit", back, false);
+    wait(|| at(back)["termId"] == tid.as_str());
+    send("SessionStart", front, false);
+    send("PermissionRequest", back, true);
+    wait(|| at(front)["termId"] == tid.as_str() && at(back)["needsInput"] == true);
+    let b = line(&app, "maki", back).unwrap();
+    assert!(
+        b["local"]["termId"].is_null() && b["local"]["busy"] == true,
+        "{b}"
+    );
+    assert_eq!(b["line"]["state"], "active");
+    let id = b["line"]["id"].as_str().unwrap();
+    let r = app.ok(
+        "POST",
+        "/v1/broadcast",
+        json!({"lineIds": [id], "text": "hello"}),
+    );
+    assert_eq!(r["results"][0]["result"], "skipped", "{r}");
+    let (code, v) = app.req("POST", &format!("/v1/lines/{id}/close"), json!({}));
+    assert!(code >= 400, "{code} {v}");
+    assert!(v["error"].as_str().unwrap().contains("/sessions"), "{v}");
+    assert_eq!(term(&app, &tid)["exited"], false);
+    let (code, v) = app.req("POST", &format!("/v1/lines/{id}/resume"), json!({}));
+    assert!(
+        code >= 400 && v["error"].as_str().unwrap().contains("/sessions"),
+        "{v}"
+    );
+    send("Stop", back, true);
+    wait(|| at(back)["busy"] == false && at(back)["needsInput"] == false);
+    assert_eq!(at(front)["termId"], tid.as_str());
+    send("UserPromptSubmit", back, false);
+    wait(|| at(back)["termId"] == tid.as_str() && at(back)["busy"] == true);
 }
 
 #[test]
@@ -308,6 +368,15 @@ fn a_read_only_task_gives_them_their_reading_tools_and_a_restart_keeps_them() {
     );
     let path = format!("/v1/tasks/{}/start", root["id"].as_str().unwrap());
     app.ok("POST", &path, json!({}));
+    write(
+        home(&app).join(".pi/agent/trust.json"),
+        &json!({ &project: true }).to_string(),
+    );
+    write(
+        home(&app).join(".local/state/maki/trusted-folders.json"),
+        &json!({"version": 2, "folders": [{"path": project, "files": []}], "rejected": []})
+            .to_string(),
+    );
     let mut terms = vec![];
     for (agent, flag, tools) in [
         ("pi", "--tools", "read,grep,find,ls"),
@@ -328,7 +397,14 @@ fn a_read_only_task_gives_them_their_reading_tools_and_a_restart_keeps_them() {
         let tid = t["termId"].as_str().unwrap().to_string();
         let c = strs(&term(&app, &tid)["cmd"]);
         assert_eq!(after(&c, flag).as_deref(), Some(tools), "{c:?}");
-        assert!(!c.contains(&"--yolo".to_string()), "{c:?}");
+        for code in ["--yolo", "--approve", "--trust"] {
+            assert!(!c.contains(&code.to_string()), "{c:?}");
+        }
+        assert_eq!(
+            c.contains(&"--no-approve".to_string()),
+            agent == "pi",
+            "{c:?}"
+        );
         let sid = after(&c, "--session-id").unwrap();
         record(&app, agent, &sid, t["worktreePath"].as_str().unwrap());
         wait(|| line(&app, agent, &sid).is_some_and(|l| l["local"]["termId"] == tid.as_str()));
@@ -343,6 +419,8 @@ fn a_read_only_task_gives_them_their_reading_tools_and_a_restart_keeps_them() {
         });
         assert_eq!(after(&c, flag).as_deref(), Some(tools), "{c:?}");
         assert!(!c.contains(&"--yolo".to_string()), "{c:?}");
+        let ignored = c.iter().filter(|a| *a == "--no-approve").count();
+        assert_eq!(ignored, usize::from(flag == "--tools"), "{c:?}");
     }
 }
 

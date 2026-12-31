@@ -292,11 +292,16 @@ pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res
 
 pub fn check_cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, (u16, String)> {
     let c = cap(ctx, reg, t).map_err(|e| (500, e))?;
-    check_agent(c, &t.agent)?;
+    check_agent(c, &t.agent, &t.project)?;
     Ok(c)
 }
 
-fn check_agent(c: Cap, agent: &str) -> Res<()> {
+fn check_agent(c: Cap, agent: &str, project: &str) -> Res<()> {
+    if c == Cap::ReadOnly {
+        if let Some(why) = crate::agents::read_only_refusal(agent, std::path::Path::new(project)) {
+            return Err((409, why));
+        }
+    }
     if c == Cap::ReadOnly && crate::agents::read_only_args(agent).is_none() {
         return Err((
             409,
@@ -321,7 +326,7 @@ pub fn check_quorum(ctx: &Ctx, reg: &Registry, t: &Task) -> Res<()> {
         return Ok(());
     };
     let c = of_level(level_of(ctx, reg, t).map_err(|e| (500, e))?);
-    let check = |a: &String| check_agent(c, a);
+    let check = |a: &String| check_agent(c, a, &t.project);
     let workers = crate::quorum::list(q, "workers");
     let refused: Vec<_> = workers.iter().filter_map(|a| check(a).err()).collect();
     let none = refused.first().filter(|_| refused.len() == workers.len());
@@ -390,6 +395,10 @@ pub fn relaunch(
             format!("{agent} has no read-only mode and the delegating agent runs read-only")
         })?;
         out.flags.extend(args.iter().map(|a| (*a).to_string()));
+        crate::agents::holds_read_only(agent, &out.flags)?;
+        if let Some(why) = crate::agents::read_only_refusal(agent, std::path::Path::new(cwd)) {
+            return Err(why);
+        }
     } else {
         let ask = crate::approval_cfg::enforce_ask(agent, &out.flags, std::path::Path::new(cwd));
         out.flags.extend(ask);

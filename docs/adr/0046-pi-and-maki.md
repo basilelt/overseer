@@ -9,10 +9,14 @@ says in a file which process shows which session, and neither has an approval mo
 rely on.
 
 ## Decision
-- **Which process shows which session** (`src/bind.rs`, shared): the last hook event of the process,
+- **Which process shows which session** (`src/bind.rs`, shared): the session its hooks last had on
+  screen,
   else the session id in its command line, else the session its Overseer terminal was started with,
   else the last session written in its folder since it started. Nothing is probed when the agent has
   no session.
+- **Maki's sessions out of sight**: one Maki goes on with the sessions the user switched away from.
+  Its hook says which one is on screen; the others keep their state (working, needs you) but have no
+  terminal, get no messages, and are neither closed nor resumed from Overseer.
 - **Pi** replaces its command line with its name. Its extension therefore sends the launch options
   too, reduced to the known ones, and they are kept with the hook state for the resume command.
 - **Session ids** are chosen by Overseer for both, so a new tab has its line at once. Pi's
@@ -23,10 +27,14 @@ rely on.
 - **Approval**: Pi counts as permissive unless it is started with reading tools only. Maki without
   `--yolo` still edits files of the project, and its settings can allow commands, so it is not an
   agent that can be made to ask. Where an agent has to ask, both are refused; where it has to be
-  read-only, both run with a list of reading tools. The install note in Settings says so.
+  read-only, both run with a list of reading tools and without the project's own extensions, which
+  are code. Maki's list does not cover the tools of MCP servers: it asks before those, unless its
+  settings turn asking off (`always_yolo`, a default of `allow`), and then a read-only Maki is
+  refused. The install note in Settings says so.
 - **Hooks**: Pi gets an extension file that Overseer owns. Maki has a single user `init.lua`, so
   Overseer keeps a marked block at its top, and writes `plugin.toml` (which grants `run` only) when
-  there is none. It refuses links, half blocks and a `plugin.toml` that denies `run`.
+  there is none. It refuses links (also a linked folder, for both agents), half blocks and a
+  `plugin.toml` that is broken or denies `run`.
 - **Headless runs**: both hooks say when a run has no terminal UI, and `-p`, `acp` and the like are
   recognised in Maki's command line, so these runs follow the rule of the other headless runs.
 - **Cost**: both record what a call cost with their own price list. It is stored next to the tokens

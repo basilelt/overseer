@@ -6,9 +6,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const READ_ONLY: &[&str] = &["--tools", "read,grep,find,ls", "--no-mcp"];
+/// `--no-approve` leaves out the extensions of the project: they are code that Pi would run.
+pub const READ_ONLY: &[&str] = &["--tools", "read,grep,find,ls", "--no-mcp", "--no-approve"];
 
-/// The flags Pi itself repeats to resume a session; the model and the thinking level are part of it.
+/// The flags Pi itself repeats to resume a session, with the model and the thinking level.
 const KEPT_ALONE: &[&str] = &[
     "--no-tools",
     "-nt",
@@ -43,6 +44,7 @@ const KEPT_WITH_VALUE: &[&str] = &[
     "--system-prompt",
     "--append-system-prompt",
     "--models",
+    "--provider",
     "--model",
     "--thinking",
     "--session-dir",
@@ -50,7 +52,6 @@ const KEPT_WITH_VALUE: &[&str] = &[
 ];
 
 const OTHER_WITH_VALUE: &[&str] = &[
-    "--provider",
     "--api-key",
     "--mode",
     "--name",
@@ -73,14 +74,16 @@ pub fn launch_flags(args: &[String]) -> Vec<String> {
 }
 
 pub fn read_only(args: &[String]) -> bool {
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let args = &args[..end];
-    let tools = args
-        .iter()
-        .rposition(|a| a == "--tools" || a == "-t")
-        .and_then(|i| args.get(i + 1));
+    let given = crate::procs::options(args, &[KEPT_WITH_VALUE, OTHER_WITH_VALUE]);
     let reads = |t: &str| ["read", "grep", "find", "ls"].contains(&t.trim());
-    tools.is_some_and(|t| t.split(',').all(reads)) && args.iter().any(|a| a == "--no-mcp")
+    let tools = given.iter().rfind(|o| ["--tools", "-t"].contains(&o.0));
+    // Pi does not know `--tools=...`.
+    let spaced = !args
+        .iter()
+        .any(|a| a.starts_with("--tools=") || a.starts_with("-t="));
+    spaced
+        && given.contains(&("--no-mcp", None))
+        && tools.is_some_and(|t| t.1.is_some_and(|t| t.split(',').all(reads)))
 }
 
 // Pi replaces its whole command line with its name: nothing else of it can be read.
@@ -132,11 +135,15 @@ struct Kept {
     turn: Option<Turn>,
 }
 
-pub(crate) fn has(line: &[u8], needle: &str) -> bool {
+fn has(line: &[u8], needle: &str) -> bool {
     std::str::from_utf8(line).is_ok_and(|s| s.contains(needle))
 }
 
 impl Digest for Kept {
+    fn begun(&self) -> bool {
+        self.first.is_some()
+    }
+
     fn line(&mut self, line: &[u8]) {
         let head = self.id.is_none() && has(line, "\"session\"");
         let message = has(line, "\"message\"");
@@ -221,10 +228,10 @@ fn files(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in list(root) {
         let p = e.path();
-        if session(&p) {
-            out.push(p);
-        } else if e.file_type().is_ok_and(|t| t.is_dir()) {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
             out.extend(list(&p).iter().map(|e| e.path()).filter(|p| session(p)));
+        } else if session(&p) {
+            out.push(p);
         }
     }
     out
@@ -236,7 +243,8 @@ pub fn sessions(home: &Path) -> Vec<Session> {
     let mut out: std::collections::HashMap<String, Session> = Default::default();
     for path in &files {
         let m = match std::fs::metadata(path) {
-            Ok(m) => m,
+            Ok(m) if m.is_file() => m,
+            Ok(_) => continue,
             Err(e) => {
                 unreadable(crate::agents::PI, &e);
                 continue;
@@ -274,7 +282,7 @@ pub fn find(home: &Path, id: &str) -> Option<PathBuf> {
     let newest = |p: &PathBuf| std::fs::metadata(p).map_or(0, |m| millis(&m));
     files(&root(home))
         .into_iter()
-        .filter(named)
+        .filter(|p| named(p) && p.is_file())
         .max_by_key(newest)
 }
 
@@ -352,6 +360,7 @@ mod tests {
                 "--api-key k --model a/b --thinking high x",
                 "--model a/b --thinking high",
             ),
+            ("--provider p --model m x", "--provider p --model m"),
             (
                 "--session-id s --name n -xt bash -- --tools bash",
                 "-xt bash",
@@ -374,6 +383,11 @@ mod tests {
             ("--tools read,bash --no-mcp", false),
             ("--tools read --no-mcp --tools bash", false),
             ("--tools bash -- --tools read --no-mcp", false),
+            ("--append-system-prompt --tools read --no-mcp", false),
+            ("--append-system-prompt x --tools read --no-mcp", true),
+            ("--tools read --append-system-prompt --no-mcp", false),
+            ("--tools=read --no-mcp", false),
+            ("--no-mcp --tools", false),
             ("", false),
         ] {
             assert_eq!(read_only(&v(args)), want, "{args}");
@@ -440,6 +454,27 @@ mod tests {
         assert_eq!(sessions(&home).len(), 1);
         std::fs::remove_dir_all(&home).unwrap();
         assert!(sessions(&home).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_begins_with_a_screenshot_has_its_first_words_as_title() {
+        let home = dir("screenshot");
+        let d = home.join("sessions/--w-app--");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("x_s1.jsonl");
+        let user = |id: &str, text: &str, image: usize| {
+            serde_json::json!({"type": "message", "id": id, "parentId": null,
+                "timestamp": "2026-12-31T10:00:01.000Z",
+                "message": {"role": "user", "content": [
+                    {"type": "image", "mimeType": "image/png", "data": "A".repeat(image)},
+                    {"type": "text", "text": text}]}})
+        };
+        let first = user("a", "Fix the header", 3 << 20);
+        let then = user("b", "ok thanks", 0);
+        std::fs::write(&p, format!("{HEAD}\n{first}\n{then}\n")).unwrap();
+        let s = sessions(&home).pop().unwrap();
+        assert_eq!(s.title.as_deref(), Some("Fix the header"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

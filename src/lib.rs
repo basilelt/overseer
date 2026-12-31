@@ -179,6 +179,8 @@ pub struct Line {
     pub needs_input: bool,
     pub orphan: bool,
     pub duplicate: bool,
+    /// The agent goes on with the session, but its terminal shows another one.
+    pub behind: bool,
     pub rss: Option<u64>,
     pub hook: Option<HookState>,
     pub offline: bool,
@@ -202,6 +204,7 @@ struct Found {
     busy: bool,
     busy_known: bool,
     duplicate: bool,
+    behind: bool,
     archived: bool,
     title: Option<String>,
     tmux: Option<String>,
@@ -224,6 +227,7 @@ impl Found {
             busy: false,
             busy_known: false,
             duplicate: false,
+            behind: false,
             archived: false,
             title: None,
             tmux: None,
@@ -1632,10 +1636,11 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .unwrap_or_default();
         let marks = reg.marks(f.agent, &f.key)?;
         let alive = f.alive.is_some();
+        let running = alive || f.behind;
         let (state, held_reason) = apply_marks(
             line_state(
                 f.archived,
-                alive,
+                running,
                 f.busy,
                 f.activity_ms,
                 ctx.now_ms,
@@ -1685,7 +1690,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             cwd_missing: f.cwd.is_empty() || !Path::new(&f.cwd).is_dir(),
             cwd: f.cwd,
             pid,
-            busy: alive && f.busy,
+            busy: running && f.busy,
             busy_known: f.busy_known,
             title: f.title,
             title_override: marks.title_override.clone(),
@@ -1694,8 +1699,9 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             orphan: pane.as_ref().is_some_and(|p| !p.attached),
             pane: pane.map(|p| p.id),
             duplicate: f.duplicate,
+            behind: f.behind,
             pinned: marks.pinned,
-            needs_input: alive && hook.as_ref().is_some_and(|h| h.needs_input),
+            needs_input: running && hook.as_ref().is_some_and(|h| h.needs_input),
             rss,
             hook,
             term_id,

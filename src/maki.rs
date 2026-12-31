@@ -1,5 +1,5 @@
 use crate::follow::{millis, Digest, Follow};
-use crate::pi::{has, Session, Turn};
+use crate::pi::{Session, Turn};
 use crate::scanner::unreadable;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -77,23 +77,67 @@ pub fn launch_flags(args: &[String]) -> Vec<String> {
 }
 
 pub fn read_only(args: &[String]) -> bool {
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let args = &args[..end];
-    let value = |(i, a): (usize, &String)| match a.split_once('=') {
-        Some(("--allowed-tools" | "--allowedTools", v)) => Some(v.to_string()),
-        None if a == "--allowed-tools" || a == "--allowedTools" => {
-            Some(args.get(i + 1).cloned().unwrap_or_default())
-        }
-        _ => None,
+    let given = crate::procs::options(args, &[KEPT_WITH_VALUE, OTHER_WITH_VALUE]);
+    let named = |a: &str, b: &str| -> Vec<Option<&str>> {
+        let same = given.iter().filter(|o| o.0 == a || o.0 == b);
+        same.map(|o| o.1).collect()
     };
-    let lists: Vec<String> = args.iter().enumerate().filter_map(value).collect();
     let reads: Vec<&str> = READ_ONLY[1].split(',').collect();
-    let open = |a: &String| a == "--yolo" || a == "--dangerously-skip-permissions";
-    !lists.is_empty()
-        && !args.iter().any(open)
-        && lists
-            .iter()
-            .all(|l| l.split(',').all(|t| reads.contains(&t.trim())))
+    let only_reads = |l: &str| l.split(',').all(|t| reads.contains(&t.trim()));
+    let lists = named("--allowed-tools", "--allowedTools");
+    named("--yolo", "--dangerously-skip-permissions").is_empty()
+        && !lists.is_empty()
+        && lists.iter().all(|l| l.is_some_and(only_reads))
+}
+
+fn lua_files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "lua") {
+            out.push(p);
+        } else if depth > 0 && p.is_dir() {
+            lua_files(&p, depth - 1, out);
+        }
+    }
+}
+
+/// The settings that let Maki use a tool of an MCP server without asking, whatever tools it was
+/// started with: its list of tools leaves out those of MCP servers.
+pub fn unasked(config: &Path, project: &Path) -> Option<PathBuf> {
+    let own = project.join(".maki");
+    let mut scripts = vec![];
+    lua_files(config, 3, &mut scripts);
+    lua_files(&own, 3, &mut scripts);
+    let bytes = |p: &Path| match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        r => r.ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+    };
+    let dense = |line: &str| line.split_whitespace().collect::<String>();
+    let yolo = |text: &str| {
+        text.lines().map(dense).any(|l| {
+            let code = l.split("--").next().unwrap_or("");
+            code.contains("always_yolo") && !code.contains("always_yolo=false")
+        })
+    };
+    let open = |text: &str| {
+        text.lines().map(dense).any(|l| {
+            let allows = |v: &str| v.starts_with("\"allow\"") || v.starts_with("'allow'");
+            l.split_once("default=").is_some_and(|(_, v)| allows(v))
+                || l.starts_with("[\"*\"]")
+                || l.starts_with("['*']")
+        })
+    };
+    scripts
+        .into_iter()
+        .find(|p| bytes(p).is_none_or(|t| yolo(&t)))
+        .or_else(|| {
+            [
+                config.join("permissions.toml"),
+                own.join("permissions.toml"),
+            ]
+            .into_iter()
+            .find(|p| bytes(p).is_none_or(|t| open(&t)))
+        })
 }
 
 pub fn is_session(argv: &[String]) -> bool {
@@ -221,9 +265,15 @@ pub fn hidden(message: &Value) -> bool {
 }
 
 impl Digest for Kept {
+    fn begun(&self) -> bool {
+        self.first.is_some()
+    }
+
     fn line(&mut self, line: &[u8]) {
         let kinds = ["\"t\":\"header\"", "\"t\":\"msg\"", "\"t\":\"meta\""];
-        if !kinds.iter().any(|k| has(&line[..line.len().min(32)], k)) {
+        let start = &line[..line.len().min(32)];
+        let is = |k: &&str| start.windows(k.len()).any(|w| w == k.as_bytes());
+        if !kinds.iter().any(is) {
             return;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -354,6 +404,9 @@ mod tests {
             ("--allowed-tools read --allowed-tools bash", false),
             ("--allowed-tools read --yolo", false),
             ("-- --allowed-tools read", false),
+            ("--append-system-prompt --allowed-tools read", false),
+            ("--append-system-prompt --yolo --allowed-tools read", true),
+            ("--allowed-tools", false),
             ("", false),
         ] {
             assert_eq!(read_only(&v(args)), want, "{args}");
@@ -379,6 +432,69 @@ mod tests {
         ] {
             assert_eq!(is_session(&v(argv)), session, "{argv}");
             assert_eq!(headless(&v(argv)), alone, "{argv}");
+        }
+    }
+
+    #[test]
+    fn settings_that_let_every_tool_run_are_found() {
+        let d = std::env::temp_dir().join(format!("ov-maki-open-{}", std::process::id()));
+        let (config, project) = (d.join("config"), d.join("project"));
+        for (file, text, open) in [
+            (
+                "config/init.lua",
+                "maki.setup({ always_yolo = true })",
+                true,
+            ),
+            (
+                "config/init.lua",
+                "maki.setup({ always_yolo = false })",
+                false,
+            ),
+            ("config/init.lua", "-- always_yolo = true", false),
+            ("config/lua/mine.lua", "return { always_yolo = on }", true),
+            (
+                "project/.maki/init.lua",
+                "maki.setup({always_yolo=true})",
+                true,
+            ),
+            ("config/permissions.toml", "default = \"allow\"", true),
+            (
+                "config/permissions.toml",
+                "[mcp]\ndocs = { default = 'allow' }",
+                true,
+            ),
+            ("config/permissions.toml", "[\"*\"]\nallow = [\"*\"]", true),
+            (
+                "config/permissions.toml",
+                "[bash]\nallow = [\"cargo *\"]",
+                false,
+            ),
+            ("project/.maki/permissions.toml", "default=\"allow\"", true),
+        ] {
+            let _ = std::fs::remove_dir_all(&d);
+            let p = d.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            assert_eq!(unasked(&config, &project), None);
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(unasked(&config, &project), open.then_some(p), "{text}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_title_in_any_alphabet_is_read() {
+        for title in [
+            "Répare l'écran",
+            "修复登录页面",
+            "Исправить вход",
+            "a🎉🎉🎉🎉",
+        ] {
+            for pad in ["", "a", "ab", "abc"] {
+                let title = format!("{pad}{title}");
+                let mut k = Kept::default();
+                k.line(format!("{{\"t\":\"meta\",\"title\":\"{title}\"}}").as_bytes());
+                assert_eq!(k.title, Some(title));
+            }
         }
     }
 

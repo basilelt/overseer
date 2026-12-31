@@ -11,6 +11,8 @@ pub struct Cli {
     pub is_session: fn(&[String]) -> bool,
     pub headless: fn(&[String]) -> bool,
     pub flags: fn(&[String]) -> Vec<String>,
+    /// Whether a process goes on with the sessions it no longer shows.
+    pub several: bool,
 }
 
 pub const PI: Cli = Cli {
@@ -18,6 +20,7 @@ pub const PI: Cli = Cli {
     is_session: crate::pi::is_session,
     headless: |_| false,
     flags: crate::pi::launch_flags,
+    several: false,
 };
 
 pub const MAKI: Cli = Cli {
@@ -25,6 +28,7 @@ pub const MAKI: Cli = Cli {
     is_session: crate::maki::is_session,
     headless: crate::maki::headless,
     flags: crate::maki::launch_flags,
+    several: true,
 };
 
 struct Running {
@@ -94,15 +98,24 @@ pub(crate) fn found(
     sessions.sort_by_key(|s| -s.activity_ms);
     let mut procs = running(ctx, cli);
     let mut taken: HashSet<String> = HashSet::new();
+    let mut behind: HashSet<String> = HashSet::new();
     for p in &mut procs {
-        let shows = hooks
+        let own: Vec<_> = hooks
             .iter()
             .filter(|(_, h)| h.pid == Some(p.pid) && h.event != "SessionEnd")
             .filter(|(_, h)| p.start_ms.is_none_or(|s| h.at_ms + SLACK_MS >= s))
-            .max_by_key(|(_, h)| h.at_ms);
-        p.session = shows.map(|(id, _)| id.clone());
+            .collect();
+        let shown = own.iter().filter(|(_, h)| h.shown_ms.is_some());
+        p.session = shown
+            .max_by_key(|(_, h)| (h.shown_ms, h.at_ms))
+            .map(|(id, _)| id.to_string());
         taken.extend(p.session.clone());
+        if cli.several {
+            let rest = own.iter().map(|(id, _)| id.to_string());
+            behind.extend(rest.filter(|id| p.session.as_ref() != Some(id)));
+        }
     }
+    taken.extend(behind.iter().cloned());
     for p in procs.iter_mut().filter(|p| p.session.is_none()) {
         let term = p.term.as_ref().filter(|i| ours(i));
         let named = sessions
@@ -136,7 +149,13 @@ pub(crate) fn found(
         .into_iter()
         .map(|s| {
             let p = by_session.remove(&s.id);
-            one(ctx, cli, hooks, p, s)
+            let mut f = one(ctx, cli, hooks, p, s);
+            if f.alive.is_none() && behind.contains(&f.session_id) {
+                f.behind = true;
+                f.busy = hooks.get(&f.session_id).is_some_and(|h| h.busy);
+                f.busy_known = true;
+            }
+            f
         })
         .collect();
     // Neither tool writes a file before the first message.
@@ -281,6 +300,7 @@ mod tests {
             event: event.into(),
             pid: Some(pid),
             at_ms,
+            shown_ms: Some(at_ms),
             ..Default::default()
         }
     }
@@ -321,6 +341,39 @@ mod tests {
         assert_eq!(pid(&f, "new"), Some(7), "a session without a file yet");
         assert_eq!((pid(&f, "old"), pid(&f, "gone")), (None, None));
         assert_eq!(f["new"].cwd, "/w");
+    }
+
+    #[test]
+    fn a_session_that_goes_on_out_of_sight_does_not_take_the_terminal() {
+        let mut back = hook("UserPromptSubmit", 7, 80_000);
+        back.busy = true;
+        back.shown_ms = Some(60_000);
+        let mut never = back.clone();
+        never.shown_ms = None;
+        let hooks = [
+            ("back", back),
+            ("never", never),
+            ("front", hook("SessionStart", 7, 70_000)),
+        ];
+        let sessions = || {
+            ["back", "never", "front"]
+                .map(|id| session(id, 80_000))
+                .to_vec()
+        };
+        let f = look(&MAKI, vec![proc(7, "maki", 50_000)], &hooks, sessions());
+        assert_eq!(pid(&f, "front"), Some(7));
+        assert!(!f["front"].behind);
+        for id in ["back", "never"] {
+            assert_eq!(pid(&f, id), None, "{id}");
+            assert!(f[id].behind && f[id].busy && f[id].busy_known, "{id}");
+        }
+        let f = look(&MAKI, vec![], &hooks, sessions());
+        assert!(!f["back"].behind && !f["back"].busy);
+        let f = look(&PI, vec![proc(7, "pi", 50_000)], &hooks, sessions());
+        assert!(
+            !f["back"].behind,
+            "Pi leaves the session it no longer shows"
+        );
     }
 
     #[test]

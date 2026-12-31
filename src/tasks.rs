@@ -1437,9 +1437,9 @@ fn launch(
     if agent.mcp == crate::agents::Mcp::Codex && !capped && open {
         injected.extend(["-c".into(), crate::codex::APPROVE_ALL.into()]);
     }
-    if let Some(flag) = agent.trust_arg(Path::new(&t.project), Path::new(&wt)) {
-        injected.push(flag.into());
-    }
+    let reads_only = cap == crate::delegation::Cap::ReadOnly;
+    let trust = agent.trust_arg(Path::new(&t.project), Path::new(&wt));
+    injected.extend(trust.filter(|_| !reads_only).map(String::from));
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
     let read_only: Vec<String> = match cap {
@@ -1451,6 +1451,12 @@ fn launch(
         _ => vec![],
     };
     launch.extra.extend(read_only.iter().cloned());
+    if reads_only {
+        crate::agents::holds_read_only(agent.id, &launch.extra).map_err(|e| (409, e))?;
+        if let Some(why) = crate::agents::read_only_refusal(agent.id, Path::new(&wt)) {
+            return Err((409, why));
+        }
+    }
     launch.extra.extend(extra.iter().cloned());
     let ask: Vec<String> = if cap == crate::delegation::Cap::Ask {
         let mut seen: Vec<String> = if agent.start_args {

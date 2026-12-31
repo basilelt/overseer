@@ -129,6 +129,9 @@ fn toml_get(text: &str, wanted: &str) -> Found {
                 .is_some_and(|r| r.is_empty() || r.starts_with('.'))
         };
         if let Some(h) = line.strip_prefix('[') {
+            if !line.ends_with(']') {
+                return Found::Unsure;
+            }
             let name = h.trim_start_matches('[').split(']').next().unwrap_or("");
             table = path_of("", name);
             if line.starts_with("[[") && wanted.starts_with(&format!("{table}.")) {
@@ -610,6 +613,13 @@ mod tests {
                 "the time must not grow with the square of the length"
             );
         }
+    }
+
+    #[test]
+    fn a_table_name_that_is_not_closed_makes_the_file_unsure() {
+        assert_eq!(toml_get("[a\nb = true", "a.b"), Found::Unsure);
+        assert!(!grants("[permissions\nrun = true", "permissions.run"));
+        assert!(grants("[permissions] # x\nrun = true", "permissions.run"));
     }
 
     #[test]

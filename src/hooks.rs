@@ -123,6 +123,9 @@ pub fn spool_record(
             .collect();
         rec["args"] = json!(crate::pi::launch_flags(&argv));
     }
+    if v["behind"] == true && agent == crate::agents::MAKI {
+        rec["behind"] = json!(true);
+    }
     rec
 }
 
@@ -173,6 +176,9 @@ pub fn apply(h: &mut HookState, ev: &Value) {
     h.at_ms = h.at_ms.max(ev["at"].as_i64().unwrap_or(0));
     if let Some(p) = ev["pid"].as_u64() {
         h.pid = Some(p as u32);
+    }
+    if ev["behind"] != true {
+        h.shown_ms = h.shown_ms.max(ev["at"].as_i64());
     }
     if let Some(p) = ev["tmuxPane"].as_str() {
         h.pane = Some(p.to_string());
@@ -612,6 +618,35 @@ mod tests {
             ev("session_end", r#","reason":"exit""#)["event"],
             "SessionEnd"
         );
+    }
+
+    #[test]
+    fn an_event_of_a_session_out_of_sight_does_not_say_that_it_is_shown() {
+        let rec = |agent: &str, behind: bool, at: i64| {
+            let stdin = format!(r#"{{"session_id":"m1","behind":{behind}}}"#);
+            spool_record(
+                agent,
+                "UserPromptSubmit",
+                stdin.as_bytes(),
+                Some(9),
+                |_| None,
+                at,
+            )
+        };
+        let mut h = HookState::default();
+        apply(&mut h, &rec("maki", true, 5));
+        assert!(h.busy && h.pid == Some(9) && h.shown_ms.is_none());
+        apply(&mut h, &rec("maki", false, 6));
+        apply(&mut h, &rec("maki", true, 7));
+        assert_eq!((h.at_ms, h.shown_ms), (7, Some(6)));
+        assert!(rec("claude", true, 1).get("behind").is_none());
+        let (d, reg) = spooled("behind");
+        reg.put_hook_state("maki", "m1", &h).unwrap();
+        assert_eq!(
+            reg.hook_state("maki", "m1").unwrap().unwrap().shown_ms,
+            Some(6)
+        );
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

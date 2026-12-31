@@ -922,6 +922,9 @@ pub(crate) fn close_line(
     shell: bool,
     force: bool,
 ) -> Result<Report, String> {
+    if l.behind {
+        return Err(BEHIND.into());
+    }
     let mut r = if l.alive() {
         let mut h = hold_line_with(ctx, l, apply, false, shell, force, true);
         if h.ok() {
@@ -1037,6 +1040,8 @@ impl ResumePlan {
     }
 }
 
+const BEHIND: &str = "this session is open behind another one in the same terminal: switch to it there, with /sessions in Maki";
+
 // Two processes resumed on one conversation both write its transcript.
 fn no_second_writer(lines: &[Line], l: &Line) -> Result<(), String> {
     match lines.iter().find_map(|o| {
@@ -1078,6 +1083,9 @@ pub fn resume_plan(
             .map(|p| format!(", tmux pane {p}"))
             .unwrap_or_default();
         return Err(format!("line is already running (pid {pid}{at})"));
+    }
+    if l.behind {
+        return Err(BEHIND.into());
     }
     no_second_writer(lines, l)?;
     if l.cwd_missing {

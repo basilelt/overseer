@@ -795,7 +795,14 @@ pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
 }
 
 pub fn capped_args(id: &str, extra: &[String], read_only: bool) -> Vec<String> {
-    strip(id, extra, (!read_only).then_some(Level::ReadOnly))
+    let mut kept = strip(id, extra, (!read_only).then_some(Level::ReadOnly));
+    // The project's own extensions are code, which a reader must not run.
+    if read_only && [PI, MAKI].contains(&id) {
+        kept.retain(|a| {
+            !["--approve", "-a", "--no-approve", "-na", "--trust"].contains(&a.as_str())
+        });
+    }
+    kept
 }
 
 pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
@@ -832,6 +839,28 @@ pub fn explicit_level(id: &str, extra: &[String]) -> Option<Level> {
         return Some(Level::ReadOnly);
     }
     level
+}
+
+/// Why `id` cannot be held to reading in `project`, for one that has a read-only mode.
+pub fn read_only_refusal(id: &str, project: &std::path::Path) -> Option<String> {
+    let file =
+        (id == MAKI).then(|| crate::maki::unasked(&crate::maki::config_dir(), project))??;
+    Some(format!(
+        "maki cannot run read-only: {} lets it use tools without asking, those of MCP servers included",
+        file.display()
+    ))
+}
+
+/// Whether the options an agent is about to start with still hold it to reading: an option before
+/// them that lacks its value takes the next one.
+pub fn holds_read_only(id: &str, extra: &[String]) -> Result<(), String> {
+    match [PI, MAKI].contains(&id) && approval_level(id, extra, false) != Level::ReadOnly {
+        true => Err(format!(
+            "the options of the profile keep {id} from running read-only: {}",
+            extra.join(" ")
+        )),
+        false => Ok(()),
+    }
 }
 
 pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {

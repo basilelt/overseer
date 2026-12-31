@@ -655,6 +655,22 @@ pub fn launch_session(flags: &[String]) -> Option<String> {
     None
 }
 
+/// The options of a command with their values, up to `--`. The word after an option that takes a
+/// value is its value, also when it looks like an option.
+pub fn options<'a>(args: &'a [String], with_value: &[&[&str]]) -> Vec<(&'a str, Option<&'a str>)> {
+    let mut out = vec![];
+    let mut it = args.iter().take_while(|a| *a != "--");
+    while let Some(a) = it.next() {
+        let takes = with_value.iter().any(|l| l.contains(&a.as_str()));
+        match a.split_once('=') {
+            Some((name, value)) if name.starts_with('-') => out.push((name, Some(value))),
+            _ if takes => out.push((a, it.next().map(String::as_str))),
+            _ => out.push((a, None)),
+        }
+    }
+    out
+}
+
 /// The options of a command that are in one of the first two lists. A word that belongs to no
 /// option, such as a prompt, is left out, and so is everything after `--`.
 pub fn kept_options(

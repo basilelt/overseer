@@ -6,9 +6,14 @@ use std::sync::Mutex;
 const WHOLE: u64 = 2 << 20;
 const HEAD: u64 = 256 << 10;
 const TAIL: u64 = 512 << 10;
+const HEAD_MOST: u64 = 32 << 20;
+const START: u64 = 256;
 
 /// What a caller keeps of a session file, line by line.
 pub trait Digest: Clone + Default {
+    /// Whether it holds the first message, which only the start of a file has.
+    fn begun(&self) -> bool;
+
     fn line(&mut self, line: &[u8]);
 }
 
@@ -17,6 +22,7 @@ struct Slot<T> {
     len: u64,
     mtime: i64,
     offset: u64,
+    start: (u64, u64),
     kept: T,
 }
 
@@ -39,6 +45,13 @@ fn feed<T: Digest>(f: &mut std::fs::File, from: u64, to: u64, kept: &mut T) -> O
     Some(from + end as u64)
 }
 
+fn start_of(f: &mut std::fs::File, len: u64) -> Option<(u64, u64)> {
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut buf = vec![];
+    f.take(len).read_to_end(&mut buf).ok()?;
+    Some((len, crate::review::diff::fnv(&buf)))
+}
+
 #[allow(clippy::new_without_default)]
 impl<T: Digest> Follow<T> {
     pub const fn new() -> Follow<T> {
@@ -53,14 +66,27 @@ impl<T: Digest> Follow<T> {
         if let Some(s) = known.filter(|s| s.len == len && s.mtime == mtime) {
             return Some(s.kept.clone());
         }
+        if !m.is_file() {
+            return None;
+        }
         let file = file_id(path);
-        let known = known.filter(|s| s.file == file && s.len <= len);
+        let mut f = std::fs::File::open(path).ok()?;
+        let known = known
+            .filter(|s| s.file == file && s.len <= len)
+            .filter(|s| start_of(&mut f, s.start.0) == Some(s.start));
         let (mut offset, mut kept) =
             known.map_or((0, T::default()), |s| (s.offset, s.kept.clone()));
-        let mut f = std::fs::File::open(path).ok()?;
         if offset == 0 && len > WHOLE {
-            feed(&mut f, 0, HEAD, &mut kept)?;
-            offset = len - TAIL;
+            // A first message with a screenshot can be longer than the usual start.
+            let mut to = HEAD;
+            loop {
+                offset = feed(&mut f, offset, to.min(len), &mut kept)?;
+                if kept.begun() || to >= len.min(HEAD_MOST) {
+                    break;
+                }
+                to *= 4;
+            }
+            offset = offset.max(len - TAIL);
         }
         offset = feed(&mut f, offset, len, &mut kept)?;
         let slot = Slot {
@@ -68,6 +94,7 @@ impl<T: Digest> Follow<T> {
             len,
             mtime,
             offset,
+            start: start_of(&mut f, offset.min(START))?,
             kept: kept.clone(),
         };
         map.insert(path.to_path_buf(), slot);
@@ -99,6 +126,10 @@ mod tests {
     struct Lines(Vec<usize>);
 
     impl Digest for Lines {
+        fn begun(&self) -> bool {
+            self.0.iter().any(|n| *n > 100)
+        }
+
         fn line(&mut self, line: &[u8]) {
             self.0.push(line.len());
         }
@@ -129,6 +160,49 @@ mod tests {
         f.retain(&d, |_| false);
         assert!(f.0.lock().unwrap().as_ref().unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_first_line_longer_than_the_start_is_read_whole() {
+        let p = std::env::temp_dir().join(format!("ov-follow-long-{}", std::process::id()));
+        let long = 3 << 20;
+        let rest = "y\n".repeat(1 << 20);
+        std::fs::write(&p, format!("a\n{}\n{rest}", "x".repeat(long))).unwrap();
+        let n = read(&Follow::new(), &p);
+        assert_eq!(n[..2], [1, long]);
+        assert!(n.len() < 1 << 20, "not all of what comes after it");
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn a_file_written_again_in_place_is_read_from_its_start() {
+        let p = std::env::temp_dir().join(format!("ov-follow-again-{}", std::process::id()));
+        let f: Follow<Lines> = Follow::new();
+        std::fs::write(&p, "a\nbb\n").unwrap();
+        assert_eq!(read(&f, &p), [1, 2]);
+        std::fs::write(&p, "cccc\nbb\nddd\n").unwrap();
+        assert_eq!(read(&f, &p), [4, 2, 3]);
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_not_a_file_is_never_opened() {
+        let p = std::env::temp_dir().join(format!("ov-follow-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let made = std::process::Command::new("mkfifo").arg(&p).status();
+        assert!(made.unwrap().success());
+        let m = std::fs::metadata(&p).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = p.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Follow::<Lines>::new().read(&q, &m, 1).is_none());
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(true)
+        );
+        std::fs::remove_file(&p).unwrap();
     }
 
     #[test]
