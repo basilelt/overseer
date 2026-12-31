@@ -439,6 +439,38 @@ pub fn menu_open(screen: &str) -> bool {
         })
 }
 
+/// Whether the last prompt on the screen is an input box, drawn under a rule, with nothing in it.
+pub fn empty_box(screen: &str) -> bool {
+    let lines = cells(screen);
+    let prompt = lines
+        .iter()
+        .rposition(|l| trim_box(l).first().is_some_and(|c| MARKERS.contains(&c.c)));
+    prompt.is_some_and(|i| i > 0 && is_rule(&lines[i - 1]))
+        && input_text(screen).as_deref() == Some("")
+}
+
+/// A trust question that ends the screen, or that has its choices under it.
+pub fn trust_open(screen: &str) -> bool {
+    let lines: Vec<String> = cells(screen)
+        .iter()
+        .map(|l| trim_box(l).iter().map(|c| c.c).collect::<String>())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let last = &lines[lines.len().saturating_sub(12)..];
+    let Some(at) = last
+        .iter()
+        .rposition(|l| l.to_ascii_lowercase().contains("do you trust"))
+    else {
+        return false;
+    };
+    let chosen = |l: &String| {
+        l.trim()
+            .strip_prefix(MARKERS)
+            .is_some_and(|rest| !rest.trim().is_empty())
+    };
+    at + 4 >= last.len() || last[at + 1..].iter().any(chosen)
+}
+
 pub fn input_empty(screen: Option<&str>) -> Check {
     let Some(screen) = screen else {
         return check_unknown("inputEmpty", "terminal content unavailable");

@@ -3,6 +3,14 @@ name=$(basename "$0")
 [ "${1:-}" = "--version" ] && { echo "$name 0.0.0 (stub)"; exit 0; }
 echo "$$ $name $*" >> "${SB_STUB_LOG:?}"
 printf '%s ready\r\n> ' "$name"
+case "$*" in *"answer slowly"*) for i in 1 2 3 4 5; do sleep 0.5; printf 'tick\r\n'; done ;; esac
+case "$*" in *"asks first"*)
+  for i in 1 2 3 4 5; do sleep 0.5; printf 'loading\r\n'; done
+  printf 'Do you trust the contents of this project?\r\nIt needs permission to read, edit and run files here.\r\n> Yes, I trust this folder\r\n  No, exit\r\n  up/down Navigate - enter Confirm\r\n'
+  IFS= read -r answer
+  printf '\033[2J\033[H'
+  for i in 1 2 3 4 5; do sleep 0.5; printf 'tick\r\n'; done ;;
+esac
 while IFS= read -r l; do
   [ "$l" = "exit" ] && exit 0
   [ "$l" = "mouse" ] && { printf '\033[?1049h\033[?1000h\033[?1002h\033[?1006h\r\n'; continue; }
