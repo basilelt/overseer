@@ -403,6 +403,31 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
 }
 
 #[test]
+fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
+    let app = App::new("ll-clear", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let t = started(&app, &id(&root), "claude");
+    let first = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    let term = resume_here(&app, &t);
+    let shown = || {
+        app.ok("GET", "/v1/lines", Value::Null)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["local"]["termId"] == term.as_str())
+            .map(|l| {
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                (id(&l["line"]), text(&l["local"]["resumeCommand"]))
+            })
+    };
+    wait_for(|| shown().filter(|(line, _)| *line == first));
+    let mut ws = app.ws(&term);
+    send(&mut ws, "newsession\r");
+    let (line, cmd) = wait_for(|| shown().filter(|(line, _)| *line != first));
+    assert_eq!(cmd, format!("overseer resume {line}"));
+}
+
+#[test]
 fn an_agent_that_continues_its_last_session_stays_read_only() {
     let mut app = App::new(
         "ll-agy",
@@ -525,10 +550,11 @@ fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
         let path = format!("/v1/tasks/{}", id(&last));
         app.req("PATCH", &path, json!({"status": status}))
     };
-    assert_eq!(set("pending").0, 200);
+    assert_eq!(child(32).0, 429);
+    assert_eq!(set("completed").0, 200);
     assert_eq!(set("auto").0, 200);
     assert_eq!(set("auto").0, 200, "already queued");
-    assert_eq!(set("pending").0, 200);
+    assert_eq!(set("completed").0, 200);
     assert_eq!(child(32).0, 201);
     let (code, v) = set("auto");
     assert_eq!(code, 429, "{v}");

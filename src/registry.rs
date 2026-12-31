@@ -408,6 +408,16 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
+    pub fn session_of(&self, line: &str) -> Option<(String, String)> {
+        self.conn
+            .query_row(
+                "SELECT agent, session_id FROM lines WHERE id = ?1",
+                [line],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+    }
+
     pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
         let mut st = self
             .conn

@@ -1620,11 +1620,14 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             }
         }
         // The agent can move to a new session in its terminal (/clear): the task goes with it.
-        let task = l
-            .term_id
-            .as_deref()
-            .and_then(term::get)
-            .and_then(|t| t.info().task_id);
+        let task = l.term_id.as_deref().and_then(term::get).and_then(|t| {
+            let i = t.info();
+            let before = i.line_id.filter(|p| i.agent.is_some() && *p != l.id);
+            i.task_id.or_else(|| {
+                let t = tasks::of_line(&reg, &before?).ok()??;
+                (!t.from_session()).then_some(t.id)
+            })
+        });
         if task.is_some() && task != marks.task_id {
             reg.set_mark(&l.id, "task_id", task.as_deref())?;
         }

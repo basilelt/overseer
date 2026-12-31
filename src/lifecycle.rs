@@ -313,6 +313,24 @@ struct Wanted {
     again: Vec<crate::tasks::Unstarted>,
 }
 
+// The session a task was last seen in, when the agent wrote one and its terminal was not matched
+// with it any more.
+fn known_session(
+    ctx: &crate::Ctx,
+    reg: &Registry,
+    t: &crate::tasks::Task,
+) -> Option<(String, String)> {
+    let (agent, session) = reg.session_of(t.line_id.as_deref()?)?;
+    let written = crate::activity::find_transcript(
+        &ctx.claude_dir,
+        &ctx.codex_dir,
+        &ctx.gemini_dir,
+        &agent,
+        &session,
+    );
+    (agent == t.agent && written.is_some()).then_some((agent, session))
+}
+
 fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
     let mut how = Relaunches::new();
     let mut again = vec![];
@@ -339,6 +357,12 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
         if t.cancelled() && !by_hand {
             refused("its task was cancelled");
             return None;
+        }
+        if s.agent.is_none() && !by_hand {
+            if let Some((agent, session)) = known_session(ctx, reg, &t) {
+                s.line_id = t.line_id.clone();
+                (s.agent, s.session) = (Some(agent), Some(session));
+            }
         }
         // No session to resume yet: the saved command has neither the prompt nor today's limits.
         if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
