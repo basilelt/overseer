@@ -530,7 +530,7 @@ pub fn fold_wrappers(
 pub fn launch_flags(flags: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut it = flags.iter();
-    while let Some(a) = it.next() {
+    while let Some(a) = it.next().filter(|a| *a != "--") {
         if VALUE_FLAGS.contains(&a.as_str()) {
             out.push(a.clone());
             out.extend(it.next().cloned());
@@ -543,7 +543,7 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
 
 fn subcommand(rest: &[String]) -> Option<&str> {
     let mut it = rest.iter();
-    while let Some(a) = it.next() {
+    while let Some(a) = it.next().filter(|a| *a != "--") {
         if VALUE_FLAGS.contains(&a.as_str()) {
             it.next();
         } else if !a.starts_with('-') {
@@ -565,7 +565,11 @@ pub fn is_exec(argv: &[String]) -> bool {
 
 // The first message of a new session, when it is part of the command.
 pub fn prompt_of(argv: &[String]) -> Option<&str> {
-    let first = args(argv).and_then(subcommand)?;
+    let rest = args(argv)?;
+    let Some(first) = subcommand(rest) else {
+        let at = rest.iter().position(|a| a == "--")?;
+        return rest.get(at + 1).map(String::as_str);
+    };
     let reads_on = matches!(first, "resume" | "fork" | "exec" | "e" | "review");
     (!reads_on && !NOT_SESSIONS.contains(&first)).then_some(first)
 }
@@ -578,6 +582,10 @@ pub fn lists(argv: &[String]) -> bool {
     let after = rest.iter().skip_while(|a| *a != "resume").skip(1);
     let after: Vec<String> = after.cloned().collect();
     subcommand(&after).is_none() && !after.iter().any(|a| a == "--last")
+}
+
+pub fn forks(argv: &[String]) -> bool {
+    args(argv).and_then(subcommand).is_some_and(|s| s == "fork")
 }
 
 // `codex resume` and `codex fork` reopen a thread created before the process; anything else
@@ -633,6 +641,8 @@ mod tests {
             ("codex resume --last", None, false),
             ("codex resume some-id", None, false),
             ("codex fork some-id", None, false),
+            ("codex -m gpt -- -hello", Some("-hello"), false),
+            ("codex --", None, false),
         ] {
             assert_eq!(
                 (prompt_of(&v(cmd)), lists(&v(cmd))),

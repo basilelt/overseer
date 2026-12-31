@@ -72,10 +72,25 @@ const VARIADIC_FLAGS: &[&str] = &[
 // Resume re-passes these options after `--resume`; a positional prompt left in them would be
 // submitted again on every relaunch.
 pub fn launch_flags(flags: &[String]) -> Vec<String> {
+    split(flags).0
+}
+
+/// The first message, when it is part of the command.
+pub fn prompt_of(argv: &[String]) -> Option<String> {
+    split(argv.get(1..)?).1
+}
+
+fn split(flags: &[String]) -> (Vec<String>, Option<String>) {
     let mut out = vec![];
+    let mut prompt = None;
     let mut it = flags.iter().peekable();
     while let Some(a) = it.next() {
+        if a == "--" {
+            prompt = prompt.or_else(|| it.next().cloned());
+            break;
+        }
         if !a.starts_with('-') {
+            prompt.get_or_insert_with(|| a.clone());
             continue;
         }
         out.push(a.clone());
@@ -89,7 +104,7 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
             }
         }
     }
-    out
+    (out, prompt)
 }
 
 pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str, approved: &[&str]) -> Vec<String> {
@@ -541,6 +556,12 @@ mod tests {
             v(&["--model", "opus", "-p", "--dangerously-skip-permissions"])
         );
         assert_eq!(launch_flags(&v(&["do it"])), Vec::<String>::new());
+        let dashed = v(&["claude", "--model", "opus", "--", "- do it"]);
+        assert_eq!(launch_flags(&dashed[1..]), v(&["--model", "opus"]));
+        assert_eq!(prompt_of(&dashed).as_deref(), Some("- do it"));
+        let tools = v(&["claude", "do it", "--tools", "Bash", "Read"]);
+        assert_eq!(prompt_of(&tools).as_deref(), Some("do it"));
+        assert_eq!(prompt_of(&tools[2..]), None);
         assert_eq!(
             launch_flags(&v(&["--settings={\"a\": 1}", "x"])),
             v(&["--settings={\"a\": 1}"])

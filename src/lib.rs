@@ -831,16 +831,12 @@ fn codex_found(
         .collect();
     for j in (0..procs.len()).filter(|j| vague[*j]) {
         let sent = terms[j].as_ref().map_or(0, |x| x.submit_ms());
-        let Some(cwd) = folder(j).filter(|_| sent > 0 && !claimed.contains(&j)) else {
+        let (Some(cwd), Some(term)) = (
+            folder(j).filter(|_| sent > 0 && !claimed.contains(&j)),
+            &terms[j],
+        ) else {
             continue;
         };
-        let rival = |k: usize| {
-            let quiet = terms[k].as_ref().is_some_and(|x| x.told_nothing());
-            k != j && !claimed.contains(&k) && !quiet && folder(k).as_ref() == Some(&cwd)
-        };
-        if (0..procs.len()).any(rival) {
-            continue;
-        }
         let used = |i: &usize| {
             let t = &threads[*i];
             owner[*i].is_none()
@@ -848,11 +844,21 @@ fn codex_found(
                 && t.cwd.as_ref() == Some(&cwd)
                 && t.activity_ms + CODEX_TYPED_MS >= sent
         };
-        let used: Vec<usize> = newest.iter().copied().filter(used).collect();
-        if let ([i], Some(x)) = (&used[..], &terms[j]) {
-            x.bind_thread(&threads[*i].id);
+        let mut used: Vec<usize> = newest.iter().copied().filter(used).collect();
+        if used.is_empty() {
+            continue;
+        }
+        let shown = std::cell::LazyCell::new(|| begun::letters(&term.screen()));
+        used.retain(|i| {
+            begun::sent_in(ctx, &threads[*i], sent, |text| {
+                let start: String = begun::letters(text.as_bytes()).chars().take(24).collect();
+                !start.is_empty() && shown.contains(&start)
+            })
+        });
+        if let [i] = used[..] {
+            term.bind_thread(&threads[i].id);
             claimed.insert(j);
-            owner[*i] = Some(j);
+            owner[i] = Some(j);
         }
     }
     let idle: Vec<bool> = (0..procs.len())
@@ -900,7 +906,7 @@ fn codex_found(
                 };
                 let typed: Vec<usize> = free.iter().copied().filter(|j| typed_at(*j, at)).collect();
                 let pick = match (free.as_slice(), typed.as_slice()) {
-                    (_, [j]) => *j,
+                    (_, [j]) if !vague[*j] => *j,
                     ([j], _) if !vague[*j] => *j,
                     _ => continue,
                 };

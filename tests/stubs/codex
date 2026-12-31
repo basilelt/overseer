@@ -38,6 +38,10 @@ takes() {
   printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"user_message","message":"%s"}}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >> "$rollout"
 }
+if [ -e "$SB_STUB_LOG.hold" ]; then
+  printf 'Trust this folder?\r\n\033[36m›\033[0m 1. Trust and continue\r\n  2. Back\r\n'
+  read -r _
+fi
 if [ -n "${SB_STUB_PROMPTS:-}" ] && [ -z "$resuming" ]; then
   for a in "$@"; do last=$a; done
   case ${last:--} in -*|*=*) ;; *) takes "$last"; hook SessionStart ;; esac

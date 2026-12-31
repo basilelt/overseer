@@ -1007,7 +1007,31 @@ const VALUE_OPTIONS: &[&str] = &[
     "--approval-policy",
     "--mode",
     "--mcp-config",
+    "--allow-tool",
+    "--deny-tool",
+    "--allow-url",
+    "--deny-url",
+    "--available-tools",
+    "--excluded-tools",
+    "--additional-mcp-config",
+    "--allowed-tools",
+    "--allowed-mcp-server-names",
+    "--extensions",
+    "--policy",
+    "--output-format",
+    "--sandbox",
+    "--port",
+    "--hostname",
 ];
+
+/// The first message of a session, when it is a word of its command.
+pub fn prompt_of(argv: &[String]) -> Option<String> {
+    match of_launch_argv(argv)?.repair {
+        Repair::Codex => crate::codex::prompt_of(argv).map(str::to_string),
+        Repair::Claude => crate::claude::prompt_of(argv),
+        Repair::None => None,
+    }
+}
 
 /// The command of a session without what the agent was told in it; empty when it only ran once.
 pub fn without_prompt(argv: &[String]) -> Vec<String> {
@@ -1055,7 +1079,10 @@ pub fn chooses_session(argv: &[String]) -> bool {
             argv.get(1).is_some_and(|a| a == "resume")
                 && crate::codex::launch_flags(&argv[2..]) == argv[2..]
         }
-        Some(Repair::Claude) => argv.last().is_some_and(|a| a == "--resume"),
+        Some(Repair::Claude) => {
+            argv.last().is_some_and(|a| a == "--resume")
+                && crate::claude::launch_flags(&argv[1..]) == argv[1..]
+        }
         _ => false,
     }
 }
@@ -1475,6 +1502,12 @@ mod tests {
             ("codex --no-daemon -m gpt words", "codex --no-daemon -m gpt"),
             ("codex", "codex"),
             ("codex exec words", ""),
+            ("codex -m gpt -- -words", "codex -m gpt"),
+            ("claude --model opus -- -words", "claude --model opus"),
+            (
+                "copilot --allow-tool shell -i words",
+                "copilot --allow-tool shell",
+            ),
             ("claude --model opus words", "claude --model opus"),
             ("claude -p words", ""),
             ("gemini -m pro -i words", "gemini -m pro"),
@@ -1503,6 +1536,7 @@ mod tests {
             "codex resume --last",
             "codex resume id",
             "claude --resume id",
+            "claude words --resume",
             "zsh",
         ] {
             assert!(!chooses_session(&v(no)), "{no}");

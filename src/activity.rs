@@ -49,6 +49,7 @@ struct State {
     summary: Option<String>,
     first_prompt: Option<String>,
     last_prompt: Option<String>,
+    codex_prompt: Option<(i64, String)>,
     model: Option<String>,
     todos: Vec<Value>,
     tasks: TaskPlan,
@@ -155,6 +156,11 @@ fn find_rollout(dir: &Path, suffix: &str, depth: u32) -> Option<PathBuf> {
 
 pub fn activity(agent: &str, path: &Path, since_ms: Option<i64>) -> Option<Value> {
     with_state(agent, path, |st| st.to_json(since_ms))
+}
+
+/// When the last message was sent in a Codex session, and its text.
+pub fn codex_prompt(path: &Path) -> Option<(i64, String)> {
+    with_state(crate::agents::CODEX, path, |st| st.codex_prompt.clone())?
 }
 
 pub fn is_test_run(text: &str) -> bool {
@@ -947,7 +953,8 @@ impl State {
                     self.refuse(call, ts);
                 }
                 if let Some((text, images)) = crate::chat::codex_prompt(p) {
-                    self.prompt(&text, images.len(), false)
+                    self.prompt(&text, images.len(), false);
+                    self.codex_prompt = Some((ts, trunc(&text, 500)));
                 }
             }
             (Some("event_msg"), Some("task_started")) => self.refused.clear(),

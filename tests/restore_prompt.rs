@@ -55,6 +55,53 @@ fn times(app: &App, prompt: &str) -> usize {
     log(app).matches(&format!("got: {prompt}\n")).count()
 }
 
+fn nap(secs: u64) {
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+}
+
+fn hold(app: &App, on: bool) {
+    let p = app.fx.base.join("stub.log.hold");
+    match on {
+        true => std::fs::write(p, "").unwrap(),
+        false => std::fs::remove_file(p).unwrap(),
+    }
+}
+
+fn at_the_trust_question(app: &App, term: &str) {
+    let mut ws = app.ws(term);
+    common::read_until(&mut ws, "Trust and continue");
+}
+
+fn trusted(app: &App, term: &str) {
+    at_the_trust_question(app, term);
+    common::send(&mut app.ws(term), "\r");
+}
+
+fn task(app: &App, title: &str, in_place: bool) -> (String, String) {
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": title, "project": wt, "agent": "codex"}),
+    );
+    let id = t["id"].as_str().unwrap().to_string();
+    let body = json!({"inPlace": in_place});
+    let t = app.ok("POST", &format!("/v1/tasks/{id}/start"), body);
+    (id, t["termId"].as_str().unwrap().to_string())
+}
+
+fn begun_elsewhere(app: &App, n: u32, words: &str) -> String {
+    let sid = format!("eeeeeeee-0000-4000-8000-{n:012}");
+    let at = overseer::util::format_rfc3339(overseer::util::now_ms());
+    let dir = app.fx.base.join("home/.codex/sessions/2026/12/31");
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = json!({"timestamp": at, "type": "session_meta", "payload": {"id": sid, "timestamp": at, "cwd": app.fx.wt, "source": "vscode"}});
+    let msg = json!({"timestamp": at, "type": "event_msg", "payload": {"type": "user_message", "message": words}});
+    let file = dir.join(format!("rollout-2026-12-31T00-00-00-{sid}.jsonl"));
+    std::fs::write(file, format!("{meta}\n{msg}\n")).unwrap();
+    sid
+}
+
 #[test]
 fn codex_sessions_started_together_are_each_matched_and_resumed_without_their_prompt() {
     let mut app = app("rp-together");
@@ -237,8 +284,147 @@ fn a_codex_task_whose_session_file_was_only_just_created_is_not_started_again() 
     app.crash_and_restart();
     let c = wait_for(|| Some(cmd(&app, &term)).filter(|c| c.len() > 1));
     assert_eq!(c[1], "resume", "{c:?}");
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    assert_eq!(times(&app, "sort the list"), 1, "{}", log(&app));
+    for _ in 0..2 {
+        nap(4);
+        assert_eq!(times(&app, "sort the list"), 1, "{}", log(&app));
+        app.crash_and_restart();
+        assert_eq!(cmd(&app, &term)[1], "resume", "still the list");
+    }
+}
+
+#[test]
+fn two_tasks_with_the_same_words_are_never_told_them_again() {
+    let mut app = app("rp-twins");
+    hold(&app, true);
+    let terms = [(); 2].map(|()| task(&app, "tidy it", true).1);
+    for t in &terms {
+        trusted(&app, t);
+    }
+    wait_for(|| (times(&app, "tidy it") == 2).then_some(()));
+    hold(&app, false);
+    for _ in 0..3 {
+        app.crash_and_restart();
+        nap(3);
+        assert_eq!(times(&app, "tidy it"), 2, "{}", log(&app));
+    }
+}
+
+#[test]
+fn a_task_still_at_the_trust_question_gets_its_prompt_once_whatever_else_began_in_its_folder() {
+    let mut app = app("rp-waiting");
+    hold(&app, true);
+    let first = task(&app, "first job", true).1;
+    let second = task(&app, "second job", true).1;
+    trusted(&app, &first);
+    wait_for(|| (times(&app, "first job") == 1).then_some(()));
+    at_the_trust_question(&app, &second);
+    begun_elsewhere(&app, 2, "something else entirely");
+    hold(&app, false);
+    app.crash_and_restart();
+    wait_for(|| (times(&app, "second job") == 1).then_some(()));
+    app.crash_and_restart();
+    nap(4);
+    let sent = (times(&app, "first job"), times(&app, "second job"));
+    assert_eq!(sent, (1, 1), "{}", log(&app));
+}
+
+#[test]
+fn a_command_whose_agent_never_took_its_prompt_is_started_with_it_again() {
+    let mut app = app("rp-held");
+    hold(&app, true);
+    let term = started(&app, &["codex", "fresh words"]);
+    at_the_trust_question(&app, &term);
+    begun_elsewhere(&app, 3, "something else entirely");
+    nap(2);
+    hold(&app, false);
+    app.crash_and_restart();
+    wait_for(|| (times(&app, "fresh words") == 1).then_some(()));
+    nap(2);
+    app.crash_and_restart();
+    let sid = session_about(&app, "fresh words");
+    assert_eq!(cmd(&app, &term), ["codex", "resume", &sid]);
+    nap(2);
+    assert_eq!(times(&app, "fresh words"), 1, "{}", log(&app));
+}
+
+#[test]
+fn a_prompt_that_starts_with_a_dash_is_not_kept_as_an_option() {
+    let mut app = app("rp-dash");
+    started(&app, &["codex", "--", "- mend the header"]);
+    started(&app, &["claude", "--", "- mend the footer"]);
+    let runs = |app: &App, w: &str| {
+        let log = log(app);
+        let run = |l: &&str| l.contains(w) && !l.contains(" got: ");
+        log.lines().filter(run).count()
+    };
+    wait_for(|| ((runs(&app, "header"), runs(&app, "footer")) == (1, 1)).then_some(()));
+    nap(3);
+    app.crash_and_restart();
+    nap(3);
+    assert_eq!(
+        (runs(&app, "header"), runs(&app, "footer")),
+        (1, 1),
+        "{}",
+        log(&app)
+    );
+}
+
+#[test]
+fn a_session_of_another_program_is_not_taken_for_the_one_picked_in_the_list() {
+    let mut app = app("rp-other");
+    let terms = [(); 2].map(|()| started(&app, &["codex", "same words"]));
+    wait_for(|| (times(&app, "same words") == 2).then_some(()));
+    app.crash_and_restart();
+    let mut ws = app.ws(&terms[0]);
+    common::send(&mut ws, "\r");
+    nap(1);
+    let other = begun_elsewhere(&app, 1, "something else entirely");
+    let known = |v: Value| v.to_string().contains(&other);
+    wait_for(|| known(app.ok("GET", "/v1/lines?all=true", Value::Null)).then_some(()));
+    nap(3);
+    assert_eq!(session_in(&app, &terms[0]), None);
+}
+
+#[test]
+fn a_fork_cut_off_before_it_was_matched_comes_back_with_the_list() {
+    let mut app = app("rp-fork");
+    let old = begun_elsewhere(&app, 4, "older words");
+    let term = started(&app, &["codex", "fork", &old, "branch words"]);
+    wait_for(|| log(&app).contains("branch words").then_some(()));
+    begun_elsewhere(&app, 5, "older words");
+    app.crash_and_restart();
+    assert_eq!(cmd(&app, &term), ["codex", "resume"]);
+}
+
+#[test]
+fn a_claude_told_its_first_words_in_its_command_is_not_told_them_again() {
+    let sid = "abababab-0000-4000-8000-000000000016";
+    let env = [("SB_STUB_SESSION", sid)];
+    let mut app = App::with_env("rp-claude", json!({"autoConcurrency": 0}), &env);
+    std::fs::write(app.fx.base.join("stub.log.trust"), "").unwrap();
+    let term = started(&app, &["claude", "claude words"]);
+    wait_for(|| log(&app).contains("claude words").then_some(()));
+    nap(2);
+    app.crash_and_restart();
+    let c = cmd(&app, &term);
+    let known = c.iter().any(|a| a == sid) || c.last().unwrap() == "--resume";
+    assert!(known, "{c:?}");
+    assert_eq!(log(&app).matches("claude words").count(), 1);
+}
+
+#[test]
+fn a_normal_stop_and_start_resumes_the_session() {
+    let mut app = app("rp-calm");
+    let term = started(&app, &["codex", "calm words"]);
+    wait_for(|| (times(&app, "calm words") == 1).then_some(()));
+    let pid = app.daemon_pid() as i32;
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    nap(1);
+    app.crash_and_restart();
+    let sid = session_about(&app, "calm words");
+    assert_eq!(cmd(&app, &term), ["codex", "resume", &sid]);
+    nap(2);
+    assert_eq!(times(&app, "calm words"), 1);
 }
 
 #[test]
