@@ -393,7 +393,9 @@ fn a_first_prompt_behind_the_trust_dialog_survives_an_upgrade_and_a_crash() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         let shown = screen(&app, &text(&app.task(&text(&t["id"]))["lineId"]));
         assert_eq!(shown.matches("got: worker").count(), 1, "{how}: {shown}");
-        assert_eq!(shown.matches("early message").count(), 1, "{how}: {shown}");
+        let got = shown.lines().filter(|l| l.starts_with("got: "));
+        let early = got.filter(|l| l.contains("early message")).count();
+        assert_eq!(early, 1, "{how}: {shown}");
     }
 }
 
