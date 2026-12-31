@@ -102,6 +102,7 @@ export interface Ws {
 }
 
 export interface WsHandlers {
+  onHead?(head: Head): void;
   onMessage(data: Uint8Array): void;
   onClose(): void;
 }
@@ -149,6 +150,7 @@ export async function openWs(mux: Mux, path: string, h: WsHandlers): Promise<Ws>
         return reject(new Error(msg ?? `websocket handshake failed: HTTP ${head.status}`));
       }
       open = true;
+      h.onHead?.(head);
       const rest = tail.takeAll().subarray(end + 4);
       resolve();
       if (rest.length) feed(rest);

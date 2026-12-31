@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMarkdown, parseMarkdownCached, PARSED_CHARS, parsed } from '../chat/markdown';
+import { GrowingMarkdown, parseMarkdown, parseMarkdownCached, PARSED_CHARS, parsed } from '../chat/markdown';
 import { miniDiff } from '../chat/tools';
 import { findPaths } from '../files';
 import { expectLinear, expectLinearCpu } from './work';
@@ -105,17 +105,16 @@ describe('chat markdown rendering cost', () => {
     expectLinearCpu(() => void parseMarkdown(small), () => void parseMarkdown(big));
   });
 
-  it('keeps one parsed copy of a message that is being written, and a bounded weight for all of them', () => {
+  it('keeps no parsed copy of a message that is being written, and a bounded weight for all of them', () => {
     parsed.clear();
     const text = transcript(20);
-    let before = '';
-    for (let n = 100; n < text.length; n += 100) {
-      const now = text.slice(0, n);
-      parseMarkdownCached(now, before);
-      before = now;
-      expect(parsed.size).toBe(1);
+    const message = new GrowingMarkdown();
+    message.parse(text.slice(0, 100));
+    expect(parsed.weight).toBe(100);
+    for (let n = 200; n < text.length; n += 100) {
+      message.parse(text.slice(0, n));
+      expect(parsed.size).toBe(0);
     }
-    expect(parsed.weight).toBe(before.length);
     const big = 'word '.repeat(200_000);
     for (let i = 0; i < 6; i++) parseMarkdownCached(`${i} ${big}`);
     expect(parsed.weight).toBeLessThanOrEqual(PARSED_CHARS);

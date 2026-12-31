@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setClient, type DaemonClient } from '../daemon/client';
-import { itemsOf } from './host-watch';
+import { itemsOf } from './host-items';
 import { restoreHosts } from './host-ops';
 import { MockDaemon } from '../daemon/mock';
 import { settings } from '../settings/settings.svelte';
@@ -123,6 +123,19 @@ describe('several hosts in one window', () => {
     expect(app.others[0].watching).toBe(true);
     expect(app.hosts.map((l) => l.key)).toEqual(['local', 'ssh:prod']);
     expect(m.subCount).toBe(1);
+  });
+
+  it('shows at once a host that only has ACP sessions', async () => {
+    await app.connect(prod, 'add');
+    await app.switchHost('local');
+    const other = app.others[0];
+    await vi.waitFor(() => expect(other.data.lines.length).toBeGreaterThan(0));
+    const acp = [{ id: 's1', agent: 'qwen', cwd: '/w', state: 'busy' as const, needsInput: true }];
+    other.data = { ...other.data, lines: [], terms: [], acp };
+    const seen: unknown[] = [];
+    vi.spyOn(app, 'refresh').mockImplementation(async () => void seen.push(app.data.acp));
+    await app.switchHost('ssh:prod');
+    expect(seen[0]).toEqual(acp);
   });
 
   it('ignores a refresh of the previous host that resolves after the switch', async () => {

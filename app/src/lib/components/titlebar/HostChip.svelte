@@ -9,6 +9,7 @@
   import { app } from '../../state.svelte';
 
   let open = $state(false);
+  let chip: HTMLButtonElement;
   const menu = preload(() => import('./HostMenu.svelte'));
 
   const conn = $derived(app.conn);
@@ -25,6 +26,7 @@
 <div class="wrap" data-tour="host">
   <button
     class="chip"
+    bind:this={chip}
     data-tour="hosts"
     title={tip}
     aria-haspopup="menu"
@@ -40,7 +42,7 @@
     <ChevronDown size={12} />
   </button>
   {#if open}
-    {#await menu() then { default: HostMenu }}<HostMenu {tip} onclose={() => (open = false)} />{/await}
+    {#await menu() then { default: HostMenu }}<HostMenu {tip} onclose={(refocus) => ((open = false), refocus && chip.focus())} />{/await}
   {/if}
 </div>
 

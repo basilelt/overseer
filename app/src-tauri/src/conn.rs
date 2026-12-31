@@ -736,7 +736,7 @@ async fn establish(
             ),
         );
         let reason = match hot_upgrade(&o.conn, &o.upgrade).await {
-            Ok(v) => {
+            Ok(Upgrade::Done(v)) => {
                 crate::diag::info("conn", format!("hot upgrade done, server {v}"));
                 return Ok(Established {
                     conn: o.conn,
@@ -744,9 +744,26 @@ async fn establish(
                     server: None,
                 });
             }
+            Ok(Upgrade::Waiting(turns)) => {
+                let reason = format!("the upgrade waits for {turns} agent turns");
+                crate::diag::info("conn", &reason);
+                return Ok(Established {
+                    conn: o.conn,
+                    server: Some(ServerUpdate {
+                        running: o.version.clone(),
+                        installed: SERVER_VERSION.into(),
+                        terms: 0,
+                        turns,
+                        waiting: true,
+                        reason,
+                    }),
+                    version: o.version,
+                });
+            }
             Err(e) => e,
         };
         let terms = live_terms(&o.conn).await;
+        let turns = live_turns(&o.conn).await;
         crate::diag::warn(
             "conn",
             format!(
@@ -754,7 +771,7 @@ async fn establish(
                 terms.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
             ),
         );
-        match install::fallback(&o.version, SERVER_VERSION, terms, &reason, replace) {
+        match install::fallback(&o.version, SERVER_VERSION, terms, turns, &reason, replace) {
             Fallback::Replace => {
                 crate::diag::info("conn", "restarting the server with --replace");
                 drop(o);
@@ -801,7 +818,12 @@ fn error_of(res: &http::Response) -> String {
         .unwrap_or_else(|| format!("HTTP {}", res.head.status))
 }
 
-async fn hot_upgrade(conn: &DaemonConn, body: &Value) -> Result<String, String> {
+enum Upgrade {
+    Done(String),
+    Waiting(usize),
+}
+
+async fn hot_upgrade(conn: &DaemonConn, body: &Value) -> Result<Upgrade, String> {
     if body.is_null() {
         return Err("no server binary to upgrade to".into());
     }
@@ -812,12 +834,18 @@ async fn hot_upgrade(conn: &DaemonConn, body: &Value) -> Result<String, String> 
     if res.head.status != 202 {
         return Err(format!("hot upgrade: {}", error_of(&res)));
     }
+    if let Some(n) = http::json_body(&res.body)["waiting"]
+        .as_u64()
+        .filter(|n| *n > 0)
+    {
+        return Ok(Upgrade::Waiting(n as usize));
+    }
     let end = tokio::time::Instant::now() + Duration::from_secs(20);
     let mut last = String::new();
     while tokio::time::Instant::now() < end {
         tokio::time::sleep(Duration::from_millis(300)).await;
         match conn.version().await {
-            Ok(v) if !install::older(&v, SERVER_VERSION) => return Ok(v),
+            Ok(v) if !install::older(&v, SERVER_VERSION) => return Ok(Upgrade::Done(v)),
             Ok(v) => last = format!("still {v}"),
             Err(e) => last = e,
         }
@@ -832,6 +860,18 @@ async fn live_terms(conn: &DaemonConn) -> Option<usize> {
     (res.head.status == 200)
         .then(|| install::live_terms(&http::json_body(&res.body)))
         .flatten()
+}
+
+async fn live_turns(conn: &DaemonConn) -> Option<usize> {
+    let res = conn
+        .request("GET", "/v1/acp/sessions?live=1", None)
+        .await
+        .ok()?;
+    match res.head.status {
+        200 => install::live_turns(&http::json_body(&res.body)),
+        404 => Some(0),
+        _ => None,
+    }
 }
 
 async fn probe_pid(conn: &DaemonConn, within: Duration) -> Option<Option<u64>> {

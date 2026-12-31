@@ -35,6 +35,9 @@ pub struct DeviceKey {
     pub weak: bool,
     pub keys: Vec<KeyInfo>,
     pub previous: Vec<KeyInfo>,
+    /// Why the previous key is missing, when there is one that cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_error: Option<String>,
     pub hosts: Vec<HostKeyState>,
 }
 
@@ -191,6 +194,7 @@ pub fn describe(
         weak: first.weak,
         keys,
         previous: previous.iter().map(info).collect(),
+        previous_error: None,
         hosts,
     })
 }

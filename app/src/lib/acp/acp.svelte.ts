@@ -16,6 +16,7 @@ export const PAGE = 500;
 export const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 export const MAX_FEEDS = 8;
 export const IDLE_RETRY_MS = 400;
+export const STREAM_PAUSE_MS = 80;
 
 const IDLE = new Set(['stopped', 'failed', 'auth_required']);
 const META = new Set(['current_mode_update', 'available_commands_update', 'session_info_update']);
@@ -34,6 +35,7 @@ export class AcpFeed {
   gone = $state(false);
   activityAt = $state(0);
   synced = $state(false);
+  returned = $state<string | null>(null);
 
   private users = 0;
   private running = false;
@@ -152,7 +154,7 @@ export class AcpFeed {
       if (!page.events.length && IDLE.has(page.state)) {
         if (this.grace-- <= 0) return;
         await this.sleep(IDLE_RETRY_MS);
-      }
+      } else if (page.events.length && page.events.length < PAGE && page.state === 'busy' && !page.needsInput) await this.sleep(STREAM_PAUSE_MS);
     }
   }
 
@@ -204,7 +206,12 @@ export class AcpFeed {
   }
 
   send = (text: string) => this.act((a) => a.acpPrompt(this.id, text));
-  cancel = () => this.act((a) => a.acpCancel(this.id));
+  cancel = () =>
+    this.act(async (a) => {
+      const r = await a.acpCancel(this.id);
+      if (r.unsent) this.returned = r.unsent;
+      return r;
+    });
   stop = () => this.act((a) => a.acpStop(this.id));
   resume = () => this.act((a) => a.acpResume(this.id));
   authenticate = (methodId: string) => this.act((a) => a.acpAuthenticate(this.id, methodId));

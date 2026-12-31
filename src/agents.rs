@@ -64,7 +64,7 @@ pub enum Mcp {
     None,
     Claude,
     Codex,
-    VibeTrust,
+    Vibe,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -229,7 +229,7 @@ pub static AGENTS: &[Agent] = &[
         effort: Some((&["--effort", "{}"], &[])),
         session: Some(&["--session-id", "{}"]),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -269,7 +269,7 @@ pub static AGENTS: &[Agent] = &[
         model_flag: Some("-m"),
         effort: Some((&["-c", "model_reasoning_effort={}"], &[("max", "xhigh")])),
         resume: Some(&["resume", "{flags}", "{id}"]),
-        cont: Some(&["resume", "--last"]),
+        cont: Some(&["resume", "{flags}", "--last"]),
         embedded_daemon: true,
         ..NONE
     },
@@ -297,7 +297,7 @@ pub static AGENTS: &[Agent] = &[
         session: Some(&["--session-id", "{}"]),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--resume", "latest"]),
+        cont: Some(&["{flags}", "--resume", "latest"]),
         ..NONE
     },
     Agent {
@@ -316,7 +316,7 @@ pub static AGENTS: &[Agent] = &[
         effort: Some((&["--effort", "{}"], &[])),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--conversation", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -332,7 +332,7 @@ pub static AGENTS: &[Agent] = &[
         model_flag: Some("-m"),
         prompt: Some("--prompt"),
         resume: Some(&["{flags}", "--session", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -377,7 +377,7 @@ pub static AGENTS: &[Agent] = &[
         session: Some(&["--session-id={}"]),
         prompt: Some("-i"),
         resume: Some(&["{flags}", "--resume={id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -406,13 +406,19 @@ pub static AGENTS: &[Agent] = &[
         process: Some(Process::BinOrNative {
             bins: &["vibe", "vibe.exe", "vibe-rs", "vibe-rs.exe"],
         }),
-        mcp: Mcp::VibeTrust,
+        mcp: Mcp::Vibe,
         metered: true,
         hooks: Hooks::Native,
         hook_note: Some("Needs Mistral Vibe 3.0 or later. An interrupted turn fires no hook: the line stays busy until the next turn ends."),
         profile: ProfileKind::Vibe,
         auto_approve: Some(&["--auto-approve"]),
-        approval_overrides: &["--auto-approve", "--yolo", "--agent", "--smart-approve"],
+        approval_overrides: &[
+            "--auto-approve",
+            "--yolo",
+            "--agent",
+            "--approval-policy",
+            "--smart-approve",
+        ],
         config: Some(ConfigDir {
             env: Some("VIBE_HOME"),
             default: ".vibe",
@@ -424,7 +430,7 @@ pub static AGENTS: &[Agent] = &[
         models: Some(&[]),
         prompt: Some("--"),
         resume: Some(&["{flags}", "--resume", "{id}"]),
-        cont: Some(&["--continue"]),
+        cont: Some(&["{flags}", "--continue"]),
         ..NONE
     },
     Agent {
@@ -542,7 +548,7 @@ fn takes_value(id: &str, name: &str) -> bool {
         ),
         "gemini" => matches!(name, "--approval-mode" | "--approvalMode"),
         "agy" => name == "--mode",
-        "vibe" => name == "--agent",
+        "vibe" => matches!(name, "--agent" | "--approval-policy"),
         _ => false,
     }
 }
@@ -594,9 +600,9 @@ fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
             "auto" => Level::Permissive,
             _ => Level::Ask,
         },
-        "vibe" if name == "--agent" => match v.as_str() {
+        "vibe" if takes_value(id, name) => match v.as_str() {
             "plan" => Level::ReadOnly,
-            "auto-approve" => Level::Permissive,
+            "auto-approve" | "smart-approve" => Level::Permissive,
             _ => Level::Ask,
         },
         "claude" if name == "--allow-dangerously-skip-permissions" => Level::Ask,
@@ -751,6 +757,10 @@ pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
 
 const NEUTRAL_PERMISSION_ENV: &[(&str, &str)] = &[("opencode", "OPENCODE_PERMISSION")];
 
+pub fn asks_by_env(id: &str) -> bool {
+    NEUTRAL_PERMISSION_ENV.iter().any(|(a, _)| *a == id)
+}
+
 pub fn capped_env(id: &str, env: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = env
         .into_iter()
@@ -884,7 +894,7 @@ impl Agent {
         }
         a.extend(self.flags(l.model, l.effort));
         if let (Some(flag), Some(p)) = (self.prompt, l.prompt) {
-            a.extend([flag.to_string(), p.to_string()]);
+            a.extend([flag.to_string(), prompt_word(p)]);
         }
         a
     }
@@ -973,11 +983,20 @@ pub fn install_argv(_: &Agent) -> Result<Vec<String>, String> {
     Err("installing agents from the app is not supported on this platform".into())
 }
 
+// A prompt that starts with a dash would be read as an option by most CLIs.
+fn prompt_word(p: &str) -> String {
+    match p.starts_with('-') {
+        true => format!(" {p}"),
+        false => p.to_string(),
+    }
+}
+
 pub fn redact(argv: &[String], agent: &Agent, prompt: Option<&str>) -> Vec<String> {
     let (Some(flag), Some(p)) = (agent.prompt, prompt) else {
         return argv.to_vec();
     };
     let mut out = argv.to_vec();
+    let p = prompt_word(p);
     if let Some(i) = out.windows(2).position(|w| w[0] == flag && w[1] == p) {
         out[i + 1] = "<prompt>".into();
     }
@@ -1088,6 +1107,18 @@ pub fn rescan() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_agent_with_a_read_only_mode_resumes_in_it() {
+        for a in AGENTS.iter() {
+            let Some(args) = read_only_args(a.id) else {
+                continue;
+            };
+            let flags: Vec<String> = args.iter().map(|f| f.to_string()).collect();
+            let argv = crate::resume_argv(a.id, "11111111-1111-4111-8111-111111111111", &flags);
+            assert!(argv.windows(flags.len()).any(|w| w == flags), "{argv:?}");
+        }
+    }
 
     #[test]
     fn only_runnable_install_commands_are_installable() {
@@ -1343,7 +1374,10 @@ mod tests {
             r("copilot").unwrap(),
             s(&["copilot", "--model", "opus", "--resume=S"])
         );
-        assert_eq!(r("opencode").unwrap(), s(&["opencode", "--continue"]));
+        assert_eq!(
+            r("opencode").unwrap(),
+            s(&["opencode", "--model", "opus", "--continue"])
+        );
         assert_eq!(
             r("amp").unwrap(),
             s(&["amp", "threads", "continue", "--last"])
@@ -1419,7 +1453,7 @@ mod tests {
         );
         assert_eq!(t("claude").mcp, Mcp::Claude);
         assert_eq!(t("codex").mcp, Mcp::Codex);
-        assert_eq!(t("vibe").mcp, Mcp::VibeTrust);
+        assert_eq!(t("vibe").mcp, Mcp::Vibe);
         assert_eq!(t("gemini").mcp, Mcp::None);
         assert_eq!(t("claude").repair, Repair::Claude);
         assert_eq!(t("codex").repair, Repair::Codex);

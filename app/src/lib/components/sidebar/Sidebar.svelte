@@ -35,7 +35,7 @@
     { id: 'status', label: () => t('ws.byStatus') },
   ];
   const phone = $derived(isPhone());
-  const listed = $derived(app.items.filter(isAgentItem).length);
+  const listed = $derived(app.listed.filter(isAgentItem).length);
   const selection = $derived([...app.multi]);
   const addMenu = () => [
     { label: t('ws.new'), icon: Plus, run: () => command('ws-new').run() },

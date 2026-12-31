@@ -248,9 +248,43 @@ fn a_running_vibe_session_is_a_line_with_chat_and_hook_state() {
 }
 
 #[test]
-fn a_vibe_task_starts_trusted_and_moves_to_review_when_its_turn_ends() {
+fn a_vibe_task_in_a_project_nobody_trusted_leaves_the_question_to_vibe() {
+    let app = App::new("vibe-untrusted", json!({}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Fix it", "project": wt, "agent": "vibe"}),
+    );
+    let s = app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", t["id"].as_str().unwrap()),
+        json!({}),
+    );
+    let term = app.ok(
+        "GET",
+        &format!("/v1/terms/{}", s["termId"].as_str().unwrap()),
+        Value::Null,
+    );
+    let cmd = strs(&term["cmd"]);
+    assert!(!cmd.contains(&"--trust".to_string()), "{cmd:?}");
+    assert_eq!(cmd[cmd.len() - 2..], ["--", "<prompt>"]);
+}
+
+#[test]
+fn a_vibe_task_in_a_trusted_project_starts_trusted_and_moves_to_review_when_its_turn_ends() {
     let app = App::new("vibe-task", json!({}));
     let wt = app.fx.wt.to_string_lossy().into_owned();
+    let vibe = app.fx.base.join("home/.vibe");
+    std::fs::create_dir_all(&vibe).unwrap();
+    std::fs::write(
+        vibe.join("trusted_folders.toml"),
+        format!(
+            "trusted = [\n    \"{}\",\n]\nuntrusted = []\n",
+            app.fx.base.canonicalize().unwrap().display()
+        ),
+    )
+    .unwrap();
     let t = app.ok(
         "POST",
         "/v1/tasks",
