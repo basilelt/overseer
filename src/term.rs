@@ -201,6 +201,7 @@ struct Out {
 
 // Enter as terminals with the kitty keyboard protocol send it.
 const ENTER: &[u8] = b"\x1b[13u";
+#[cfg(unix)]
 const SUBMIT_UNKNOWN: i64 = -1;
 
 pub const TURN_GRACE_MS: i64 = 1_500;
