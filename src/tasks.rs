@@ -1425,7 +1425,7 @@ fn launch(
         reuse.filter(|u| agent.session.is_some() && u.line_id.is_some() && u.line_id == t.line_id);
     let session = match reused {
         Some(u) => u.session.clone(),
-        None => crate::sys::uuid().map_err(|e| (500, e))?,
+        None => agent.new_session().map_err(|e| (500, e))?,
     };
     t.line_id = match (agent.session, reused) {
         (Some(_), Some(_)) => t.line_id.clone(),
@@ -1457,11 +1457,9 @@ fn launch(
     if agent.mcp == crate::agents::Mcp::Codex && !capped && open {
         injected.extend(["-c".into(), crate::codex::APPROVE_ALL.into()]);
     }
-    if agent.mcp == crate::agents::Mcp::Vibe
-        && crate::vibe::trusts(&crate::vibe::home(), Path::new(&t.project))
-    {
-        injected.push("--trust".into());
-    }
+    let reads_only = cap == crate::delegation::Cap::ReadOnly;
+    let trust = agent.trust_arg(Path::new(&t.project), Path::new(&wt));
+    injected.extend(trust.filter(|_| !reads_only).map(String::from));
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
     let read_only: Vec<String> = match cap {
@@ -1473,6 +1471,12 @@ fn launch(
         _ => vec![],
     };
     launch.extra.extend(read_only.iter().cloned());
+    if reads_only {
+        crate::agents::holds_read_only(agent.id, &launch.extra).map_err(|e| (409, e))?;
+        if let Some(why) = crate::agents::read_only_refusal(agent.id, Path::new(&wt)) {
+            return Err((409, why));
+        }
+    }
     launch.extra.extend(extra.iter().cloned());
     let ask: Vec<String> = if cap == crate::delegation::Cap::Ask {
         let mut seen: Vec<String> = if agent.start_args {
@@ -2114,6 +2118,8 @@ mod tests {
             codex_dir: dir.join("codex"),
             gemini_dir: dir.join("gemini"),
             vibe_dir: dir.join("vibe"),
+            pi_dir: dir.join("pi"),
+            maki_dir: dir.join("maki"),
             snapshot: dir.join("snapshot.json"),
             config: crate::load_config(&dir),
             state_dir: dir.clone(),

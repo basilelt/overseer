@@ -790,7 +790,7 @@ mod tests {
         old.execute("INSERT INTO task_numbers VALUES ('q', 5)", [])
             .unwrap();
         old.execute(
-            "INSERT INTO hook_state VALUES ('claude','s3','Stop',1,0,0,0,0,77,'%1')",
+            "INSERT INTO hook_state VALUES ('claude','s3','Stop',1,0,0,0,0,77,'%1',NULL, NULL)",
             [],
         )
         .unwrap();

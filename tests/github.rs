@@ -49,6 +49,8 @@ fn ctx<'a>(base: &Path, probe: &'a Nobody) -> Ctx<'a> {
         codex_dir: base.join("codex"),
         gemini_dir: base.join("gemini"),
         vibe_dir: base.join("vibe"),
+        pi_dir: base.join("pi"),
+        maki_dir: base.join("maki"),
         state_dir: base.join("state"),
         snapshot: base.join("snapshot.json"),
         now_ms: overseer::util::now_ms(),

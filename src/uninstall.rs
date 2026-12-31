@@ -259,7 +259,7 @@ fn hooks(rep: &mut Report, state_dir: &Path, apply: bool) {
             continue;
         }
         if apply {
-            if !planned.owned && !keep_copy(rep, "hook", &t.path) {
+            if (!planned.owned || planned.shared) && !keep_copy(rep, "hook", &t.path) {
                 continue;
             }
             let emptied = !planned.owned && hollow(&planned.after);
@@ -274,6 +274,9 @@ fn hooks(rep: &mut Report, state_dir: &Path, apply: bool) {
             }
         }
         rep.removed("hook", &t.path);
+        if let Some((side, None)) = &planned.companion {
+            rep.removed("hook", side);
+        }
     }
 }
 
@@ -331,7 +334,10 @@ fn config_backups(ctx: &Ctx, rep: &mut Report, apply: bool) {
 fn owned_dirs(rep: &mut Report, apply: bool) {
     let gone = rep.gone();
     for t in install::targets() {
-        if t.format != install::Format::File {
+        if !matches!(
+            t.format,
+            install::Format::File | install::Format::Block { .. }
+        ) {
             continue;
         }
         if let Some(dir) = t.path.parent() {

@@ -81,7 +81,10 @@ fn usage_lists_every_supported_cli() {
         .collect();
     assert_eq!(
         ids,
-        ["agy", "amp", "claude", "codex", "copilot", "cursor", "gemini", "opencode", "vibe"]
+        [
+            "agy", "amp", "claude", "codex", "copilot", "cursor", "gemini", "maki", "opencode",
+            "pi", "vibe"
+        ]
     );
     for a in v["agents"].as_array().unwrap() {
         assert!(a["today"].is_object(), "{a} has no today totals");

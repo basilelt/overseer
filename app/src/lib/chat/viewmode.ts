@@ -3,7 +3,7 @@ import { lineKey } from '../session/keys';
 export type ViewMode = 'chat' | 'terminal';
 export type LayoutKind = 'phone' | 'desktop';
 
-export const CHAT_AGENTS = ['claude', 'codex', 'gemini', 'vibe'];
+export const CHAT_AGENTS = ['claude', 'codex', 'gemini', 'vibe', 'pi', 'maki'];
 
 export interface ModeItem {
   kind: string;

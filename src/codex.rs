@@ -362,6 +362,7 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         if depth > 1 && p.is_dir() {
             collect(&p, depth - 1, out);
         } else if depth == 1
+            && e.file_type().is_ok_and(|t| t.is_file() || t.is_symlink())
             && p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))

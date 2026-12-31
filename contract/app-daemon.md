@@ -75,7 +75,7 @@ that predate it answer `404`.
   "verified":true,"sessions":true,"turns":true,"install":"curl -fsSL https://claude.ai/install.sh | bash","installable":true}]
 ```
 
-- `id` ∈ `claude | codex | gemini | agy | opencode | amp | copilot | cursor | vibe | shell`. `shell` is
+- `id` ∈ `claude | codex | gemini | agy | opencode | amp | copilot | cursor | vibe | pi | maki | shell`. `shell` is
   the login shell (`$SHELL`); it is never a task agent.
 - `installed`: the binary is on the daemon's `PATH` and `<bin> --version` exits 0 within 5 s
   (results cached 60 s); `version` is the first line it printed. A broken wrapper reports
@@ -104,7 +104,7 @@ setting in the daemon registry and returns the full map. New sessions started by
 these defaults, including task and feedback launches. Existing sessions keep their launch mode.
 Supported flags are Claude Code `--permission-mode auto`, Codex `--sandbox danger-full-access
 --ask-for-approval never`, Gemini CLI `--approval-mode=yolo`, Antigravity `--mode=auto`, opencode
-`--auto`, Copilot CLI `--allow-all`, Cursor Agent `--force`, and Mistral Vibe `--auto-approve`. Amp currently auto-approves by
+`--auto`, Copilot CLI `--allow-all`, Cursor Agent `--force`, Mistral Vibe `--auto-approve` and Maki `--yolo`. Pi has no approval mode, so it is not in the map. Amp currently auto-approves by
 default unless its own permission configuration enables a policy, so Amp is not in the map.
 400 when either required field is missing or the agent has no launch-time control.
 
@@ -139,11 +139,13 @@ overrides them.
 | copilot | `copilot` | `--model` | `--effort` (`xhigh`) | `--resume=<uuid>` | `-i <prompt>` | `--resume=<id>` |
 | cursor | `cursor-agent` | `--model` | — | — | typed | `cursor-agent resume` |
 | vibe | `vibe` | `VIBE_ACTIVE_MODEL` (profiles only) | — | — | `-- <prompt>` | `--resume <id>` |
+| pi | `pi` | `--model` | `--thinking` | `--session-id <uuid>` | `-- <prompt>` | `--session-id <id>` |
+| maki | `maki` | `-m` | — | `--session-id <base58 id>` | `-- <prompt>` | `--resume <id>` (`--session-id` while it has no message) |
 
 `cursor` is unverified (no binary on the development machine). "typed" = the prompt is pasted
 into the PTY as described in §5; with a prompt flag it goes in argv instead, and `Term.cmd`
 shows `<prompt>` in its place. `vibe` takes the prompt as its positional argument after `--`,
-and a task launch adds `--trust` when the project folder is in Vibe's `trusted_folders.toml` (a new worktree would stop at Vibe's trust prompt). Claude and Codex keep the paste: their argv is read back from
+and a task launch adds `--trust` when the project folder is in Vibe's `trusted_folders.toml` (a new worktree would stop at Vibe's trust prompt); `pi` and `maki` do the same with `--approve` and `--trust`. Claude and Codex keep the paste: their argv is read back from
 `/proc` to build resume commands, so a prompt in argv would be replayed on resume.
 
 ## 3. Terminals
@@ -366,7 +368,7 @@ timeout is 30 s).
   attach; only an explicit Resume omits it.
 - Agent sessions started from the app in a term (`POST /v1/terms` with `agent` or `cmd:
   ["claude", …]`) become lines through the usual discovery (Claude transcripts, Codex rollouts,
-  Gemini chats, Mistral Vibe session stores, hooks) and are linked by pid as above. Starting `claude` with `--session-id
+  Gemini chats, Mistral Vibe session stores, Pi and Maki sessions, hooks) and are linked by pid as above. Starting `claude` with `--session-id
   <uuid>` makes the line appear sooner.
 - A term running another agent (`sessions: false` in §2a) is itself a line: `agent` = the agent
   id, `agentSessionId` = the session id given at start (copilot) or the term id, `cwd` the term's,
@@ -581,7 +583,8 @@ directory or not in a git repository.
   (`$VIBE_HOME/logs/session/unified/<id>/`: the published projection's chunks, then the
   `projection_delta`, `projection_advanced` and `session_relocated` records of the current journal
   segment; `effect` entries with `state.status`, the last `vibe.todo` write; a bash exit code other
-  than 0 is `failed`). Other agents have no activity (409).
+  than 0 is `failed`), the Pi session (`~/.pi/agent/sessions`, the current branch of its tree) or the
+  Maki session (`~/.local/state/maki/sessions/<id>.jsonl`). Other agents have no activity (409).
 - `kind`: `edit` (Edit, MultiEdit, Write, NotebookEdit, apply_patch, write_file, replace),
   `bash` (Bash, shell, exec_command, run_shell_command), `read` (Read, read_file,
   list_directory), `search` (Grep, Glob, WebSearch, glob, search_file_content,
@@ -615,7 +618,7 @@ directory or not in a git repository.
 ## 6b. Chat view (ADR 0036)
 
 `GET /v1/lines/{id}/chat[?after=<cursor>|before=<seq>][&limit=<n>]` → 200 · 400 bad query ·
-404 unknown line · 409 agent without a chat parser (anything but `claude`, `codex`, `gemini`, `vibe`)
+404 unknown line · 409 agent without a chat parser (anything but `claude`, `codex`, `gemini`, `vibe`, `pi`, `maki`)
 or no transcript yet.
 
 ```json
@@ -630,7 +633,7 @@ or no transcript yet.
 ```
 
 - `kind`: `user` (`text`, `images`: number of attached images, `imagesAt`: byte offset of
-  their transcript line, set for Claude and Codex main chats), `assistant` (`text` Markdown,
+  their transcript line, set for Claude, Codex, Pi and Maki main chats), `assistant` (`text` Markdown,
   `model`), `tool`, `todos` (TodoWrite, `update_plan`, `write_todos`), `notice` (local command
   output, "Interrupted", "Conversation compacted"). Thinking, meta/system reminders,
   task notifications and subagent sidechains are never sent as entries.
@@ -655,6 +658,9 @@ or no transcript yet.
   generation whose history is not an extension of the shown one answers `reset: true`. `model`
   comes from `meta.json` (`config.active_model`), then from `model_change` checkpoints. Images are
   not counted (`images` absent).
+- Pi: the entries on the way from the root of the session tree to its newest entry; going back in
+  the tree answers `reset: true`. Maki: the messages of the main agent (synthetic ones are not
+  shown); a file that Maki wrote anew (compaction, rewind) answers `reset: true`.
 - The daemon parses incrementally from the last byte offset (complete lines only), keeps at
   most 2000 entries per chat and at most 8 chats (subagent transcripts are evicted first), and
   forgets a chat nobody read for 15 minutes.
@@ -1061,6 +1067,9 @@ per file, so a sweep only reads appended lines) into `<state>/usage.db`, kept 31
 - Copilot CLI: `session.usage_record` lines of `$COPILOT_HOME/session-state/*/events.jsonl`;
   `inputTokens` includes the cache read and write counts, which are split out.
 - Mistral Vibe: `tokenUsage` of the current generation's `projection-state.json`, by delta.
+- Pi: `usage` of the messages, compactions and branch summaries of its sessions; entries older than
+  the session itself were copied by a fork and are skipped. Maki: `sessions/usage/<id>.jsonl`. Both
+  record their own cost, which is used in place of list prices.
 - Amp (threads live on ampcode.com) and Cursor Agent (no token counts on disk) are not metered.
 
 Nothing is indexed until a client calls `GET /v1/usage`; the first call starts a background pass
@@ -1275,7 +1284,8 @@ when it changes. No schema change.
 - Flags were checked against `--help` of claude 2.1.289, codex 0.165.0, gemini 0.66.0, agy
   1.1.0, opencode 1.19.5, amp 0.0.1793260836 and copilot 1.0.48 (2026-10-29); cursor-agent is
   unverified. Mistral Vibe was checked against the 3.1.2 source (CLI help, hook payloads, session
-  store writers) without a live 3.x session (2026-11-11); its resume by id is marked unverified. Resume by id for Gemini (`--resume <uuid>`) is unverified: its help documents
+  store writers) without a live 3.x session (2026-11-11); its resume by id is marked unverified. Pi 1.12.0 and Maki 0.8.3 were run against a local model
+  server (2026-12-31). Resume by id for Gemini (`--resume <uuid>`) is unverified: its help documents
   `latest` or an index.
 - Workspaces (§6a): `DELETE` leaves a tombstone for every workspace, not only `auto` ones; a
   broadcast to a workspace targets its alive lines and its terms without a line, not its held

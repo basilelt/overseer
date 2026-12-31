@@ -74,6 +74,7 @@ export const AUTO_APPROVE_ARGS: Record<string, string[]> = {
   copilot: ['--allow-all'],
   cursor: ['--force'],
   vibe: ['--auto-approve'],
+  maki: ['--yolo'],
 };
 
 const MIN = 60_000;
@@ -114,6 +115,8 @@ export const MOCK_AGENTS: AgentInfo[] = [
   { id: 'copilot', name: 'Copilot CLI', installed: true, version: '0.0.354', efforts: [...ALL_EFFORTS], resume: true, verified: true, sessions: false, turns: false },
   { id: 'cursor', name: 'Cursor Agent', installed: false, efforts: [], resume: true, verified: false, install: 'curl https://cursor.com/install -fsS | bash', installable: true, sessions: false, turns: false },
   { id: 'vibe', name: 'Mistral Vibe', installed: true, version: 'vibe 3.1.2', models: [], efforts: [], resume: true, verified: true, install: 'uv tool install mistral-vibe', sessions: true, turns: true },
+  { id: 'pi', name: 'Pi', installed: true, version: '1.12.0', efforts: AGY_EFFORTS, resume: true, verified: true, install: 'npm install -g --ignore-scripts @earendil-works/pi-coding-agent', installable: true, sessions: true, turns: true },
+  { id: 'maki', name: 'Maki', installed: true, version: '0.8.3', efforts: [], resume: true, verified: true, install: 'curl -fsSL https://maki.sh/install.sh | sh', installable: true, sessions: true, turns: true },
   { id: 'shell', name: 'Shell', installed: true, models: [], efforts: [], resume: false, verified: true, sessions: false, turns: false },
 ];
 
@@ -165,6 +168,8 @@ export const MOCK_PROFILES: ProfilesStore = {
     copilot: { model: 'flag', effort: 'flag' },
     cursor: { model: 'flag' },
     vibe: { model: 'env' },
+    pi: { model: 'flag', effort: 'flag' },
+    maki: { model: 'flag' },
   },
 };
 
@@ -1113,7 +1118,7 @@ export class MockDaemon implements DaemonClient {
   private chatRoute(id: string, action: string, q: URLSearchParams, body: any): unknown {
     const l = this.findLine(id);
     if (action === 'chat') {
-      if (!['claude', 'codex', 'gemini', 'vibe'].includes(l.line.agent)) throw new DaemonError(409, `no chat parser for ${l.line.agent}`);
+      if (!['claude', 'codex', 'gemini', 'vibe', 'pi', 'maki'].includes(l.line.agent)) throw new DaemonError(409, `no chat parser for ${l.line.agent}`);
       return chatPage(id, l.line.agent, this.chatOf(id), q);
     }
     if (action === 'screen') return mockScreen(id);
@@ -2892,6 +2897,8 @@ function mockHooks(): HooksStatus {
       row('opencode', 'opencode', 'plugin', true, '/home/dev/.config/opencode/plugins/overseer.js'),
       row('agy', 'Antigravity', 'polling', false, undefined, 'No stable hook file for the Antigravity CLI yet'),
       row('vibe', 'Mistral Vibe', 'hooks', false, '/home/dev/.vibe/hooks.toml', 'Needs Mistral Vibe 3.0 or later. An interrupted turn fires no hook: the line stays busy until the next turn ends.'),
+      row('pi', 'Pi', 'plugin', true, '/home/dev/.pi/agent/extensions/overseer.js', 'Pi never asks before it runs a command or edits a file: it has no approval mode. Overseer starts it read-only when a task requires it.'),
+      row('maki', 'Maki', 'plugin', true, '/home/dev/.config/maki/init.lua', 'Maki edits files of the project without asking, and its own settings can allow more: Overseer cannot make it ask.'),
     ],
   };
 }

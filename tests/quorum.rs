@@ -67,7 +67,7 @@ fn a_quorum_is_created_validated_and_edited_before_start() {
         ),
         (
             json!({"agent": "shell", "quorum": {"workers": ["codex"], "reviewers": ["claude"]}}),
-            "agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe",
+            "agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki",
         ),
         (
             json!({"parentId": id(&root), "agent": "claude"}),

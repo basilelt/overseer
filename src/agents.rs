@@ -21,6 +21,8 @@ pub enum Transcript {
     Codex,
     Gemini,
     Vibe,
+    Pi,
+    Maki,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -435,6 +437,71 @@ pub static AGENTS: &[Agent] = &[
         ..NONE
     },
     Agent {
+        id: PI,
+        transcript: Some(Transcript::Pi),
+        process: Some(Process::BinOrPackage {
+            bin: "pi",
+            package: "/@earendil-works/pi-coding-agent/",
+        }),
+        metered: true,
+        hooks: Hooks::Plugin,
+        hook_note: Some("Pi never asks before it runs a command or edits a file: it has no approval mode. Overseer starts it read-only when a task requires it."),
+        effort_levels: AGY_EFFORTS,
+        approval_overrides: &[
+            "--tools",
+            "-t",
+            "--no-tools",
+            "-nt",
+            "--no-builtin-tools",
+            "-nbt",
+        ],
+        config: Some(ConfigDir {
+            env: Some("PI_CODING_AGENT_DIR"),
+            default: ".pi/agent",
+        }),
+        name: "Pi",
+        bin: "pi",
+        install: Install::Command("npm install -g --ignore-scripts @earendil-works/pi-coding-agent"),
+        turns: true,
+        resume_verified: true,
+        model_flag: Some("--model"),
+        effort: Some((&["--thinking", "{}"], &[])),
+        session: Some(&["--session-id", "{}"]),
+        prompt: Some("--"),
+        // Unlike --session, it never asks to copy a session of another folder, and also opens one without a message yet.
+        resume: Some(&["{flags}", "--session-id", "{id}"]),
+        cont: Some(&["{flags}", "--continue"]),
+        ..NONE
+    },
+    Agent {
+        id: MAKI,
+        transcript: Some(Transcript::Maki),
+        process: Some(Process::BinOrNative {
+            bins: &["maki", "maki.exe"],
+        }),
+        metered: true,
+        hooks: Hooks::Plugin,
+        hook_note: Some("Maki edits files of the project without asking, and its own settings can allow more: Overseer cannot make it ask."),
+        auto_approve: Some(&["--yolo"]),
+        approval_overrides: &[
+            "--yolo",
+            "--dangerously-skip-permissions",
+            "--allowed-tools",
+            "--allowedTools",
+        ],
+        name: "Maki",
+        bin: "maki",
+        install: Install::Command("curl -fsSL https://maki.sh/install.sh | sh"),
+        turns: true,
+        resume_verified: true,
+        model_flag: Some("-m"),
+        session: Some(&["--session-id", "{}"]),
+        prompt: Some("--"),
+        resume: Some(&["{flags}", "--resume", "{id}"]),
+        cont: Some(&["{flags}", "--continue"]),
+        ..NONE
+    },
+    Agent {
         id: "shell",
         profile: ProfileKind::Shell,
         name: "Shell",
@@ -469,6 +536,8 @@ pub const COPILOT: &str = "copilot";
 pub const CURSOR: &str = "cursor";
 pub const OPENCODE: &str = "opencode";
 pub const AMP: &str = "amp";
+pub const PI: &str = "pi";
+pub const MAKI: &str = "maki";
 
 pub const DEFAULT_ID: &str = CLAUDE;
 
@@ -550,6 +619,8 @@ fn takes_value(id: &str, name: &str) -> bool {
         "gemini" => matches!(name, "--approval-mode" | "--approvalMode"),
         "agy" => name == "--mode",
         "vibe" => matches!(name, "--agent" | "--approval-policy"),
+        PI => matches!(name, "--tools" | "-t"),
+        MAKI => matches!(name, "--allowed-tools" | "--allowedTools"),
         _ => false,
     }
 }
@@ -607,8 +678,19 @@ fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
             _ => Level::Ask,
         },
         "claude" if name == "--allow-dangerously-skip-permissions" => Level::Ask,
+        MAKI if takes_value(id, name) => return None,
         _ => Level::Permissive,
     })
+}
+
+/// The level of an agent that its flags alone decide, not each on its own.
+fn whole_level(id: &str, extra: &[String]) -> Option<Level> {
+    match id {
+        PI if crate::pi::read_only(extra) => Some(Level::ReadOnly),
+        PI => Some(Level::Permissive),
+        MAKI if crate::maki::read_only(extra) => Some(Level::ReadOnly),
+        _ => None,
+    }
 }
 
 fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
@@ -713,10 +795,20 @@ pub fn without_approval_overrides(id: &str, extra: &[String]) -> Vec<String> {
 }
 
 pub fn capped_args(id: &str, extra: &[String], read_only: bool) -> Vec<String> {
-    strip(id, extra, (!read_only).then_some(Level::ReadOnly))
+    let mut kept = strip(id, extra, (!read_only).then_some(Level::ReadOnly));
+    // The project's own extensions are code, which a reader must not run.
+    if read_only && [PI, MAKI].contains(&id) {
+        kept.retain(|a| {
+            !["--approve", "-a", "--no-approve", "-na", "--trust"].contains(&a.as_str())
+        });
+    }
+    kept
 }
 
 pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
+    if let Some(level) = whole_level(id, extra) {
+        return level;
+    }
     let hits = scan(id, extra);
     let mut level = hits
         .iter()
@@ -737,6 +829,9 @@ pub fn approval_level(id: &str, extra: &[String], auto: bool) -> Level {
 }
 
 pub fn explicit_level(id: &str, extra: &[String]) -> Option<Level> {
+    if let Some(level) = whole_level(id, extra) {
+        return Some(level);
+    }
     let hits = scan(id, extra);
     let approval = hits.iter().filter(|h| h.approval).filter_map(|h| h.level);
     let level = approval.min();
@@ -746,12 +841,36 @@ pub fn explicit_level(id: &str, extra: &[String]) -> Option<Level> {
     level
 }
 
+/// Why `id` cannot be held to reading in `project`, for one that has a read-only mode.
+pub fn read_only_refusal(id: &str, project: &std::path::Path) -> Option<String> {
+    let file =
+        (id == MAKI).then(|| crate::maki::unasked(&crate::maki::config_dir(), project))??;
+    Some(format!(
+        "maki cannot run read-only: {} lets it use tools without asking, those of MCP servers included",
+        file.display()
+    ))
+}
+
+/// Whether the options an agent is about to start with still hold it to reading: an option before
+/// them that lacks its value takes the next one.
+pub fn holds_read_only(id: &str, extra: &[String]) -> Result<(), String> {
+    match [PI, MAKI].contains(&id) && approval_level(id, extra, false) != Level::ReadOnly {
+        true => Err(format!(
+            "the options of the profile keep {id} from running read-only: {}",
+            extra.join(" ")
+        )),
+        false => Ok(()),
+    }
+}
+
 pub fn read_only_args(id: &str) -> Option<&'static [&'static str]> {
     match id {
         "claude" => Some(&["--permission-mode", "plan"]),
         "codex" => Some(&["--sandbox", "read-only", "--ask-for-approval", "on-request"]),
         "gemini" => Some(&["--approval-mode=plan"]),
         "agy" => Some(&["--mode=plan"]),
+        PI => Some(crate::pi::READ_ONLY),
+        MAKI => Some(crate::maki::READ_ONLY),
         _ => None,
     }
 }
@@ -895,9 +1014,36 @@ impl Agent {
         }
         a.extend(self.flags(l.model, l.effort));
         if let (Some(flag), Some(p)) = (self.prompt, l.prompt) {
-            a.extend([flag.to_string(), prompt_word(p)]);
+            a.extend([flag.to_string(), prompt_word(self.id, p)]);
         }
         a
+    }
+
+    /// An id for a session to start, written the way the agent accepts it.
+    pub fn new_session(&self) -> Result<String, String> {
+        match self.id {
+            MAKI => crate::maki::new_id(),
+            _ => crate::sys::uuid(),
+        }
+    }
+
+    /// What makes the agent use the configuration of a project in the worktree of a task, when the
+    /// user already trusts that project: its own answer covers one folder only.
+    pub fn trust_arg(
+        &self,
+        project: &std::path::Path,
+        worktree: &std::path::Path,
+    ) -> Option<&'static str> {
+        let trusted = match self.id {
+            VIBE => crate::vibe::trusts(&crate::vibe::home(), project),
+            PI => crate::pi::trusts(&crate::pi::home(), project),
+            MAKI => crate::maki::trusts(&crate::maki::state_dir(), project, worktree),
+            _ => false,
+        };
+        trusted.then_some(match self.id {
+            PI => "--approve",
+            _ => "--trust",
+        })
     }
 
     pub fn coding(&self) -> bool {
@@ -917,7 +1063,10 @@ impl Agent {
     }
 
     pub fn resume_argv(&self, session_id: &str, flags: &[String]) -> Option<Vec<String>> {
-        let tpl = if self.has_ids() {
+        let begun = self.id != MAKI || crate::maki::begun(session_id);
+        let tpl = if !begun {
+            &["{flags}", "--session-id", "{id}"]
+        } else if self.has_ids() {
             self.resume?
         } else {
             self.cont?
@@ -984,9 +1133,9 @@ pub fn install_argv(_: &Agent) -> Result<Vec<String>, String> {
     Err("installing agents from the app is not supported on this platform".into())
 }
 
-// A prompt that starts with a dash would be read as an option by most CLIs.
-fn prompt_word(p: &str) -> String {
-    match p.starts_with('-') {
+// A prompt that starts with a dash would be read as an option by most CLIs, and one that starts with @ as a file by Pi.
+fn prompt_word(id: &str, p: &str) -> String {
+    match p.starts_with('-') || id == PI && p.starts_with('@') {
         true => format!(" {p}"),
         false => p.to_string(),
     }
@@ -997,7 +1146,7 @@ pub fn redact(argv: &[String], agent: &Agent, prompt: Option<&str>) -> Vec<Strin
         return argv.to_vec();
     };
     let mut out = argv.to_vec();
-    let p = prompt_word(p);
+    let p = prompt_word(agent.id, p);
     if let Some(i) = out.windows(2).position(|w| w[0] == flag && w[1] == p) {
         out[i + 1] = "<prompt>".into();
     }
@@ -1250,6 +1399,24 @@ mod tests {
             s(&["agy", "--effort", "high", "-i", "do it"])
         );
         assert_eq!(launch("cursor", "", "high", None), s(&["cursor-agent"]));
+        assert_eq!(
+            launch("pi", "anthropic/x", "xhigh", Some("u4")),
+            s(&[
+                "pi",
+                "--session-id",
+                "u4",
+                "--model",
+                "anthropic/x",
+                "--thinking",
+                "xhigh",
+                "--",
+                "do it"
+            ])
+        );
+        assert_eq!(
+            launch("maki", "a/b", "high", Some("8Ym")),
+            s(&["maki", "--session-id", "8Ym", "-m", "a/b", "--", "do it"])
+        );
     }
 
     #[test]
@@ -1304,6 +1471,7 @@ mod tests {
             ("opencode", &["--auto"][..]),
             ("copilot", &["--allow-all"][..]),
             ("cursor", &["--force"][..]),
+            ("maki", &["--yolo"][..]),
         ];
         for (id, flags) in expected {
             assert_eq!(auto_approve_args(id), Some(flags), "{id}");
@@ -1321,6 +1489,7 @@ mod tests {
             );
         }
         assert_eq!(auto_approve_args("amp"), None);
+        assert_eq!(auto_approve_args("pi"), None);
         assert_eq!(auto_approve_args("shell"), None);
     }
 
@@ -1388,6 +1557,29 @@ mod tests {
             s(&["amp", "threads", "continue", "--last"])
         );
         assert!(r("shell").is_none());
+        assert_eq!(
+            r("pi").unwrap(),
+            s(&["pi", "--model", "opus", "--session-id", "S"])
+        );
+        assert_eq!(
+            r("maki").unwrap(),
+            s(&["maki", "--model", "opus", "--session-id", "S"]),
+            "it wrote no message yet"
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_never_read_as_an_option_or_a_file() {
+        assert_eq!(prompt_word("pi", "@notes.md"), " @notes.md");
+        assert_eq!(prompt_word("maki", "@notes.md"), "@notes.md");
+        assert_eq!(prompt_word("maki", "--yolo"), " --yolo");
+    }
+
+    #[test]
+    fn a_new_session_gets_an_id_its_agent_accepts() {
+        assert_eq!(get("pi").unwrap().new_session().unwrap().len(), 36);
+        let maki = get("maki").unwrap().new_session().unwrap();
+        assert!(maki.bytes().all(|b| b.is_ascii_alphanumeric()));
     }
 
     #[test]
@@ -1407,12 +1599,15 @@ mod tests {
         };
         assert_eq!(
             ids(|a| a.coding()),
-            ["claude", "codex", "gemini", "agy", "opencode", "amp", "copilot", "cursor", "vibe"]
+            [
+                "claude", "codex", "gemini", "agy", "opencode", "amp", "copilot", "cursor", "vibe",
+                "pi", "maki"
+            ]
         );
         assert_eq!(ids(|a| a.positional_prompt), ["claude", "codex"]);
         assert_eq!(
             ids(|a| a.auto_approve.is_some()),
-            ["claude", "codex", "gemini", "agy", "opencode", "copilot", "cursor", "vibe"]
+            ["claude", "codex", "gemini", "agy", "opencode", "copilot", "cursor", "vibe", "maki"]
         );
         assert_eq!(get("agy").unwrap().efforts(), AGY_EFFORTS);
         assert_eq!(get("claude").unwrap().efforts(), EFFORTS);
@@ -1429,7 +1624,10 @@ mod tests {
             AGENTS.iter().filter(|a| f(a)).map(|a| a.id).collect()
         };
         assert_eq!(ids(|a| !a.coding()), ["shell"]);
-        assert_eq!(ids(Agent::sessions), ["claude", "codex", "gemini", "vibe"]);
+        assert_eq!(
+            ids(Agent::sessions),
+            ["claude", "codex", "gemini", "vibe", "pi", "maki"]
+        );
         assert_eq!(
             ids(Agent::polled),
             ["agy", "opencode", "amp", "copilot", "cursor"]
@@ -1448,13 +1646,15 @@ mod tests {
                 Transcript::Claude,
                 Transcript::Codex,
                 Transcript::Gemini,
-                Transcript::Vibe
+                Transcript::Vibe,
+                Transcript::Pi,
+                Transcript::Maki
             ]
         );
         let metered: Vec<_> = AGENTS.iter().filter(|a| a.metered).map(|a| a.id).collect();
         assert_eq!(
             metered,
-            ["claude", "codex", "gemini", "agy", "opencode", "copilot", "vibe"]
+            ["claude", "codex", "gemini", "agy", "opencode", "copilot", "vibe", "pi", "maki"]
         );
         assert_eq!(t("claude").mcp, Mcp::Claude);
         assert_eq!(t("codex").mcp, Mcp::Codex);
@@ -1511,6 +1711,14 @@ mod tests {
             ("/x/site-packages/vibe/_bin/vibe-rs", None, Some("vibe")),
             ("vibe-rs.exe", None, Some("vibe")),
             ("/usr/bin/cursor-agent", Some("cursor"), None),
+            ("/usr/bin/pi", Some("pi"), Some("pi")),
+            (
+                "/x/@earendil-works/pi-coding-agent/dist/cli.js",
+                None,
+                Some("pi"),
+            ),
+            ("maki.exe", Some("maki"), Some("maki")),
+            ("pip", None, None),
             ("gemini-helper", None, None),
             ("vibe-app-server", None, None),
             ("/usr/bin/vibes", None, None),
@@ -1518,7 +1726,7 @@ mod tests {
         ];
         for (arg, launch, running) in table {
             let launch_id = of_launch_argv(&s(&[arg])).map(|a| a.id);
-            let running_id = [CLAUDE, CODEX, GEMINI, VIBE]
+            let running_id = [CLAUDE, CODEX, GEMINI, VIBE, PI, MAKI]
                 .into_iter()
                 .find(|id| runs_as(id, arg));
             assert_eq!(launch_id, *launch, "launch {arg}");
@@ -1625,6 +1833,14 @@ mod cap_tests {
                 Level::Permissive,
             ),
             ("opencode", &[], true, Level::Permissive),
+            ("pi", &[], false, Level::Permissive),
+            ("pi", &["--tools", "read"], false, Level::Permissive),
+            ("pi", crate::pi::READ_ONLY, true, Level::ReadOnly),
+            ("maki", &[], false, Level::Ask),
+            ("maki", &[], true, Level::Permissive),
+            ("maki", &["--yolo"], false, Level::Permissive),
+            ("maki", crate::maki::READ_ONLY, true, Level::ReadOnly),
+            ("maki", &["--allowed-tools=bash"], false, Level::Ask),
         ];
         for &(id, a, auto, want) in cases {
             assert_eq!(approval_level(id, &args(a), auto), want, "{id} {a:?}");
@@ -1752,7 +1968,7 @@ mod cap_tests {
 
     #[test]
     fn read_only_modes_exist_only_where_the_cli_has_one() {
-        for id in ["claude", "codex", "gemini", "agy"] {
+        for id in ["claude", "codex", "gemini", "agy", "pi", "maki"] {
             assert!(read_only_args(id).is_some(), "{id}");
         }
         for id in ["opencode", "copilot", "cursor", "vibe", "amp"] {

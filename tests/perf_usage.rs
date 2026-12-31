@@ -14,6 +14,8 @@ fn setup(tag: &str) -> (PathBuf, Index) {
         codex: d.join("codex"),
         gemini: d.join("gemini"),
         vibe: d.join("vibe"),
+        pi: d.join("pi"),
+        maki: d.join("maki"),
         copilot: d.join("copilot"),
         opencode: d.join("opencode"),
         agy: d.join("agy"),

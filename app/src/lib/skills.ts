@@ -20,6 +20,7 @@ const RTK_FLAGS: Record<string, string> = {
   cursor: '--agent cursor',
   agy: '--agent antigravity',
   vibe: '--agent vibe',
+  pi: '--agent pi',
 };
 
 const SKILLS_CLI: Record<string, string> = {
@@ -30,6 +31,7 @@ const SKILLS_CLI: Record<string, string> = {
   amp: 'amp',
   agy: 'antigravity',
   vibe: 'mistral-vibe',
+  pi: 'pi',
 };
 
 const PLUGIN_REPO: Record<Exclude<SkillId, 'rtk'>, string> = {
@@ -39,6 +41,8 @@ const PLUGIN_REPO: Record<Exclude<SkillId, 'rtk'>, string> = {
 
 export function installScript(skill: SkillId, agent: string): string | null {
   if (skill === 'rtk') {
+    // Maki uses rtk by itself once it is there.
+    if (agent === 'maki') return RTK_INSTALL;
     const flags = RTK_FLAGS[agent];
     return flags ? `${RTK_INSTALL} && PATH="$HOME/.local/bin:$PATH" rtk init -g ${flags}` : null;
   }

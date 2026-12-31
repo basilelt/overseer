@@ -6,6 +6,7 @@ pub mod activity;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;
+pub mod bind;
 pub mod board;
 pub mod broadcast;
 pub mod chat;
@@ -27,6 +28,7 @@ mod extlog;
 pub mod feedback;
 pub mod files;
 pub mod first;
+pub mod follow;
 pub mod forge;
 pub mod fsdirs;
 mod gate;
@@ -46,6 +48,7 @@ pub mod install;
 pub mod layout;
 pub mod legacy;
 pub mod lifecycle;
+pub mod maki;
 pub mod mcp;
 pub mod naming;
 pub mod notes;
@@ -53,6 +56,7 @@ pub mod organize;
 pub mod pasted;
 pub mod paths;
 pub mod peer;
+pub mod pi;
 pub mod plan;
 pub mod ports;
 pub mod power;
@@ -133,6 +137,8 @@ pub struct Ctx<'a> {
     pub codex_dir: PathBuf,
     pub gemini_dir: PathBuf,
     pub vibe_dir: PathBuf,
+    pub pi_dir: PathBuf,
+    pub maki_dir: PathBuf,
     pub state_dir: PathBuf,
     pub snapshot: PathBuf,
     pub now_ms: i64,
@@ -173,6 +179,8 @@ pub struct Line {
     pub needs_input: bool,
     pub orphan: bool,
     pub duplicate: bool,
+    /// The agent goes on with the session, but its terminal shows another one.
+    pub behind: bool,
     pub rss: Option<u64>,
     pub hook: Option<HookState>,
     pub offline: bool,
@@ -196,6 +204,7 @@ struct Found {
     busy: bool,
     busy_known: bool,
     duplicate: bool,
+    behind: bool,
     archived: bool,
     title: Option<String>,
     tmux: Option<String>,
@@ -218,6 +227,7 @@ impl Found {
             busy: false,
             busy_known: false,
             duplicate: false,
+            behind: false,
             archived: false,
             title: None,
             tmux: None,
@@ -433,6 +443,8 @@ impl<'a> Ctx<'a> {
             codex_dir: agents::config_dir(agents::CODEX),
             gemini_dir: agents::config_dir(agents::GEMINI),
             vibe_dir: agents::config_dir(agents::VIBE),
+            pi_dir: pi::home(),
+            maki_dir: maki::state_dir(),
             snapshot: std::env::var_os("OVERSEER_TMUX_SNAPSHOT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
@@ -1444,6 +1456,8 @@ fn hide_headless(
         // Which runs are alive is unknown, so nothing is dropped for good.
         scanner::partial(agents::CLAUDE);
         scanner::partial(agents::CODEX);
+        scanner::partial(agents::PI);
+        scanner::partial(agents::MAKI);
         return Ok(shown);
     }
     for (task, agent, session) in reg.session_tasks()? {
@@ -1554,6 +1568,16 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             )),
             Some(agents::Transcript::Gemini) => found.extend(gemini_found(ctx, hooks)),
             Some(agents::Transcript::Vibe) => found.extend(vibe_found(ctx, hooks, &vibe_sessions)),
+            Some(agents::Transcript::Pi) => found.extend(bind::found(
+                ctx,
+                &bind::PI,
+                hooks,
+                pi::sessions(&ctx.pi_dir),
+            )),
+            Some(agents::Transcript::Maki) => {
+                let sessions = maki::sessions(&ctx.maki_dir);
+                found.extend(bind::found(ctx, &bind::MAKI, hooks, sessions))
+            }
             None => {}
         }
     }
@@ -1626,10 +1650,11 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .unwrap_or_default();
         let marks = reg.marks(f.agent, &f.key)?;
         let alive = f.alive.is_some();
+        let running = alive || f.behind;
         let (state, held_reason) = apply_marks(
             line_state(
                 f.archived,
-                alive,
+                running,
                 f.busy,
                 f.activity_ms,
                 ctx.now_ms,
@@ -1679,7 +1704,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             cwd_missing: f.cwd.is_empty() || !Path::new(&f.cwd).is_dir(),
             cwd: f.cwd,
             pid,
-            busy: alive && f.busy,
+            busy: running && f.busy,
             busy_known: f.busy_known,
             title: f.title,
             title_override: marks.title_override.clone(),
@@ -1688,8 +1713,9 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             orphan: pane.as_ref().is_some_and(|p| !p.attached),
             pane: pane.map(|p| p.id),
             duplicate: f.duplicate,
+            behind: f.behind,
             pinned: marks.pinned,
-            needs_input: alive && hook.as_ref().is_some_and(|h| h.needs_input),
+            needs_input: running && hook.as_ref().is_some_and(|h| h.needs_input),
             rss,
             hook,
             term_id,
@@ -1721,7 +1747,12 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         let begun = match pid.filter(|_| alive && process.is_none()) {
             Some(p) => {
                 let argvs = argvs.get_or_init(|| ctx.probe.list().into_iter().collect());
-                started_with(&reg, &l, argvs.get(&p).map_or(&[][..], |a| a))?
+                let argv = match l.agent {
+                    // Pi leaves only its name there.
+                    agents::PI => place.agent.is_some().then_some(&place.cmd),
+                    _ => argvs.get(&p),
+                };
+                started_with(&reg, &l, argv.map_or(&[][..], |a| a))?
             }
             None => Started::Unknown,
         };

@@ -660,7 +660,7 @@ paths:
               type: object
               required: [agent, autoApprove]
               properties:
-                agent: { type: string, enum: [claude, codex, gemini, agy, opencode, copilot, cursor] }
+                agent: { type: string, enum: [claude, codex, gemini, agy, opencode, copilot, cursor, vibe, maki] }
                 autoApprove: { type: boolean }
       responses:
         "200": { description: Updated setting and full per-agent settings map }
@@ -2404,7 +2404,7 @@ components:
       type: object
       required: [agent, event, at]
       properties:
-        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor] }
+        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki] }
         event: { type: string, description: "Claude names, or the agent's own (BeforeAgent, AfterAgent, userPromptSubmitted, agentStop, beforeSubmitPrompt, stop, ...) mapped onto them", examples: [SessionStart, UserPromptSubmit, Stop, Notification, PermissionRequest, SessionEnd] }
         at: { type: string, format: date-time }
         sessionId: { type: string }
@@ -2604,7 +2604,7 @@ components:
         description: { type: string }
         project: { type: string, description: Path inside a git repository }
         status: { type: string, enum: [pending, auto], default: pending }
-        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor], default: claude }
+        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki], default: claude }
         rank: { type: number, description: Default the creation time in ms }
         model: { type: string, default: "" }
         effort: { type: string, enum: [low, medium, high, max], description: "Default high, or empty when the resolved profile sets an effort for the agent" }
@@ -2633,7 +2633,7 @@ components:
         title: { type: string, minLength: 1 }
         description: { type: string }
         status: { type: string, enum: [pending, auto, in_testing, merged, completed] }
-        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor] }
+        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki] }
         model: { type: string }
         effort: { type: string, enum: [low, medium, high, max] }
         rank: { type: number }
@@ -2661,7 +2661,7 @@ components:
         description: { type: string }
         project: { type: string }
         status: { type: string, enum: [pending, auto, in_progress, in_testing, merged, completed] }
-        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor] }
+        agent: { type: string, enum: [claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki] }
         model: { type: string }
         effort: { type: string, enum: [low, medium, high, max] }
         station: { type: string }

@@ -129,6 +129,9 @@ fn toml_get(text: &str, wanted: &str) -> Found {
                 .is_some_and(|r| r.is_empty() || r.starts_with('.'))
         };
         if let Some(h) = line.strip_prefix('[') {
+            if !line.ends_with(']') {
+                return Found::Unsure;
+            }
             let name = h.trim_start_matches('[').split(']').next().unwrap_or("");
             table = path_of("", name);
             if line.starts_with("[[") && wanted.starts_with(&format!("{table}.")) {
@@ -172,6 +175,15 @@ fn toml_get(text: &str, wanted: &str) -> Found {
     match lists > 0 || string.is_some() {
         true => Found::Unsure,
         false => out,
+    }
+}
+
+/// Whether the switch `key` of a TOML text is on, which it is when it is not there.
+pub fn grants(text: &str, key: &str) -> bool {
+    match toml_get(text, key) {
+        Found::Missing => true,
+        Found::Value(v) => v == "true",
+        Found::Unsure => false,
     }
 }
 
@@ -604,6 +616,13 @@ mod tests {
     }
 
     #[test]
+    fn a_table_name_that_is_not_closed_makes_the_file_unsure() {
+        assert_eq!(toml_get("[a\nb = true", "a.b"), Found::Unsure);
+        assert!(!grants("[permissions\nrun = true", "permissions.run"));
+        assert!(grants("[permissions] # x\nrun = true", "permissions.run"));
+    }
+
+    #[test]
     fn a_table_is_found_by_its_name() {
         let t = "[profiles.calm]\nmodel = \"o3\"\n[profiles.\"my p\".tools]\nx = 1\n[profiles]\ndot.model = \"o3\"\n";
         for (name, there) in [
@@ -813,7 +832,8 @@ mod tests {
             let level = crate::agents::explicit_level(a.id, &told);
             let read = matches!(a.id, "claude" | "codex" | "gemini");
             assert!(read || !can_ask(a.id) || a.id == "opencode" || level == Some(Level::Ask));
-            assert!(read || effective(a.id, &[], &tmp).is_none(), "{}", a.id);
+            let known = (a.id == "pi").then_some(Level::Permissive);
+            assert!(read || effective(a.id, &[], &tmp) == known, "{}", a.id);
         }
     }
 

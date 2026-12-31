@@ -326,6 +326,10 @@ pub enum Format {
     },
     Flat,
     File,
+    /// A marked block at the top of a file of the user, and a second file it needs.
+    Block {
+        beside: &'static str,
+    },
 }
 
 pub struct Target {
@@ -341,11 +345,13 @@ enum Owned {
     CopilotJson,
     VibeToml,
     Plugin,
+    MakiLua,
 }
 
 enum Root {
     Agent,
     XdgConfig(&'static str),
+    Maki,
 }
 
 struct Spec {
@@ -425,6 +431,24 @@ const SPECS: &[Spec] = &[
         format: Format::File,
         owned: Some(Owned::Plugin),
     },
+    Spec {
+        agent: agents::PI,
+        root: Root::Agent,
+        file: "extensions/overseer.js",
+        events: &[],
+        format: Format::File,
+        owned: Some(Owned::Plugin),
+    },
+    Spec {
+        agent: agents::MAKI,
+        root: Root::Maki,
+        file: "init.lua",
+        events: &[],
+        format: Format::Block {
+            beside: "plugin.toml",
+        },
+        owned: Some(Owned::MakiLua),
+    },
 ];
 
 pub fn hook_file(agent: &str) -> Option<(&'static str, &'static [&'static str])> {
@@ -442,6 +466,7 @@ pub fn targets() -> Vec<Target> {
             let home = match s.root {
                 Root::Agent => crate::agents::config_dir(s.agent),
                 Root::XdgConfig(dir) => config.join(dir),
+                Root::Maki => crate::maki::config_dir(),
             };
             Target {
                 agent: s.agent,
@@ -531,18 +556,193 @@ export default function (amp) {
 }
 "#;
 
+// Pi replaces its own command line: only its extension can still tell what it was started with.
+const PI_SEND: (&str, &str) = (
+    "cwd: process.cwd() }",
+    "cwd: process.cwd(), argv: process.argv.slice(2) }",
+);
+
+const PI_EVENTS: &str = r#"
+export default function (pi) {
+  let running = false;
+  const on = (name, handle) =>
+    pi.on(name, (e, ctx) => {
+      const id = ctx?.sessionManager?.getSessionId?.();
+      if (!id) return;
+      const event = handle(e);
+      if (event) send(ctx.mode === "tui" ? event : "Headless", id);
+    });
+  on("session_start", () => "SessionStart");
+  on("agent_start", () => ((running = true), "UserPromptSubmit"));
+  on("agent_settled", () => ((running = false), "Stop"));
+  on("ui_prompt_start", () => "Elicitation");
+  on("ui_prompt_end", () => (running ? "UserPromptSubmit" : "Stop"));
+  on("session_shutdown", (e) => (e?.reason === "reload" ? "" : "SessionEnd"));
+}
+"#;
+
 pub fn plugin_js(agent: &str, bin: &Path, state_dir: &Path) -> String {
-    let events = if agent == agents::AMP {
-        AMP_EVENTS
-    } else {
-        OPENCODE_EVENTS
+    let (events, send) = match agent {
+        agents::AMP => (AMP_EVENTS, JS_SEND.to_string()),
+        agents::PI => (PI_EVENTS, JS_SEND.replace(PI_SEND.0, PI_SEND.1)),
+        _ => (OPENCODE_EVENTS, JS_SEND.to_string()),
     };
     format!(
-        "const BIN = {};\nconst STATE = {};\nconst AGENT = {};\n{JS_IMPORT}\nconst MARKER = \"{MARKER}\";\n\n{JS_SEND}{events}",
+        "const BIN = {};\nconst STATE = {};\nconst AGENT = {};\n{JS_IMPORT}\nconst MARKER = \"{MARKER}\";\n\n{send}{events}",
         js_str(bin),
         js_str(state_dir),
         Value::String(agent.into()),
     )
+}
+
+const LUA_END: &str = "-- end #overseer-hook\n";
+
+const LUA_EVENTS: &str = r#"pcall(function()
+  local seen, last, doing = false, "", {}
+  local function send(event, session, behind)
+    pcall(function()
+      local id = maki.fn.jobstart({ BIN, "hook", "maki", event, "parent" }, {
+        env = { OVERSEER_STATE_DIR = STATE },
+        stdin = "pipe",
+        stdout = false,
+        stderr = false,
+        scope = "plugin",
+      })
+      if not id then return end
+      maki.fn.chansend(id, '{"session_id":"' .. session .. '","behind":' .. tostring(behind == true) .. "}")
+      maki.fn.chanclose(id, "stdin")
+    end)
+  end
+  local function on(name, handle)
+    maki.api.create_autocmd(name, { callback = function(ev)
+      local d = ev.data or {}
+      if type(d.session_id) == "string" and d.session_id:match("^%w+$") then handle(d) end
+    end })
+  end
+  on("SessionFocusChanged", function(d)
+    seen = true
+    if last ~= d.session_id then
+      last = d.session_id
+      send(doing[last] or "SessionStart", last)
+    end
+  end)
+  on("SessionStatusChanged", function(d)
+    seen = true
+    local event = ({ working = "UserPromptSubmit", needs_input = "PermissionRequest", idle = "Stop" })[d.status]
+    if not event then return end
+    doing[d.session_id] = event ~= "Stop" and event or nil
+    send(event, d.session_id, d.focused == false)
+  end)
+  on("TurnEnd", function(d) if not seen then send("Headless", d.session_id) end end)
+  on("SessionEnd", function(d)
+    doing[d.session_id] = nil
+    if seen then send("SessionEnd", d.session_id, d.session_id ~= last) end
+  end)
+end)
+"#;
+
+const MAKI_GRANTS: &str =
+    "# Written by Overseer. Remove this line to keep the file when Overseer is uninstalled.
+[permissions]
+run = true
+fs_read = false
+fs_write = false
+net = false
+env = false
+agent = false
+session_read = false
+session_write = false
+session_settings = false
+input = false
+";
+
+fn maki_lua(bin: &Path, state_dir: &Path) -> String {
+    let events = LUA_EVENTS.replacen("BIN", &js_str(bin), 1).replacen(
+        "STATE }",
+        &format!("{} }}", js_str(state_dir)),
+        1,
+    );
+    format!("-- begin {MARKER}, written by Overseer\n{events}{LUA_END}")
+}
+
+/// `text` without the blocks of Overseer, and whether it had one. None when one is not whole.
+fn without_block(text: &str) -> Option<(String, bool)> {
+    let begin = format!("-- begin {MARKER}");
+    let end = LUA_END.trim_end();
+    let (mut own, mut had, mut rest) = (String::new(), false, text);
+    loop {
+        let (from, to) = match (rest.find(&begin), rest.find(end)) {
+            (None, None) => return Some((own + rest, had)),
+            (Some(from), Some(to)) if from < to => (from, to),
+            _ => return None,
+        };
+        if rest[from + begin.len()..to].contains(&begin) {
+            return None;
+        }
+        own.push_str(&rest[..from]);
+        rest = &rest[to + end.len()..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+        had = true;
+    }
+}
+
+/// The link on the way to a file of an agent, from the home folder on.
+fn linked(t: &Target) -> Option<PathBuf> {
+    let home = crate::home();
+    let ours = |p: &&Path| p.starts_with(&t.home) || *p != home && p.starts_with(&home);
+    let mut at = t.path.ancestors().take_while(ours);
+    at.find(|p| p.is_symlink()).map(Path::to_path_buf)
+}
+
+fn plan_block(
+    t: &Target,
+    beside: &str,
+    text: Option<String>,
+    uninstall: bool,
+    block: &str,
+) -> Result<Planned, String> {
+    let shown = t.path.display();
+    let side = t.path.with_file_name(beside);
+    if side.is_symlink() {
+        return Err(format!("{} is a link; not touching it", side.display()));
+    }
+    let before_text = text.clone().unwrap_or_default();
+    let (own, had) = without_block(&before_text)
+        .ok_or_else(|| format!("{shown} holds half of Overseer's block; not touching it"))?;
+    let grants = match std::fs::read_to_string(&side) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", side.display())),
+    };
+    let written = grants.as_deref() == Some(MAKI_GRANTS);
+    let companion = match (uninstall, &grants) {
+        (true, _) if written && had => Some((side, None)),
+        (true, _) => None,
+        (false, None) => Some((side, Some(MAKI_GRANTS))),
+        (false, Some(g)) if !crate::approval_cfg::grants(g, "permissions.run") => {
+            return Err(format!(
+                "{} does not grant `run`, which the hooks need; not touching it",
+                side.display()
+            ))
+        }
+        (false, Some(_)) => None,
+    };
+    let after_text = match uninstall {
+        true if had && own.trim().is_empty() => String::new(),
+        true => own,
+        false => format!("{block}{own}"),
+    };
+    Ok(Planned {
+        before: None,
+        existed: text.is_some(),
+        before_text,
+        after: Value::Null,
+        after_text,
+        ours: vec![],
+        owned: true,
+        shared: true,
+        companion,
+    })
 }
 
 pub fn vibe_toml(bin: &Path, state_dir: &Path, events: &[&str]) -> String {
@@ -582,6 +782,7 @@ fn owned_text(t: &Target, bin: &Path, state_dir: &Path) -> String {
         Owned::CopilotJson => copilot_json(bin, state_dir, t.events),
         Owned::VibeToml => vibe_toml(bin, state_dir, t.events),
         Owned::Plugin => plugin_js(t.agent, bin, state_dir),
+        Owned::MakiLua => maki_lua(bin, state_dir),
     }
 }
 
@@ -593,13 +794,20 @@ pub struct Planned {
     pub after_text: String,
     pub ours: Vec<String>,
     pub owned: bool,
+    /// The file also holds what the user wrote.
+    pub shared: bool,
+    /// A second file to write, or to remove.
+    pub companion: Option<(PathBuf, Option<&'static str>)>,
 }
 
 impl Planned {
     pub fn changed(&self) -> bool {
+        if self.companion.is_some() {
+            return true;
+        }
         if self.owned {
             return if self.after_text.is_empty() {
-                self.existed
+                self.existed && !(self.shared && self.before_text.is_empty())
             } else {
                 !self.existed || self.before_text != self.after_text
             };
@@ -621,12 +829,20 @@ pub fn installed(t: &Target) -> bool {
 }
 
 pub fn plan(t: &Target, uninstall: bool, bin: &Path, state_dir: &Path) -> Result<Planned, String> {
+    if [agents::PI, agents::MAKI].contains(&t.agent) {
+        if let Some(p) = linked(t) {
+            return Err(format!("{} is a link; not touching it", p.display()));
+        }
+    }
     let text = match std::fs::read_to_string(&t.path) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", t.path.display())),
     };
     let existed = text.is_some();
+    if let Format::Block { beside } = t.format {
+        return plan_block(t, beside, text, uninstall, &owned_text(t, bin, state_dir));
+    }
     if t.format == Format::File {
         let after_text = if uninstall {
             String::new()
@@ -647,6 +863,8 @@ pub fn plan(t: &Target, uninstall: bool, bin: &Path, state_dir: &Path) -> Result
             after_text,
             ours: vec![],
             owned: true,
+            shared: false,
+            companion: None,
         });
     }
     let before: Option<Value> = match &text {
@@ -681,7 +899,7 @@ pub fn plan(t: &Target, uninstall: bool, bin: &Path, state_dir: &Path) -> Result
                     .map_or(default, |(_, timeout)| *timeout)
             })
         }
-        (false, Format::File) => unreachable!(),
+        (false, Format::File | Format::Block { .. }) => unreachable!(),
     };
     let ours = if uninstall {
         vec![]
@@ -696,6 +914,8 @@ pub fn plan(t: &Target, uninstall: bool, bin: &Path, state_dir: &Path) -> Result
         after,
         ours,
         owned: false,
+        shared: false,
+        companion: None,
     })
 }
 
@@ -771,6 +991,17 @@ pub fn write(
     stamp: &str,
 ) -> Result<Option<PathBuf>, String> {
     if p.owned {
+        let kept = match p.shared && p.existed && !stamp.is_empty() {
+            true => Some(backup(&t.path, state_dir, stamp)?),
+            false => None,
+        };
+        match &p.companion {
+            Some((side, Some(text))) => atomic_write(side, text)?,
+            Some((side, None)) => {
+                std::fs::remove_file(side).map_err(|e| format!("{}: {e}", side.display()))?
+            }
+            None => {}
+        }
         if p.after_text.is_empty() {
             if p.existed {
                 std::fs::remove_file(&t.path).map_err(|e| format!("{}: {e}", t.path.display()))?;
@@ -778,7 +1009,7 @@ pub fn write(
         } else {
             atomic_write(&t.path, &p.after_text)?;
         }
-        return Ok(None);
+        return Ok(kept);
     }
     let original = p.before.clone().unwrap_or_else(|| json!({}));
     validate(&original, p.after_text.as_bytes(), &p.ours)?;
@@ -1111,7 +1342,10 @@ mod tests {
         for s in SPECS {
             let a = crate::agents::get(s.agent)
                 .unwrap_or_else(|| panic!("spec for unknown agent {}", s.agent));
-            let want = if s.owned.is_some_and(|o| matches!(o, Owned::Plugin)) {
+            let want = if s
+                .owned
+                .is_some_and(|o| matches!(o, Owned::Plugin | Owned::MakiLua))
+            {
                 Hooks::Plugin
             } else {
                 Hooks::Native
@@ -1142,12 +1376,20 @@ mod tests {
                 ("copilot", "hooks"),
                 ("cursor", "hooks"),
                 ("vibe", "hooks"),
+                ("pi", "plugin"),
+                ("maki", "plugin"),
                 ("shell", "polling"),
             ]
         );
         assert_eq!(note("codex"), Some(crate::agents::CODEX_TRUST));
         assert!(note("amp").unwrap().starts_with("Amp has no"));
         assert!(note("agy").unwrap().starts_with("No stable hook file"));
+        for never in ["pi", "maki"] {
+            assert!(
+                note(never).unwrap().contains("without asking")
+                    || note(never).unwrap().contains("never asks")
+            );
+        }
         for none in ["claude", "gemini", "copilot", "opencode", "shell"] {
             assert_eq!(note(none), None, "{none}");
         }
@@ -1385,6 +1627,108 @@ mod tests {
         let mut codex = targets().into_iter().find(|t| t.agent == "codex").unwrap();
         codex.path = path;
         codex
+    }
+
+    fn maki_in(d: &Path) -> Target {
+        let mut t = targets().into_iter().find(|t| t.agent == "maki").unwrap();
+        t.path = d.join("init.lua");
+        t.home = d.to_path_buf();
+        t
+    }
+
+    #[test]
+    fn the_hooks_of_maki_go_next_to_what_the_user_wrote_and_leave_it_as_it_was() {
+        let d = dir("maki");
+        let t = [maki_in(&d)];
+        let (init, grants) = (d.join("init.lua"), d.join("plugin.toml"));
+        let text = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        std::fs::write(&init, "maki.setup({})\n").unwrap();
+        let o = go(&t, Mode::Install, Path::new("/s b"), &d);
+        assert!(o[0].written && o[0].backup.is_some(), "{o:?}");
+        assert!(text(&init).starts_with("-- begin") && text(&init).ends_with("maki.setup({})\n"));
+        assert!(text(&init).contains(r#""/s b""#));
+        assert!(text(&grants).contains("run = true"));
+        assert!(!go(&t, Mode::Install, Path::new("/s b"), &d)[0].changed);
+        assert!(go(&t, Mode::Repair, Path::new("/new"), &d)[0].written);
+        assert_eq!(text(&init).matches("-- begin").count(), 1);
+        assert!(go(&t, Mode::Uninstall, Path::new("/new"), &d)[0].written);
+        assert_eq!(text(&init), "maki.setup({})\n");
+        assert!(!grants.exists());
+
+        std::fs::remove_file(&init).unwrap();
+        std::fs::write(&grants, "[permissions]\nnet = false\n").unwrap();
+        assert!(go(&t, Mode::Install, Path::new("/sb"), &d)[0].written);
+        assert!(go(&t, Mode::Uninstall, Path::new("/sb"), &d)[0].written);
+        assert!(!init.exists());
+        assert_eq!(text(&grants), "[permissions]\nnet = false\n");
+    }
+
+    #[test]
+    fn the_hooks_of_maki_are_not_forced_on_the_user() {
+        let d = dir("maki-refused");
+        let t = [maki_in(&d)];
+        let refused = |why: &str| {
+            let o = go(&t, Mode::Install, Path::new("/sb"), &d);
+            assert!(!o[0].written);
+            assert!(o[0].error.as_deref().unwrap().contains(why), "{o:?}");
+        };
+        std::fs::write(d.join("plugin.toml"), "[permissions]\nrun = false\n").unwrap();
+        refused("does not grant `run`");
+        std::fs::remove_file(d.join("plugin.toml")).unwrap();
+        std::fs::write(d.join("plugin.toml"), "[permissions\nrun = true\n").unwrap();
+        refused("does not grant `run`");
+        std::fs::remove_file(d.join("plugin.toml")).unwrap();
+        let whole = format!("-- begin {MARKER}\nx\n{LUA_END}");
+        for half in [
+            format!("-- begin {MARKER}\nx\n"),
+            format!("x\n{LUA_END}"),
+            format!("-- begin {MARKER}\nx\nmine()\n{whole}"),
+            format!("{whole}mine()\nx\n{LUA_END}"),
+        ] {
+            std::fs::write(d.join("init.lua"), &half).unwrap();
+            refused("half of Overseer's block");
+            let o = go(&t, Mode::Uninstall, Path::new("/sb"), &d);
+            assert!(o[0].error.is_some(), "{half}");
+            assert_eq!(std::fs::read_to_string(d.join("init.lua")).unwrap(), half);
+        }
+        let twice = format!("one()\n{whole}two()\n{whole}three()\n");
+        let own = "one()\ntwo()\nthree()\n".to_string();
+        assert_eq!(without_block(&twice), Some((own, true)));
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(d.join("init.lua")).unwrap();
+            std::fs::write(d.join("dot.lua"), "mine").unwrap();
+            std::os::unix::fs::symlink(d.join("dot.lua"), d.join("init.lua")).unwrap();
+            refused("is a link");
+            assert_eq!(std::fs::read_to_string(d.join("dot.lua")).unwrap(), "mine");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_linked_folder_of_pi_or_maki() {
+        let d = dir("linked");
+        let dots = d.join("dots");
+        std::fs::create_dir_all(&dots).unwrap();
+        std::os::unix::fs::symlink(&dots, d.join("maki")).unwrap();
+        let mut pi = targets().into_iter().find(|t| t.agent == "pi").unwrap();
+        pi.home = d.join("agent");
+        pi.path = pi.home.join("extensions/overseer.js");
+        std::fs::create_dir_all(&pi.home).unwrap();
+        std::os::unix::fs::symlink(&dots, pi.home.join("extensions")).unwrap();
+        for t in [maki_in(&d.join("maki")), pi] {
+            let o = go(&[t], Mode::Install, Path::new("/sb"), &d);
+            assert!(o[0].error.as_deref().unwrap().contains("is a link"));
+        }
+        assert_eq!(std::fs::read_dir(&dots).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_extension_of_pi_sends_its_options() {
+        let js = plugin_js("pi", Path::new("/sb"), Path::new("/s"));
+        assert!(js.contains("argv: process.argv.slice(2)") && js.contains("\"Headless\""));
+        let other = plugin_js("amp", Path::new("/sb"), Path::new("/s"));
+        assert!(!other.contains("argv:"));
     }
 
     #[test]

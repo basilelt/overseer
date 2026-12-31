@@ -53,6 +53,10 @@ describe('slash commands', () => {
     const vibe = commandsFor('vibe', [{ name: '/review', description: 'skill', source: 'user' }]).map((c) => c.name);
     expect(vibe).toEqual(expect.arrayContaining(['/review', '/compact', '/rewind', '/branch']));
     expect(vibe).not.toContain('/approvals');
+    const pi = commandsFor('pi', [{ name: '/skill:review', description: 'skill', source: 'user' }]).map((c) => c.name);
+    expect(pi).toEqual(expect.arrayContaining(['/skill:review', '/tree', '/thinking']));
+    expect(commandsFor('maki', []).map((c) => c.name)).toEqual(expect.arrayContaining(['/btw', '/yolo']));
+    expect(pi).not.toContain('/yolo');
     expect(commandsFor('claude', [{ name: '/clear', description: 'mine', source: 'project' }]).filter((c) => c.name === '/clear')).toHaveLength(1);
   });
 

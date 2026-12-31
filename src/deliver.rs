@@ -123,6 +123,9 @@ pub fn line_term(l: &Line) -> Option<Arc<Term>> {
 }
 
 pub fn channel(l: &Line) -> Option<Channel> {
+    if l.behind {
+        return None;
+    }
     match (line_term(l), &l.pane) {
         (Some(t), _) => Some(Channel::Term(t)),
         (None, Some(p)) => Some(Channel::Pane(p.clone())),
@@ -405,6 +408,11 @@ static HINTS: Mutex<Vec<(&'static str, String)>> = Mutex::new(vec![]);
 // The hint an agent shows in an empty input box is not always dim. What the box holds while
 // nothing was typed is that hint, so it is remembered and not taken for a draft later.
 fn has_draft(ch: &Channel, a: &Agent, screen: &str) -> bool {
+    if crate::hold::has_framed_box(a.id) {
+        if let Some(t) = crate::hold::framed(screen) {
+            return !t.is_empty();
+        }
+    }
     let typed = crate::hold::input_text(screen);
     let loose = matches!(ch, Channel::Term(t) if t.unsent_loose());
     let mut hints = HINTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1547,6 +1555,34 @@ take() { rd >/dev/null; echo "$a" >> got; }
         f.wait_got("user: delete the\n", 5);
         assert_eq!(f.send(ONE), Ok(()));
         f.wait_got(&format!("user: delete the\n{ONE}\n"), 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_that_ctrl_u_does_not_delete_is_left_alone_in_pi_and_maki() {
+        let grey = "\\033[38;5;250m";
+        for (agent, name, hint, mark) in [
+            ("pi", "pi-draft", "", ""),
+            ("maki", "maki-draft", "Ask maki to tidy up...", "❯ "),
+        ] {
+            let draw = format!(
+                "p() {{ printf '\\033[2J\\033[H%s\\n{grey}{mark}%s\\033[0m\\n%s\\nstatus\\n' \"$r\" \"$1\" \"$r\"; }}"
+            );
+            let f = Fake::of(
+                agent,
+                name,
+                &format!("{draw}; p '{hint}'; a=$(rd); p \"$a\"; rd >/dev/null; p \"$a\"; take"),
+            );
+            wait_screen(&f.t, "status");
+            assert_eq!(held(&f.ch(), None), None, "{agent}");
+            f.t.input(b"delete the").unwrap();
+            wait_screen(&f.t, "delete the");
+            f.t.input(b"\x15").unwrap();
+            assert_eq!(f.t.unsent(), Some(0), "{agent}");
+            let full = Err(SendError::NotReady(BOX_FULL));
+            assert_eq!(f.send(ONE), full, "{agent}");
+            assert_eq!(f.got(), "", "{agent}");
+        }
     }
 
     #[cfg(unix)]

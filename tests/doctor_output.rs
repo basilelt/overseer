@@ -45,6 +45,8 @@ fn lines(base: &Path, home: &Path, probe: &Nobody) -> Vec<String> {
         codex_dir: home.join(".codex"),
         gemini_dir: home.join(".gemini"),
         vibe_dir: home.join(".vibe"),
+        pi_dir: home.join(".pi"),
+        maki_dir: home.join("maki"),
         state_dir: base.join("state"),
         snapshot: base.join("snapshot.json"),
         now_ms: 0,

@@ -123,7 +123,40 @@ export const VIBE_BUILTINS = b([
   ['/status', 'Show session stats'],
 ]);
 
-const BUILTINS: Record<string, SlashCommand[]> = { codex: CODEX_BUILTINS, gemini: GEMINI_BUILTINS, vibe: VIBE_BUILTINS };
+export const PI_BUILTINS = b([
+  ['/clone', 'Copy the session into a new one'],
+  ['/compact', 'Summarize the context'],
+  ['/copy', 'Copy the last reply'],
+  ['/export', 'Export the session'],
+  ['/fork', 'Start a new session from an earlier message'],
+  ['/hotkeys', 'Show the keyboard shortcuts'],
+  ['/model', 'Choose the model'],
+  ['/name', 'Name the session'],
+  ['/new', 'Start a new session'],
+  ['/reload', 'Reload extensions, skills and prompts'],
+  ['/resume', 'Resume a session'],
+  ['/session', 'Show session stats'],
+  ['/settings', 'Open the settings'],
+  ['/thinking', 'Choose the thinking level'],
+  ['/tree', 'Go back to an earlier message'],
+]);
+
+export const MAKI_BUILTINS = b([
+  ['/btw', 'Ask on the side, without changing the session'],
+  ['/cd', 'Change the folder'],
+  ['/compact', 'Summarize the context'],
+  ['/fork', 'Copy the session into a new one'],
+  ['/help', 'Show help'],
+  ['/mcp', 'Manage MCP servers'],
+  ['/model', 'Choose the model'],
+  ['/new', 'Start a new session'],
+  ['/permissions', 'Manage permissions'],
+  ['/thinking', 'Choose the thinking level'],
+  ['/usage', 'Show tokens and cost'],
+  ['/yolo', 'Stop asking for approval'],
+]);
+
+const BUILTINS: Record<string, SlashCommand[]> = { codex: CODEX_BUILTINS, gemini: GEMINI_BUILTINS, vibe: VIBE_BUILTINS, pi: PI_BUILTINS, maki: MAKI_BUILTINS };
 
 export function commandsFor(agent: string, custom: CustomCommand[]): SlashCommand[] {
   const base = BUILTINS[agent] ?? CLAUDE_BUILTINS;

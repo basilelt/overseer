@@ -29,6 +29,10 @@ describe('installScript', () => {
     expect(installScript('rtk', 'codex')!.endsWith('rtk init -g --codex')).toBe(true);
     expect(installScript('rtk', 'cursor')!.endsWith('rtk init -g --agent cursor')).toBe(true);
     expect(installScript('rtk', 'vibe')!.endsWith('rtk init -g --agent vibe')).toBe(true);
+    expect(installScript('rtk', 'pi')!.endsWith('rtk init -g --agent pi')).toBe(true);
+    expect(installScript('ponytail', 'pi')).toContain(' -a pi -y');
+    expect(installScript('rtk', 'maki')).not.toContain('rtk init');
+    expect(installScript('ponytail', 'maki')).toBeNull();
   });
 
   it('returns null where a tool has no install route', () => {

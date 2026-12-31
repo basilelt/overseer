@@ -12,6 +12,8 @@ const NAMES: Record<string, string> = {
   copilot: 'Copilot CLI',
   cursor: 'Cursor Agent',
   vibe: 'Mistral Vibe',
+  pi: 'Pi',
+  maki: 'Maki',
   shell: 'Shell',
 };
 

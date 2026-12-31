@@ -70,6 +70,7 @@ struct State {
     meter: Meter,
     spend: Spend,
     turn_model: Option<String>,
+    file: u64,
 }
 
 type Cache = Mutex<HashMap<PathBuf, (u64, State)>>;
@@ -104,6 +105,8 @@ pub fn find_transcript(
         Transcript::Codex => codex_dir,
         Transcript::Gemini => gemini_dir,
         Transcript::Vibe => return crate::vibe::find(&crate::vibe::home(), session_id),
+        Transcript::Pi => return crate::pi::find(&crate::pi::home(), session_id),
+        Transcript::Maki => return crate::maki::find(&crate::maki::state_dir(), session_id),
     };
     let key = (base.join(agent), session_id.to_string());
     let known = located()
@@ -136,7 +139,7 @@ fn locate(base: &Path, kind: Transcript, session_id: &str) -> Option<PathBuf> {
             find_rollout(&base.join("sessions"), &format!("-{session_id}.jsonl"), 4)
         }
         Transcript::Gemini => crate::gemini::find(base, session_id),
-        Transcript::Vibe => None,
+        Transcript::Vibe | Transcript::Pi | Transcript::Maki => None,
     }
 }
 
@@ -257,8 +260,13 @@ fn with_state<R>(agent: &str, path: &Path, f: impl FnOnce(&State) -> R) -> Optio
     let slot = cache
         .entry(path.to_path_buf())
         .or_insert_with(|| (0, State::default()));
-    if len < slot.0 {
+    let id = match kind {
+        Some(Transcript::Maki) => crate::follow::file_id(path),
+        _ => 0,
+    };
+    if len < slot.0 || id != slot.1.file {
         *slot = (0, State::default());
+        slot.1.file = id;
     }
     if path.extension().is_some_and(|e| e == "json") {
         if len != slot.0 {
@@ -297,6 +305,13 @@ thread_local! {
 }
 
 pub fn spend(agent: &str, path: &Path) -> Option<Spend> {
+    if crate::agents::transcript_of(agent) == Some(Transcript::Maki) {
+        let mut s = with_state(agent, &crate::maki::ledger(path), |st| st.spend.clone())?;
+        // Its sub-agents write in the same list, so the last model there need not be its own.
+        s.model = with_state(agent, path, |st| st.model.clone()).flatten();
+        s.switches.clear();
+        return Some(s).filter(|s| !s.models.is_empty());
+    }
     let mut out: Option<Spend> = None;
     let files = transcripts(path);
     for (i, f) in files.iter().enumerate() {
@@ -322,7 +337,7 @@ pub fn spend(agent: &str, path: &Path) -> Option<Spend> {
 pub fn effort_of(args: &[String]) -> Option<String> {
     args.iter().enumerate().find_map(|(i, a)| {
         let v = match a.as_str() {
-            "--effort" | "--reasoning-effort" => args.get(i + 1)?.as_str(),
+            "--effort" | "--reasoning-effort" | "--thinking" => args.get(i + 1)?.as_str(),
             _ => a
                 .strip_prefix("--effort=")
                 .or_else(|| a.strip_prefix("model_reasoning_effort="))?,
@@ -537,7 +552,84 @@ impl State {
         match kind {
             Some(Transcript::Codex) => self.codex(v, ts),
             Some(Transcript::Gemini) => self.gemini(v, ts),
+            Some(Transcript::Pi) => self.pi(v, ts),
+            Some(Transcript::Maki) => self.maki(v),
             Some(Transcript::Claude) | Some(Transcript::Vibe) | None => self.claude(v, ts),
+        }
+    }
+
+    fn call(&mut self, id: &str, name: &str, input: &Value, ts: i64) {
+        let (known, said) = crate::chat::pi::as_claude(name, input);
+        let (name, input) = match known {
+            "" => (name, input),
+            known => (known, &said),
+        };
+        self.claude_tool(&json!({"id": id, "name": name, "input": input}), ts);
+    }
+
+    fn pi(&mut self, v: &Value, ts: i64) {
+        let m = &v["message"];
+        match (v["type"].as_str(), m["role"].as_str()) {
+            (Some("session_info"), _) => {
+                self.summary = v["name"].as_str().map(str::to_string);
+            }
+            (Some("model_change"), _) => keep(&mut self.model, &v["modelId"]),
+            (Some("thinking_level_change"), _) => keep(&mut self.spend.effort, &v["thinkingLevel"]),
+            (Some("message"), Some("user")) => {
+                let (text, images) = crate::chat::said(&m["content"], true);
+                self.prompt(&text, images, true);
+                self.last_prompt = crate::naming::clean_typed(&text).or(self.last_prompt.take());
+            }
+            (Some("message"), Some("assistant")) => {
+                keep(&mut self.model, &m["model"]);
+                for c in m["content"].as_array().into_iter().flatten() {
+                    let s = |k: &str| c[k].as_str().unwrap_or("");
+                    match c["type"].as_str() {
+                        Some("text") => self.text(s("text")),
+                        Some("toolCall") => self.call(s("id"), s("name"), &c["arguments"], ts),
+                        _ => {}
+                    }
+                }
+            }
+            (Some("message"), Some("toolResult")) => {
+                let call = m["toolCallId"].as_str().unwrap_or("");
+                self.finish(call, m["isError"] == true, ts)
+            }
+            _ => {}
+        }
+    }
+
+    fn maki(&mut self, v: &Value) {
+        let d = &v["d"];
+        let ts = d["created_at"].as_i64().unwrap_or(self.last_ts);
+        self.last_ts = self.last_ts.max(ts);
+        let sub = v["t"] == "sub_msg";
+        match v["t"].as_str() {
+            Some("header") => {
+                let model = v["model"].as_str().and_then(|m| m.rsplit('/').next());
+                self.model = model.map(str::to_string);
+            }
+            Some("meta") => keep(&mut self.summary, &v["title"]),
+            Some("msg" | "sub_msg") if !crate::maki::hidden(d) => {
+                if d["role"] == "user" && !sub {
+                    let (text, images) = crate::chat::said(&d["content"], true);
+                    self.prompt(&text, images, true);
+                    self.last_prompt =
+                        crate::naming::clean_typed(&text).or(self.last_prompt.take());
+                }
+                for c in d["content"].as_array().into_iter().flatten() {
+                    let s = |k: &str| c[k].as_str().unwrap_or("");
+                    match c["type"].as_str() {
+                        Some("text") if d["role"] == "assistant" && !sub => self.text(s("text")),
+                        Some("tool_use") => self.call(s("id"), s("name"), &c["input"], ts),
+                        Some("tool_result") => {
+                            self.finish(s("tool_use_id"), c["is_error"] == true, ts)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1935,5 +2027,42 @@ mod tests {
             spend_json(&s, &v(&["claude", "--effort", "max"]))["effort"],
             "max"
         );
+    }
+
+    #[test]
+    fn recorded_sessions_of_pi_and_maki_fill_the_work_log_and_the_cost() {
+        let pi = Path::new("tests/fixtures/pi/session.jsonl");
+        let maki = Path::new("tests/fixtures/maki/CiZz9LS4YpqDj6PgdqZAX.jsonl");
+        let kinds = |v: &Value| -> Vec<String> {
+            let log = v["workLog"].as_array().unwrap().iter();
+            log.map(|e| {
+                format!(
+                    "{} {}",
+                    e["kind"].as_str().unwrap(),
+                    e["state"].as_str().unwrap()
+                )
+            })
+            .collect()
+        };
+        let v = activity("pi", pi, None).unwrap();
+        assert_eq!(kinds(&v), ["bash done"]);
+        assert_eq!(
+            (&v["title"], &v["lastPrompt"]),
+            (&json!("RUN sleep 3"), &json!("RUN sleep 3"))
+        );
+        let v = activity("maki", maki, None).unwrap();
+        assert_eq!(kinds(&v), ["bash done", "other done", "other done"]);
+        assert_eq!(v["title"], "RUN touch x9");
+
+        let s = spend("pi", pi).unwrap();
+        assert_eq!(
+            (s.model.as_deref(), s.effort.as_deref()),
+            (Some("fake-1"), Some("low"))
+        );
+        assert_eq!(s.total().1, Some(0.0037));
+        let s = spend("maki", maki).unwrap();
+        assert_eq!(s.model.as_deref(), Some("fake-1"));
+        assert_eq!(s.total().0.input, 4200);
+        assert_eq!(s.total().1, Some(0.0111));
     }
 }

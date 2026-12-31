@@ -108,7 +108,8 @@ pub fn sessions(gemini_dir: &Path) -> Vec<Session> {
             .or_else(|| roots.get(&slug).cloned());
         for f in files.flatten() {
             let path = f.path();
-            if !f.file_name().to_str().is_some_and(is_session_file) {
+            let file = f.file_type().is_ok_and(|t| t.is_file() || t.is_symlink());
+            if !file || !f.file_name().to_str().is_some_and(is_session_file) {
                 continue;
             }
             let mtime = mtime_ms(&path);
