@@ -9,6 +9,13 @@ pub struct Registry {
     pub conn: Connection,
 }
 
+/// The task a session works for, empty for a session of the user's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Home {
+    pub task: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Default, Clone)]
 pub struct Marks {
     pub id: Option<String>,
@@ -24,8 +31,6 @@ pub struct Marks {
     pub workspace_id: Option<String>,
     pub hold_pending: bool,
     pub held_at: Option<String>,
-    /// The task the session works for, or an empty string for a session of the user's own.
-    pub task_id: Option<String>,
     pub first_seen_ms: Option<i64>,
     pub notes: Vec<serde_json::Value>,
 }
@@ -86,6 +91,13 @@ CREATE TABLE IF NOT EXISTS hook_state (
 CREATE TABLE IF NOT EXISTS kept_sessions (
   agent TEXT NOT NULL,
   session_id TEXT NOT NULL,
+  PRIMARY KEY (agent, session_id)
+);
+CREATE TABLE IF NOT EXISTS session_home (
+  agent TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  launch_args TEXT NOT NULL,
   PRIMARY KEY (agent, session_id)
 );
 CREATE TABLE IF NOT EXISTS spool_offsets (
@@ -196,7 +208,6 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("workspaces", "parent_id", "TEXT"),
     ("lines", "hold_pending", "INTEGER NOT NULL DEFAULT 0"),
     ("lines", "held_at", "TEXT"),
-    ("lines", "task_id", "TEXT"),
     ("lines", "notes", "TEXT"),
     ("tasks", "rank", "REAL"),
     ("tasks", "origin", "TEXT"),
@@ -359,7 +370,7 @@ impl Registry {
         self.conn
             .query_row(
                 "SELECT id, ticket_override, pinned, held_by_user, closed_at IS NOT NULL, launch_args,
-                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes, task_id, first_seen_at
+                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes, first_seen_at
                  FROM lines WHERE agent = ?1 AND session_id = ?2",
                 params![agent, session_id],
                 |r| {
@@ -379,8 +390,7 @@ impl Registry {
                         workspace_id: r.get(10)?,
                         hold_pending: r.get(11)?,
                         held_at: r.get(12)?,
-                        task_id: r.get(14)?,
-                        first_seen_ms: crate::util::parse_rfc3339(&r.get::<_, String>(15)?),
+                        first_seen_ms: crate::util::parse_rfc3339(&r.get::<_, String>(14)?),
                         notes: crate::notes::parse(r.get::<_, Option<String>>(13)?.as_deref()),
                     })
                 },
@@ -433,46 +443,57 @@ impl Registry {
             .ok()
     }
 
-    /// The line that began with a session or shows it now.
-    pub fn line_of_session(&self, agent: &str, session: &str) -> Option<String> {
+    /// Whom a session belongs to, and the arguments it was last started with.
+    pub fn home(&self, agent: &str, session: &str) -> Option<Home> {
+        self.conn
+            .prepare_cached(
+                "SELECT task_id, launch_args FROM session_home WHERE agent = ?1 AND session_id = ?2",
+            )
+            .and_then(|mut q| {
+                q.query_row([agent, session], |r| {
+                    let args: String = r.get(1)?;
+                    Ok(Home {
+                        task: r.get(0)?,
+                        args: serde_json::from_str(&args).unwrap_or_default(),
+                    })
+                })
+            })
+            .ok()
+    }
+
+    pub fn set_home(&self, agent: &str, session: &str, h: &Home) -> Result<(), String> {
+        let args = serde_json::to_string(&h.args).unwrap_or_default();
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO session_home (agent, session_id, task_id, launch_args)
+                 VALUES (?1, ?2, ?3, ?4)",
+                [agent, session, &h.task, &args],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The line that began with a session, and when it was first seen.
+    pub fn line_begun_with(&self, agent: &str, session: &str) -> Option<(String, Option<i64>)> {
         self.conn
             .query_row(
-                "SELECT id FROM lines WHERE agent = ?1 AND (session_id = ?2 OR session_now = ?2)
-                 ORDER BY session_id = ?2 DESC LIMIT 1",
+                "SELECT id, first_seen_at FROM lines WHERE agent = ?1 AND session_id = ?2",
                 [agent, session],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
             )
+            .map(|(id, at)| (id, crate::util::parse_rfc3339(&at)))
             .ok()
     }
 
-    /// The line a session belongs to when it is only opened in another one, with its launch
-    /// arguments. A session that began in the line (/clear) is the line's own.
-    pub fn opened_from(&self, line: &str) -> Option<(String, Vec<String>)> {
+    /// Agent, first session and session shown now of a line.
+    pub fn shown_by(&self, line: &str) -> Option<(String, String, String)> {
         self.conn
             .query_row(
-                "SELECT o.id, o.launch_args FROM lines l
-                 JOIN lines o ON o.agent = l.agent AND o.session_id = l.session_now AND o.id != l.id
-                 WHERE l.id = ?1 AND (o.task_id IS NOT NULL OR o.first_seen_at < l.first_seen_at
-                   OR o.id IN (SELECT line_id FROM tasks
-                     WHERE line_id IS NOT NULL AND IFNULL(origin, '') != 'session'))",
+                "SELECT agent, session_id, COALESCE(session_now, session_id) FROM lines WHERE id = ?1",
                 [line],
-                |r| {
-                    let args: Option<String> = r.get(1)?;
-                    let args = args.and_then(|a| serde_json::from_str(&a).ok());
-                    Ok((r.get(0)?, args.unwrap_or_default()))
-                },
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .ok()
-    }
-
-    pub fn is_own(&self, line: &str) -> bool {
-        self.conn
-            .query_row(
-                "SELECT task_id = '' FROM lines WHERE id = ?1",
-                [line],
-                |r| r.get::<_, Option<bool>>(0),
-            )
-            .is_ok_and(|own| own == Some(true))
     }
 
     pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
@@ -627,7 +648,6 @@ impl Registry {
             "hold_pending" => "UPDATE lines SET hold_pending = COALESCE(?2, 0) WHERE id = ?1",
             "held_at" => "UPDATE lines SET held_at = ?2 WHERE id = ?1",
             "env_ref" => "UPDATE lines SET env_ref = ?2 WHERE id = ?1",
-            "task_id" => "UPDATE lines SET task_id = ?2 WHERE id = ?1",
             "title_override" => "UPDATE lines SET title_override = ?2 WHERE id = ?1",
             "workspace_id" => "UPDATE lines SET workspace_id = ?2 WHERE id = ?1",
             "state" => "UPDATE lines SET state = ?2 WHERE id = ?1",
@@ -904,31 +924,76 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_in_the_terminal_of_a_task_keeps_belonging_to_it() {
+    fn a_line_works_for_the_task_of_the_session_it_shows() {
         let dir = std::env::temp_dir().join(format!("sb-reg-task-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let reg = Registry::open(&dir).unwrap();
+        let show = |key: &str, now: &str, at: i64| {
+            let line = Line {
+                agent: "claude",
+                key: key.into(),
+                session_id: now.into(),
+                state: "idle",
+                ..Default::default()
+            };
+            reg.upsert_line(&line, Some(&vec![]), None, at).unwrap().0
+        };
+        let task_of = |line: &str| {
+            let t = crate::tasks::of_line(&reg, line).unwrap();
+            t.map(|t| t.id)
+        };
+        let old = show("old", "old", 1_000);
+        let first = show("first", "first", 100_000);
+        let own = show("own", "own", 100_000);
         reg.conn
-            .execute_batch(
+            .execute(
                 "INSERT INTO tasks (id, number, title, description, project, status, agent, model, effort, created_ms, updated_ms, cap, line_id)
-                   VALUES ('t1', 1, 'x', '', '/p', 'completed', 'claude', '', 'high', 5, 5, 'ask', 'first');",
+                   VALUES ('t1', 1, 'x', '', '/p', 'completed', 'claude', '', 'high', 5, 5, 'ask', ?1)",
+                [&first],
             )
             .unwrap();
-        let line = Line {
-            agent: "claude",
-            session_id: "s2".into(),
-            state: "idle",
-            ..Default::default()
+        let home = |task: &str| Home {
+            task: task.into(),
+            args: vec!["--model".into(), "opus".into()],
         };
-        let (id, _) = reg.upsert_line(&line, None, None, 1000).unwrap();
-        assert!(crate::tasks::of_line(&reg, &id).unwrap().is_none());
-        reg.set_mark(&id, "task_id", Some("t1")).unwrap();
-        let marks = reg.marks("claude", "s2").unwrap();
-        assert_eq!(marks.task_id.as_deref(), Some("t1"));
-        assert_eq!(crate::tasks::of_line(&reg, &id).unwrap().unwrap().id, "t1");
+        assert_eq!(task_of(&first).as_deref(), Some("t1"));
+        assert_eq!((task_of(&own), task_of(&old)), (None, None));
+
+        show("first", "cleared", 200_000);
+        assert_eq!(
+            task_of(&first).as_deref(),
+            Some("t1"),
+            "a session begun there"
+        );
+        reg.set_home("claude", "cleared", &home("t1")).unwrap();
+        assert_eq!(reg.home("claude", "cleared"), Some(home("t1")));
+        show("own", "cleared", 300_000);
+        assert_eq!(
+            task_of(&own).as_deref(),
+            Some("t1"),
+            "opened in another line"
+        );
+        show("first", "first", 300_000);
+        let alone = show("cleared", "cleared", 300_000);
+        assert_eq!(
+            task_of(&alone).as_deref(),
+            Some("t1"),
+            "on a line of its own"
+        );
+        show("own", "first", 300_000);
+        assert_eq!(task_of(&own).as_deref(), Some("t1"));
+
+        show("first", "old", 400_000);
+        assert_eq!(task_of(&first), None, "it was there before the task");
+        reg.set_home("claude", "own", &home("")).unwrap();
+        show("first", "own", 400_000);
+        assert_eq!(task_of(&first), None, "known as the user's own");
+        assert_eq!(reg.home("claude", "none"), None);
         let limited = crate::tasks::limited_places(&reg).unwrap();
-        assert!(limited.contains(&id) && limited.contains("first"));
+        assert!(limited.contains("claude/cleared") && limited.contains(&first));
+        assert!(!limited.contains("claude/own"));
+        drop(reg);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

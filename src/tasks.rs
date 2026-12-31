@@ -713,15 +713,15 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     Some((root, repo))
 }
 
-/// Lines and terminals of the tasks with limits. A new session is in its terminal before its line is
+/// Lines, terminals and sessions (`agent/session`) of the tasks with limits. A new session is in its terminal before its line is
 /// written on the task.
 pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> {
     let mut q = sql(reg.conn.prepare(
         "SELECT id FROM tasks WHERE cap IN (?1, ?2)
          UNION SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)
          UNION SELECT term_id FROM tasks WHERE term_id IS NOT NULL AND cap IN (?1, ?2)
-         UNION SELECT lines.id FROM lines JOIN tasks ON tasks.id = lines.task_id
-               WHERE tasks.cap IN (?1, ?2)",
+         UNION SELECT h.agent || '/' || h.session_id FROM session_home h
+               JOIN tasks ON tasks.id = h.task_id WHERE tasks.cap IN (?1, ?2)",
     ))?;
     let caps = [
         crate::delegation::Cap::Ask,
@@ -734,17 +734,37 @@ pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> 
 
 /// The task that the session shown by a line works for.
 pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
-    let from = reg.opened_from(line).map(|(id, _)| id);
-    let line = from.as_deref().unwrap_or(line);
+    let Some((agent, first, now)) = reg.shown_by(line) else {
+        return Ok(None);
+    };
+    if now == first {
+        return of_session(reg, &agent, &first);
+    }
+    let begun = |s: &str| reg.line_begun_with(&agent, s).and_then(|l| l.1);
+    if reg.home(&agent, &now).is_some() {
+        return of_session(reg, &agent, &now);
+    }
+    // A session of its own from before this line was only opened here; any other began here.
+    match (of_session(reg, &agent, &now)?, begun(&now), begun(&first)) {
+        (Some(t), ..) if !t.from_session() => Ok(Some(t)),
+        (_, Some(at), Some(line_at)) if at < line_at => Ok(None),
+        _ => of_session(reg, &agent, &first),
+    }
+}
+
+/// The task a session works for: the one whose line began with it, or the one it was seen to
+/// continue.
+pub fn of_session(reg: &Registry, agent: &str, session: &str) -> Res<Option<Task>> {
     sql(reg
         .conn
         .query_row(
             &format!(
                 "SELECT {COLS} FROM tasks
-                 WHERE line_id = ?1 OR id = (SELECT task_id FROM lines WHERE id = ?1)
+                 WHERE line_id = (SELECT id FROM lines WHERE agent = ?1 AND session_id = ?2)
+                   OR id = (SELECT task_id FROM session_home WHERE agent = ?1 AND session_id = ?2)
                  ORDER BY origin = 'session', created_ms DESC LIMIT 1"
             ),
-            [line],
+            [agent, session],
             row,
         )
         .optional())

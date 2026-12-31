@@ -108,3 +108,91 @@ fn every_open_path_creates_the_recorded_schema() {
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(got, want);
 }
+
+fn released() -> Vec<String> {
+    let all: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(include_str!("golden/schema_0_40_5.json")).unwrap();
+    let (tables, rest): (Vec<_>, Vec<_>) = all
+        .into_values()
+        .partition(|s| s.starts_with("CREATE TABLE"));
+    tables.into_iter().chain(rest).collect()
+}
+
+type Column = (String, String, bool, Option<String>);
+
+fn columns(conn: &rusqlite::Connection) -> std::collections::BTreeMap<String, Vec<Column>> {
+    let mut names = conn
+        .prepare("SELECT name FROM sqlite_master WHERE sql IS NOT NULL")
+        .unwrap();
+    let names: Vec<String> = names
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let of = |name: String| {
+        let mut st = conn
+            .prepare("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info(?1)")
+            .unwrap();
+        let mut cols: Vec<Column> = st
+            .query_map([&name], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        cols.sort();
+        (name, cols)
+    };
+    names.into_iter().map(of).collect()
+}
+
+#[test]
+fn a_database_of_the_last_release_is_upgraded_in_place_and_still_opens_there() {
+    let base =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("schema-old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (old, new) = (base.join("old"), base.join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let rows = |id: &str| {
+        format!(
+            "INSERT INTO lines (id, agent, session_id, owner, station_id, repo, branch, worktree_path, cwd, state, last_activity_at, launch_args, first_seen_at, updated_at)
+               VALUES ('L{id}', 'codex', 's{id}', 'o', 'st', 'r', 'b', '/w', '/w', 'idle', '2026-01-01T00:00:00Z', '[\"-m\",\"x\"]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO tasks (id, number, title, description, project, status, agent, model, effort, line_id, created_ms, updated_ms)
+               VALUES ('T{id}', {id}, 't', '', '/p', 'in_progress', 'codex', '', 'high', 'L{id}', 5, 5);"
+        )
+    };
+    let file = old.join("overseer.db");
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    for sql in released() {
+        conn.execute_batch(&sql).unwrap();
+    }
+    conn.execute_batch(&rows("1")).unwrap();
+    drop(conn);
+
+    let reg = Registry::open(&old).unwrap();
+    let fresh = Registry::open(&new).unwrap();
+    assert_eq!(columns(&reg.conn), columns(&fresh.conn));
+    let task = |line: &str| overseer::tasks::of_line(&reg, line).unwrap().unwrap().id;
+    assert_eq!(task("L1"), "T1");
+    assert_eq!(reg.home("codex", "s1"), None, "nothing is assumed about it");
+    assert_eq!(reg.sessions_of("L1").unwrap().2, ["-m", "x"]);
+
+    // The last release adds what it misses and writes by column name.
+    let conn = rusqlite::Connection::open(&file).unwrap();
+    for sql in released() {
+        let sql = sql
+            .replacen("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+            .replacen("CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ", 1)
+            .replacen(
+                "CREATE UNIQUE INDEX ",
+                "CREATE UNIQUE INDEX IF NOT EXISTS ",
+                1,
+            );
+        conn.execute_batch(&sql).unwrap();
+    }
+    conn.execute_batch(&rows("2")).unwrap();
+    assert_eq!(task("L2"), "T2");
+    drop((conn, reg, fresh));
+    std::fs::remove_dir_all(&base).unwrap();
+}
