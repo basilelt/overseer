@@ -167,7 +167,7 @@ export interface RelatedWorktree {
   base?: string | null;
   files: number;
   dirty: number;
-  ahead: number;
+  ahead: number | null;
   agents: number;
   current: boolean;
   main: boolean;

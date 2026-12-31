@@ -4,7 +4,7 @@
   import { settings } from '../../settings/settings.svelte';
   import { t } from '../../i18n.svelte';
   import { system } from '../../system/monitor.svelte';
-  import { allSystemHidden, chipLevel, chipText } from '../../system/format';
+  import { allSystemHidden, chipLevel, chipText, wantsGpu } from '../../system/format';
   import { systemSession } from '../../system/session';
   import { st } from '../../system/strings';
 
@@ -18,7 +18,7 @@
 
   $effect(() => {
     if (!session || !app.client || allHidden) return;
-    return system.use(session, app.client, 'chip');
+    return system.use(session, app.client, 'chip', () => wantsGpu(settings.systemHidden));
   });
 </script>
 

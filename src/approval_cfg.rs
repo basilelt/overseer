@@ -293,8 +293,12 @@ fn effective_in(id: &str, args: &[String], cwd: &Path, home: &Path) -> Option<Le
         "codex" => codex(args, cwd, home),
         "claude" => claude(args, cwd, home),
         "gemini" => gemini(cwd, home),
-        _ => Some(Level::Ask),
+        _ => None,
     }
+}
+
+pub fn can_ask(id: &str) -> bool {
+    !ask_args(id).is_empty() || crate::agents::asks_by_env(id)
 }
 
 fn ask_args(id: &str) -> &'static [&'static str] {
@@ -302,6 +306,7 @@ fn ask_args(id: &str) -> &'static [&'static str] {
         "codex" => &["--ask-for-approval", "on-request"],
         "claude" => &["--permission-mode", "default"],
         "gemini" => &["--approval-mode=default"],
+        "vibe" => &["--approval-policy", "ask"],
         _ => &[],
     }
 }
@@ -545,12 +550,30 @@ mod tests {
     }
 
     #[test]
-    fn unknown_agents_and_ask_defaults_need_no_override() {
+    fn an_agent_whose_config_is_not_read_is_told_to_ask_when_it_can_be() {
         let tmp = std::env::temp_dir().join("approval-cfg-none");
         let _ = std::fs::create_dir_all(&tmp);
-        assert!(enforce_ask("vibe", &[], &tmp).is_empty());
+        assert!(enforce_ask("copilot", &[], &tmp).is_empty());
+        assert_eq!(enforce_ask("vibe", &[], &tmp), ["--approval-policy", "ask"]);
         assert_eq!(ask_args("codex"), ["--ask-for-approval", "on-request"]);
-        assert!(ask_args("vibe").is_empty());
+    }
+
+    #[test]
+    fn every_agent_is_either_made_to_ask_or_known_not_to_be() {
+        let asks: Vec<&str> = crate::agents::AGENTS
+            .iter()
+            .filter(|a| a.coding() && can_ask(a.id))
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(asks, ["claude", "codex", "gemini", "opencode", "vibe"]);
+        let tmp = std::env::temp_dir();
+        for a in crate::agents::AGENTS.iter().filter(|a| a.coding()) {
+            let told = [&["x".to_string()][..], &enforce_ask(a.id, &[], &tmp)].concat();
+            let level = crate::agents::explicit_level(a.id, &told);
+            let read = matches!(a.id, "claude" | "codex" | "gemini");
+            assert!(read || !can_ask(a.id) || a.id == "opencode" || level == Some(Level::Ask));
+            assert!(read || effective(a.id, &[], &tmp).is_none(), "{}", a.id);
+        }
     }
 
     #[test]

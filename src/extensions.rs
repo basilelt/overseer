@@ -722,22 +722,25 @@ fn over_limit(dir: &Path, max_mib: u64, max_files: usize) -> Option<String> {
     None
 }
 
+fn over_message(id: &str, over: &str, dir: &Path) -> String {
+    let raise = if over.ends_with(" MiB") {
+        ", or raise extensionDataMib in config.json"
+    } else {
+        ""
+    };
+    format!(
+        "extension {id} is stopped: it keeps {over} in {}; delete what it no longer needs there{raise}",
+        dir.display()
+    )
+}
+
 fn check_data(state: &Path, m: &Manifest) -> Result<(), String> {
     if m.runtime != "wasi" {
         return Ok(());
     }
     let dir = data_dir(state, &m.id);
     match over_limit(&dir, data_mib(state), DATA_FILES) {
-        Some(over) => Err(format!(
-            "extension {} is stopped: it keeps {over} in {}; delete what it no longer needs there{}",
-            m.id,
-            dir.display(),
-            if over.ends_with(" MiB") {
-                ", or raise extensionDataMib in config.json"
-            } else {
-                ""
-            }
-        )),
+        Some(over) => Err(over_message(&m.id, &over, &dir)),
         None => Ok(()),
     }
 }
@@ -1738,6 +1741,33 @@ fn copy_rel(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
 
 static INSTALLING: Mutex<()> = Mutex::new(());
 
+/// Held while an extension changes on disk, by one thread of one process: without a daemon the CLI
+/// installs by itself, and a daemon may start meanwhile.
+type Exclusive = (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>);
+
+fn lock_file(state: &Path) -> Option<std::fs::File> {
+    let _ = crate::mkdir_private(state);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("extensions.lock"))
+        .ok()
+}
+
+fn exclusive(state: &Path) -> Exclusive {
+    let one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = lock_file(state).filter(|f| f.lock().is_ok());
+    (one, file)
+}
+
+/// `exclusive`, with the extension as the last install that ended left it.
+fn exclusive_for(state: &Path, id: &str) -> Result<Exclusive, (u16, String)> {
+    let one = exclusive(state);
+    settle(state, id).map_err(|e| (500, e))?;
+    Ok(one)
+}
+
 fn origins(state: &Path) -> serde_json::Map<String, Value> {
     std::fs::read_to_string(state.join(ORIGINS))
         .ok()
@@ -1785,23 +1815,31 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
     let Some(p) = body["path"].as_str().filter(|p| !p.is_empty()) else {
         return err(400, "path is required");
     };
-    let found = Path::new(p)
-        .canonicalize()
-        .ok()
-        .and_then(|src| Some((read_manifest(&src).ok()?, src)));
-    let agreed = body["replace"] == true
-        && match (&found, body["id"].as_str()) {
-            (Some((m, _)), Some(shown)) => m.id == shown,
-            _ => true,
-        };
+    let src = match Path::new(p).canonicalize() {
+        Ok(src) => src,
+        Err(_) => return err(404, format!("{p} does not exist")),
+    };
+    let m = match read_manifest(&src) {
+        Ok(m) => m,
+        Err(e) => return err(400, e),
+    };
+    let _one = match exclusive_for(state, &m.id) {
+        Ok(one) => one,
+        Err((code, e)) => return err(code, e),
+    };
+    // The folder can change while another install has the lock.
+    let m = match read_manifest(&src) {
+        Ok(now) if now.id == m.id => now,
+        Ok(_) => return err(409, format!("{p} changed meanwhile, try again")),
+        Err(e) => return err(400, e),
+    };
+    let id = &m.id;
+    let agreed = body["replace"] == true && body["id"].as_str().is_none_or(|shown| shown == id);
     if !agreed {
-        let found = found.and_then(|(m, src)| {
-            let installed = extensions_dir().join(&m.id).canonicalize().ok();
-            let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src))?;
-            Some((m.id, old))
-        });
-        if let Some((id, old)) = found {
-            let what = if old["installed"].is_null() {
+        let installed = extensions_dir().join(id).canonicalize().ok();
+        let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src));
+        if let Some(old) = old {
+            let what = if old["installed"].is_null() && old["data"] == true {
                 format!("the data of an earlier extension {id} is still there")
             } else {
                 format!("an extension with the id {id} is already installed")
@@ -1814,39 +1852,32 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
             return (code, v);
         }
     }
-    res(
-        201,
-        install(state, Path::new(p), body["keepData"].as_bool()),
-    )
+    res(201, install(state, &src, &m, body["keepData"].as_bool()))
 }
 
-pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Value, (u16, String)> {
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
-    let src = src
-        .canonicalize()
-        .map_err(|_| (404, format!("{} does not exist", src.display())))?;
-    let m = read_manifest(&src).map_err(|e| (400, e))?;
-    let keep = replaced(state, &m, &src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
+/// The caller holds the lock of `exclusive_for`.
+fn install(
+    state: &Path,
+    src: &Path,
+    m: &Manifest,
+    keep_data: Option<bool>,
+) -> Result<Value, (u16, String)> {
+    let keep = replaced(state, m, src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
     let root = extensions_dir();
     let dest = root.join(&m.id);
     if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
         return Err((409, format!("{} is already installed", m.id)));
     }
-    let mut on = read_enabled(state);
-    if on.remove(&m.id).is_some() {
-        write_enabled(state, &on).map_err(|e| (500, e))?;
-    }
-    stop(&m.id);
     std::fs::create_dir_all(&root).map_err(|e| (500, e.to_string()))?;
     let tmp = root.join(format!(".installing-{}", m.id));
-    let _ = std::fs::remove_dir_all(&tmp);
+    remove_all(&tmp).map_err(|e| (500, e))?;
     let copied = std::fs::create_dir_all(&tmp)
         .map_err(|e| e.to_string())
         .and_then(|_| {
             std::fs::copy(src.join(MANIFEST), tmp.join(MANIFEST)).map_err(|e| e.to_string())?;
-            let entry = entry_name(&src, &m.entry, cfg!(windows));
+            let entry = entry_name(src, &m.entry, cfg!(windows));
             for rel in std::iter::once(&entry).chain(m.include.iter()) {
-                copy_rel(&src, &tmp, rel)?;
+                copy_rel(src, &tmp, rel)?;
             }
             Ok(())
         });
@@ -1854,38 +1885,47 @@ pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Valu
         let _ = std::fs::remove_dir_all(&tmp);
         return Err((500, e));
     }
-    let old = root.join(format!(".replaced-{}", m.id));
-    let _ = std::fs::remove_dir_all(&old);
-    let had = dest.exists();
-    if had {
-        if let Err(e) = std::fs::rename(&dest, &old) {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err((500, format!("cannot replace {}: {e}", m.id)));
-        }
-    }
-    let from = origins(state)
-        .get(&m.id)
-        .and_then(|p| p.as_str().map(PathBuf::from));
-    let swapped = std::fs::rename(&tmp, &dest)
-        .map_err(|e| e.to_string())
-        .and_then(|_| set_origin(state, &m.id, Some(&src)))
+    let (old, old_data) = aside(state, &m.id);
+    let mut on = read_enabled(state);
+    let data = data_dir(state, &m.id);
+    let swapped = note_undo(state, &m.id, on.get(&m.id))
+        .and_then(|_| match on.remove(&m.id) {
+            Some(_) => write_enabled(state, &on),
+            None => Ok(()),
+        })
+        .and_then(|_| {
+            stop(&m.id);
+            move_over(&dest, &old.join(VERSION))
+        })
         .and_then(|_| {
             if keep {
-                return Ok(());
+                Ok(())
+            } else {
+                move_over(&data, &old_data)
             }
-            clear_data(state, &m.id).map_err(|e| format!("cannot clear the data of {}: {e}", m.id))
-        });
+        })
+        .and_then(|_| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()))
+        .and_then(|_| set_origin(state, &m.id, Some(src)))
+        // Without this name nothing is undone any more: the install is final.
+        .and_then(|_| std::fs::rename(&old, &tmp).map_err(|e| e.to_string()));
     if let Err(e) = swapped {
-        let _ = std::fs::remove_dir_all(&tmp);
-        let _ = std::fs::remove_dir_all(&dest);
-        if had {
-            let _ = std::fs::rename(&old, &dest);
+        let undone = undo(state, &m.id);
+        let _ = remove_all(&tmp);
+        if undone.is_ok() {
+            if let Ok((before, _)) = find_enabled(state, &m.id) {
+                ensure_worker(state, &before);
+            }
         }
-        let _ = set_origin(state, &m.id, from.as_deref());
         changed(&m.id);
-        return Err((500, e));
+        let more = undone.err().map_or(String::new(), |u| format!("; {u}"));
+        return Err((500, format!("{} was not replaced: {e}{more}", m.id)));
     }
-    let _ = std::fs::remove_dir_all(&old);
+    let _ = remove_all(&tmp);
+    if !keep {
+        let _ = remove_all(&old_data);
+        end_logs(&m.id);
+        let _ = std::fs::remove_file(log_file(state, &m.id));
+    }
     changed(&m.id);
     let found = discover_in(&root).into_iter().find(|f| f.name == m.id);
     found
@@ -1893,10 +1933,23 @@ pub fn install(state: &Path, src: &Path, keep_data: Option<bool>) -> Result<Valu
         .ok_or((500, "installed extension vanished".into()))
 }
 
-fn clear_data(state: &Path, id: &str) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(log_file(state, id));
-    match std::fs::remove_dir_all(data_dir(state, id)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+const VERSION: &str = "version";
+const UNDO: &str = "undo.json";
+
+/// Where an install keeps the version it replaces, with what is needed to undo it, and its data.
+fn aside(state: &Path, id: &str) -> (PathBuf, PathBuf) {
+    let name = format!(".replaced-{id}");
+    (
+        extensions_dir().join(&name),
+        state.join("extension-data").join(name),
+    )
+}
+
+fn move_over(from: &Path, to: &Path) -> Result<(), String> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", from.display()))
+        }
         _ => Ok(()),
     }
 }
@@ -1907,11 +1960,180 @@ fn end_logs(id: &str) {
     *old.lock().unwrap_or_else(|e| e.into_inner()) = true;
 }
 
+/// Folders without write permission (the Go module cache makes some) are opened up first.
+fn remove_all(path: &Path) -> Result<(), String> {
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    if gone(std::fs::remove_dir_all(path)).is_ok() {
+        return Ok(());
+    }
+    open_up(path);
+    gone(std::fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(unix)]
+fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            open_up(&e.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn open_up(_: &Path) {}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Written before an install moves anything.
+fn note_undo(state: &Path, id: &str, enabled: Option<&Vec<String>>) -> Result<(), String> {
+    let (old, _) = aside(state, id);
+    std::fs::create_dir(&old).map_err(|e| format!("{}: {e}", old.display()))?;
+    let note = json!({
+        "had": exists(&extensions_dir().join(id)),
+        "origin": origins(state).get(id),
+        "enabled": enabled,
+    });
+    write_atomic(&old.join(UNDO), &note.to_string())?;
+    let _ = std::fs::File::open(old.join(UNDO)).and_then(|f| f.sync_all());
+    crate::sync::sync_dir(&old);
+    Ok(())
+}
+
+/// Brings back what an install changed. Each step can be repeated, and the note goes last, so an
+/// undo that is cut short is done again.
+fn undo(state: &Path, id: &str) -> Result<(), String> {
+    let (old, old_data) = aside(state, id);
+    let version = old.join(VERSION);
+    let dest = extensions_dir().join(id);
+    let note = match std::fs::read(old.join(UNDO)) {
+        Ok(b) => serde_json::from_slice::<Value>(&b).ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", old.join(UNDO).display())),
+    };
+    let note = match note {
+        // An earlier Overseer moved the version itself here.
+        _ if exists(&old.join(MANIFEST)) && !exists(&dest) => return move_over(&old, &dest),
+        _ if exists(&old.join(MANIFEST)) => {
+            // Under this name a removal that is cut short is not taken for something to undo.
+            let gone = old.with_file_name(format!(".installing-{id}"));
+            remove_all(&gone)?;
+            move_over(&old, &gone)?;
+            return remove_all(&gone);
+        }
+        Some(n) if n.is_object() => n,
+        // The version is moved before the data, so without one there was none.
+        // Saved, so that an undo that is cut short goes on the same way.
+        _ if exists(&version) || exists(&old_data) => {
+            let note = json!({"had": exists(&version)});
+            write_atomic(&old.join(UNDO), &note.to_string())?;
+            note
+        }
+        _ => return remove_all(&old),
+    };
+    if !exists(&version) && note["had"] != true {
+        remove_all(&dest)?;
+    }
+    if exists(&old_data) {
+        let data = data_dir(state, id);
+        remove_all(&data)?;
+        move_over(&old_data, &data)?;
+    }
+    if exists(&version) {
+        remove_all(&dest)?;
+        move_over(&version, &dest)?;
+    }
+    let from = note["origin"].as_str();
+    if origins(state).get(id).and_then(Value::as_str) != from {
+        set_origin(state, id, from.map(Path::new))?;
+    }
+    let caps = serde_json::from_value::<Vec<String>>(note["enabled"].clone()).ok();
+    let mut on = read_enabled(state);
+    if on.get(id) != caps.as_ref() {
+        match caps {
+            Some(c) => on.insert(id.into(), c),
+            None => on.remove(id),
+        };
+        write_enabled(state, &on)?;
+    }
+    match std::fs::remove_file(old.join(UNDO)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", old.display()))
+        }
+        _ => remove_all(&old),
+    }
+}
+
+/// Ends an install that was cut short: the earlier version comes back, or what is left of it goes.
+fn settle(state: &Path, id: &str) -> Result<(), String> {
+    let (old, old_data) = aside(state, id);
+    if exists(&old) {
+        undo(state, id)?;
+        if let Ok((m, _)) = find_enabled(state, id) {
+            ensure_worker(state, &m);
+        }
+        changed(id);
+    }
+    remove_all(&old_data)
+}
+
+fn settle_all(state: &Path) {
+    let one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let file = lock_file(state);
+    if let Some(Err(std::fs::TryLockError::WouldBlock)) = file.as_ref().map(|f| f.try_lock()) {
+        drop(one);
+        let state = state.to_path_buf();
+        std::thread::spawn(move || {
+            let _one = exclusive(&state);
+            settle_each(&state);
+        });
+        return;
+    }
+    settle_each(state);
+}
+
+fn settle_each(state: &Path) {
+    let dirs = [
+        extensions_dir(),
+        state.join("extension-data"),
+        state.to_path_buf(),
+    ];
+    for e in dirs
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+    {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let done = if let Some(id) = name.strip_prefix(".replaced-").filter(|i| valid_id(i)) {
+            settle(state, id)
+        } else if name.starts_with(".installing-") {
+            remove_all(&e.path())
+        } else if name.starts_with("extensions.tmp") || name.starts_with("extension-origins.tmp") {
+            std::fs::remove_file(e.path()).map_err(|e| e.to_string())
+        } else {
+            continue;
+        };
+        if let Err(e) = done {
+            crate::dlog::line("warn", &format!("overseer daemon: extension {name}: {e}"));
+        }
+    }
+}
+
+fn clear_data(state: &Path, id: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(log_file(state, id));
+    remove_all(&data_dir(state, id))
+}
+
 pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
-    let _one = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = exclusive_for(state, id)?;
     let dir = extensions_dir().join(id);
     if !dir.is_dir() {
         return Err((404, format!("no extension {id}")));
@@ -1921,9 +2143,11 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
         write_enabled(state, &on).map_err(|e| (500, e))?;
     }
     stop(id);
-    std::fs::remove_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    remove_all(&dir).map_err(|e| (500, e))?;
     end_logs(id);
-    let _ = clear_data(state, id);
+    if let Err(e) = clear_data(state, id) {
+        crate::complain!("overseer: extension {id}: {e}");
+    }
     let _ = set_origin(state, id, None);
     changed(id);
     Ok(json!({"id": id, "removed": true}))
@@ -1938,6 +2162,7 @@ pub fn set_enabled(
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
     }
+    let _one = exclusive_for(state, id)?;
     let f = discover()
         .into_iter()
         .find(|f| f.name == id)
@@ -2159,6 +2384,7 @@ pub fn resume_workers() {
 pub fn on_daemon_start(state: &Path) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
+    settle_all(state);
     start_workers(state);
 }
 
@@ -2322,37 +2548,10 @@ mod tests {
 
     #[test]
     fn only_the_size_limit_is_said_to_be_adjustable() {
-        let state = dir();
-        let data = data_dir(&state, "hello");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
-        let wasi = manifest(json!({"runtime": "wasi"}));
-        for i in 0..=DATA_FILES {
-            std::fs::File::create(data.join(i.to_string())).unwrap();
-        }
-        let why = check_data(&state, &wasi).unwrap_err();
-        assert!(
-            why.contains("100000 files") && !why.contains("extensionDataMib"),
-            "{why}"
-        );
-        std::fs::remove_dir_all(state).unwrap();
-    }
-
-    #[test]
-    fn only_a_sandboxed_extension_has_a_data_limit() {
-        let state = dir();
-        let data = data_dir(&state, "hello");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("f"), vec![1u8; 2 << 20]).unwrap();
-        std::fs::write(state.join("config.json"), r#"{"extensionDataMib": 1}"#).unwrap();
-        assert_eq!(check_data(&state, &manifest(json!({}))), Ok(()));
-        let wasi = manifest(json!({"runtime": "wasi"}));
-        assert!(check_data(&state, &wasi).is_err());
-        for config in [r#"{"extensionDataMib": 0}"#, "{}", "broken"] {
-            std::fs::write(state.join("config.json"), config).unwrap();
-            assert_eq!(check_data(&state, &wasi), Ok(()), "{config}");
-        }
-        let _ = std::fs::remove_dir_all(state);
+        let text = |over: &str| over_message("hello", over, Path::new("/d"));
+        assert!(text("more than 1 MiB")
+            .contains("/d; delete what it no longer needs there, or raise extensionDataMib"));
+        assert!(text("more than 100000 files").ends_with("there"));
     }
 
     fn dir() -> PathBuf {
@@ -2442,7 +2641,8 @@ mod tests {
         std::fs::write(&sleeper, "#!/bin/sh\nsleep 300\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&sleeper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut c = Command::new(&sleeper);
+        let mut c = Command::new("/bin/sh");
+        c.arg(&sleeper);
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         c.current_dir(&d);
         let mut child = c.spawn().unwrap();

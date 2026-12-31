@@ -123,5 +123,6 @@ export function acpProgress(view: AcpView, session?: AcpSession | null, delegate
   const h = harnessOf(session);
   if (h.harness) p.harness = h.harness;
   if (h.model) p.model = h.model;
-  return withDelegated(p, delegated);
+  const first = blocks[from];
+  return withDelegated(p, delegated, first?.kind === 'user' ? iso(first.at) : null);
 }

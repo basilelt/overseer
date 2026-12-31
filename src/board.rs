@@ -411,10 +411,7 @@ fn worktree_line(ctx: &Ctx, id: &str, fresh: bool) -> Result<Line, (u16, String)
     }
     .map_err(|e| (500, e))?;
     let mut l = find_line(&lines, id).map_err(|e| (404, e))?.clone();
-    let Some(top) = crate::review::line_dir(&l)
-        .and_then(|d| crate::git::git(d, &["rev-parse", "--show-toplevel"]))
-        .filter(|t| !t.is_empty())
-    else {
+    if crate::review::line_dir(&l).is_none() {
         return Err((
             409,
             format!(
@@ -422,8 +419,8 @@ fn worktree_line(ctx: &Ctx, id: &str, fresh: bool) -> Result<Line, (u16, String)
                 l.worktree_path
             ),
         ));
-    };
-    l.worktree_path = top;
+    }
+    l.worktree_path = crate::review::line_top(ctx, &l)?;
     Ok(l)
 }
 
@@ -554,12 +551,15 @@ fn change(ctx: &Ctx, r: &Request, id: &str, kind: &str) -> Result<Value, (u16, S
                 .and_then(|_| git_out(wt, &["rev-parse", "HEAD"]))
                 .map(|sha| v["commit"] = json!(sha.trim()))
         } else {
-            git_out(
-                wt,
-                &["stash", "push", "-u", "-m", &format!("overseer {}", l.id)],
-            )
-            .and_then(|_| git_out(wt, &["stash", "list", "-1", "--format=%gd %s"]))
-            .map(|s| v["stash"] = json!(s.trim()))
+            crate::git::no_operation(wt)
+                .and_then(|_| {
+                    git_out(
+                        wt,
+                        &["stash", "push", "-u", "-m", &format!("overseer {}", l.id)],
+                    )
+                })
+                .and_then(|_| git_out(wt, &["stash", "list", "-1", "--format=%gd %s"]))
+                .map(|s| v["stash"] = json!(s.trim()))
         };
         log_action(
             ctx,

@@ -557,3 +557,80 @@ fn an_acp_session_of_a_terminal_agent_is_refused_when_its_own_defaults_are_loose
     );
     assert_eq!(code, 201, "{v}");
 }
+
+#[test]
+fn an_asking_parent_puts_the_delegated_agent_in_a_mode_that_asks_or_is_refused() {
+    let ask = |app: &App| {
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": false}),
+        );
+        root(app, "claude", "boss")
+    };
+    let open = app("acpd-ask", "", json!({"autoConcurrency": 0}));
+    let parent = ask(&open);
+    let (code, v) = delegate(&open, &parent, "look around");
+    assert_eq!(code, 201, "{v}");
+    assert_eq!(v["readOnly"], false);
+    let sid = v["id"].as_str().unwrap();
+    assert_eq!(session(&open, sid)["modes"]["currentModeId"], "default");
+
+    let closed = app(
+        "acpd-ask-closed",
+        "--no-modes",
+        json!({"autoConcurrency": 0}),
+    );
+    let parent = ask(&closed);
+    let (code, v) = delegate(&closed, &parent, "look around");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("asks first"), "{v}");
+    let left = closed.ok("GET", "/v1/acp/sessions", Value::Null);
+    assert!(left.as_array().unwrap().is_empty(), "{left}");
+}
+
+#[test]
+fn a_message_keeps_the_plan_mode_the_user_chose_for_a_delegated_session() {
+    let cmd = format!("{} acp-stub", bin());
+    let app = App::with_env(
+        "acpd-plan",
+        json!({"autoConcurrency": 0}),
+        &[
+            ("OVERSEER_ACP_GOOSE", cmd.as_str()),
+            ("OVERSEER_ACP_VIBE", cmd.as_str()),
+        ],
+    );
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (code, v) = delegate(&app, &parent, "hi");
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap();
+    wait(|| status(&app, &parent, sid)["done"] == true);
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/resume"), json!({}));
+    wait(|| session(&app, sid)["state"] == "ready");
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/config"),
+        json!({"modeId": "plan"}),
+    );
+    assert_eq!(session(&app, sid)["modes"]["currentModeId"], "plan");
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({"body": "more"}),
+    );
+    assert_eq!(session(&app, sid)["modes"]["currentModeId"], "plan");
+
+    let (code, v) = app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations"),
+        json!({"agent": "vibe", "acp": true, "title": "t"}),
+    );
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap();
+    assert_eq!(session(&app, sid)["modes"]["currentModeId"], "default");
+}

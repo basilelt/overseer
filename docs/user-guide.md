@@ -218,8 +218,10 @@ connection and uses the new enrolment within 15 seconds. When `sync.json` is del
 The station id comes from `config.json`, and so does `owner`: set it to your API user name. `sync`
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
-deltas, last pushed lines): an outage is replayed from the outbox, a lost outbox costs one
-snapshot.
+deltas, last pushed lines): an outage is replayed from the outbox, which
+keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost, the current state is
+sent as one snapshot. While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
+station is not synced, since when if it was connected before, and how many updates wait.
 
 ### 3.5 Login (user token)
 
@@ -817,9 +819,11 @@ GET /v1/stations           # online, lastSeenAt, activeCount, memory, revoked
 ### 9.5 Sync WebSocket
 
 `GET /v1/stations/{id}/sync` (station token) carries `hello`/`ack`, `snapshot`/`delta`,
-`heartbeat`, `command`/`command_result` frames (`contract/schemas/sync-message.schema.json`). In
+`heartbeat`, `command`/`command_result`/`command_saved` frames (`contract/schemas/sync-message.schema.json`). In
 reply to each heartbeat the API also sends a `stations` frame: the other stations with their
 `lastSeenAt` and the open lines of this station's owner, which `sync` writes to `<state>/stations/` for the Board.
+A command is acknowledged once it is stored on the station and runs once, even when it is sent again;
+its result is sent again until the API has stored it.
 
 ### 9.6 Events
 
@@ -1272,7 +1276,9 @@ no line (no chat, resume or restore); run `vibe update` to get Vibe 3. Mistral V
 the folder, title and model, the session store for the chat); a session is live while Vibe holds
 its lease in `logs/session/active/`. Forks (`/branch`) are lines of their own, subagents are not.
 Vibe has no launch flag for the model: a profile sets it with `VIBE_ACTIVE_MODEL`. A task started
-on Vibe gets `--trust`, since its new worktree would otherwise stop at Vibe's trust prompt.
+on Vibe gets `--trust` for its new worktree when you already trust the project's folder in Vibe
+(`trusted_folders.toml`). Otherwise Vibe asks in the task's terminal, and the task goes on once you
+answer; to skip the question next time, start `vibe` once in the project and trust it.
 
 Detection uses the daemon's `PATH`. A daemon started over SSH by the app gets a minimal
 environment, so at start it asks the login shell for the real one (`$SHELL -l -i -c`, 5 s
@@ -1517,17 +1523,19 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   `POST /v1/acp/sessions` turns it off for one session.
   Agents without MCP can run the same tools with `overseer tool <name> '<json>'`. Limits, enforced
   by the daemon with a 429: 3 levels of delegation, 8 running delegations per task, 16 running
-  agent-made tasks per project (finished, pending and quorum tasks do not count); a task can only
+  agent-made tasks per project (finished, pending and quorum tasks do not count). A quorum
+  orchestrator can have 32 open subtasks, in its own project only. A finished task can no longer
+  delegate (409). A task can only
   cancel its own descendants (403). A task that waits on running delegations does not hold an
   auto-concurrency slot, so its delegations can start. A delegated agent never runs with a more
   permissive approval mode than the agent that delegated to it (the stricter of the two, down the
   whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
   off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
-  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. Defaults set in a CLI's own config file are not visible to Overseer. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. When the delegating agent has to ask, the delegated one is made to ask too (Claude, Codex, Gemini, opencode, Vibe); the CLIs Overseer cannot make ask (Antigravity, Copilot, Cursor, Amp) are refused with a 409 that says which to pick. The same limits are applied again when the session is resumed or restored after a restart. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost), ACP sessions included (titled by the session or its agent, Running, Needs input, Done, Stopped or Failed; a click opens its ACP tab).
-  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
+  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), under a delegating agent that has to ask they are put in their asking mode or refused with a 409 when they have none, and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task, with the same rule: under an agent that has to ask, it needs a mode that asks first over ACP. A plan mode you chose yourself in a delegated session is kept. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
   agent does with a bug or improvement it finds outside its task while working, merging or
@@ -1570,7 +1578,11 @@ opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot 
 - The daemon sends the outcome and every reason to the orchestrator, which merges accepted branches
   into its own branch. After a rejection a worker that still runs goes back to In progress; the
   orchestrator sends it the fixes, and when its next turn ends it is reviewed in a new round. A
-  reviewer that ends without voting counts as a rejection.
+  reviewer that ends without voting, or cannot start, counts as a rejection with the reason, and the
+  orchestrator is told when a subtask cannot start.
+- When the orchestrator has to ask before it acts, its reviewers and at least one worker must be
+  agents that can be made to ask (Claude Code, Codex, Gemini, opencode, Vibe); otherwise the start
+  is refused and says which agent to change.
 - While it waits for subtasks, the orchestrator's card can sit in Review between its turns; its
   messages still reach it.
 - Agents that have the Overseer MCP (Claude Code, Codex) create subtasks with `create_task`, vote
@@ -1885,7 +1897,10 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
-A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it. A card that may sleep, drives no screen and is awake but unused is read once every 30 s
+instead of every 2 s, so watching it does not keep it awake; its last figures stay on screen in between.
+An NVIDIA card without kernel modesetting does not say whether it drives a screen, so it counts as one that drives none. A driver
+or tool that stops answering or fails leaves the last GPU figures for 10 s, then none, and never delays the rest.
 
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
@@ -1893,7 +1908,7 @@ is detected). The choice is remembered.
 
 It costs nothing when nobody looks: the daemon samples only while a client is watching (the
 panel polls every 2 s, the chip alone every 15 s, each poll keeps the sampler alive 5 s, so about 6 s of sampling
-per 15 s while the window is focused), and the
+per 15 s while the window is focused), the chip leaves the GPU alone while **GPU** and **VRAM** are both unticked (the System view still reads it while open, to list them), and the
 app stops polling when its window is hidden or not focused. Measured on Linux with ~80 processes,
 the sampler thread used 0.14 s of CPU per minute of sampling (0.2 % of one core, debug build).
 macOS reports no per-core CPU and no disk I/O; Windows daemons report nothing yet. The history
@@ -1901,6 +1916,7 @@ only covers the time something was watching.
 
 ```
 curl --unix-socket "$S" http://unix/v1/system | jq '.current | {cpu, mem}'
+curl --unix-socket "$S" 'http://unix/v1/system?gpu=0'
 curl -N --unix-socket "$S" http://unix/v1/system/stream
 ```
 
@@ -2001,8 +2017,11 @@ through the daemon: `list_tasks`, `get_task`, `create_task` (always `pending`; o
 `in_testing`, `merged` or `in_progress`; `in_progress` only while its agent runs). The daemon sets `OVERSEER_TASK_ID` in agents it starts for a task. Codex tasks get
 the server on their command line (`-c mcp_servers.overseer.*`, with the task id and state dir in
 its env, since Codex clears the environment of MCP servers) and Claude Code tasks get it through
-`--mcp-config` (its tools pre-approved with `--allowedTools mcp__overseer`), so those agents can
-message other agents without any setup. Every task terminal also has the directory of the
+`--mcp-config`, so those agents can
+message other agents without any setup. Overseer's own tools are pre-approved by name; a delegated
+agent that has to ask, or is read-only, gets only the ones that read or report its own progress
+pre-approved, and tools added by extensions follow the agent's own approval prompts (Codex, which
+refuses them when it never asks, gets them approved only while it auto-approves). Every task terminal also has the directory of the
 `overseer` shim (`~/.overseer/bin`) on its `PATH`, so the `overseer` CLI works in it. Overseer never edits agent configuration; to enable it yourself
 elsewhere:
 
@@ -2396,7 +2415,12 @@ you open it. Proof is deleted with its task however the task goes, and proof of 
 longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
 still exists is never swept). Errors tell the agent what to do: no browser found,
 nothing listening on that port (start the dev server first), the page did not finish loading, the
-file is too big.
+file is too big, or the browser cannot start its sandbox (a daemon run as root or in some containers):
+run the daemon as a normal user, or point `OVERSEER_PROOF_BROWSER` at a script that starts the
+browser with `--no-sandbox`.
+
+A browser installed as a snap (Ubuntu's Chromium) can only read and write its own folder, so its
+captures are made in `~/snap/<name>/common/` and moved to the state directory at once.
 
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
@@ -2462,7 +2486,8 @@ repositories:
   uncommitted changes (untracked files included; ignored build output does not count) and one
   whose branch has commits that are neither pushed nor in the base. The branch is deleted only
   when every commit of it is in the base (or its PR is merged and the tip pushed); otherwise it
-  is kept. Nothing is ever forced.
+  is kept. A worktree with an unfinished merge, rebase, cherry-pick or revert is refused too, and so is
+  one git gives no answer about. Nothing is ever forced.
 - **Clean up merged (n)** in the Worktrees toolbar picks the worktrees nobody needs any more: merged
   into the base (or missing on disk), with no agent session, no terminal and no uncommitted change.
   The dialog lists each one with a checkbox, all ticked; untick the ones to keep, then confirm.
@@ -2543,7 +2568,9 @@ becomes **Push n**, **Publish branch** or **Pull n**, whichever is next. The ⋯
 pull, push, commit and push, amend, stage all, unstage all, **Discard all changes…** (confirmed),
 **Merge <base> into it**, **Merge…**, stash and pop, and **Open the Git graph**. Comments and **Send to
 agent** stay at the bottom of the review, for the whole session. A pull or merge that conflicts is
-aborted and names the files; a merge started elsewhere shows as in progress; a push is refused while
+aborted and names the files; a merge started elsewhere shows as in progress, and until you finish or
+abort it yourself, pull, merge, revert, stash and **Discard all changes…** answer that it is in progress
+and leave it as it is; a push is refused while
 a submodule has commits that are not pushed. While the agent is running, the bar warns that files can
 still change. Everything refreshes on file and ref changes, never by polling.
 
@@ -2602,6 +2629,7 @@ choice is remembered per tab. Other agents always show the terminal.
   size and the "Fit" button.
 - **Messages**: your messages on the right; the agent's replies as Markdown with code blocks
   (copy button, highlighting loaded on demand); timestamps and the model. Thinking is hidden.
+  A long text pasted into Claude is folded to its first line; click it to read the rest.
 - **Select and copy**: message text, code blocks, tool output and sub-agent transcripts can be
   selected with the mouse (or a long-press on the phone) and copied with Cmd/Ctrl+C; buttons and
   chips stay out of the selection. Each message has a copy button next to its time (on hover on
@@ -2827,7 +2855,8 @@ Removing it takes one step, in two equivalent forms:
 - In the app: **Settings, Connection, Remove Overseer from this computer**. For a remote server
   the row reads **Remove Overseer from {host}** and acts on that server. The app first runs a dry
   run and lists what will be removed and what is kept with the reason (a worktree with uncommitted
-  changes is always kept). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
+  changes is always kept, and `reviews/` stays when a clone in it holds edits, a stash or commits
+  that are on no remote). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
   the app says you can delete it, and on the desktop offers **Quit Overseer**.
 - On the command line: `overseer uninstall` prints the same list (a dry run), `overseer uninstall
   --apply` does it. It works with the daemon stopped; when a daemon is running it asks the daemon

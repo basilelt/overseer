@@ -7,7 +7,7 @@ import { MockGit } from '../git/mockGit';
 import { MockScm } from '../git/mockScm';
 import { bigDiff, bigPatch, MockReview } from '../review/mock';
 import { MockExtensions } from '../extensions/mock';
-import { chatPage, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
+import { chatPage, folded, mockScreen, MOCK_COMMANDS, seedAgentChat, seedChat } from '../chat/mock';
 import type { Proof, Effort, HookResult, HooksStatus, SwitchboardStatus, Profile, ProfileChip, ProfilesStore, SourceItem, SourceItems, SubagentDef, TaskSource, TaskType, Quorum, SessionCost, TaskCost } from '../types';
 import { PROOF_DARK, PROOF_LIGHT } from '../proof/mock-images';
 import { checkAttach, checkCapture, MAX_COUNT, mimeOf } from '../proof/validate';
@@ -176,6 +176,13 @@ export const MOCK_SUBAGENTS: SubagentDef[] = [
   { agent: 'agy', name: 'security-reviewer', scope: 'user', path: `${HOME}/.gemini/config/agents/security-reviewer.md`, model: 'pro', effort: '' },
 ];
 
+const modelOf = (raw: unknown): string => {
+  if (raw == null) return '';
+  if (typeof raw !== 'string') throw new DaemonError(400, 'model must be a string');
+  const m = raw.trim();
+  if (/^-|[\x00-\x1f\x7f-\x9f]/.test(m)) throw new DaemonError(400, `invalid model ${JSON.stringify(m)}: it cannot start with a dash`);
+  return m;
+};
 const agentInfo = (id: string) => MOCK_AGENTS.find((a) => a.id === id);
 
 export const MOCK_PROJECTS: Project[] = Object.entries(REPOS).map(([name, r]) => ({ path: r.path, name, repo: r.repo, defaultBranch: 'main' }));
@@ -1133,7 +1140,7 @@ export class MockDaemon implements DaemonClient {
     const c = this.chats.get(id);
     if (!c) return;
     const rev = c.reduce((m, e) => Math.max(m, e.rev), 0) + 1;
-    c.push({ id: `u${rev}`, seq: c.length + 1, rev, kind: 'user', at: new Date().toISOString(), text });
+    c.push({ id: `u${rev}`, seq: c.length + 1, rev, kind: 'user', at: new Date().toISOString(), ...folded(text) });
     this.emit('line.chat', { lineId: id, cursor: rev });
   }
 
@@ -1896,6 +1903,7 @@ export class MockDaemon implements DaemonClient {
   private createTask(body: NewTask): Task {
     if (!body?.title?.trim()) throw new DaemonError(400, 'title required');
     if (body.agent != null) this.agentOf(body.agent);
+    const model = modelOf(body.model);
     const quorum = body.quorum === undefined ? undefined : this.quorumOf(body.quorum);
     const taskType = this.taskTypeOf(body.taskType);
     if (quorum && (body as any).parentId) throw new DaemonError(400, 'a subtask cannot run a quorum');
@@ -1911,7 +1919,7 @@ export class MockDaemon implements DaemonClient {
       project: body.project,
       status: body.status ?? 'pending',
       agent: body.agent,
-      model: body.model,
+      model,
       effort: body.effort ?? (resolveProfile(this.profileStore, { explicit: body.profile, taskType, cwd: body.project })?.agents[body.agent]?.effort ? ('' as Effort) : 'high'),
       ...(body.profile ? { profile: body.profile } : {}),
       ...(taskType ? { taskType } : {}),
@@ -1948,8 +1956,7 @@ export class MockDaemon implements DaemonClient {
     }
     if ('description' in patch && typeof patch.description !== 'string') throw new DaemonError(400, 'description must be a string');
     if ('model' in patch) {
-      if (typeof patch.model !== 'string') throw new DaemonError(400, 'model must be a string');
-      patch.model = patch.model.trim();
+      patch.model = modelOf(patch.model ?? {});
     }
     if ('agent' in patch) {
       const ids = MOCK_AGENTS.filter((a) => a.id !== 'shell').map((a) => a.id);
