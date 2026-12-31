@@ -61,6 +61,7 @@ struct State {
     test_fails: HashMap<String, u32>,
     since_test: HashSet<String>,
     test_calls: HashSet<String>,
+    test_passed: Option<(String, HashSet<String>)>,
     refused: HashSet<String>,
     meter: Meter,
     spend: Spend,
@@ -788,12 +789,12 @@ impl State {
 
     fn finish(&mut self, call: &str, failed: bool, ts: i64) {
         if self.test_calls.remove(call) {
+            let edited = std::mem::take(&mut self.since_test);
             if failed {
-                for p in &self.since_test {
-                    *self.test_fails.entry(p.clone()).or_default() += 1;
-                }
+                self.test_failed(edited);
+            } else {
+                self.test_passed = Some((call.to_string(), edited));
             }
-            self.since_test.clear();
         }
         for seq in self.calls.remove(call).unwrap_or_default() {
             if let Some(e) = seq
@@ -806,13 +807,23 @@ impl State {
         }
     }
 
-    fn refuse(&mut self, call: &str) {
+    fn test_failed(&mut self, edited: HashSet<String>) {
+        for p in edited {
+            *self.test_fails.entry(p).or_default() += 1;
+        }
+    }
+
+    fn refuse(&mut self, call: &str, ts: i64) {
         let of_call = |e: &&mut Entry| e.id.split(':').next() == Some(call);
         let mut ended = false;
         if !self.calls.contains_key(call) {
             for e in self.entries.iter_mut().filter(of_call) {
                 e.state = "failed";
+                e.at = ts;
                 ended = true;
+            }
+            if let Some((_, edited)) = self.test_passed.take_if(|(c, _)| c == call) {
+                self.test_failed(edited);
             }
         }
         if !ended {
@@ -931,10 +942,9 @@ impl State {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
             (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
                 if let Some(call) = crate::chat::codex_refused(p) {
-                    self.refuse(call);
+                    self.refuse(call, ts);
                 }
                 if let Some((text, images)) = crate::chat::codex_prompt(p) {
-                    self.refused.clear();
                     self.prompt(&text, images.len(), false)
                 }
             }
@@ -1545,6 +1555,45 @@ mod tests {
         let log = v["workLog"].as_array().unwrap();
         let states: Vec<_> = log.iter().map(|e| e["state"].as_str().unwrap()).collect();
         assert_eq!(states, ["failed", "failed", "done", "failed", "failed"]);
+    }
+
+    #[test]
+    fn a_codex_test_run_that_fails_after_its_first_output_is_read_since_then_and_counted() {
+        let line = |sec: u32, t: &str, p: Value| {
+            json!({"timestamp": ts(sec), "type": t, "payload": p}).to_string() + "\n"
+        };
+        let edit = json!({"type": "custom_tool_call", "call_id": "e", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: a.txt\n+x\n*** End Patch"});
+        let run = |id: &str, cmd: &str| json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": json!({"cmd": cmd}).to_string()});
+        let out =
+            |id: &str| json!({"type": "function_call_output", "call_id": id, "output": "text"});
+        let failed = |id: &str| json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": "failed"}});
+        let path = tmp_dir("codex-late-test").join("t.jsonl");
+        let mut text = [
+            line(1, "response_item", edit),
+            line(1, "response_item", out("e")),
+            line(2, "response_item", run("a", "make test")),
+            line(3, "response_item", out("a")),
+            line(4, "event_msg", failed("b")),
+            line(4, "event_msg", json!({"type": "task_started"})),
+            line(5, "response_item", run("b", "ls")),
+            line(6, "response_item", out("b")),
+        ]
+        .concat();
+        std::fs::write(&path, &text).unwrap();
+        let since = |s: u32| {
+            let v = activity("codex", &path, parse_rfc3339(&ts(s))).unwrap();
+            let log = v["workLog"].as_array().unwrap();
+            log.iter()
+                .map(|e| format!("{} {}", e["id"], e["state"]).replace('"', ""))
+                .collect::<Vec<_>>()
+        };
+        let stats = || edit_stats("codex", &path).into_values().collect::<Vec<_>>();
+        assert_eq!(since(5), ["b done"], "an end in an earlier turn is dropped");
+        assert_eq!(stats(), [(1, 0)]);
+        text += &line(8, "event_msg", failed("a"));
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(since(6), ["a failed"]);
+        assert_eq!(stats(), [(1, 1)]);
     }
 
     #[test]

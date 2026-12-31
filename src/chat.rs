@@ -2533,11 +2533,13 @@ mod tests {
         let first = page("codex", &p, tail()).unwrap();
         assert!(states(&first).iter().all(|(s, _)| s == "done"));
         let turn = line("event_msg", json!({"type": "task_started"}));
-        append(&p, &(end("a", "completed") + &turn + &end("b", "failed")));
+        let next = end("c", "failed") + &turn + &end("b", "failed") + &call("c");
+        append(&p, &(end("a", "completed") + &next));
         let v = page("codex", &p, tail()).unwrap();
         let s = states(&v);
         assert_eq!((s[0].0.as_str(), s[1].0.as_str()), ("done", "failed"));
         assert!(s[1].1.contains("start"), "it keeps its output: {s:?}");
+        assert_eq!(s[2].0, "done", "an end in an earlier turn is dropped");
     }
 
     #[test]
