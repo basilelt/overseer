@@ -1862,7 +1862,10 @@ fn install(
     m: &Manifest,
     keep_data: Option<bool>,
 ) -> Result<Value, (u16, String)> {
-    let keep = replaced(state, m, src).is_none_or(|r| keep_data.unwrap_or(r["keepData"] == true));
+    let before = replaced(state, m, src);
+    let same = |r: &Value| keep_data.unwrap_or(r["keepData"] == true);
+    let keep_log = before.as_ref().is_some_and(same);
+    let keep = before.as_ref().is_none_or(same);
     let root = extensions_dir();
     let dest = root.join(&m.id);
     if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
@@ -1923,7 +1926,9 @@ fn install(
     let _ = remove_all(&tmp);
     if !keep {
         let _ = remove_all(&old_data);
-        end_logs(&m.id);
+    }
+    end_logs(&m.id);
+    if !keep_log {
         let _ = std::fs::remove_file(log_file(state, &m.id));
     }
     changed(&m.id);
