@@ -509,6 +509,12 @@ pub fn asks_key(line: &str) -> String {
     format!("asks:{line}")
 }
 
+// Another run of the same folder may not have its line yet.
+fn waited_for(infos: &[Info], lines: &[Line], cwd: &str) -> bool {
+    let known = |i: &Info| lines.iter().any(|l| l.term_id.as_ref() == Some(&i.id));
+    infos.iter().any(|i| i.asks && i.cwd == cwd && !known(i))
+}
+
 pub fn persist(state_dir: &Path, lines: &[Line]) {
     let infos: Vec<Info> = crate::term::all().iter().map(|t| t.info()).collect();
     let text = serde_json::to_string(&snapshot(&infos, lines)).unwrap_or_default();
@@ -525,7 +531,9 @@ pub fn persist(state_dir: &Path, lines: &[Line]) {
         .and_then(|r| {
             for l in asking {
                 r.put(&asks_key(&l.id), "true")?;
-                r.put(&asks_at(&l.cwd), "0")?;
+                if !waited_for(&infos, lines, &l.cwd) {
+                    r.put(&asks_at(&l.cwd), "0")?;
+                }
             }
             r.put(TERMS_KEY, &text)
         })
@@ -605,6 +613,24 @@ mod tests {
         assert!(!asks(&d, &line("/other", now + 1_000)));
         assert!(!asks(&d, &line("/review", now + 3_600_000)));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_second_run_in_the_same_folder_stays_expected() {
+        let run = |id: &str| Info {
+            id: id.into(),
+            cwd: "/review".into(),
+            asks: true,
+            ..Default::default()
+        };
+        let line = Line {
+            term_id: Some("one".into()),
+            ..Default::default()
+        };
+        let lines = [line];
+        assert!(waited_for(&[run("one"), run("two")], &lines, "/review"));
+        assert!(!waited_for(&[run("one")], &lines, "/review"));
+        assert!(!waited_for(&[run("one"), run("two")], &lines, "/other"));
     }
 
     #[test]

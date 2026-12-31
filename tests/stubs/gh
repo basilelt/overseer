@@ -11,6 +11,10 @@ case "$1 $2" in
     [ -f "$slow" ] && sleep "$(cat "$slow")"
     [ -d "$src" ] && exec git clone -q "$src" "$4"
     ;;
+  "pr view")
+    bare="${SB_GH_DIR:-/nonexistent}/$(printf '%s' "$5" | tr / _).git"
+    sha=$(git -C "$bare" rev-parse -q --verify "refs/pull/$3/head" 2>/dev/null) && { echo "{\"headRefOid\":\"$sha\"}"; exit 0; }
+    ;;
   "api graphql")
     [ -f "${SB_GH_DIR:-/nonexistent}/graphql.json" ] && exec cat "$SB_GH_DIR/graphql.json"
     ;;

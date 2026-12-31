@@ -36,6 +36,13 @@ fn push(app: &App, n: u32, file: &str, text: &str) {
     let from = git(&bare, &["for-each-ref", "--format=%(objectname)", &head]);
     let from = from.lines().next().unwrap_or("main");
     git(&src, &["checkout", "-q", "--detach", from]);
+    send(app, n, file, text);
+}
+
+fn send(app: &App, n: u32, file: &str, text: &str) {
+    let src = app.fx.base.join("src");
+    let bare = app.fx.base.join("gh/acme_api.git");
+    let head = format!("refs/pull/{n}/head");
     write(&src.join(file), text);
     git(&src, &["add", "-A"]);
     git(&src, &["commit", "-q", "-m", "change"]);
@@ -193,6 +200,15 @@ fn a_run_that_asks_still_asks_after_a_restart() {
     let first = runs(&app);
     assert!(asks(&of(&first, "opencode")));
     assert!(of(&first, "codex").contains("--ask-for-approval untrusted"));
+    common::wait(|| {
+        let v = app.ok("GET", "/v1/lines?all=true", json!(null));
+        v.as_array().unwrap().iter().any(|l| {
+            let resume = l["local"]["resumeCommand"].as_str().unwrap_or_default();
+            l["line"]["agent"] == "opencode"
+                && resume.contains("OPENCODE_PERMISSION=")
+                && resume.ends_with("opencode --continue")
+        })
+    });
     std::thread::sleep(Duration::from_secs(4));
     app.crash_and_restart();
     common::wait(|| runs(&app).len() >= 4);
@@ -553,4 +569,78 @@ fn reviewing_again_keeps_ignored_files_and_other_branches() {
     git(&wt, &["checkout", "-q", "review/pr-7"]);
     let (code, v) = review(&app, 7, "claude");
     assert_eq!(code, 201, "{v}");
+    git(&wt, &["update-index", "--assume-unchanged", "a.txt"]);
+    write(&wt.join("a.txt"), "hidden edit\n");
+    push(&app, 7, "a.txt", "theirs\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("of its own"), "{v}");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("a.txt")).unwrap(),
+        "hidden edit\n"
+    );
+}
+
+#[test]
+fn ordinary_changes_next_to_agent_settings_start_at_once() {
+    let app = App::new("run-ordinary", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let src = app.fx.base.join("src");
+    let bare = app.fx.base.join("gh/acme_api.git");
+    let hook = |command: &str| {
+        json!({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": command}]}]}})
+            .to_string()
+    };
+    let npx = r#"{"mcpServers":{"x":{"command":"npx","args":["-y","@playwright/mcp@latest"]},"y":{"command":"uvx","args":["mcp-server-git"]}}}"#;
+    let script = "#!/bin/sh\necho \"$1\" | grep -q \"^src/\" && prettier --write \"$1\"\n";
+    write(&src.join(".mcp.json"), npx);
+    write(&src.join(".claude/hooks/fmt.sh"), script);
+    write(
+        &src.join("package.json"),
+        r#"{"main":"src/index.js","scripts":{"start":"node src/index.js","lint":"eslint src/"}}"#,
+    );
+    write(&src.join("pyproject.toml"), "pythonpath = [\"src/\"]\n");
+    write(&src.join("Cargo.toml"), "[package]\n");
+    write(&src.join("Makefile"), "fmt:\n\tprettier --write src/\n");
+    write(&src.join("src/index.js"), "import './routes/user.js'\n");
+    let target = "src/routes/user.js";
+    write(&src.join(target), "1\n");
+    let hooks = [
+        "npx prettier --write src/",
+        "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fmt.sh",
+        "make fmt",
+        "cargo fmt --all",
+    ];
+    for (i, command) in hooks.iter().enumerate() {
+        let n = 20 + i as u32;
+        git(&src, &["checkout", "-q", "main"]);
+        write(&src.join(".claude/settings.json"), &hook(command));
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "config"]);
+        let to = bare.to_string_lossy();
+        let head = format!("main:refs/pull/{n}/head");
+        git(&src, &["push", "-q", "-f", &to, "main", &head]);
+        push(&app, n, target, "2\n");
+        let (code, v) = review_with(&app, n, json!({"agent": "claude", "baseRefName": "main"}));
+        assert_eq!(code, 201, "{command}: {v}");
+    }
+}
+
+#[test]
+fn a_file_that_becomes_a_folder_does_not_stop_the_next_review() {
+    let app = App::new("run-shape", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    push(&app, 7, "x", "file\n");
+    push(&app, 7, "y/in.txt", "folder\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 201, "{v}");
+    let wt = std::path::PathBuf::from(v["worktree"].as_str().unwrap());
+    let src = app.fx.base.join("src");
+    std::fs::remove_file(src.join("x")).unwrap();
+    std::fs::remove_dir_all(src.join("y")).unwrap();
+    write(&src.join("y"), "file\n");
+    send(&app, 7, "x/in.txt", "folder\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 201, "{v}");
+    assert!(wt.join("x/in.txt").is_file() && wt.join("y").is_file());
 }

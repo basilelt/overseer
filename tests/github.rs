@@ -11,6 +11,17 @@ use std::sync::Once;
 static INIT: Once = Once::new();
 static N: AtomicUsize = AtomicUsize::new(0);
 
+fn answers(d: &Path, clone_from: &Path) -> String {
+    let head = git(&d.join("origin.git"), &["rev-parse", "refs/pull/7/head"]);
+    script(
+        d,
+        &format!(
+            "case \"$1 $2\" in \"repo clone\") exec git clone -q {} \"$4\" ;; \"pr view\") echo '{{\"headRefOid\":\"{head}\"}}' ;; *) exit 9 ;; esac",
+            clone_from.display()
+        ),
+    )
+}
+
 fn pull(head: Option<&str>) -> github::Pull<'_> {
     github::Pull {
         repo: "acme/api",
@@ -233,13 +244,7 @@ fn logged_out_gh_is_still_reported_as_auth() {
 fn clones_and_checks_out_the_pr_head_in_a_worktree() {
     let d = setup();
     let (bare, head) = origin(&d);
-    let gh = script(
-        &d,
-        &format!(
-            "[ \"$1 $2\" = \"repo clone\" ] || exit 9\nexec git clone -q {} \"$4\"",
-            bare.display()
-        ),
-    );
+    let gh = answers(&d, &bare);
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let clones = d.join("reviews");
@@ -377,7 +382,7 @@ fn reuses_a_known_local_clone() {
             local.to_str().unwrap(),
         ],
     );
-    let gh = script(&d, "exit 9");
+    let gh = answers(&d, &d.join("no-clone"));
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let p = github::prepare(
@@ -395,6 +400,29 @@ fn reuses_a_known_local_clone() {
 }
 
 #[test]
+fn a_head_github_does_not_confirm_is_not_reviewed() {
+    let d = setup();
+    let (bare, _) = origin(&d);
+    let probe = Nobody;
+    let c = ctx(&d, &probe);
+    for (i, answer) in ["exit 1", "echo '{}'", "echo '{\"headRefOid\":\"beef\"}'"]
+        .iter()
+        .enumerate()
+    {
+        let gh = script(
+            &d,
+            &format!(
+                "[ \"$1 $2\" = \"pr view\" ] && {{ {answer}; exit; }}\nexec git clone -q {} \"$4\"",
+                bare.display()
+            ),
+        );
+        let clones = d.join(format!("reviews{i}"));
+        let made = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(()));
+        assert!(made.is_err(), "{answer}");
+    }
+}
+
+#[test]
 fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
     let d = setup();
     let (bare, head) = origin(&d);
@@ -405,13 +433,7 @@ fn a_failed_clone_leaves_nothing_that_looks_like_a_repo() {
     assert!(github::prepare(&c, &bad, &clones, None, &pull(None), &|_, _| Ok(())).is_err());
     assert!(!clones.join("acme/api").exists());
     assert!(!clones.join("acme/api.partial").exists());
-    let gh = script(
-        &d,
-        &format!(
-            "[ \"$1 $2\" = \"repo clone\" ] || exit 9\nexec git clone -q {} \"$4\"",
-            bare.display()
-        ),
-    );
+    let gh = answers(&d, &bare);
     let p = github::prepare(&c, &gh, &clones, None, &pull(None), &|_, _| Ok(())).unwrap();
     assert_eq!(git(Path::new(&p.worktree), &["rev-parse", "HEAD"]), head);
     assert!(!clones.join("acme/api.partial").exists());
@@ -624,7 +646,10 @@ fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
     link("../shared/foo", "skills/foo");
     write("CLAUDE.md", "@docs/rules.md\n");
     link("../policy/rules.md", "docs/rules.md");
-    write(".mcp.json", r#"{"args": ["./tools/server"]}"#);
+    write(
+        ".mcp.json",
+        r#"{"command": "node", "args": ["./tools/server"]}"#,
+    );
     write("opencode.json", r#"{"instructions": ["guides/*.md"]}"#);
     write(
         ".opencode/plugin/p.ts",
@@ -638,12 +663,11 @@ fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
         "shared/foo/SKILL.md",
         "policy/rules.md",
         "tools/server/index.js",
-        "tools/server/util.js",
         "guides/a.md",
         "lib/helper.ts",
         "win/check.ps1",
     ];
-    for p in reached.iter().chain(&["src/a.ts"]) {
+    for p in reached.iter().chain(&["src/a.ts", "tools/server/util.js"]) {
         write(p, "one\n");
     }
     commit();
@@ -662,7 +686,9 @@ fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
     for p in reached {
         assert_eq!(found(p), [p], "{p}");
     }
-    assert!(found("src/a.ts").is_empty());
+    for p in ["src/a.ts", "tools/server/util.js"] {
+        assert!(found(p).is_empty(), "{p}");
+    }
 }
 
 #[test]
@@ -679,7 +705,7 @@ fn reviewing_again_keeps_commits_made_on_the_review_branch() {
             local.to_str().unwrap(),
         ],
     );
-    let gh = script(&d, "exit 9");
+    let gh = answers(&d, &d.join("no-clone"));
     let probe = Nobody;
     let c = ctx(&d, &probe);
     let l = Some(local.to_string_lossy().into_owned());
@@ -717,4 +743,42 @@ fn reviewing_again_keeps_commits_made_on_the_review_branch() {
         .unwrap();
     assert!(e.0 == 409 && e.1.contains("commits of its own"), "{e:?}");
     assert_eq!(git(&local, &["rev-parse", "review/pr-7"]), mine);
+}
+
+#[test]
+fn a_configuration_too_long_to_follow_names_every_changed_file() {
+    let d = setup();
+    let (bare, _) = origin(&d);
+    let work = d.join("work");
+    git(
+        &d,
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ],
+    );
+    git(&work, &["config", "user.email", "t@example.com"]);
+    git(&work, &["config", "user.name", "t"]);
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    let mut hook = String::new();
+    for i in 0..100 {
+        std::fs::create_dir_all(work.join(format!("d{i}"))).unwrap();
+        std::fs::write(work.join(format!("d{i}/f.txt")), "1\n").unwrap();
+        hook.push_str(&format!("cd d{i} "));
+    }
+    (0..8_000).for_each(|i| hook.push_str(&format!("word{i} ")));
+    let commit = || {
+        git(&work, &["add", "-A"]);
+        git(&work, &["commit", "-q", "-m", "c"]);
+    };
+    std::fs::write(work.join(".claude/settings.json"), hook).unwrap();
+    commit();
+    git(&work, &["push", "-q", "origin", "main"]);
+    std::fs::write(work.join("plain.txt"), "1\n").unwrap();
+    commit();
+    let found =
+        overseer::agent_files::agent_config(work.to_str().unwrap(), Some("main"), "HEAD").unwrap();
+    assert_eq!(found.files, ["plain.txt"]);
 }

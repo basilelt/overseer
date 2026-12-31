@@ -1009,6 +1009,12 @@ pub struct ResumePlan {
 }
 
 impl ResumePlan {
+    fn ask(&mut self, agent: &str) {
+        let cwd = std::path::Path::new(&self.cwd);
+        self.argv = crate::approval_cfg::keep_asking(agent, &self.argv, cwd);
+        self.env = crate::agents::capped_env(agent, vec![]);
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"lineId": self.line_id, "argv": self.argv, "cwd": self.cwd, "where": self.r#where, "pane": self.pane, "session": self.session})
     }
@@ -1032,6 +1038,23 @@ impl ResumePlan {
         let set = self.env.iter().map(|(k, v)| format!("{k}={v}"));
         let env = ["env".to_string()].into_iter().chain(set);
         env.chain(self.argv.iter().cloned()).collect()
+    }
+}
+
+pub fn ask_again(l: &Line) -> String {
+    let mut plan = ResumePlan {
+        line_id: l.id.clone(),
+        argv: crate::resume_argv(l.agent, &l.session_id, &l.launch_args),
+        cwd: l.cwd.clone(),
+        r#where: "here",
+        pane: None,
+        session: None,
+        env: vec![],
+    };
+    plan.ask(l.agent);
+    match plan.shell() {
+        Ok(command) if !crate::approval_cfg::never_asks(l.agent) => command,
+        _ => format!("overseer resume {}", l.id),
     }
 }
 
@@ -1091,9 +1114,7 @@ pub fn resume_plan(
                 "this session was started to ask before it runs commands, and {name} does not ask with its current settings: change them, then resume it"
             ));
         }
-        plan.argv =
-            crate::approval_cfg::keep_asking(l.agent, &plan.argv, std::path::Path::new(&l.cwd));
-        plan.env = crate::agents::capped_env(l.agent, vec![]);
+        plan.ask(l.agent);
     }
     let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let sock = ctx.tmux.as_ref().is_some_and(|t| t.socket.is_some());

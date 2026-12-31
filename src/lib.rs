@@ -1188,7 +1188,12 @@ pub fn session_at_exit(t: &term::Info) -> Option<(String, String)> {
                 })
                 .max_by_key(|l| l.last_activity_ms)
         })?;
-    Some((pick.session_id.clone(), pick.resume_command.clone()))
+    let command = if t.asks {
+        actions::ask_again(pick)
+    } else {
+        pick.resume_command.clone()
+    };
+    Some((pick.session_id.clone(), command))
 }
 
 type UpsertKey = (PathBuf, u64, &'static str, String);
@@ -1348,6 +1353,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     mkdir_private(&ctx.state_dir)
         .map_err(|e| format!("cannot create {}: {e}", ctx.state_dir.display()))?;
     let reg = registry::Registry::open(&ctx.state_dir)?;
+    let asking = reg.asking()?;
     // An empty process list is a failed probe (pid 1 always exists): it proves no loss.
     let listed = std::cell::OnceCell::new();
     let probe_ok = || *listed.get_or_init(|| !ctx.probe.list().is_empty());
@@ -1620,8 +1626,13 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
-        l.resume_command = resume_command(l.agent, &l.cwd, &l.session_id, &args);
         l.launch_args = args;
+        let asks = |t: &str| term::get(t).is_some_and(|t| t.info().asks);
+        l.resume_command = if asking.contains(&l.id) || l.term_id.as_deref().is_some_and(asks) {
+            actions::ask_again(&l)
+        } else {
+            resume_command(l.agent, &l.cwd, &l.session_id, &l.launch_args)
+        };
         lines.push(l);
     }
     let mut wrote = vec![];

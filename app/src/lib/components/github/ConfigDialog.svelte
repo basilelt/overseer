@@ -42,7 +42,7 @@
   {#snippet footer()}
     <span class="spacer"></span>
     <button class="btn" onclick={close}>{gt('configCancel')}</button>
-    <button class="btn primary" onclick={start}>{gt('configStart')}</button>
+    <button class="btn primary" onclick={(e) => e.detail < 2 && start()}>{gt('configStart')}</button>
   {/snippet}
 </Modal>
 

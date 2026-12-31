@@ -298,14 +298,8 @@ fn verify(bin: &str, repo: &str, number: u64, sha: &str, expected: Option<&str>)
     }
     let n = number.to_string();
     let args = ["pr", "view", &n, "--repo", repo, "--json", "headRefOid"];
-    let now = run(bin, None, &args, GH_TIMEOUT);
-    let now = match expected {
-        Some(_) => now?,
-        None => now.unwrap_or_default(),
-    };
-    let now: Value = serde_json::from_str(&now).unwrap_or_default();
-    let head = now["headRefOid"].as_str();
-    if head == Some(sha) || (head.is_none() && expected.is_none()) {
+    let now: Value = serde_json::from_str(&run(bin, None, &args, GH_TIMEOUT)?).unwrap_or_default();
+    if now["headRefOid"].as_str() == Some(sha) {
         return Ok(());
     }
     Err((
@@ -356,11 +350,24 @@ fn forward(
             &sha,
         ];
         let added = git(d, &added, GH_TIMEOUT)?;
-        if added.split('\0').any(|p| !p.is_empty() && on_disk(d, p)) {
-            return Err(own(d, "files"));
+        let there: std::collections::BTreeSet<String> =
+            added.split('\0').filter_map(|p| on_disk(d, p)).collect();
+        let there: Vec<&str> = there.iter().map(String::as_str).collect();
+        for some in there.chunks(500) {
+            let others = ["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+            if !git(d, &[&others[..], some].concat(), GH_TIMEOUT)?.is_empty() {
+                return Err(own(d, "files"));
+            }
         }
         moving(&sha)?;
-        git(d, &["reset", "--quiet", "--keep", &sha], FETCH_TIMEOUT)?;
+        git(d, &["reset", "--quiet", "--keep", &sha], FETCH_TIMEOUT).map_err(|e| {
+            // Edits that `git status` was told to leave out.
+            let edits = ["not uptodate", "would be overwritten"];
+            if edits.iter().any(|w| e.1.contains(w)) {
+                return own(d, "changes");
+            }
+            e
+        })?;
     }
     remember(d, branch, &sha)
 }
@@ -389,14 +396,18 @@ fn remember(d: &str, branch: &str, sha: &str) -> Res<()> {
     git(d, &["config", &key, sha], GH_TIMEOUT).map(drop)
 }
 
-fn on_disk(root: &str, path: &str) -> bool {
+fn on_disk(root: &str, path: &str) -> Option<String> {
     let mut at = PathBuf::from(root);
-    let parts: Vec<&str> = path.split('/').collect();
-    parts.iter().enumerate().any(|(i, part)| {
+    let mut end = 0;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
         at.push(part);
-        let last = i + 1 == parts.len();
-        at.symlink_metadata().is_ok_and(|m| last || !m.is_dir())
-    })
+        end += part.len() + usize::from(end > 0);
+        let there = at.symlink_metadata().ok()?;
+        if end == path.len() || !there.is_dir() {
+            return Some(path[..end].to_string());
+        }
+    }
+    None
 }
 
 fn own(at: &str, what: &str) -> (u16, String, &'static str) {

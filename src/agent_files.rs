@@ -1,5 +1,6 @@
 use crate::exec::run_stdin;
 use crate::github::{git, Res};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
@@ -7,33 +8,36 @@ const LIMIT: Duration = Duration::from_secs(120);
 const MAX_LINKS: usize = 40;
 const MAX_TEXT: u64 = 1 << 20;
 const MAX_BATCH: u64 = 16 << 20;
-const MAX_BASES: usize = 64;
-const MAX_TOKENS: usize = 4096;
+const MAX_DEPTH: usize = 40;
+const MAX_WORK: usize = 4_000_000;
 const MAX_HOPS: usize = 5;
 const SCRIPTS: [&str; 8] = ["ts", "js", "mts", "mjs", "cts", "cjs", "tsx", "jsx"];
-const PROSE: [&str; 3] = ["md", "mdc", "txt"];
-const DATA: [&str; 9] = [
-    "json", "jsonc", "toml", "yaml", "yml", "png", "svg", "lock", "env",
-];
 type Runner = (&'static [&'static str], &'static [&'static str]);
 const RUNNERS: &[Runner] = &[
-    (
-        &["npm", "pnpm", "yarn", "bun", "npx", "bunx"],
-        &["package.json"],
-    ),
+    (&["npm", "pnpm", "yarn", "bun"], &["package.json"]),
     (&["make"], &["Makefile", "makefile", "GNUmakefile"]),
     (&["just"], &["justfile", "Justfile", ".justfile"]),
-    (&["task"], &["Taskfile.yml", "Taskfile.yaml"]),
-    (
-        &["uv", "uvx", "poetry"],
-        &["pyproject.toml", "uv.lock", "poetry.lock"],
-    ),
     (&["deno"], &["deno.json", "deno.jsonc"]),
-    (
-        &["cargo"],
-        &["Cargo.toml", "build.rs", "src/main.rs", "src/lib.rs"],
-    ),
 ];
+const WORK_IN: [&str; 13] = [
+    "cd",
+    "pushd",
+    "cwd",
+    "-C",
+    "--cwd",
+    "--chdir",
+    "--dir",
+    "--directory",
+    "--prefix",
+    "--project",
+    "workdir",
+    "workingDirectory",
+    "working_directory",
+];
+const INTERPRETERS: [&str; 9] = [
+    "node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "ruby",
+];
+const PACKAGE_RUNNERS: [&str; 5] = ["npx", "bunx", "pnpx", "uvx", "uv"];
 const ENTRIES: [&str; 5] = ["index", "main", "mod", "__main__", "__init__"];
 
 #[derive(Debug, PartialEq)]
@@ -47,9 +51,10 @@ struct Tree {
     files: BTreeMap<String, String>,
     links: HashMap<String, String>,
     modules: HashSet<String>,
+    work: Cell<usize>,
 }
 
-fn blobs(wt: &str, shas: &[String]) -> Res<HashMap<String, String>> {
+fn blobs(t: &Tree, wt: &str, shas: &[String]) -> Res<HashMap<String, String>> {
     let batch = |args: &[&str], shas: &[&str]| {
         let mut cmd = crate::git::command("git", wt, &["cat-file"]);
         crate::git::git_read_env(cmd.arg("cat-file").args(args));
@@ -75,7 +80,7 @@ fn blobs(wt: &str, shas: &[String]) -> Res<HashMap<String, String>> {
         let size = size
             .parse::<u64>()
             .map_err(|_| (502, format!("git cat-file: {l}"), "failed"))?;
-        if size > MAX_TEXT {
+        if size > MAX_TEXT || !t.spend(size as usize / 4) {
             continue;
         }
         let last = groups.last_mut().filter(|(n, _)| n + size <= MAX_BATCH);
@@ -120,6 +125,94 @@ fn parents(file: &str) -> Vec<&str> {
     dirs
 }
 
+// A folder that a command names is often its data (`eslint src/`): it is started
+// only when an interpreter or a package runner takes it as its program.
+fn run_folders<'a>(tokens: &[&'a str]) -> HashSet<&'a str> {
+    let mut out = HashSet::new();
+    let mut since = usize::MAX;
+    let mut runner = false;
+    for t in tokens {
+        if INTERPRETERS.contains(t) {
+            since = 0;
+        } else {
+            since = since.saturating_add(1);
+        }
+        if since <= 8 || runner {
+            out.insert(*t);
+        }
+        let skipped = t.starts_with('-') || *t == "args" || *t == "run";
+        runner = PACKAGE_RUNNERS.contains(t) || (runner && skipped);
+    }
+    out
+}
+
+fn tails(token: &str) -> impl Iterator<Item = &str> {
+    let short = token.bytes().filter(|b| *b == b'/').count() <= MAX_DEPTH;
+    let mut rest = short.then_some(token);
+    std::iter::from_fn(move || {
+        let t = rest?;
+        rest = t.split_once('/').map(|(_, r)| r);
+        Some(t)
+    })
+}
+
+// A manifest names most of a project: only the parts that were asked for are followed.
+fn followed(path: &str, text: &str, words: &HashSet<String>) -> String {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    match name.to_ascii_lowercase().as_str() {
+        "package.json" | "deno.json" | "deno.jsonc" => {
+            let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+            let mut out: Vec<String> = ["main", "module", "bin", "exports"]
+                .iter()
+                .filter(|k| !v[**k].is_null())
+                .map(|k| format!("node {}", v[*k]))
+                .collect();
+            let scripts = [&v["scripts"], &v["tasks"]];
+            let mut todo: Vec<(&String, String)> = scripts
+                .iter()
+                .filter_map(|s| s.as_object())
+                .flatten()
+                .map(|(k, v)| (k, v.to_string()))
+                .collect();
+            let mut asked = words.clone();
+            for _ in 0..MAX_HOPS {
+                let (now, rest): (Vec<_>, Vec<_>) =
+                    todo.into_iter().partition(|(k, _)| asked.contains(*k));
+                for (_, script) in now {
+                    asked.extend(script.split([' ', '"']).map(String::from));
+                    out.push(script);
+                }
+                todo = rest;
+            }
+            out.join("\n")
+        }
+        "makefile" | "gnumakefile" | "justfile" | ".justfile" => {
+            let mut asked = words.clone();
+            let mut out = String::new();
+            for _ in 0..2 {
+                out.clear();
+                let mut on = false;
+                for l in text.lines() {
+                    if !l.starts_with([' ', '\t']) && !l.is_empty() {
+                        let (targets, needs) = l.split_once(':').unwrap_or_default();
+                        on = targets.split_whitespace().any(|t| asked.contains(t));
+                        if on {
+                            asked.extend(needs.split_whitespace().map(String::from));
+                        }
+                    }
+                    if on {
+                        out.push_str(l);
+                        out.push('\n');
+                    }
+                }
+            }
+            out
+        }
+        "cargo.toml" | "pyproject.toml" | "uv.lock" => String::new(),
+        _ => text.to_string(),
+    }
+}
+
 fn ext(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or_default();
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
@@ -156,19 +249,27 @@ fn is_config(path: &str) -> bool {
     })
 }
 
-fn glob(pattern: &[u8], path: &[u8]) -> bool {
-    match pattern {
-        [] => path.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => {
-            glob(rest, path)
-                || (0..path.len()).any(|i| path[i] == b'/' && glob(rest, &path[i + 1..]))
+fn glob(pattern: &str, path: &str) -> bool {
+    let path = path.as_bytes();
+    let mut at = vec![false; path.len() + 1];
+    at[0] = true;
+    let mut rest = pattern.as_bytes();
+    while let Some(c) = rest.first() {
+        let deep = rest.starts_with(b"**/");
+        rest = &rest[if deep { 3 } else { 1 }..];
+        let mut next = vec![false; at.len()];
+        let mut before = false;
+        for (i, here) in at.iter().enumerate() {
+            next[i] = match c {
+                _ if deep => *here || (before && path[i - 1] == b'/'),
+                b'*' => *here || (i > 0 && next[i - 1] && path[i - 1] != b'/'),
+                _ => i > 0 && at[i - 1] && path[i - 1] == *c,
+            };
+            before |= here;
         }
-        [b'*', rest @ ..] => {
-            let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
-            (0..=end).any(|i| glob(rest, &path[i..]))
-        }
-        [c, rest @ ..] => path.first() == Some(c) && glob(rest, &path[1..]),
+        at = next;
     }
+    at[path.len()]
 }
 
 impl Tree {
@@ -191,12 +292,17 @@ impl Tree {
             }
         }
         let shas: Vec<String> = links.iter().map(|(_, sha)| sha.clone()).collect();
-        let targets = blobs(wt, &shas)?;
+        let targets = blobs(&t, wt, &shas)?;
         for (path, sha) in links {
             let to = targets.get(&sha).cloned().unwrap_or_default();
             t.links.insert(path, to);
         }
         Ok(t)
+    }
+
+    fn spend(&self, n: usize) -> bool {
+        self.work.set(self.work.get().saturating_add(n));
+        self.work.get() < MAX_WORK
     }
 
     fn under<'a>(&'a self, dir: &str) -> impl Iterator<Item = &'a String> {
@@ -208,6 +314,9 @@ impl Tree {
     }
 
     fn resolve(&self, path: &str) -> (Vec<String>, Option<String>) {
+        if !self.spend(path.len()) {
+            return (vec![], None);
+        }
         let parts = |p: &str| p.split('/').rev().map(String::from).collect::<Vec<_>>();
         let (mut todo, mut at, mut seen) = (parts(path), Vec::<String>::new(), vec![]);
         while let Some(c) = todo.pop() {
@@ -242,60 +351,72 @@ impl Tree {
         self.files.contains_key(path) || self.modules.contains(path)
     }
 
-    // What a config can start: the folders it names, the programs in them and their folders.
-    fn started_in(&self, file: &str, text: &str) -> (HashSet<String>, HashSet<String>) {
+    // What a config can start: the folders it works in, and the programs in them.
+    fn started_in(
+        &self,
+        file: &str,
+        text: &str,
+        words: &mut HashSet<String>,
+    ) -> (HashSet<String>, HashSet<String>) {
         let (mut dirs, mut named) = (HashSet::new(), HashSet::new());
-        if PROSE.contains(&ext(file).as_str()) || file.ends_with("package.json") {
-            return (dirs, named);
-        }
-        let above = || parents(file).into_iter().chain([""]);
-        let word = |c: char| c.is_alphanumeric() || "_-./@+*".contains(c);
         let slashes = text.replace("\\\\", "/").replace('\\', "/");
         let text = without_rules(&slashes);
-        let tokens: HashSet<&str> = text
-            .split(|c| !word(c))
-            .filter(|t| !t.is_empty() && !t.starts_with("//") && !t.contains('*'))
+        let tokens: Vec<&str> = text
+            .split(|c: char| !(c.is_alphanumeric() || "_-./@+*".contains(c)))
+            .filter(|t| !t.is_empty())
             .collect();
-        let mut bases = HashSet::new();
-        for token in &tokens {
-            let mut tail = Some(*token);
-            while let Some(t) = tail {
+        words.extend(tokens.iter().map(|t| t.to_string()));
+        let above = || parents(file).into_iter().chain([""]);
+        for pair in tokens.windows(2) {
+            let [before, token] = pair else { continue };
+            if *before == "-m" {
+                let module = token.replace('.', "/");
                 for d in above() {
+                    self.at(&format!("{d}/{module}.py"), false, &mut named);
+                    self.at(&format!("{d}/{module}"), false, &mut named);
+                }
+            }
+            if !WORK_IN.contains(before) || !self.spend(dirs.len()) {
+                continue;
+            }
+            let from: Vec<String> = above()
+                .map(String::from)
+                .chain(dirs.iter().cloned())
+                .collect();
+            for t in tails(token) {
+                for d in &from {
                     let (_, Some(end)) = self.resolve(&format!("{d}/{t}")) else {
                         continue;
                     };
-                    if self.exists(&end) {
-                        named.insert(end);
-                    } else if !end.is_empty() && self.under(&end).next().is_some() {
-                        if token.contains('/') {
-                            dirs.insert(end.clone());
-                        }
-                        bases.insert(end);
+                    if !end.is_empty() && self.under(&end).next().is_some() {
+                        dirs.insert(end);
                     }
                 }
-                tail = t.split_once('/').map(|(_, rest)| rest);
             }
         }
-        for d in bases.iter().take(MAX_BASES) {
-            for token in tokens.iter().take(MAX_TOKENS) {
+        let unique: HashSet<&str> = tokens.iter().copied().collect();
+        for d in &dirs {
+            for token in unique.iter().take_while(|_| self.spend(1)) {
                 self.at(&format!("{d}/{token}"), true, &mut named);
             }
         }
-        for p in &named {
-            let (_, Some(end)) = self.resolve(p) else {
-                continue;
-            };
-            let kind = ext(&end);
-            let kind = kind.as_str();
-            if PROSE.contains(&kind) || DATA.contains(&kind) || SCRIPTS.contains(&kind) {
-                continue;
-            }
-            dirs.extend(end.rsplit_once('/').map(|(d, _)| d.to_string()));
-        }
+        let has = |w: &str| unique.contains(w);
+        let near: Vec<String> = above().map(String::from).chain(dirs.clone()).collect();
         for (tools, files) in RUNNERS {
-            if tools.iter().any(|t| tokens.contains(t)) {
-                for (d, f) in above().flat_map(|d| files.iter().map(move |f| (d, f))) {
+            if tools.iter().any(|t| has(t)) {
+                for (d, f) in near.iter().flat_map(|d| files.iter().map(move |f| (d, f))) {
                     self.at(&format!("{d}/{f}"), false, &mut named);
+                }
+            }
+        }
+        if has("run") && (has("cargo") || has("uv")) {
+            for d in &near {
+                for f in ["Cargo.toml", "build.rs", "pyproject.toml", "uv.lock"] {
+                    self.at(&format!("{d}/{f}"), false, &mut named);
+                }
+                let src = format!("{d}/src").trim_start_matches('/').to_string();
+                if has("cargo") && self.under(&src).next().is_some() {
+                    dirs.insert(src);
                 }
             }
         }
@@ -344,7 +465,15 @@ impl Tree {
         let texts = [text, &slashes];
         let texts = &texts[..if text.contains('\\') { 2 } else { 1 }];
         let mut tokens = HashSet::new();
-        for token in texts.iter().flat_map(|t| t.split(|c| !word(c))) {
+        let code = ext == "py" || ext == "rb" || SCRIPTS.contains(&ext);
+        let words: Vec<&str> = texts
+            .iter()
+            .flat_map(|t| t.split(|c| !word(c)))
+            .filter(|t| !t.is_empty())
+            .collect();
+        let run = run_folders(&words);
+        for token in words {
+            let folder = code || run.contains(token);
             let token = token.trim_end_matches('.');
             let token = match token.strip_prefix('@') {
                 Some(t) => t,
@@ -352,35 +481,49 @@ impl Tree {
                 None => token,
             };
             if token.contains(['/', '.']) {
-                tokens.insert(token);
+                tokens.insert((token, folder));
             }
         }
         let mut out = HashSet::new();
-        for token in tokens {
+        for (token, folder) in tokens {
+            if !self.spend(1) {
+                break;
+            }
             if token.contains('*') {
                 let text = [".md", ".mdc", ".txt"].iter().any(|e| token.ends_with(e));
                 if lists && text {
                     let token = token.trim_start_matches("./");
                     let there = dirs.iter().map(|d| format!("{d}/{token}"));
                     for p in there.chain([token.to_string()]) {
+                        let fixed = p.split('*').next().unwrap_or_default();
                         let hits = self.files.keys().chain(self.links.keys());
-                        out.extend(hits.filter(|f| glob(p.as_bytes(), f.as_bytes())).cloned());
+                        let hits = hits.filter(|f| {
+                            f.starts_with(fixed)
+                                && self.spend(1 + p.len() * f.len() / 16)
+                                && glob(&p, f)
+                        });
+                        out.extend(hits.cloned());
                     }
                 }
                 continue;
             }
-            let mut tail = Some(token);
-            while let Some(t) = tail {
+            for t in tails(token) {
                 for d in dirs.iter().copied().chain([""]) {
-                    self.at(&format!("{d}/{t}"), script, &mut out);
+                    let path = format!("{d}/{t}");
+                    if folder || !self.is_folder(&path) {
+                        self.at(&path, script, &mut out);
+                    }
                 }
-                tail = t.split_once('/').map(|(_, rest)| rest);
             }
         }
         if ext == "py" {
             self.python_imports(file, text, &mut out);
         }
         out
+    }
+
+    fn is_folder(&self, path: &str) -> bool {
+        matches!(self.resolve(path), (_, Some(end)) if !self.exists(&end) && self.under(&end).next().is_some())
     }
 
     fn at(&self, path: &str, script: bool, out: &mut HashSet<String>) {
@@ -464,25 +607,33 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
     let all = tree.files.keys().chain(tree.links.keys());
     let all = all.chain(&tree.modules).filter(|p| is_config(p));
     let mut now: Vec<String> = all.flat_map(|p| reached.add(&tree, p)).collect();
+    let mut words = HashSet::new();
     for _ in 0..MAX_HOPS {
         let shas: Vec<String> = now
             .iter()
             .filter_map(|p| tree.files.get(p))
             .cloned()
             .collect();
-        let texts = blobs(wt, &shas)?;
+        let texts = blobs(&tree, wt, &shas)?;
         let mut next = vec![];
         for f in &now {
             let text = tree.files.get(f).and_then(|sha| texts.get(sha));
-            let text = text.map_or("", String::as_str);
-            let (dirs, started) = tree.started_in(f, text);
+            let text = followed(f, text.map_or("", String::as_str), &words);
+            let prose = ["md", "mdc", "txt"].contains(&ext(f).as_str());
+            let (dirs, started) = if prose {
+                Default::default()
+            } else {
+                tree.started_in(f, &text, &mut words)
+            };
             reached.started.extend(dirs);
-            for named in tree.named_in(f, text).into_iter().chain(started) {
+            for named in tree.named_in(f, &text).into_iter().chain(started) {
                 next.extend(reached.add(&tree, &named));
             }
         }
         now = next;
     }
+    // Files that take too long to read may start anything.
+    let read = tree.spend(0);
     let from = match base {
         Some(b) => format!("refs/remotes/origin/{b}"),
         None => "refs/remotes/origin/HEAD".into(),
@@ -492,7 +643,7 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         match names(wt, &["diff", "--name-only", "--no-renames", "-z", &range]) {
             Ok(changed) => changed
                 .into_iter()
-                .filter(|p| is_config(p) || reached.holds(&tree, p))
+                .filter(|p| !read || is_config(p) || reached.holds(&tree, p))
                 .collect(),
             Err(_) => reached.seen.into_iter().collect(),
         };
@@ -516,6 +667,7 @@ mod tests {
                 .map(|(a, b)| (a.to_string(), b.to_string()))
                 .collect(),
             modules: HashSet::from(["vendor".to_string()]),
+            ..Default::default()
         }
     }
 
@@ -540,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_star_stays_in_its_folder_and_two_cross_folders() {
-        let g = |p: &str, f: &str| glob(p.as_bytes(), f.as_bytes());
+        let g = |p: &str, f: &str| glob(p, f);
         assert!(g("guides/*.md", "guides/a.md") && !g("guides/*.md", "guides/x/a.md"));
         assert!(g("docs/**/*.md", "docs/a.md") && g("docs/**/*.md", "docs/x/y/a.md"));
         assert!(g("*.md", "é.md") && !g("*.md", "a.mdc"));
@@ -569,7 +721,7 @@ mod tests {
             .iter()
             .any(|p| t.resolve(p).1.as_deref() == Some("win/check.ps1")));
         assert_eq!(
-            named(".mcp.json", "\"./tools/server\""),
+            named(".mcp.json", "node \"./tools/server\""),
             ["tools/server/index.js"]
         );
         assert!(named(".opencode/plugin/p.ts", "from \"../../lib/helper\"")
@@ -583,12 +735,70 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_rule_starts_nothing() {
-        let t = tree(&["lib/a.py", "lib/b.py", "package.json", "docs/x.md"], &[]);
-        let allow = r#"{"allow":["Bash(npm run test:*)","Bash(python3 lib/a.py)","Read(./lib/b.py)","Edit(docs/**)"]}"#;
-        let (dirs, named) = t.started_in(".claude/settings.json", allow);
-        assert!(dirs.is_empty() && named.is_empty(), "{dirs:?} {named:?}");
-        let (dirs, _) = t.started_in(".claude/settings.json", r#"{"command":"python3 lib/a.py"}"#);
-        assert_eq!(dirs, HashSet::from(["lib".to_string()]));
+    fn a_folder_is_started_by_working_in_it_and_not_by_a_mention() {
+        let t = tree(&["lib/a.py", "lib/b.py", "package.json", "src/x/y.js"], &[]);
+        let started = |text: &str| t.started_in(".claude/settings.json", text, &mut HashSet::new());
+        let allow = r#"{"allow":["Bash(npm run test:*)","Bash(cd lib)","Edit(src/**)"]}"#;
+        for text in [allow, "ruff format src/ lib/", "npx -y lib", "cargo fmt"] {
+            let (dirs, named) = started(text);
+            assert!(dirs.is_empty() && named.is_empty(), "{dirs:?} {named:?}");
+        }
+        let (dirs, named) = started("cd src && cd x && node y");
+        assert!(dirs.contains("src") && dirs.contains("src/x"), "{dirs:?}");
+        assert!(named.contains("src/x/y.js"), "{named:?}");
+    }
+
+    #[test]
+    fn only_the_script_that_runs_is_followed_in_a_manifest() {
+        let json = r#"{"main":"m.js","scripts":{"hook":"npm run other","other":"node o.js","dev":"node d.js"}}"#;
+        let words = |w: &str| HashSet::from([w.to_string()]);
+        let text = followed("package.json", json, &words("hook"));
+        assert!(text.contains("m.js") && text.contains("o.js") && !text.contains("d.js"));
+        let make = "all: a\n\tx src/\na: b\n\trun a.sh\nb:\n\trun b.sh\n";
+        let text = followed("Makefile", make, &words("a"));
+        assert!(text.contains("a.sh") && text.contains("b.sh") && !text.contains("src/"));
+    }
+
+    #[test]
+    fn a_folder_a_command_reads_is_not_its_program() {
+        let t = tree(&["src/index.js", "srv/index.js", "a.json"], &[]);
+        for text in [
+            "npx prettier --write src/",
+            "eslint src/",
+            r#"["uvx", "ruff", "src/"]"#,
+        ] {
+            assert!(t.named_in("a.json", text).is_empty(), "{text}");
+        }
+        for text in [
+            "node srv/",
+            "npx -y ./srv/",
+            r#"{"command":"node","args":["--inspect","srv/"]}"#,
+        ] {
+            assert!(
+                t.named_in("a.json", text).contains("srv/index.js"),
+                "{text}"
+            );
+        }
+        assert!(t
+            .named_in("x.js", "require('./srv/')")
+            .contains("srv/index.js"));
+    }
+
+    #[test]
+    fn long_paths_and_many_stars_take_linear_work() {
+        let long: String = "a/".repeat(5_000) + "z";
+        let stars = format!("{{\"instructions\":[\"{}x.md\"]}}", "*a".repeat(30));
+        let t = tree(&[&"a".repeat(200)], &[]);
+        let work = |file: &str, text: &str| {
+            t.work.set(0);
+            t.named_in(file, text);
+            t.started_in(file, text, &mut HashSet::new());
+            t.work.get()
+        };
+        assert!(work(".claude/x.json", &format!("\"{long}\"")) < 100_000);
+        assert!(work("opencode.json", &stars) < 100_000);
+        let many = |n: usize| (0..n).map(|i| format!("p{i}/q{i}.js ")).collect::<String>();
+        let (one, ten) = (work("x.json", &many(100)), work("x.json", &many(1_000)));
+        assert!(ten < one * 15, "{one} {ten}");
     }
 }

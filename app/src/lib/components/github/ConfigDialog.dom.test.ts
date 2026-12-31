@@ -46,6 +46,14 @@ describe('agent files of a pull request', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it('ignores the second click of a double click, which may land on the next question', () => {
+    const start = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start the review')!;
+    start.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+    flushSync();
+    expect(review.ask).not.toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('starts the review for the head that was shown and reports a failure', async () => {
     const notify = vi.spyOn(app, 'notify').mockImplementation(() => {});
     request.mockRejectedValue(new DaemonError(502, 'no network', { error: 'no network' }));
