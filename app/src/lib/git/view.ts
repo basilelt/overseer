@@ -138,7 +138,7 @@ export function cleanable(w: Worktree): boolean {
 }
 
 export function unused(w: Worktree): boolean {
-  return w.kind === 'managed' && !w.lines.length && !w.termIds.length && !w.dirty && (w.state === 'missing' || (w.merged && w.state !== 'in_use'));
+  return w.kind === 'managed' && !w.lines.length && !w.termIds.length && w.dirty === false && (w.state === 'missing' || (w.merged && w.state !== 'in_use'));
 }
 
 export function needsReload(path: string, shown: string | null, phase: string): boolean {

@@ -55,6 +55,17 @@ describe('source control states', () => {
   });
 });
 
+describe('source control counts', () => {
+  it('shows counts git could not give as unknown and hides zeros', () => {
+    const unknown = html(status({ ahead: null, behind: null, stashes: null }));
+    expect(unknown.match(/<span class="n[^>]*>\?<\/span>/g)).toHaveLength(2);
+    expect(unknown).toContain(gt('sc.pop', { n: '?' }));
+    const none = html(status());
+    expect(none).not.toMatch(/<span class="n[ "]/);
+    expect(none).not.toContain(gt('sc.pop', { n: 0 }));
+  });
+});
+
 describe('source control file lists', () => {
   it('lists staged files and changes under their own counted sections', () => {
     const h = html(status({ staged: [file('src/a.ts', { status: 'A' })], changes: [file('src/b.ts'), file('c.ts', { status: '?' })] }));

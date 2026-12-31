@@ -543,11 +543,8 @@ mod tests {
         let (k, id, msg) = f.next();
         assert_eq!((k, id), (OPEN_ERR, 3));
         assert!(String::from_utf8_lossy(&msg).contains("unknown target"));
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        drop(l);
-        assert!(open_target(&format!("tcp:{port}")).is_err());
-        send(&mut app, OPEN, 3, format!("tcp:{port}").as_bytes());
+        assert!(open_target("tcp:1").is_err());
+        send(&mut app, OPEN, 3, b"tcp:1");
         assert_eq!(f.next().0, OPEN_ERR);
         drop(app);
         h.join().unwrap().unwrap();

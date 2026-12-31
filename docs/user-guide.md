@@ -2473,7 +2473,8 @@ repositories:
   uncommitted changes (untracked files included; ignored build output does not count) and one
   whose branch has commits that are neither pushed nor in the base. The branch is deleted only
   when every commit of it is in the base (or its PR is merged and the tip pushed); otherwise it
-  is kept. Nothing is ever forced.
+  is kept. A worktree with an unfinished merge, rebase, cherry-pick or revert is refused too, and so is
+  one git gives no answer about. Nothing is ever forced.
 - **Clean up merged (n)** in the Worktrees toolbar picks the worktrees nobody needs any more: merged
   into the base (or missing on disk), with no agent session, no terminal and no uncommitted change.
   The dialog lists each one with a checkbox, all ticked; untick the ones to keep, then confirm.
@@ -2554,7 +2555,9 @@ becomes **Push n**, **Publish branch** or **Pull n**, whichever is next. The ⋯
 pull, push, commit and push, amend, stage all, unstage all, **Discard all changes…** (confirmed),
 **Merge <base> into it**, **Merge…**, stash and pop, and **Open the Git graph**. Comments and **Send to
 agent** stay at the bottom of the review, for the whole session. A pull or merge that conflicts is
-aborted and names the files; a merge started elsewhere shows as in progress; a push is refused while
+aborted and names the files; a merge started elsewhere shows as in progress, and until you finish or
+abort it yourself, pull, merge, revert, stash and **Discard all changes…** answer that it is in progress
+and leave it as it is; a push is refused while
 a submodule has commits that are not pushed. While the agent is running, the bar warns that files can
 still change. Everything refreshes on file and ref changes, never by polling.
 
@@ -2838,7 +2841,8 @@ Removing it takes one step, in two equivalent forms:
 - In the app: **Settings, Connection, Remove Overseer from this computer**. For a remote server
   the row reads **Remove Overseer from {host}** and acts on that server. The app first runs a dry
   run and lists what will be removed and what is kept with the reason (a worktree with uncommitted
-  changes is always kept). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
+  changes is always kept, and `reviews/` stays when a clone in it holds edits, a stash or commits
+  that are on no remote). **Remove Overseer** applies it; **Cancel** does nothing. When it is done
   the app says you can delete it, and on the desktop offers **Quit Overseer**.
 - On the command line: `overseer uninstall` prints the same list (a dry run), `overseer uninstall
   --apply` does it. It works with the daemon stopped; when a daemon is running it asks the daemon
