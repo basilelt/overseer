@@ -1230,7 +1230,8 @@ fn reader(p: Arc<Proc>, out: impl Read) {
                             json!({"jsonrpc": "2.0", "id": id, "error": {"code": c, "message": m}})
                         }
                     };
-                    let _ = p.send_line(&v);
+                    // Waits for room: an extension left without its answer would hang in its own call.
+                    let _ = p.tx.send(format!("{v}\n"));
                 }
             }
             _ => {}
@@ -2697,10 +2698,8 @@ mod tests {
         assert_eq!(quick.idle(base), base);
     }
 
-    #[test]
-    fn a_token_bucket_allows_a_burst_then_refuses_with_a_retry_time() {
-        let (tx, _rx) = sync_channel(1);
-        let p = Proc {
+    fn proc_with(tx: SyncSender<String>) -> Proc {
+        Proc {
             id: "x".into(),
             manifest: manifest(json!({})),
             tx,
@@ -2721,7 +2720,44 @@ mod tests {
             cadence: Arc::new(Mutex::new(Cadence::default())),
             pidfile: PathBuf::new(),
             pid: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn a_long_call_is_not_cut_short_by_events_that_find_no_room() {
+        let (tx, rx) = sync_channel(1);
+        let p = proc_with(tx);
+        let refused_for_long =
+            || *p.full_since.lock().unwrap() = Some(Instant::now() - call_timeout() * 2);
+        let event = || p.notify("event", json!({}));
+        std::thread::scope(|s| {
+            let call = s.spawn(|| p.request("tool/call", json!({}), Duration::from_secs(60)));
+            let sent = rx.recv().unwrap();
+            assert!(sent.contains("tool/call"), "{sent}");
+            event();
+            refused_for_long();
+            event();
+            let stopped = p.dead.load(Ordering::SeqCst);
+            for (_, answer) in p.pending.lock().unwrap().drain() {
+                answer.send(Ok(json!("done"))).unwrap();
+            }
+            assert_eq!(call.join().unwrap(), Ok(json!("done")));
+            assert!(!stopped);
+        });
+        event();
+        assert!(
+            !p.dead.load(Ordering::SeqCst),
+            "the time counts from the end of the call"
+        );
+        refused_for_long();
+        event();
+        assert!(p.dead.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_token_bucket_allows_a_burst_then_refuses_with_a_retry_time() {
+        let (tx, _rx) = sync_channel(1);
+        let p = proc_with(tx);
         for _ in 0..3 {
             p.take("host/lines", 3.0, 0.001).unwrap();
         }
