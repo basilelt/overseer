@@ -122,7 +122,6 @@ pub struct Live {
     pub launch_id: Option<String>,
     pub acp: bool,
     pub headless: bool,
-    pub teammate: bool,
 }
 
 #[derive(Deserialize)]
@@ -138,10 +137,16 @@ struct Entry {
     #[serde(rename = "aiTitle")]
     ai_title: Option<String>,
     entrypoint: Option<String>,
+    origin: Option<Value>,
 }
 
-// The first turn of an agent team's member carries this; its lead and quoted text never do.
-const TEAMMATE: &str = r#""attachment":{"type":"team_context","agentId":"#;
+// A member of an agent team is started by its lead, whose message is the first prompt.
+fn from_team_lead(start: &str) -> bool {
+    start
+        .lines()
+        .find(|l| l.contains(r#""type":"user""#))
+        .is_some_and(|l| l.contains(r#""content":"<teammate-message teammate_id=\"team-lead\""#))
+}
 
 fn headless(entrypoint: &str) -> bool {
     entrypoint.starts_with("sdk-")
@@ -251,7 +256,12 @@ pub fn read_transcript(path: &Path) -> Option<Transcript> {
     t.headless = entrypoints.peek().is_some()
         && entrypoints.all(headless)
         && opened.is_none_or(|o| o.entrypoint.is_some())
-        || String::from_utf8_lossy(&start).contains(TEAMMATE);
+        || from_team_lead(&String::from_utf8_lossy(&start))
+            && !head
+                .iter()
+                .chain(&tail)
+                .filter_map(|e| e.origin.as_ref())
+                .any(|o| o["kind"] == "human");
     Some(t)
 }
 
@@ -448,10 +458,10 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
         });
         let launch_id = flags.as_deref().and_then(launch_session);
         let acp = same && under_acp_guard(probe, pid);
-        let teammate = flags
+        let member = flags
             .as_deref()
             .is_some_and(|f| f.iter().any(|a| a == "--agent-id"));
-        let headless = teammate
+        let headless = member
             || v["entrypoint"].as_str().is_some_and(headless)
                 && flags.as_deref().is_none_or(|f| prints(f) || piped(pid));
         let alive = flags.map(|f| launch_flags(&strip_resume(&f)));
@@ -470,7 +480,6 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             launch_id,
             acp,
             headless,
-            teammate,
         });
     }
     out

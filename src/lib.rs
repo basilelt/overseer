@@ -629,7 +629,7 @@ fn claude_found_from(
         }
         let was_headless = seen.get(&l.session_id).map(|s| s.4);
         f.resumed = !l.headless && was_headless == Some(true);
-        f.headless = l.teammate || l.headless && was_headless.unwrap_or(true);
+        f.headless = l.headless && was_headless.unwrap_or(true);
         f.shared = reported.get(&l.session_id).copied().unwrap_or(0) > 1;
         f.duplicate = f.shared;
         f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);

@@ -19,7 +19,7 @@ pub struct Thread {
     pub activity_ms: i64,
     pub archived: bool,
     pub headless: bool,
-    /// Started by Codex itself for a session it does not name.
+    /// A sub-agent whose session is unknown or deleted.
     pub stray: bool,
 }
 
@@ -47,13 +47,11 @@ pub fn threads(codex_dir: &Path, state_dir: &Path) -> Vec<Thread> {
 
 pub fn load(codex_dir: &Path, state_dir: &Path) -> (Vec<Thread>, HashMap<String, String>) {
     let db = state_db(codex_dir);
-    match db.as_deref().and_then(|db| from_db(db, state_dir)) {
-        Some(raw) => resolve_roots(raw, true),
-        None => {
-            let (raw, all_read) = from_rollouts(codex_dir);
-            resolve_roots(raw, all_read && db.is_none())
-        }
-    }
+    let (raw, all_read) = db
+        .as_deref()
+        .and_then(|db| from_db(db, state_dir))
+        .unwrap_or_else(|| (from_rollouts(codex_dir), db.is_none()));
+    resolve_roots(raw, |id| all_read && !has_rollout(codex_dir, id))
 }
 
 pub fn root_in(parents: &HashMap<String, String>, id: &str) -> Option<String> {
@@ -137,7 +135,33 @@ fn rollout_parent(path: &Path) -> Option<String> {
     p
 }
 
-fn resolve_roots(raw: Vec<Thread>, all_read: bool) -> (Vec<Thread>, HashMap<String, String>) {
+type RootFiles = HashMap<(PathBuf, String), Option<PathBuf>>;
+static ROOT_FILES: Mutex<Option<RootFiles>> = Mutex::new(None);
+
+fn has_rollout(codex_dir: &Path, id: &str) -> bool {
+    let key = (codex_dir.to_path_buf(), id.to_string());
+    let mut g = ROOT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let known = g.get_or_insert_with(HashMap::new);
+    match known.get(&key) {
+        Some(None) => return false,
+        Some(Some(p)) if p.exists() => return true,
+        _ => {}
+    }
+    let mut files = vec![];
+    let listed = collect(&codex_dir.join("sessions"), 4, &mut files)
+        & collect(&codex_dir.join("archived_sessions"), 1, &mut files);
+    let file = files.into_iter().find(|p| p.to_string_lossy().contains(id));
+    let found = file.is_some();
+    if found || listed {
+        known.insert(key, file);
+    }
+    found || !listed
+}
+
+fn resolve_roots(
+    raw: Vec<Thread>,
+    deleted: impl Fn(&str) -> bool,
+) -> (Vec<Thread>, HashMap<String, String>) {
     let mut parent_of: HashMap<String, String> = HashMap::new();
     for t in &raw {
         if let Some(p) = &t.parent {
@@ -153,8 +177,9 @@ fn resolve_roots(raw: Vec<Thread>, all_read: bool) -> (Vec<Thread>, HashMap<Stri
     for (r, mut group) in by_root {
         group.sort_by_key(|t| (t.id != r, std::cmp::Reverse(t.activity_ms)));
         let mut best = group.remove(0);
-        if best.id != r && all_read {
+        if best.id != r && deleted(&r) {
             best.headless = true;
+            best.stray = true;
         }
         best.activity_ms = group
             .iter()
@@ -191,10 +216,10 @@ fn meta_stamp(p: &Path) -> Option<(u64, i64)> {
 
 const EXEC_SOURCE: &str = "exec";
 
-static ROWS: Mutex<Option<(DbStamp, Vec<Row>)>> = Mutex::new(None);
+static ROWS: Mutex<Option<(DbStamp, Vec<Row>, bool)>> = Mutex::new(None);
 static COPIES: AtomicU64 = AtomicU64::new(0);
 
-fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
+fn from_db(db: &Path, state_dir: &Path) -> Option<(Vec<Thread>, bool)> {
     let name = db.file_name()?.to_str()?;
     let stamp = (
         db.to_path_buf(),
@@ -206,8 +231,8 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .filter(|c| c.0 == stamp)
-        .map(|c| c.1.clone());
-    let rows = match cached {
+        .map(|c| (c.1.clone(), c.2));
+    let (rows, all_read) = match cached {
         Some(r) => r,
         None => {
             let tmp = state_dir.join(crate::paths::TMP_DIR).join(format!(
@@ -221,12 +246,15 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
                 partial(crate::agents::CODEX);
             }
             let _ = std::fs::remove_dir_all(&tmp);
-            let rows = res?;
-            *ROWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, rows.clone()));
-            rows
+            let (rows, all_read) = res?;
+            *ROWS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, rows.clone(), all_read));
+            (rows, all_read)
         }
     };
-    Some(
+    if !all_read {
+        partial(crate::agents::CODEX);
+    }
+    Some((
         rows.into_iter()
             .map(|r| {
                 let rollout_ms = r.rollout.map(|p| mtime_ms(Path::new(&p))).unwrap_or(0);
@@ -236,10 +264,11 @@ fn from_db(db: &Path, state_dir: &Path) -> Option<Vec<Thread>> {
                 }
             })
             .collect(),
-    )
+        all_read,
+    ))
 }
 
-fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
+fn copy_and_query(db: &Path, tmp: &Path) -> Option<(Vec<Row>, bool)> {
     let name = db.file_name()?.to_str()?;
     let copy = tmp.join(name);
     std::fs::copy(db, &copy).ok()?;
@@ -299,19 +328,19 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
             })
         })
         .ok()?;
-    let mut rows: Vec<Row> = rows.flatten().collect();
+    let mut all_read = true;
+    let mut rows: Vec<Row> = rows.inspect(|r| all_read &= r.is_ok()).flatten().collect();
     rows.retain(|r| !r.thread.id.is_empty());
-    Some(rows)
+    Some((rows, all_read))
 }
 
 type RolloutStamp = Vec<(PathBuf, u64, i64)>;
-/// The threads found, and whether every file could be read.
-type Rollouts = (Vec<Thread>, bool);
-static ROLLOUTS: Mutex<Option<(RolloutStamp, Rollouts)>> = Mutex::new(None);
+static ROLLOUTS: Mutex<Option<(RolloutStamp, Vec<Thread>)>> = Mutex::new(None);
 
-fn from_rollouts(codex_dir: &Path) -> Rollouts {
+fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
     let mut files = vec![];
-    let listed = collect(&codex_dir.join("sessions"), 4, &mut files);
+    collect(&codex_dir.join("sessions"), 4, &mut files);
+    files.retain(|p| p.extension().is_some_and(|e| e == "jsonl"));
     let stamp: RolloutStamp = files
         .iter()
         .map(|p| {
@@ -334,7 +363,6 @@ fn from_rollouts(codex_dir: &Path) -> Rollouts {
         }
     }
     let failed = std::cell::Cell::new(false);
-    let headers = files.len();
     let parsed: Vec<Thread> = files
         .into_iter()
         .filter_map(|path| {
@@ -367,17 +395,19 @@ fn from_rollouts(codex_dir: &Path) -> Rollouts {
             })
         })
         .collect();
-    let all_read = listed && parsed.len() == headers;
-    let out = (parsed, all_read);
     if !failed.get() {
-        *ROLLOUTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, out.clone()));
+        *ROLLOUTS.lock().unwrap_or_else(|e| e.into_inner()) = Some((stamp, parsed.clone()));
     }
-    out
+    parsed
 }
 
 fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir).map_err(|e| unreadable(crate::agents::CODEX, &e)) else {
-        return false;
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            unreadable(crate::agents::CODEX, &e);
+            return e.kind() == std::io::ErrorKind::NotFound;
+        }
     };
     let mut all = true;
     for e in rd.flatten() {
@@ -387,7 +417,7 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) -> bool {
         } else if depth == 1
             && p.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
+                .is_some_and(|n| n.starts_with("rollout-") && n.contains(".jsonl"))
         {
             out.push(p);
         }
@@ -744,7 +774,7 @@ mod tests {
         };
         for (root, sub) in [(9, 5), (5, 9)] {
             let raw = vec![thread("r", None, root), thread("s", Some("r"), sub)];
-            let (ts, _) = resolve_roots(raw, true);
+            let (ts, _) = resolve_roots(raw, |_| true);
             assert_eq!((ts.len(), ts[0].activity_ms), (1, 9));
         }
     }

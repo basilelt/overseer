@@ -671,35 +671,84 @@ fn rows_of_codex_sub_agents_with_a_compressed_rollout_go_away_with_their_tasks()
     assert_eq!(task_lines(&app), [typed]);
 }
 
-fn teammate(app: &App, sid: &str) {
-    let mut e: Value = serde_json::from_str(&entry(app, sid, Some("cli"))).unwrap();
-    e["type"] = json!("attachment");
-    e["message"] = Value::Null;
-    let team =
-        r#"{"type":"team_context","agentId":"bob@crew","agentName":"bob","teamName":"crew"}"#;
-    let context = e
-        .to_string()
-        .replacen('{', &format!("{{\"attachment\":{team},"), 1);
-    let text = format!("{}{context}\n", entry(app, sid, Some("cli")));
-    std::fs::write(transcript_path(app, sid), text).unwrap();
+#[test]
+fn a_codex_session_missing_from_a_torn_or_late_database_keeps_its_row_and_task() {
+    let app = App::new("headless-codex-late", json!({}));
+    rollout(&app, CODEX_TYPED, "cli");
+    let spawn =
+        json!({"subagent": {"thread_spawn": {"parent_thread_id": CODEX_TYPED}}}).to_string();
+    codex_db(&app, &[(CODEX_TYPED, "cli"), (CODEX_SUB, &spawn)]);
+    wait_until(|| task_lines(&app).len() == 1);
+    let task = app.ok("GET", "/v1/tasks", Value::Null)[0]["id"].clone();
+    let db = rusqlite::Connection::open(app.fx.base.join("home/.codex/state_5.sqlite")).unwrap();
+    db.execute("DELETE FROM threads WHERE id = ?1", [CODEX_TYPED])
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    shows(&app, &[CODEX_TYPED]);
+    assert_eq!(app.ok("GET", "/v1/tasks", Value::Null)[0]["id"], task);
 }
 
 #[test]
-fn members_of_an_agent_team_get_no_row_until_the_user_opens_one() {
+fn a_damaged_codex_database_costs_no_session_its_row_or_task() {
+    let app = App::new("headless-codex-damaged", json!({}));
+    let spawn =
+        json!({"subagent": {"thread_spawn": {"parent_thread_id": CODEX_TYPED}}}).to_string();
+    let filler: Vec<String> = (0..600).map(|i| format!("filler-{i:0>60}")).collect();
+    let mut rows = vec![(CODEX_SUB, spawn.as_str())];
+    rows.extend(filler.iter().map(|f| (f.as_str(), "exec")));
+    rows.push((CODEX_TYPED, "cli"));
+    codex_db(&app, &rows);
+    shows(&app, &[CODEX_TYPED]);
+    wait_until(|| task_lines(&app).len() == 1);
+    let task = app.ok("GET", "/v1/tasks", Value::Null)[0]["id"].clone();
+    let path = app.fx.base.join("home/.codex/state_5.sqlite");
+    let good = std::fs::read(&path).unwrap();
+    let middle = filler[300].as_bytes();
+    let page = good
+        .chunks(4096)
+        .rposition(|p| p[0] == 0x0d && p.windows(middle.len()).any(|w| w == middle))
+        .unwrap();
+    let mut bad = good.clone();
+    bad[page * 4096..(page + 1) * 4096].fill(0xff);
+    std::fs::write(&path, bad).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    shows(&app, &[CODEX_TYPED]);
+    assert_eq!(app.ok("GET", "/v1/tasks", Value::Null)[0]["id"], task);
+}
+
+fn teammate(app: &App, sid: &str, lead: &str) -> String {
+    let mut e: Value = serde_json::from_str(&entry(app, sid, Some("cli"))).unwrap();
+    e["message"]["content"] = json!(format!(
+        "<teammate-message teammate_id=\"{lead}\">\ngo\n</teammate-message>"
+    ));
+    format!("{e}\n")
+}
+
+fn typed(app: &App, sid: &str) -> String {
+    let mut e: Value = serde_json::from_str(&entry(app, sid, Some("cli"))).unwrap();
+    e["origin"] = json!({"kind": "human"});
+    format!("{e}\n")
+}
+
+#[test]
+fn members_of_an_agent_team_get_no_row_until_the_user_takes_one_over() {
     let app = App::new("headless-team", json!({}));
-    let mut quote: Value = serde_json::from_str(&entry(&app, "lead", Some("cli"))).unwrap();
-    quote["message"]["content"] =
-        json!(r#"what is {"attachment":{"type":"team_context","agentId":"x"}}?"#);
-    std::fs::write(transcript_path(&app, "lead"), format!("{quote}\n")).unwrap();
-    teammate(&app, "member");
-    shows(&app, &["lead"]);
+    let write = |sid: &str, text: String| {
+        std::fs::write(transcript_path(&app, sid), text).unwrap();
+    };
+    let from_lead = |sid: &str| teammate(&app, sid, "team-lead");
+    write("member", from_lead("member"));
+    write("done", from_lead("done") + &from_lead("done"));
+    write("lead", typed(&app, "lead") + &from_lead("lead"));
+    write("lead-cleared", teammate(&app, "lead-cleared", "bob"));
+    write("taken", from_lead("taken") + &typed(&app, "taken"));
+    shows(&app, &["lead", "lead-cleared", "taken"]);
     let args = ["--agent-id", "eve@crew", "--agent-name", "eve"];
-    let _early = run_claude(&app, "early", &args, true);
-    let _live = run_claude(&app, "running", &args, false);
+    let _live = run_claude(&app, "running", &args, true);
     std::thread::sleep(Duration::from_secs(2));
-    shows(&app, &["lead"]);
+    shows(&app, &["lead", "lead-cleared", "taken"]);
     let _tui = run_claude(&app, "member", &["--resume", "member"], true);
-    shows(&app, &["lead", "member"]);
+    shows(&app, &["lead", "lead-cleared", "member", "taken"]);
 }
 
 #[test]
