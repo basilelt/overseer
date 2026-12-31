@@ -382,10 +382,9 @@ fn broadcast_types_into_idle_daemon_terms_and_queues_for_busy_ones() {
     let w = find(&app.ok("GET", "/v1/workspaces", Value::Null), "path", &wt).unwrap();
     std::thread::sleep(Duration::from_millis(2000));
     let r = bc(json!({"text": "echo ws-$((5*5))", "workspaceId": id(&w)}));
-    assert_eq!(r["results"].as_array().unwrap().len(), 2, "{r}");
+    let only = r["results"].as_array().unwrap();
+    assert_eq!(only.len(), 1, "a plain shell is not an agent: {r}");
     assert_eq!(result(&r, &lk)["result"], "sent", "{r}");
-    assert_eq!(result(&r, &format!("term:{sh}"))["result"], "sent", "{r}");
-    read_until(&mut shws, "ws-25");
 
     for (body, code) in [
         (json!({"text": "x"}), 400),

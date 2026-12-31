@@ -81,6 +81,16 @@ pub fn remove(id: &str) {
     });
 }
 
+pub fn remove_all(prefix: &str) {
+    store(|s| {
+        let had = s.ids.len();
+        s.ids.retain(|i| !i.starts_with(prefix));
+        if s.ids.len() < had {
+            s.save();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,7 +118,7 @@ mod tests {
         assert!(add(&ids[..1]));
         assert!(!add(&ids) && has(&ids[1]));
         remove(&ids[0]);
-        remove(&ids[1]);
+        remove_all("typed-test-");
         assert!(!has(&ids[0]) && !has(&ids[1]));
     }
 }

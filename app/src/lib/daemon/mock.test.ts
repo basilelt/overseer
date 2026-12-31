@@ -25,6 +25,25 @@ describe('MockDaemon', () => {
     expect(projects.length).toBeGreaterThan(2);
   });
 
+  it('holds a message and refuses a review text while the agent of the task asks something', async () => {
+    const { m, a, events } = setup();
+    const id = (await a.createTask({ title: 'Asks', description: '', project: '/home/you/src/webshop', agent: 'claude', model: '' })).id;
+    await a.startTask(id);
+    const task = m.tasks.find((t) => t.id === id)!;
+    const line = m.lines.find((l) => l.local?.needsInput)!;
+    task.lineId = line.line.id;
+    const sent = await a.sendTaskMessage(id, 'hello');
+    expect(sent).toMatchObject({ delivered: false, held: expect.stringContaining('waiting for your answer') });
+    task.status = 'in_testing';
+    await expect(a.reviewTask(id, 'reject', 'again')).rejects.toMatchObject({ status: 409 });
+    await expect(a.reviewTask(id, 'approve', undefined, { approvePr: true })).rejects.toMatchObject({ status: 409 });
+    line.local!.needsInput = false;
+    m.drainQueue();
+    expect((await a.taskMessages(id)).at(-1)).toMatchObject({ delivered: true });
+    expect(events.at(-1)!.type).toBe('task.message');
+    expect((await a.reviewTask(id, 'reject', 'again')).task.status).toBe('in_progress');
+  });
+
   it('accepts merged on a task and rejects a status the daemon does not know', async () => {
     const { a } = setup();
     const tasks = await a.tasks();

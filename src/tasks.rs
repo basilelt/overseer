@@ -1565,6 +1565,15 @@ fn moved_during_review(before: &Task, now: &Task) -> bool {
         && (before.status != status::IN_PROGRESS || now.status != status::IN_TESTING)
 }
 
+// A text that the agent got before the change of its task failed is not typed again by the next try.
+fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
+    let key = format!("review:{id}:{:x}", crate::util::fnv1a(text.as_bytes()));
+    if !crate::typed::has(&key) {
+        crate::deliver::send(&crate::deliver::Channel::Term(term), text, None, "")?;
+    }
+    Ok(key)
+}
+
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let action = pick(b, "action", &["approve", "reject", "commit"], "")?;
     if action.is_empty() {
@@ -1580,6 +1589,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let mut t = get(&reg, id)?;
     let mut before = t.clone();
     let mut out = json!({});
+    let mut told = None;
     match action {
         "reject" if t.from_session() => {
             if message.is_some() {
@@ -1602,7 +1612,10 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                         "the agent is not running; start the task again".to_string(),
                     )
                 };
-                t.live_term().ok_or_else(stopped)?;
+                let ch = crate::deliver::Channel::Term(t.live_term().ok_or_else(stopped)?);
+                if let Some(why) = crate::deliver::still_held(&ch, None) {
+                    return Err((409, why.into()));
+                }
                 if let Some(e) = crate::proof::publish_approved(ctx, id) {
                     text.push_str(&format!(" The proof images are not published: {e}."));
                     out["imageError"] = json!(e);
@@ -1618,7 +1631,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 before = t.clone();
                 let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
-                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")?;
+                told = Some(tell_once(term, id, &text)?);
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1627,7 +1640,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
                 if let Some(m) = m {
-                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")?;
+                    told = Some(tell_once(term, id, m)?);
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -1672,7 +1685,11 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.session_state = None;
         }
     }
-    task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review)?;
+    if let Err(e) = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review) {
+        crate::typed::add(told.as_slice());
+        return Err(e);
+    }
+    crate::typed::remove_all(&format!("review:{id}:"));
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }

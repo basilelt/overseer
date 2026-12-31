@@ -504,3 +504,208 @@ fn a_suspended_agent_gets_nothing_and_neither_does_its_shell() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!screen(&app, &l).contains("leaked-"));
 }
+
+fn sql(app: &App, text: &str) {
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    db.execute_batch(text).unwrap();
+}
+
+fn refuse(app: &App, table: &str, when: &str) {
+    sql(
+        app,
+        &format!(
+            "CREATE TRIGGER nope BEFORE UPDATE ON {table} WHEN {when}
+             BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;"
+        ),
+    );
+}
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_secs(5));
+}
+
+fn with_early_message(app: &App) -> (String, Value) {
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "worker", "project": wt, "agent": "claude"}),
+    );
+    let path = format!("/v1/tasks/{}", text(&t["id"]));
+    app.ok(
+        "POST",
+        &format!("{path}/messages"),
+        json!({"body": "early message"}),
+    );
+    let t = app.ok("POST", &format!("{path}/start"), json!({}));
+    (path, t)
+}
+
+fn got(app: &App, path: &str, text_: &str) -> usize {
+    let t = app.ok("GET", path, Value::Null);
+    let shown = screen(app, t["lineId"].as_str().unwrap_or_default());
+    let got = shown.lines().filter(|l| l.starts_with("got: "));
+    got.filter(|l| l.contains(text_)).count()
+}
+
+#[test]
+fn a_review_whose_delivery_cannot_be_saved_is_typed_once() {
+    let app = App::with_env(
+        "ready-review-save",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_PASTE", "1")],
+    );
+    let t = started(&app, "worker");
+    let wt = text(&t["worktreePath"]);
+    std::fs::write(std::path::Path::new(&wt).join("a.txt"), "one\nzzz\n").unwrap();
+    let list = format!("/v1/review?task={}", text(&t["id"]));
+    app.ok("GET", &list, Value::Null);
+    app.ok(
+        "POST",
+        "/v1/review/comments",
+        json!({"taskId": t["id"], "path": "a.txt", "line": 2, "body": "Spell it"}),
+    );
+    refuse(&app, "review_deliveries", "NEW.status = 'delivered'");
+    pause();
+    let r = app.ok(
+        "POST",
+        "/v1/review/submit",
+        json!({"taskId": t["id"], "kind": "request_changes"}),
+    );
+    let l = text(&t["lineId"]);
+    wait(|| times(&app, &l, "Code review") == 1);
+    pause();
+    assert_eq!(times(&app, &l, "Code review"), 1);
+    assert!(app.fx.state.join("typed.json").exists(), "{r}");
+    sql(&app, "DROP TRIGGER nope");
+    wait(|| !app.fx.state.join("typed.json").exists());
+    assert_eq!(times(&app, &l, "Code review"), 1);
+}
+
+#[test]
+fn a_message_that_could_not_be_marked_is_not_typed_again_after_an_upgrade() {
+    let app = App::new("ready-unmarked", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+    refuse(&app, "task_messages", "1");
+    let body = json!({"body": "once please"});
+    app.ok("POST", &format!("{path}/messages"), body);
+    let said = "[Overseer] Message from the user: once please";
+    wait(|| times(&app, &l, said) == 1);
+    upgrade(&app, 1);
+    pause();
+    assert_eq!(times(&app, &l, said), 1);
+    sql(&app, "DROP TRIGGER nope");
+    let marked = || app.ok("GET", &format!("{path}/messages"), Value::Null)[0]["delivered"] == true;
+    wait(marked);
+    assert_eq!(times(&app, &l, said), 1);
+}
+
+#[test]
+fn a_first_prompt_whose_enter_was_missed_is_typed_again_after_a_crash() {
+    let mut app = App::with_env(
+        "ready-missed-enter",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_DROP_ENTER", "1"), ("SB_STUB_SAID", "1")],
+    );
+    let (path, _) = with_early_message(&app);
+    let records = app.fx.state.join("deliveries.json");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !std::fs::read_to_string(&records).is_ok_and(|s| s.contains("\"entered\":true")) {
+        assert!(std::time::Instant::now() < end);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.crash_and_restart();
+    wait(|| got(&app, &path, "worker") == 1);
+    pause();
+    assert_eq!(got(&app, &path, "worker"), 1);
+    assert_eq!(got(&app, &path, "early message"), 1);
+    let m = app.ok("GET", &format!("{path}/messages"), Value::Null);
+    assert_eq!(m[0]["delivered"], true, "{m}");
+}
+
+#[test]
+fn a_first_prompt_that_the_agent_took_before_a_crash_is_not_typed_again() {
+    let mut app = App::with_env(
+        "ready-taken",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_SAID", "1")],
+    );
+    let (path, t) = with_early_message(&app);
+    let prompts = app.fx.state.join("prompts.json");
+    let kept = wait_for(|| std::fs::read_to_string(&prompts).ok());
+    wait(|| got(&app, &path, "early message") == 1);
+    wait(|| !prompts.exists());
+    wait(|| line(&app, t["lineId"].as_str().unwrap())["local"]["pid"].is_number());
+    pause();
+    app.kill_daemon();
+    std::fs::write(&prompts, kept).unwrap();
+    sql(&app, "UPDATE task_messages SET delivered = 0");
+    app.crash_and_restart();
+    let term = text(&t["termId"]);
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    let marked = || app.ok("GET", &format!("{path}/messages"), Value::Null)[0]["delivered"] == true;
+    wait(marked);
+    pause();
+    assert_eq!(got(&app, &path, "worker"), 0);
+    assert!(!prompts.exists());
+}
+
+#[test]
+fn a_first_prompt_held_by_a_draft_starts_the_task_again_after_a_crash() {
+    let mut app = App::with_env(
+        "ready-lazy",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_LAZY", "1")],
+    );
+    let (path, t) = with_early_message(&app);
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    read_until(&mut ws, "❯");
+    send(&mut ws, "half a thought");
+    wait(|| line(&app, t["lineId"].as_str().unwrap())["local"]["pid"].is_number());
+    pause();
+    assert_eq!(got(&app, &path, "worker"), 0, "the draft holds it");
+    drop(ws);
+    app.crash_and_restart();
+    wait(|| got(&app, &path, "worker") == 1);
+    assert_eq!(got(&app, &path, "early message"), 1);
+}
+
+#[test]
+fn a_hint_in_the_empty_input_box_does_not_hold_anything_back() {
+    let hint = "\\033[7mT\\033[27m\\033[2mry \"fix lint errors\"\\033[22m";
+    let app = App::with_env(
+        "ready-hint",
+        json!({"autoConcurrency": 0}),
+        &[("SB_STUB_HINT", hint)],
+    );
+    let t = started(&app, "worker");
+    let path = format!("/v1/tasks/{}", text(&t["id"]));
+    app.ok(
+        "POST",
+        &format!("{path}/messages"),
+        json!({"body": "hello"}),
+    );
+    wait(|| got(&app, &path, "from the user: hello") == 1);
+}
+
+#[test]
+fn a_message_sent_back_again_after_a_failed_save_is_typed_once() {
+    let app = App::new("ready-send-back", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    refuse(&app, "tasks", "NEW.status = 'in_progress'");
+    let back = json!({"action": "reject", "message": "one more thing"});
+    let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+    assert_eq!(code, 500, "{v}");
+    sql(&app, "DROP TRIGGER nope");
+    app.ok("POST", &format!("{path}/review"), back.clone());
+    pause();
+    assert_eq!(times(&app, &l, "one more thing"), 1);
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    app.ok("POST", &format!("{path}/review"), back);
+    wait(|| times(&app, &l, "one more thing") == 2);
+}
