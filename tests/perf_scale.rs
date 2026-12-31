@@ -1,4 +1,5 @@
 use overseer::chat::{self, Cursor, Query};
+use overseer::registry::Registry;
 use overseer::{activity, gitgraph, screen, termmodes};
 use serde_json::{json, Value};
 use std::io::{Seek, SeekFrom, Write};
@@ -334,4 +335,44 @@ fn inheriting_a_term_workspace_does_not_depend_on_the_term_state() {
         r < 3.0,
         "lookup cost grows with the term state: ratio {r:.1}"
     );
+}
+
+#[test]
+fn sessions_to_keep_are_found_in_linear_time() {
+    let filled = |n: usize| {
+        let reg = Registry::open(&dir(&format!("kept-{n}"))).unwrap();
+        reg.conn.execute_batch("BEGIN").unwrap();
+        for i in 0..n {
+            let (line, task) = (format!("st-{i:026}"), format!("{i:026}"));
+            reg.conn
+                .execute(
+                    "INSERT INTO lines (id, agent, session_id, owner, station_id, repo, branch,
+                       worktree_path, cwd, state, last_activity_at, first_seen_at, updated_at)
+                     VALUES (?1, 'claude', ?1, 'o', 'st', 'r', 'b', '/w', '/w', 'held', '', '', '')",
+                    [&line],
+                )
+                .unwrap();
+            let after = (i == 1).then(|| json!([format!("{:026}", 0)]).to_string());
+            reg.conn
+                .execute(
+                    "INSERT INTO tasks (id, number, title, description, project, status, agent,
+                       model, effort, created_ms, updated_ms, origin, line_id, title_source, depends_on)
+                     VALUES (?1, ?2, 't', '', '/w', 'completed', 'claude', '', '', 1, 1, 'session',
+                       ?3, 'auto', ?4)",
+                    (&task, i as i64, &line, after),
+                )
+                .unwrap();
+        }
+        reg.conn.execute_batch("COMMIT").unwrap();
+        reg
+    };
+    let (small, big) = (filled(300), filled(3000));
+    let kept = big.kept_sessions().unwrap();
+    assert_eq!(kept.len(), 2, "one that waits for another, and that other");
+    let r = scaling(
+        &mut || drop(small.kept_sessions().unwrap()),
+        &mut || drop(big.kept_sessions().unwrap()),
+        LINEAR,
+    );
+    assert!(r < LINEAR, "10x the sessions took {r:.1}x the time");
 }

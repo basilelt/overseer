@@ -912,43 +912,58 @@ fn hiding_a_row_deletes_nothing_and_it_comes_back_as_it_was() {
 #[test]
 fn a_named_row_of_a_deleted_codex_session_goes_on_with_its_sub_agent() {
     let app = App::new("headless-codex-named", json!({}));
-    let root = rollout(&app, CODEX_TYPED, "cli");
-    let spawn = json!({"subagent": {"thread_spawn": {"parent_thread_id": CODEX_TYPED}}});
-    codex_thread(&app, CODEX_SUB, json!({"source": spawn}));
-    shows(&app, &[CODEX_TYPED]);
-    let title = format!("/v1/lines/{}/title", line_id(&app, CODEX_TYPED));
+    let id = |n: u32| format!("01c00000-0000-7000-8000-{n:012}");
+    let (named, first, second, other) = (id(1), id(2), id(3), id(4));
+    let root = rollout(&app, &named, "cli");
+    let spawn = json!({"subagent": {"thread_spawn": {"parent_thread_id": named}}});
+    codex_thread(&app, &first, json!({"source": spawn}));
+    codex_thread(&app, &second, json!({"source": spawn}));
+    rollout(&app, &other, "cli");
+    shows(&app, &[&named, &other]);
+    let title = format!("/v1/lines/{}/title", line_id(&app, &named));
     app.ok("PUT", &title, json!({"title": "mine"}));
     std::fs::remove_file(root).unwrap();
     std::thread::sleep(Duration::from_secs(2));
-    shows(&app, &[CODEX_TYPED]);
-    let tui = codex_run(&app, &["resume", CODEX_SUB]);
-    let pid = json!(tui.0.id());
-    wait_until(|| lines(&app).iter().any(|l| l["local"]["pid"] == pid));
-    let all = lines(&app);
-    assert_eq!(all.len(), 1);
-    assert_eq!(all[0]["local"]["titleOverride"], "mine");
-    drop(tui);
+    shows(&app, &[&named, &other]);
+    let of = |sid: &str| {
+        let all = lines(&app);
+        let mut all = all.iter();
+        all.find(|l| l["line"]["agentSessionId"] == sid)
+            .unwrap()
+            .clone()
+    };
+    let tui = codex_run(&app, &["resume", &first]);
+    wait_until(|| of(&named)["local"]["pid"] == tui.0.id());
+    assert_eq!(of(&named)["local"]["titleOverride"], "mine");
+    let more = codex_run(&app, &["resume", &second]);
+    std::thread::sleep(Duration::from_secs(3));
+    let pid = &of(&named)["local"]["pid"];
+    assert!(*pid == tui.0.id() || *pid == more.0.id());
+    assert_eq!(of(&other)["local"]["pid"], Value::Null);
+    drop((tui, more));
     std::thread::sleep(Duration::from_secs(2));
-    shows(&app, &[CODEX_TYPED]);
+    shows(&app, &[&named, &other]);
 }
 
 #[test]
 fn a_codex_sub_agent_of_a_deleted_session_is_listed_once_the_user_resumes_it() {
+    const NEIGHBOUR: &str = "01d00000-0000-7000-8000-000000000001";
+    const ORPHAN: &str = "01d00000-0000-7000-8000-000000000002";
     let app = App::new("headless-codex-orphan", json!({}));
-    rollout(&app, CODEX_TYPED, "cli");
+    rollout(&app, NEIGHBOUR, "cli");
     let gone = "01a00000-0000-7000-8000-0000000000ff";
     let spawn = json!({"subagent": {"thread_spawn": {"parent_thread_id": gone}}});
-    codex_thread(&app, CODEX_SUB, json!({"source": spawn}));
-    shows(&app, &[CODEX_TYPED]);
-    let tui = codex_run(&app, &["resume", CODEX_SUB]);
-    let mut both = [CODEX_SUB, CODEX_TYPED];
+    codex_thread(&app, ORPHAN, json!({"source": spawn}));
+    shows(&app, &[NEIGHBOUR]);
+    let tui = codex_run(&app, &["resume", ORPHAN]);
+    let mut both = [ORPHAN, NEIGHBOUR];
     both.sort_unstable();
     shows(&app, &both);
     let pid = json!(tui.0.id());
     wait_until(|| {
         lines(&app)
             .iter()
-            .any(|l| l["line"]["agentSessionId"] == CODEX_SUB && l["local"]["pid"] == pid)
+            .any(|l| l["line"]["agentSessionId"] == ORPHAN && l["local"]["pid"] == pid)
     });
     drop(tui);
     std::thread::sleep(Duration::from_secs(2));

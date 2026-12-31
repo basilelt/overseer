@@ -541,8 +541,8 @@ impl Registry {
                        OR urgent IS NOT NULL OR important IS NOT NULL
                        OR IFNULL(title_source, '') = 'user'
                        OR IFNULL(depends_on, '') NOT IN ('', '[]')
-                       OR EXISTS (SELECT 1 FROM tasks d WHERE IFNULL(d.depends_on, '') NOT IN ('', '[]')
-                         AND instr(d.depends_on, tasks.id))))",
+                       OR id IN (SELECT j.value FROM tasks d, json_each(
+                         CASE WHEN json_valid(d.depends_on) THEN d.depends_on ELSE '[]' END) j)))",
             )
             .map_err(|e| e.to_string())?;
         let rows = st

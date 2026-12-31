@@ -809,7 +809,9 @@ fn codex_found(
             } else {
                 t.headless != exec[j]
             };
-            if other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            let of_other =
+                names_other(argv, &t.id) || opened_sub[j].as_ref().is_some_and(|r| *r != t.id);
+            if other_kind || of_other || !in_cwd(*pid, cwd) {
                 continue;
             }
             fits_new[i][j] = !codex::reopens(argv)

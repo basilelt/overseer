@@ -60,7 +60,13 @@ const MESSAGES: &[&str] = &[
     "system-reminder",
 ];
 const META: &[&str] = &["Base directory for this skill: ", "[Image: "];
-const USER_ANSWERS: &[&str] = &["The user doesn't want to", "User has "];
+const USER_ANSWERS: &[&str] = &[
+    "Permission for this tool use was denied",
+    "The user ",
+    "User ",
+    "Your question",
+];
+const USER_MARKS: &[&str] = &["feedbackTyped", "holdsPersonsWords", "userFeedback"];
 
 fn messages(text: &str) -> bool {
     let mut rest = text.trim();
@@ -91,12 +97,20 @@ fn machine_origin(origin: &Value) -> bool {
 }
 
 fn tool_result(e: &Value, block: &Value) -> bool {
-    let answered = !e["toolUseResult"]["answers"].is_null();
+    let denied_by_user = match &e["toolDenialKind"] {
+        Value::Null => false,
+        kind => !kind
+            .as_str()
+            .is_some_and(|k| k.starts_with("automode-") || k == "permission-rule"),
+    };
+    let answered = denied_by_user
+        || !e["toolUseResult"]["answers"].is_null()
+        || USER_MARKS.iter().any(|m| !e[*m].is_null());
     let text = block["content"]
         .as_str()
         .or_else(|| block["content"][0]["text"].as_str())
         .unwrap_or_default();
-    !answered && !USER_ANSWERS.iter().any(|a| text.starts_with(a))
+    !answered && !USER_ANSWERS.iter().any(|a| text.starts_with(a)) && !text.contains("user said:")
 }
 
 fn turn(e: &Value) -> bool {
@@ -190,6 +204,10 @@ mod tests {
         e
     }
 
+    fn result(text: &str) -> Value {
+        user(json!([{"type": "tool_result", "content": text}]))
+    }
+
     fn queued(origin: Value, mode: &str, prompt: Value) -> Value {
         json!({"type": "attachment", "attachment":
             {"type": "queued_command", "commandMode": mode, "origin": origin, "prompt": prompt}})
@@ -198,11 +216,13 @@ mod tests {
     #[test]
     fn what_a_member_records_on_its_own_is_the_teams() {
         let task = "<task-notification>\n<task-id>t</task-id>\n</task-notification>";
-        let result = json!([{"type": "tool_result", "content": "hi"}]);
+        let content = json!([{"type": "tool_result", "content": "hi"}]);
         for e in [
             user(json!(LEAD)),
             user(json!([{"type": "text", "text": format!("{LEAD}\n{LEAD}\n")}])),
-            with(user(result), json!({"toolUseResult": {"stdout": "hi"}})),
+            with(user(content), json!({"toolUseResult": {"stdout": "hi"}})),
+            with(result("no"), json!({"toolDenialKind": "automode-blocked"})),
+            with(result("no"), json!({"toolDenialKind": "permission-rule"})),
             with(
                 user(json!(task)),
                 json!({"origin": {"kind": "task-notification"}, "promptSource": "system"}),
@@ -283,6 +303,15 @@ mod tests {
                 user(json!([{"type": "tool_result", "content": "answered"}])),
                 json!({"toolUseResult": {"answers": {"q": "a"}}}),
             ),
+            result("Your questions have been answered: a"),
+            result("The user answered: a"),
+            result("Permission for this tool use was denied. It is off limits."),
+            result("Denied, and the user said: use the other one"),
+            with(result("no"), json!({"toolDenialKind": "user-rejected"})),
+            with(result("no"), json!({"toolDenialKind": "brand-new"})),
+            with(result("no"), json!({"userFeedback": "use the other one"})),
+            with(result("no"), json!({"holdsPersonsWords": true})),
+            with(result("no"), json!({"feedbackTyped": true})),
             queued(human.clone(), "prompt", json!("steer")),
             queued(
                 human.clone(),
