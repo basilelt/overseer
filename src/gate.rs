@@ -294,6 +294,6 @@ mod tests {
         ));
         assert!(started.elapsed() < Duration::from_secs(5));
         t.untimed(Some(Duration::from_secs(5)));
-        assert_eq!(t.read(&mut [0u8; 1]).unwrap(), 1);
+        t.read_exact(&mut [0u8; 1]).unwrap();
     }
 }
