@@ -65,11 +65,15 @@ pub fn bin() -> &'static str {
 
 impl T {
     pub fn new() -> T {
+        T::in_dir("repo")
+    }
+
+    pub fn in_dir(name: &str) -> T {
         let n = N.fetch_add(1, Ordering::SeqCst);
         let base =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("live-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let wt = base.join("repo");
+        let wt = base.join(name);
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::create_dir_all(base.join("home/.claude")).unwrap();
         let base = base.canonicalize().unwrap();
@@ -196,7 +200,7 @@ impl T {
             "-n",
             name,
             "-c",
-            &self.wt.to_string_lossy(),
+            &overseer::tmux::argument(&overseer::tmux::literal(&self.wt.to_string_lossy())),
             "-e",
             &format!("SB_STUB_SESSION={sid}"),
             cmd,
@@ -676,6 +680,7 @@ pub fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
+#[track_caller]
 pub fn wait_for<V>(mut f: impl FnMut() -> Option<V>) -> V {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
