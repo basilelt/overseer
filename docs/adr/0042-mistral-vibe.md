@@ -30,7 +30,8 @@ being replaced by 3 through its own update prompt.
   `session_start`, `pre_agent`/`post_agent` with `match = "main"`, `post_tool`, `notification`
   (`approval_requested`, `question_asked`, `turn_completed`, `turn_failed`) and `session_end`.
   Turns are detected, so a Vibe task moves to review on its own.
-- The prompt goes in argv after `--` (Vibe's positional prompt); task launches add `--trust`.
+- The prompt goes in argv after `--` (Vibe's positional prompt); task launches add `--trust` when the
+  user already trusts the project folder in Vibe.
   Vibe has no interactive model flag, so the new-session picker offers no model and profiles set
   `VIBE_ACTIVE_MODEL`. RTK uses `rtk init --agent vibe`, Caveman and Ponytail the `skills` CLI
   target `mistral-vibe`.

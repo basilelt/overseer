@@ -39,6 +39,15 @@ describe('tab strip content', () => {
     expect(h).not.toContain('--st-testing');
   });
 
+  it('marks the tab of an ACP session that waits for the user, like a waiting terminal', () => {
+    const tab = () => render(TabBar, { props: { pane: { tabs: ['acp:s1'], active: 'acp:s1' }, index: 0, focused: true, canClose: true } }).body;
+    const row = { id: 's1', agent: 'qwen', cwd: '/w', state: 'busy', needsInput: true };
+    app.data = { ...app.data, acp: [row] };
+    expect(tab()).toMatch(/class="dot[^"]*" style="background: var\(--state-attention\);"/);
+    app.data = { ...app.data, acp: [{ ...row, needsInput: false }] };
+    expect(tab()).not.toContain('--state-attention');
+  });
+
   it('puts the tab number and the close button in one slot, so hovering does not change the width', () => {
     const h = html();
     expect(h).toMatch(/<span class="slot[^"]*"><span class="num[^"]*">1<\/span><button class="x[^"]*"/);

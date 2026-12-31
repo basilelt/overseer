@@ -1599,7 +1599,11 @@ take() { rd >/dev/null; echo "$a" >> got; }
     #[cfg(unix)]
     #[test]
     fn a_hint_that_is_not_dim_does_not_make_an_idle_agent_busy() {
-        let f = Fake::of("gemini", "idle-hint", &format!("{HINT} a=$(rd); p \"$a\"; take"));
+        let f = Fake::of(
+            "gemini",
+            "idle-hint",
+            &format!("{HINT} a=$(rd); p \"$a\"; take"),
+        );
         wait_screen(&f.t, "Type here");
         let l = Line {
             busy_known: true,

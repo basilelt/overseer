@@ -65,8 +65,9 @@
           </button>
           {#if e.action?.kind === 'line'}
             {@const key = e.action.key}
-            {@const muted = isTargetMuted(app, key)}
-            <button class="icon-btn mute" class:on={muted} aria-label={t(muted ? 'nb.unmuteSession' : 'nb.muteSession')} title={t(muted ? 'nb.unmuteSession' : 'nb.muteSession')} onclick={() => toggleTargetMute(app, key)}><BellOff size={13} /></button>
+            {@const on = e.action.host}
+            {@const muted = isTargetMuted(app, key, on)}
+            <button class="icon-btn mute" class:on={muted} aria-label={t(muted ? 'nb.unmuteSession' : 'nb.muteSession')} title={t(muted ? 'nb.unmuteSession' : 'nb.muteSession')} onclick={() => toggleTargetMute(app, key, on)}><BellOff size={13} /></button>
           {/if}
         </li>
       {/each}

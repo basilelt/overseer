@@ -78,6 +78,8 @@ function longestPrefix(path: string | undefined, workspaces: Workspace[]): Works
   return best;
 }
 
+export const workspaceAt = (path: string, workspaces: Workspace[]): Workspace | undefined => longestPrefix(path, workspaces);
+
 export interface MemberIndex {
   byId: Map<string, Workspace>;
   repoRoots: Map<string, string[]>;

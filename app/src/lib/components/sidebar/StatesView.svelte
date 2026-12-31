@@ -20,9 +20,9 @@
 
   const q = $derived(filter.trim());
   const names = $derived(new Map(app.ws.workspaces.map((w) => [w.id, w.name])));
-  const items = $derived(filterItems(app.items, (key) => names.get(app.itemWs.get(key) ?? '') ?? '', q));
-  const sections = $derived(byState(items, app.itemWs, now, visibleIds(app.ws.workspaces)));
-  const banner = $derived(attention(items, app.itemWs));
+  const items = $derived(filterItems(app.listed, (key) => names.get(app.listedWs.get(key) ?? '') ?? '', q));
+  const sections = $derived(byState(items, app.listedWs, now, visibleIds(app.ws.workspaces)));
+  const banner = $derived(attention(items, app.listedWs));
   const saved = $derived(settings.statesOpen?.[hostKey(app.conn.target)]);
   const opened = $derived(new Set(saved ?? []));
   const empty = $derived(!banner.length && sections.every((s) => !s.count));

@@ -265,6 +265,55 @@ fn a_ready_subtask_gets_reviewers_and_a_majority_accepts_it() {
 }
 
 #[test]
+fn a_reviewer_attaches_files_from_the_worktree_it_reviews() {
+    let (app, wt) = quorum_app("quorum-proof");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Big job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["claude"]}}),
+    );
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Parser", "project": wt, "parentId": id(&root), "origin": "agent"}),
+    );
+    let w = app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/start", id(&w)),
+        json!({"inPlace": false}),
+    );
+    let tree = std::path::PathBuf::from(w["worktreePath"].as_str().unwrap());
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{}", id(&w)),
+        json!({"status": "in_testing"}),
+    );
+    let reviewer = id(&children(&app, &id(&w))[0]);
+    let attach = |p: &std::path::Path| {
+        std::fs::write(p, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        let out = common::mcp(
+            &app,
+            Some(&reviewer),
+            &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                     "params": {"name": "attach_proof", "arguments": {"path": p}}})],
+        );
+        let r = &out[0]["result"];
+        (
+            r["isError"] == false,
+            r["content"][0]["text"].as_str().unwrap().to_string(),
+        )
+    };
+    let (ok, text) = attach(&tree.join("seen.png"));
+    assert!(ok, "{text}");
+    let (ok, text) = attach(&app.fx.base.join("elsewhere.png"));
+    assert!(
+        !ok && text.contains(&format!("copy the file into {}", tree.display())),
+        "{text}"
+    );
+}
+
+#[test]
 fn one_reviewer_and_the_orchestrator_must_both_approve_and_vote_from_the_cli() {
     let (app, wt) = quorum_app("quorum-cli");
     let root = app.ok(
@@ -514,4 +563,46 @@ fn an_orchestrator_without_mcp_drives_its_quorum_with_the_tool_command() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("title is required"));
     let o = run(&["create_task", "not json"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("JSON object"));
+}
+
+#[test]
+fn an_orchestrator_stays_in_its_project_and_has_a_limit_of_open_subtasks() {
+    let (app, wt) = quorum_app("quorum-limits");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["gemini"]}}),
+    );
+    let part = |project: &str| {
+        app.req(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "part", "project": project, "parentId": id(&root), "origin": "agent"}),
+        )
+    };
+    let other = app.fx.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    common::git(&other, &["init", "-q", "-b", "main"]);
+    let (code, v) = part(&other.to_string_lossy());
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("own project"), "{v}");
+    for _ in 0..32 {
+        let (code, v) = part(&wt);
+        assert_eq!(code, 201, "{v}");
+    }
+    let (code, v) = part(&wt);
+    assert_eq!(code, 429, "{v}");
+    let first = id(&children(&app, &id(&root))[0]);
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{first}"),
+        json!({"status": "in_testing"}),
+    );
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{first}"),
+        json!({"status": "completed"}),
+    );
+    assert_eq!(part(&wt).0, 201);
 }

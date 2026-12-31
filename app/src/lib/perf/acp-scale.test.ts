@@ -3,6 +3,7 @@ import { AcpFeed, resetAcpFeeds } from '../acp/acp.svelte';
 import { EMPTY_VIEW, reduce, type Stats } from '../acp/reduce';
 import type { AcpEvent } from '../acp/types';
 import { setPresence } from '../presence';
+import { GrowingMarkdown } from '../chat/markdown';
 
 function flood(n: number): AcpEvent[] {
   const out: AcpEvent[] = [];
@@ -97,5 +98,70 @@ describe('ACP feed idle cost', () => {
     f.wake();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(c.acpEvents).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ACP streaming cost', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    resetAcpFeeds();
+    vi.useRealTimers();
+  });
+
+  const TOKEN_MS = 10;
+
+  /** A daemon that adds a token every 10 ms and answers a long poll as soon as there is one. */
+  async function stream(tokens: number) {
+    let sent = 0;
+    const t0 = Date.now();
+    const made = () => Math.min(tokens, Math.floor((Date.now() - t0) / TOKEN_MS));
+    const acpEvents = vi.fn(async (_id: string, after: number) => {
+      while (made() <= after && made() < tokens) await new Promise((r) => setTimeout(r, TOKEN_MS));
+      const events = Array.from({ length: made() - after }, (_, i): AcpEvent => ({ seq: after + i + 1, t: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'w ' } } }));
+      sent += events.length;
+      const state = made() < tokens ? ('busy' as const) : ('stopped' as const);
+      return { events, next: after + events.length, gap: false, state, needsInput: false };
+    });
+    const acpSession = vi.fn(async () => ({ id: 's', agent: 'g', cwd: '/', state: 'busy' as const }));
+    const feed = new AcpFeed('s', () => ({ acpEvents, acpSession }) as never);
+    const off = feed.attach();
+    await vi.advanceTimersByTimeAsync(tokens * TOKEN_MS + 2000);
+    off();
+    expect(sent).toBe(tokens);
+    return acpEvents.mock.calls.length;
+  }
+
+  it('asks the daemon for pages at a fixed pace, not once per token', async () => {
+    const small = await stream(200);
+    const big = await stream(2000);
+    expect(small).toBeLessThan(200 / 5);
+    expect(big / small).toBeLessThan(11);
+  });
+
+  it('reads each part of a growing reply a bounded number of times', () => {
+    const part = '## Step\n\nSome *prose* with `code` in it.\n\n- one\n- two\n\n```ts\nconst a = 1;\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n';
+    const read = (n: number) => {
+      const md = new GrowingMarkdown();
+      const text = part.repeat(n);
+      for (let i = 5; i <= text.length; i += 5) md.parse(text.slice(0, i));
+      return md.read / text.length;
+    };
+    expect(read(100) / read(10)).toBeLessThan(1.2);
+  });
+
+  it.each([
+    ['list', '', '- item with `code`\n'],
+    ['long list item', '- first\n', '  goes on\n'],
+    ['code', '```ts\n', 'const a = 1;\n'],
+    ['table', '| a | b |\n| - | - |\n', '| 1 | 2 |\n'],
+    ['quote', '', '> said\n'],
+    ['paragraph', '', 'line of text\n'],
+  ])('reads the same amount per line however long one %s gets', (_, head, line) => {
+    const read = (n: number) => {
+      const md = new GrowingMarkdown();
+      for (let i = 1; i <= n; i++) md.parse(head + line.repeat(i));
+      return md.read / n;
+    };
+    expect(read(2000) / read(200)).toBeLessThan(1.2);
   });
 });

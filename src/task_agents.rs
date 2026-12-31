@@ -255,6 +255,222 @@ pub fn allow_agent_message(from: &Task, to: &Task) -> Res<()> {
     Ok(())
 }
 
+pub struct Scope {
+    me: Task,
+    all: Vec<Task>,
+    git: std::cell::RefCell<crate::git::Git>,
+}
+
+pub fn sender(b: &Value) -> Res<Option<&str>> {
+    match &b["from"] {
+        Value::Null => Ok(None),
+        Value::String(f) => Ok(Some(f)),
+        _ => Err(bad("from must be a task id")),
+    }
+}
+
+pub fn scope(ctx: &Ctx, reg: &Registry, from: Option<&str>) -> Res<Option<Scope>> {
+    let Some(from) = from else {
+        return Ok(None);
+    };
+    let mut me = crate::delegation::owner(ctx, reg, from)
+        .map_err(|_| bad(format!("from {from} is not a task")))?;
+    if is_organizer(&me) {
+        return Ok(None);
+    }
+    if crate::delegation::is_acp_owner(&me) {
+        me.worktree_path = crate::acp::get(&ctx.state_dir, &me.id)
+            .ok()
+            .map(|s| s.cwd_str())
+            .map(|d| crate::review::top(&d).unwrap_or(d));
+    }
+    Ok(Some(Scope {
+        me,
+        all: tasks::all(reg)?,
+        git: Default::default(),
+    }))
+}
+
+fn refused(what: String, rule: &str) -> (u16, String) {
+    (
+        403,
+        format!("{what}: agents may only {rule}. Do not retry."),
+    )
+}
+
+fn inside(dir: &str, place: &str) -> bool {
+    let real = |p: &str| Path::new(p).canonicalize().unwrap_or_else(|_| p.into());
+    real(dir).starts_with(real(place))
+}
+
+impl Scope {
+    fn family(&self) -> impl Iterator<Item = &Task> {
+        std::iter::once(&self.me).chain(
+            crate::delegation::descendants(&self.all, &self.me.id)
+                .into_iter()
+                .map(|(_, t)| t),
+        )
+    }
+
+    fn own_line(&self, line: Option<&str>) -> bool {
+        line.is_some_and(|l| {
+            self.family()
+                .any(|t| t.id == l || t.line_id.as_deref() == Some(l))
+        })
+    }
+
+    fn root(&self, dir: &str) -> Option<String> {
+        tasks::main_root(&mut self.git.borrow_mut(), dir).map(|(r, _)| r)
+    }
+
+    fn in_project(&self, dir: &str) -> bool {
+        self.root(dir)
+            .is_some_and(|r| Path::new(&r).starts_with(&self.me.project))
+    }
+
+    pub fn owns_dir(&self, dir: &str) -> bool {
+        self.family().any(|t| {
+            let own = (t.id == self.me.id).then_some(&t.project);
+            t.worktree_path.as_ref().or(own).is_some_and(|place| {
+                crate::util::same_dir(dir, place)
+                    || inside(dir, place) && self.root(dir).as_deref() != Some(t.project.as_str())
+            })
+        })
+    }
+
+    pub fn owns(&self, t: &Task) -> bool {
+        self.family().any(|x| x.id == t.id)
+            || t.from_session() && self.own_line(t.line_id.as_deref())
+    }
+
+    pub fn reads(&self, t: &Task) -> bool {
+        t.project == self.me.project || self.owns(t)
+    }
+
+    pub fn read_task(&self, t: &Task) -> Res<()> {
+        if self.reads(t) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("task {} belongs to another project", t.id),
+            "read tasks of their own project",
+        ))
+    }
+
+    pub fn write_task(&self, t: &Task) -> Res<()> {
+        if self.owns(t) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("task {} is neither yours nor one you delegated", t.id),
+            "change their own tasks",
+        ))
+    }
+
+    pub fn reads_dir(&self, dir: &str) -> bool {
+        self.in_project(dir) || self.owns_dir(dir)
+    }
+
+    pub fn read_dir(&self, dir: &str) -> Res<()> {
+        if self.reads_dir(dir) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("{dir} is not in your project ({})", self.me.project),
+            "read their own project",
+        ))
+    }
+
+    pub fn reads_line(&self, l: &crate::Line) -> bool {
+        let gone = || {
+            let mut git = self.git.borrow_mut();
+            let repo = git.info(&self.me.project).map(|i| i.repo);
+            !l.repo.is_empty() && repo.as_deref() == Some(l.repo.as_str())
+        };
+        self.reads_dir(&l.cwd)
+            || self
+                .all
+                .iter()
+                .any(|t| t.line_id.as_deref() == Some(l.id.as_str()) && self.reads(t))
+            || l.cwd_missing && gone()
+    }
+
+    pub fn read_line(&self, l: &crate::Line) -> Res<()> {
+        if self.reads_line(l) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("session {} belongs to another project", l.id),
+            "read sessions of their own project",
+        ))
+    }
+
+    pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        crate::review::delivered_to(reg, |line, task| {
+            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+        })
+    }
+
+    pub fn owns_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> bool {
+        t.task_id
+            .as_deref()
+            .is_some_and(|id| self.family().any(|x| x.id == id))
+            || self.own_line(t.line_id.as_deref())
+            || self.owns_dir(&t.worktree)
+            || delivered.contains(&t.id)
+    }
+
+    pub fn write_thread(&self, t: &crate::review::Thread, delivered: &[String]) -> Res<()> {
+        if self.owns_thread(t, delivered) {
+            return Ok(());
+        }
+        Err(refused(
+            format!("review thread {} is not on your worktree", t.id),
+            "answer the comments on their own work",
+        ))
+    }
+
+    pub fn owns_project(&self, path: &str) -> bool {
+        crate::util::same_dir(path, &self.me.project)
+    }
+}
+
+pub fn list_tasks(ctx: &Ctx, from: Option<&str>, project: Option<&str>) -> Res<Vec<Task>> {
+    let reg = db(ctx)?;
+    let scope = scope(ctx, &reg, from)?;
+    let mut ts = tasks::all(&reg)?;
+    ts.retain(|t| project.is_none_or(|p| p == t.project));
+    if let Some(s) = scope {
+        ts.retain(|t| s.reads(t));
+        if let (Some(p), true) = (project, ts.is_empty()) {
+            s.read_dir(p)?;
+        }
+    }
+    Ok(ts)
+}
+
+pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()> {
+    let from = r.param("from");
+    if from.is_none() || r.method != "GET" {
+        return Ok(());
+    }
+    let scoped = || {
+        let reg = db(ctx)?;
+        Ok((scope(ctx, &reg, from.as_deref())?, reg))
+    };
+    match segs {
+        ["v1", "tasks", id, ..] => match scoped()? {
+            (Some(s), reg) => s.read_task(&tasks::get(&reg, id)?),
+            _ => Ok(()),
+        },
+        ["v1", "projects", p, "worktrees"] => match scoped()?.0 {
+            Some(s) => s.read_dir(&crate::util::percent_decode(p)),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Message> {
     let target = tasks::get(reg, id)?;
     let now = crate::util::now_ms();

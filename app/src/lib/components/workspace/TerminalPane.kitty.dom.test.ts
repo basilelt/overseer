@@ -63,6 +63,23 @@ describe('TerminalPane kitty graphics option', () => {
     await vi.waitFor(() => expect(tap).toHaveBeenCalledTimes(1));
   });
 
+  it('tells the image code when the history ends, and lets go of what it holds when the link drops', async () => {
+    const flush = vi.fn();
+    tap.mockResolvedValue({ off() {}, reset() {}, dispose() {}, flush });
+    settings.kittyGraphics = true;
+    await open();
+    const [, data, closed, replay] = attachTerm.mock.calls[0] as unknown as [string, (b: Uint8Array) => void, () => void, (n: number) => void];
+    const host = tap.mock.calls[0][1] as { more(): boolean | undefined; replaying(): boolean };
+    await vi.waitFor(() => expect(host.replaying()).toBe(false));
+    replay(10);
+    data(new Uint8Array(6));
+    expect([host.more(), host.replaying()]).toEqual([true, true]);
+    data(new Uint8Array(4));
+    expect(host.more()).toBe(false);
+    closed();
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled());
+  });
+
   it('still opens the terminal when the image code cannot be loaded, says so, and tries again', async () => {
     tap.mockRejectedValue(new Error('no chunk'));
     settings.kittyGraphics = true;

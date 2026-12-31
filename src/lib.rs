@@ -51,6 +51,7 @@ pub mod notes;
 pub mod organize;
 pub mod pasted;
 pub mod paths;
+pub mod peer;
 pub mod plan;
 pub mod ports;
 pub mod power;
@@ -1497,6 +1498,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     reg.conn
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
+    let limited = tasks::limited_places(&reg).map_err(|(_, e)| e)?;
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
@@ -1620,7 +1622,26 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
-        l.resume_command = resume_command(l.agent, &l.cwd, &l.session_id, &args);
+        // The agent can move to a new session in its terminal (/clear): the task goes with it.
+        let task = l.term_id.as_deref().and_then(term::get).and_then(|t| {
+            let i = t.info();
+            let before = i.line_id.filter(|p| i.agent.is_some() && *p != l.id);
+            i.task_id.or_else(|| {
+                let t = tasks::of_line(&reg, &before?).ok()??;
+                (!t.from_session()).then_some(t.id)
+            })
+        });
+        if task.is_some() && task != marks.task_id {
+            reg.set_mark(&l.id, "task_id", task.as_deref())?;
+        }
+        let in_limits = [Some(&l.id), l.term_id.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|place| limited.contains(place));
+        l.resume_command = match in_limits {
+            true => format!("overseer resume {}", l.id),
+            false => resume_command(l.agent, &l.cwd, &l.session_id, &args),
+        };
         l.launch_args = args;
         lines.push(l);
     }

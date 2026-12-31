@@ -68,6 +68,7 @@
 
 <script lang="ts">
   import '../../i18n/parts/mobile.use';
+  import { serverText } from '../../daemon/server';
   import { errorText } from '../../error-text';
   const conn = $derived(app.conn);
   const phase = $derived(connLabel(conn));
@@ -108,11 +109,13 @@
     </div>
     <button class="row" onclick={() => app.open('connect')}><ArrowLeftRight size={18} /><span class="label">{t('mobile.more.switchHost')}</span><ChevronRight size={16} /></button>
     <button class="row" onclick={() => app.open('connect', 'devicekey')}><KeyRound size={18} /><span class="label">{t('mobile.more.deviceKey')}</span><ChevronRight size={16} /></button>
-    {#if app.connected && conn.server}
+    {#if app.connected && conn.server?.waiting}
+      <div class="row" role="status"><RotateCw size={18} /><span class="text"><span class="sub faint wrap">{serverText(conn.server)}</span></span></div>
+    {:else if app.connected && conn.server}
       <button class="row" class:danger={confirmRestart.armed} disabled={restarting} onclick={restart}
         ><RotateCw size={18} /><span class="text"
           ><span class="label">{t(confirmRestart.armed ? 'server.restartConfirm' : 'server.restartTo', { version: conn.server.installed })}</span><span class="sub faint wrap"
-            >{t(conn.server.terms === 0 ? 'server.updateIdle' : conn.server.terms === 1 ? 'server.updateOne' : 'server.update', { version: conn.server.installed, n: conn.server.terms })}</span
+            >{serverText(conn.server)}</span
           ></span
         ></button
       >

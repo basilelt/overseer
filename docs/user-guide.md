@@ -507,7 +507,9 @@ whose daemon is older than the server it ships, it installs the new server and a
 daemon to hot-upgrade (`POST /v1/upgrade`, ADR 0034): the daemon checks the new binary, then
 re-executes it in place with the same pid, so terminals, their scrollback and the programs in
 them keep running; the app only sees its connections drop and come back. `GET /v1/version` then
-reports `epoch` 1 and `upgradedFrom`. By hand:
+reports `epoch` 1 and `upgradedFrom` (`upgrading` is true while an upgrade is under way or waits). ACP agents (14.12) cannot be carried over, so while one works
+or waits for you the upgrade waits too: the daemon answers 202 with the number of agents it waits
+for, and the app says so in a banner. By hand:
 
 ```
 curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9.0"}' http://unix/v1/upgrade
@@ -516,7 +518,7 @@ curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9
 Daemons from before this feature, Windows, or a new binary that fails the check fall back to a
 restart: `overseer daemon --detach --replace` stops a running daemon of another version (pid
 from `daemon.pid`) and starts this one, which closes its terminals. The app does that by itself
-when no terminal is open and otherwise shows a banner with a Restart button. A failed hot upgrade
+when no terminal is open and no ACP agent works, and otherwise shows a banner with a Restart button. A failed hot upgrade
 is logged in `<state>/daemon.log` and leaves the old daemon serving.
 
 ### `hooks install|uninstall`
@@ -1082,7 +1084,8 @@ that window (a very large image, or several images followed by a lot of text) is
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Output that draws an unreasonable number of images at once gets the
-first ones, and the program is told the others did not fit. Copying a selection turns image cells into blanks.
+first ones, and the program is told the others did not fit. After a reconnect the newest images are
+always kept, then the first ones; those left out are in between. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -1121,6 +1124,10 @@ servers still not done. Only one set of previous keys is kept: generating again 
 When the phone cannot read its key, the screen says why and offers **Retry**. The app never replaces
 the key by itself: **Create a new key**, tapped twice, does, and servers that only know the
 unreadable key must then accept the new one.
+
+When it is the previous key that cannot be read, the app says so at its first connection, on the
+connect screen and here, without waiting for a server to refuse the phone. Add the current key to
+the servers that only know the previous one, then tap **Forget old key on this phone**.
 
 ### 14.0a Demo mode
 
@@ -1265,7 +1272,9 @@ no line (no chat, resume or restore); run `vibe update` to get Vibe 3. Mistral V
 the folder, title and model, the session store for the chat); a session is live while Vibe holds
 its lease in `logs/session/active/`. Forks (`/branch`) are lines of their own, subagents are not.
 Vibe has no launch flag for the model: a profile sets it with `VIBE_ACTIVE_MODEL`. A task started
-on Vibe gets `--trust`, since its new worktree would otherwise stop at Vibe's trust prompt.
+on Vibe gets `--trust` for its new worktree when you already trust the project's folder in Vibe
+(`trusted_folders.toml`). Otherwise Vibe asks in the task's terminal, and the task goes on once you
+answer; to skip the question next time, start `vibe` once in the project and trust it.
 
 Detection uses the daemon's `PATH`. A daemon started over SSH by the app gets a minimal
 environment, so at start it asks the login shell for the real one (`$SHELL -l -i -c`, 5 s
@@ -1506,9 +1515,13 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
 - **Messages between agents and approvals**: an agent that must ask before acting (or is read-only)
   cannot message a task or session that acts with fewer approvals, except the one that started it.
 - **Agent messaging**: agents only message tasks of their own project; a message to a task of
-  another project is refused (403, "belongs to another project"), and `list_tasks` lists the
-  agent's own project unless it names another. There is no switch for it (the old **Agents
+  another project is refused (403, "belongs to another project"). There is no switch for it (the old **Agents
   message each other** setting is gone: a stored value is dropped on upgrade).
+- **What an agent can reach**: with the MCP tools an agent reads the tasks, sessions, worktrees,
+  proof and review comments of its own project, and changes only its own task, the tasks it
+  created or delegated (in any project) and the review comments on its own worktree. Anything else
+  is refused (403, "Do not retry"). The Kanban organizer and the session configurator reach every
+  project, and so do the app, the CLI and an MCP server you configured yourself, which has no task.
 - **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
   installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
   you name, in its own worktree and in the caller's project, started at once; the same as
@@ -1526,17 +1539,19 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   `POST /v1/acp/sessions` turns it off for one session.
   Agents without MCP can run the same tools with `overseer tool <name> '<json>'`. Limits, enforced
   by the daemon with a 429: 3 levels of delegation, 8 running delegations per task, 16 running
-  agent-made tasks per project (finished, pending and quorum tasks do not count); a task can only
+  agent-made tasks per project (finished, pending and quorum tasks do not count). A quorum
+  orchestrator can have 32 open subtasks, in its own project only. A finished task can no longer
+  delegate (409). A task can only
   cancel its own descendants (403). A task that waits on running delegations does not hold an
   auto-concurrency slot, so its delegations can start. A delegated agent never runs with a more
   permissive approval mode than the agent that delegated to it (the stricter of the two, down the
   whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
   off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
-  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. Defaults set in a CLI's own config file are not visible to Overseer. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. When the delegating agent has to ask, the delegated one is made to ask too (Claude, Codex, Gemini, opencode, Vibe); the CLIs Overseer cannot make ask (Antigravity, Copilot, Cursor, Amp) are refused with a 409 that says which to pick. The same limits are applied again when the session is resumed or restored after a restart. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost), ACP sessions included (titled by the session or its agent, Running, Needs input, Done, Stopped or Failed; a click opens its ACP tab).
-  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
+  Agents that only speak ACP (goose, qwen, kiro and the other entries of Settings, ACP agents) are listed by `list_agents` with `acp: true` and `delegate_task` runs them as an ACP session in the project directory (`POST /v1/tasks/{id}/acp-delegations`); the call returns an id like `acp:<id>` that `await_task`, `cancel_task` and `send_session_message` accept. They count against the same depth and running limits while their agent process is alive (also idle; `await_task` stopping a finished one frees its slot, and a later message starts it again), only a running task can delegate or message, deleting or cancelling it stops them, cancelling a task stops its ACP delegations too, they never auto-approve (the user answers their permission prompts), under a delegating agent that has to ask they are put in their asking mode or refused with a 409 when they have none, and under a read-only delegating agent they are put in their plan or read-only mode again on every message and may not write files or start terminals, or are refused with a 409 when they have no such mode.  An agent that has both a terminal and an ACP mode (opencode, for example) is listed with `acpMode: true`; `delegate_task` with `acp: true` runs it as an ACP session instead of a task, with the same rule: under an agent that has to ask, it needs a mode that asks first over ACP. A plan mode you chose yourself in a delegated session is kept. The permission cap is stored on each delegated task and ACP session when it is created, so a read-only or Ask cap survives the parent being deleted and a daemon restart. At launch the daemon also reads the approval defaults the child would get from its own configuration (Codex `config.toml` and profile, Claude settings files and `--settings`, Gemini `settings.json`) and, when they are looser than the cap or cannot be read, passes the CLI's own override flag (`--ask-for-approval on-request`, `--permission-mode default`, `--approval-mode=default`).
 - **Side tasks or autonomous agents**: **Settings → Defaults → Agents file what they find as
   tasks** (on by default, `GET`/`PUT /v1/tasks/agent-tasks {"enabled": bool}`) chooses what an
   agent does with a bug or improvement it finds outside its task while working, merging or
@@ -1579,7 +1594,11 @@ opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot 
 - The daemon sends the outcome and every reason to the orchestrator, which merges accepted branches
   into its own branch. After a rejection a worker that still runs goes back to In progress; the
   orchestrator sends it the fixes, and when its next turn ends it is reviewed in a new round. A
-  reviewer that ends without voting counts as a rejection.
+  reviewer that ends without voting, or cannot start, counts as a rejection with the reason, and the
+  orchestrator is told when a subtask cannot start.
+- When the orchestrator has to ask before it acts, its reviewers and at least one worker must be
+  agents that can be made to ask (Claude Code, Codex, Gemini, opencode, Vibe); otherwise the start
+  is refused and says which agent to change.
 - While it waits for subtasks, the orchestrator's card can sit in Review between its turns; its
   messages still reach it.
 - Agents that have the Overseer MCP (Claude Code, Codex) create subtasks with `create_task`, vote
@@ -1635,8 +1654,9 @@ prompt), work log (edits, commands, reads, searches with running/done/failed), t
 list, edited files and the last assistant text. A line with no transcript (a stub agent, a
 session being closed) answers 200 with empty lists and `"transcript": false`. `GET /v1/lines/<id>/diff` gives the worktree diff.
 The SSE stream `GET /v1/events` adds `term.created|updated|exited`, `task.created|updated|deleted`
-`line.activity` (the transcript grew; at most one per line every 500 ms), `git.changed` and
-`worktree.created|updated|removed` (14.9, 14.10).
+`line.activity` (the transcript grew; at most one per line every 500 ms), `acp.updated|removed` (the
+state of an ACP session changed, 14.12), `daemon.upgraded|upgrade_failed`, `git.changed` and `worktree.created|updated|removed` (14.9,
+14.10).
 
 ### 14.4 Server mode
 
@@ -1677,7 +1697,8 @@ request, the event stream, every terminal and every forwarded port over that one
 - **Saved passwords and keys on the phone** live in the phone's keystore. When it refuses to keep a
   password, the app says so and asks again after a restart. A saved password is erased when you
   delete its host, change its address or jump host, or untick the box, unless another saved host
-  uses the same login.
+  uses the same login. When the keystore refuses to erase one, the connect screen names it until it
+  is gone: the app tries again at every start and whenever you open or change your servers.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.
@@ -1844,7 +1865,8 @@ uploads, errors):
   lock screen does not show session names or questions), **Only when Overseer is not focused**
   (while you use the app, events stay in the center), **Don't notify for the session I'm looking
   at**, and **Minimum gap per session** (0 to 120 s, 20 s by default) between two system
-  notifications of the same session.
+  notifications of the same session. When an ACP agent asks a new question within that gap, its system
+  notification comes when the gap ends, if the question still waits for you.
 - **Quiet hours**: a start, an end (it can span midnight) and days; during them system
   notifications become in-app only.
 - **Workspaces and groups**: turn one off to mute it, and mute a single session from its context
@@ -2007,8 +2029,11 @@ through the daemon: `list_tasks`, `get_task`, `create_task` (always `pending`; o
 `in_testing`, `merged` or `in_progress`; `in_progress` only while its agent runs). The daemon sets `OVERSEER_TASK_ID` in agents it starts for a task. Codex tasks get
 the server on their command line (`-c mcp_servers.overseer.*`, with the task id and state dir in
 its env, since Codex clears the environment of MCP servers) and Claude Code tasks get it through
-`--mcp-config` (its tools pre-approved with `--allowedTools mcp__overseer`), so those agents can
-message other agents without any setup. Every task terminal also has the directory of the
+`--mcp-config`, so those agents can
+message other agents without any setup. Overseer's own tools are pre-approved by name; a delegated
+agent that has to ask, or is read-only, gets only the ones that read or report its own progress
+pre-approved, and tools added by extensions follow the agent's own approval prompts (Codex, which
+refuses them when it never asks, gets them approved only while it auto-approves). Every task terminal also has the directory of the
 `overseer` shim (`~/.overseer/bin`) on its `PATH`, so the `overseer` CLI works in it. Overseer never edits agent configuration; to enable it yourself
 elsewhere:
 
@@ -2029,6 +2054,11 @@ dir.
 The same server has two review tools (§14.8): `list_review_comments {status?, worktree?}` (default
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
+
+The tools send the caller's task id as `from` (in the query of a read, in the body of a change) and
+the daemon keeps the call to what that agent may reach (see **What an agent can reach** in
+section 14.2). Without `from` a request is not limited: `list_sessions`, `list_projects` and
+`list_layout` then cover every project.
 
 Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
 height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.
@@ -2375,7 +2405,9 @@ An agent shows that its change works by leaving evidence on its task. Two MCP to
   Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
   viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
 - `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
-  8 MB, which is how a screen recording is added.
+  8 MB, which is how a screen recording is added. The file must be in the task's worktree or the
+  temporary directory (`/tmp`, `TMPDIR`) and its content must match its extension; anything else is
+  refused with what to do instead (copy the file into the worktree).
 
 Each proof records its caption, note, the page address and the commit the task's worktree was at.
 They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
@@ -2389,12 +2421,17 @@ To put the pictures in the pull request too, turn on **Show visual proof images 
 in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
-can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+can read the repository can see them, and on a public repository that is everyone. The images are
+published when you approve with **Approve the PR** or **Merge the PR**, never when an agent only
+lists its proof. The images stay on that branch when you later delete the proof or the task; delete the branch to
 remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
 the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
 repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
-pushes nothing and shows a warning above the proof strip while the setting is on. If the push
-fails, or the repository is private, the agent still gets the text-only markdown, with the reason.
+pushes nothing and shows a warning above the proof strip while the setting is on. Publishing works in a
+temporary repository, never in yours, and gets 15 seconds: past that it is stopped and the approval goes through without the images. If the push
+fails or is stopped, or the repository is private, the instruction the agent gets says why and the
+markdown is text only; the app shows the same reason, and `list_proofs` repeats it until a later
+approval publishes them. Approving a task again while its approval is still running is refused.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
 64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
@@ -2408,8 +2445,8 @@ file is too big.
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
 `/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
-as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
-embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (embeds the published
+images when the setting is on; `imageError` says why some are missing) and `GET`/`PUT /v1/proofs/pr-images`
 (`{value}`).
 
 ### 14.8a PR reviews (GitHub)
@@ -2657,10 +2694,13 @@ choice is remembered per tab. Other agents always show the terminal.
   Nothing you say is lost: you can talk for minutes, and what could not be sent stays. If the
   transcription server does not answer, the pill keeps the recording and shows **Retry** (your
   next sentence sends it too); if the agent refuses a message, it is in the message box of the
-  session's chat; with no session open, or an agent without a chat view, press **Retry** once the
-  right session is open. The browser's own recognition keeps no recording, so when that service
-  fails only the words it already gave are saved. A kept recording lasts until you close or reload
-  Overseer. Voice is off until you start it; while it waits for you it only
+  session's chat; with no session open, or an agent without a chat view, press **Retry**: it goes to
+  the session it was for, or to the one on screen if that one was closed. Words said to a session on another computer wait
+  until you switch back to that computer. The browser's own recognition keeps no recording, so when that service
+  fails only the words it already gave are saved. What is kept stays
+  on this device when you close or reload Overseer, and **Retry** is there again when it opens. It is
+  deleted as soon as it is sent or you discard it, and after a day at the latest once Overseer opens
+  again; when it takes more than 32 MB (about a quarter of an hour of speech) the oldest goes first. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
@@ -2671,8 +2711,8 @@ choice is remembered per tab. Other agents always show the terminal.
   macOS the first start asks for the microphone and, without a server, for speech recognition;
   if you refused, allow Overseer in System Settings > Privacy & Security > **Microphone** and
   **Speech Recognition**. When **Start voice when Overseer opens** is on and the browser wants a
-  click before it listens, the pill says so and voice starts on your first click. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
-  Overseer compares what it hears with the text it is speaking. It only holds back a sound that ends within about half a second of cutting the reply and that sounds like it: some of its words, or anything but an answer in its first second and a half. A longer sentence is always sent, so you can answer with the reply's own words, and so is a short answer ("yes", "okay", "go ahead") said over it. An order as short as "merge it" is sent right after some of the reply's words, but alone in its first second and a half it waits in the pill. Any other new word said that fast right after the reply's ("use staging") can't be told from the reply misheard. What is held back is shown in the pill with **Send**, in case it was you, and goes to the message box when you go on talking or stop voice (unless it is a stock phrase recognizers make up, such as "Thank you"); the cross discards it. Now and then a badly misheard scrap of the reply is still sent. With a transcription server the second before Overseer noticed you is sent along, so your first words are not cut; the browser's own recognition can miss the first word you say over a reply. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  click before it listens, the pill says so and voice starts on your first click. With speakers, echo cancellation keeps the assistant from hearing itself. The Linux desktop engine has none, so there Overseer asks PipeWire, the sound system of current distributions, for a microphone without what the speakers play: it shows as **Overseer echo-free microphone** in the system's sound settings while voice listens and is gone when it stops or is muted. Without PipeWire (or its `pw-cli` tool, in the `pipewire-bin` package on Debian and Ubuntu) voice uses the plain microphone. What still gets through,
+  Overseer compares with the text it is speaking. It only holds back a sound that ends within about half a second of cutting the reply and that sounds like it: some of its words, or anything but an answer in its first second and a half. A longer sentence is always sent, so you can answer with the reply's own words, and so is a short answer ("yes", "okay", "go ahead") said over it, unless the reply itself starts with that word. An order as short as "merge it" is sent right after some of the reply's words, but alone in its first second and a half it waits in the pill. Any other new word said that fast right after the reply's ("use staging") can't be told from the reply misheard. Three words or more just as the reply said them wait too. What is held back is shown in the pill with **Send**, in case it was you, and goes to the message box when you go on talking or stop voice (unless it is a stock phrase recognizers make up, such as "Thank you"); the cross discards it. Now and then a scrap of the reply is still sent, mostly a badly misheard one. With a transcription server the second before Overseer noticed you is sent along, so your first words are not cut; the browser's own recognition can miss the first word you say over a reply. Headphones remain the most reliable setup: over loud speakers without echo cancellation, speak up to be told from the reply, and its echo can still cut it short. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
@@ -2704,7 +2744,10 @@ chat tab.
 - **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
   is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
   agents first, then those that can run through `npx` or `uvx`, then the others with their install
-  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  command. An agent started through `npx` is the exact version this release of Overseer names, and
+  `npx` looks it up in a private directory under the state directory, so the project's npm
+  settings and packages are not used; the agent then starts in the folder you picked. To run another
+  version, install it yourself: an installed agent is used first. Pick the folder (it defaults to the selected session's folder or the current workspace)
   and an optional first message.
 - **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
   (click the bin twice).
@@ -2713,17 +2756,38 @@ chat tab.
   runs (Esc in the box does the same), and a permission card above the box whenever the agent
   asks: what the agent says it wants to do, then the full command, its folder, every file with its
   change and the other arguments (they scroll inside the card), and one button per option it offers
-  plus **Cancel**. A request also lands in the notification
-  center while the window is in the background.
+  plus **Cancel**.
+- **When the agent needs you** (a permission or a sign-in), it is treated like an agent waiting in a
+  terminal: a row under **Needs input** in the sidebar, the count on its workspace, a dot on its tab and
+  a notification, whatever you are looking at. They go away as soon as the request is answered, on any
+  device. Finished and failed turns notify like those of the terminal agents, except for sessions that
+  another agent started: that agent gets the result.
+- **Messages are not lost**: when the agent cannot start or asks for a sign-in, your message is kept
+  (**not sent** above the box) and goes out once, as soon as the agent is ready. **Edit message** takes
+  it back into the box instead. When the agent refuses it and offers no way to sign in from Overseer,
+  the tab says why: sign in with the agent's own command, then edit and send the message.
+- **Restarts and updates**: an update of the server waits until no ACP agent is working or waiting for
+  you, and the banner says so; idle agents are stopped and come back with your next message, and an agent
+  that waited for a sign-in asks for it again after the update. When a turn
+  is cut anyway (the computer or the daemon stopped), the tab says that it was cut short and offers
+  **Resume**; Overseer never sends your message again by itself.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
   per method the agent offers; some agents, such as Junie and Amp, only ask once you send a message, then the tab switches to sign-in and returns to ready after you sign in). Pi runs through the `pi-acp` adapter and needs the `pi` command on the PATH too; VT Code is started with its ACP switch on.
 - **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
-  poll answered when something happens); a stopped, failed or hidden session makes no request.
+  poll answered when something happens); a stopped, failed or hidden session makes no request. An agent
+  that has done nothing for 15 minutes is stopped, unless a command it started is still running. When the
+  16 agents that may run at once are all taken, one that only waits for a sign-in makes room.
+- **History**: a session keeps its last 4000 events, up to 4 MiB; when the log on disk is shortened, the
+  previous one stays next to it as `events.old.jsonl` (without that copy it is not shortened). Damaged lines are skipped and left in the file. The
+  folders of sessions started by a task that no longer exists are removed after 7 days.
 - **Silent agents**: when an agent says nothing for 30 s in the middle of a turn, a quiet note under the conversation reads "No response from the agent for 30 s" (then 60, 120 and 300 s). It goes away as soon as the agent speaks, is hidden with the window, and does not appear while the agent waits for your permission. Reloading a saved session (`session/load`, `session/resume`) waits as long as the agent keeps sending messages; only a silence of `OVERSEER_ACP_LOAD_TIMEOUT_MS` (120 s) gives up. A stopped session shows the plan and title it had when it stopped, even after a crash.
-- **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
+- **API**: `GET/POST /v1/acp/sessions` (`?live=1` for the short rows that the SSE events `acp.updated`
+  and `acp.removed` keep up to date), `GET/DELETE /v1/acp/sessions/{id}`,
   `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
-  `resume`, `authenticate`, `config` and `permissions/{reqId}`.
+  `resume`, `authenticate`, `config` and `permissions/{reqId}`. `cancel` answers with `unsent` when it takes
+  back a message that had not reached the agent. `POST /v1/upgrade` answers `202` with `waiting` (the number
+  of working agents) when it waits for them.
 
 ## 15. Web app and `overseer relay`
 

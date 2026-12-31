@@ -12,12 +12,18 @@ export const acpKids = {
 export const KIDS_COOLDOWN_MS = 3_000;
 
 let loading = false;
+let missed = false;
+let gen = 0;
 let at = -Infinity;
 let trailing: ReturnType<typeof setTimeout> | undefined;
 
 export function refreshAcpKids(api: (() => Pick<AcpApi, 'acpSessions'> | null) | null, now: () => number = Date.now): Promise<void> {
   const a = api?.();
-  if (!a || loading) return Promise.resolve();
+  if (!a) return Promise.resolve();
+  if (loading) {
+    missed = true;
+    return Promise.resolve();
+  }
   const wait = KIDS_COOLDOWN_MS - (now() - at);
   if (wait > 0) {
     if (!trailing) {
@@ -29,14 +35,20 @@ export function refreshAcpKids(api: (() => Pick<AcpApi, 'acpSessions'> | null) |
     return Promise.resolve();
   }
   loading = true;
+  missed = false;
   at = now();
+  const mine = gen;
   return a
     .acpSessions()
     .then((list) => {
-      kids = list.filter((s) => s.parent);
+      if (mine === gen) kids = list.filter((s) => s.parent);
     })
     .catch(() => {})
-    .finally(() => (loading = false));
+    .finally(() => {
+      if (mine !== gen) return;
+      loading = false;
+      if (missed) void refreshAcpKids(api, now);
+    });
 }
 
 export function resetAcpKids() {
@@ -44,5 +56,7 @@ export function resetAcpKids() {
   trailing = undefined;
   kids = [];
   loading = false;
+  missed = false;
+  gen++;
   at = -Infinity;
 }

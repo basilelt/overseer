@@ -18,6 +18,44 @@ pub fn home() -> PathBuf {
     crate::agents::config_dir("vibe")
 }
 
+fn folders(text: &str, key: &str) -> Vec<PathBuf> {
+    let mut inside = false;
+    let mut out = vec![];
+    for line in text.lines().map(str::trim) {
+        let items = match line.split_once('=') {
+            Some((k, v)) if !inside && k.trim() == key => {
+                inside = true;
+                v.trim().trim_start_matches('[')
+            }
+            _ if inside => line,
+            _ => continue,
+        };
+        out.extend(items.split('"').skip(1).step_by(2).map(PathBuf::from));
+        if items.ends_with(']') {
+            break;
+        }
+    }
+    out
+}
+
+// Same rule as Vibe: the decision on the closest folder wins.
+pub fn trusts(home: &Path, dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(home.join("trusted_folders.toml")) else {
+        return false;
+    };
+    let (yes, no) = (folders(&text, "trusted"), folders(&text, "untrusted"));
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+    dir.ancestors()
+        .find_map(
+            |d| match (yes.iter().any(|p| p == d), no.iter().any(|p| p == d)) {
+                (_, true) => Some(false),
+                (true, _) => Some(true),
+                _ => None,
+            },
+        )
+        .unwrap_or(false)
+}
+
 pub fn root(home: &Path) -> PathBuf {
     home.join("logs").join("session")
 }
@@ -786,6 +824,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn the_closest_folder_vibe_decided_on_says_whether_a_project_is_trusted() {
+        let h = tmp("trust");
+        let dir = std::fs::canonicalize(&h).unwrap().join("work/app/sub");
+        std::fs::create_dir_all(&dir).unwrap();
+        let top = std::fs::canonicalize(&h).unwrap();
+        let put = |yes: &[&str], no: &[&str]| {
+            let list = |v: &[&str]| {
+                v.iter()
+                    .map(|p| format!("    \"{}\",\n", top.join(p).display()))
+                    .collect::<String>()
+            };
+            let text = format!(
+                "trusted = [\n{}]\nuntrusted = [\n{}]\n",
+                list(yes),
+                list(no)
+            );
+            std::fs::write(h.join("trusted_folders.toml"), text).unwrap();
+            trusts(&h, &dir)
+        };
+        assert!(!trusts(&h, &dir));
+        assert!(!put(&[], &[]));
+        assert!(put(&["work"], &[]));
+        assert!(!put(&["work"], &["work/app"]));
+        assert!(put(&["work/app/sub"], &["work"]));
+        assert!(!put(&["work/other"], &[]));
+        let line = format!("trusted = [\"{}\"]\nuntrusted = []\n", top.display());
+        std::fs::write(h.join("trusted_folders.toml"), line).unwrap();
+        assert!(trusts(&h, &dir));
     }
 
     fn ids(v: &[Value]) -> Vec<String> {

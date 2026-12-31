@@ -22,7 +22,7 @@ import { isShellId } from '../agents';
 import type { DirListing } from '../dirs';
 import type { Action, Proposal, Result } from '../workspace/organize';
 import type {
-  DeviceKey,
+  DeviceKey, KeystoreState,
   DeviceKeyHost,
   KeyInfo,
   PlatformInfo,
@@ -176,6 +176,13 @@ export const MOCK_SUBAGENTS: SubagentDef[] = [
   { agent: 'agy', name: 'security-reviewer', scope: 'user', path: `${HOME}/.gemini/config/agents/security-reviewer.md`, model: 'pro', effort: '' },
 ];
 
+const modelOf = (raw: unknown): string => {
+  if (raw == null) return '';
+  if (typeof raw !== 'string') throw new DaemonError(400, 'model must be a string');
+  const m = raw.trim();
+  if (/^-|[\x00-\x1f\x7f-\x9f]/.test(m)) throw new DaemonError(400, `invalid model ${JSON.stringify(m)}: it cannot start with a dash`);
+  return m;
+};
 const agentInfo = (id: string) => MOCK_AGENTS.find((a) => a.id === id);
 
 export const MOCK_PROJECTS: Project[] = Object.entries(REPOS).map(([name, r]) => ({ path: r.path, name, repo: r.repo, defaultBranch: 'main' }));
@@ -837,6 +844,8 @@ function mockDeviceKey(kind: string, gen: number, previous: KeyInfo[] = []): Dev
   return { kind, weak: keys[0].weak, publicKey: keys[0].publicKey, fingerprint: keys[0].fingerprint, installCommand: installCommand(keys), keys, previous, hosts: [] };
 }
 
+const PRIVATE_REPO = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+
 export class MockDaemon implements DaemonClient {
   readonly kind = 'mock' as const;
   lines: LocalLine[];
@@ -850,7 +859,9 @@ export class MockDaemon implements DaemonClient {
   messages: TaskMessage[];
   proofs = new Map<string, { meta: Proof; data: string }[]>();
   proofImagesInPr = false;
+  private publishedProofs = new Set<string>();
   proofRepoPrivate = false;
+  proofPublishError: string | null = null;
   proofSeq = 0;
   proofFiles: Record<string, number> = { '/tmp/e2e/run.png': 48_000, '/tmp/e2e/clip.webm': 3_000_000, '/tmp/e2e/empty.png': 0, '/tmp/e2e/huge.png': 9_000_000 };
   proofListening = ['localhost:5173', 'localhost:3000', '127.0.0.1:5173'];
@@ -872,7 +883,7 @@ export class MockDaemon implements DaemonClient {
   private subs = new Set<(e: DaemonEvent) => void>();
   ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
-  acp = new MockAcp();
+  acp = new MockAcp(undefined, undefined, (t, d) => this.emit(t, d));
   private seq = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private live: boolean;
@@ -966,7 +977,7 @@ export class MockDaemon implements DaemonClient {
       this.statusline.installed = on;
       return { ...this.statusline, changed, backup: changed ? '~/.claude/settings.json.bak-202610300000' : null };
     }
-    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1 };
+    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1, upgrading: false };
     if (method === 'GET' && path === '/v1/status') return { stationId: 'atlas', version: '0.2.0', activeCount: 7, idleCount: 3, heldCount: 2 };
     if (method === 'GET' && path === '/v1/lines') return structuredClone(this.lines);
     if (method === 'GET' && path === '/v1/terms') return structuredClone(this.terms);
@@ -1897,6 +1908,7 @@ export class MockDaemon implements DaemonClient {
   private createTask(body: NewTask): Task {
     if (!body?.title?.trim()) throw new DaemonError(400, 'title required');
     if (body.agent != null) this.agentOf(body.agent);
+    const model = modelOf(body.model);
     const quorum = body.quorum === undefined ? undefined : this.quorumOf(body.quorum);
     const taskType = this.taskTypeOf(body.taskType);
     if (quorum && (body as any).parentId) throw new DaemonError(400, 'a subtask cannot run a quorum');
@@ -1912,7 +1924,7 @@ export class MockDaemon implements DaemonClient {
       project: body.project,
       status: body.status ?? 'pending',
       agent: body.agent,
-      model: body.model,
+      model,
       effort: body.effort ?? (resolveProfile(this.profileStore, { explicit: body.profile, taskType, cwd: body.project })?.agents[body.agent]?.effort ? ('' as Effort) : 'high'),
       ...(body.profile ? { profile: body.profile } : {}),
       ...(taskType ? { taskType } : {}),
@@ -1949,8 +1961,7 @@ export class MockDaemon implements DaemonClient {
     }
     if ('description' in patch && typeof patch.description !== 'string') throw new DaemonError(400, 'description must be a string');
     if ('model' in patch) {
-      if (typeof patch.model !== 'string') throw new DaemonError(400, 'model must be a string');
-      patch.model = patch.model.trim();
+      patch.model = modelOf(patch.model ?? {});
     }
     if ('agent' in patch) {
       const ids = MOCK_AGENTS.filter((a) => a.id !== 'shell').map((a) => a.id);
@@ -1999,14 +2010,16 @@ export class MockDaemon implements DaemonClient {
       const on = qs.get('pr') === '1' && this.proofImagesInPr && !priv;
       const proofs = all.map((p) => {
         const meta = structuredClone(p.meta);
-        if (on && meta.kind === 'image') meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
+        if (on && this.publishedProofs.has(meta.id)) meta.rawUrl = `https://raw.githubusercontent.com/example/app/overseer-proofs/${id}/${meta.id}.${meta.mime.split('/')[1]}`;
         return meta;
       });
       const lines = proofs.map((p) => `\n- **${p.name}**${p.commit ? ` at \`${p.commit}\`` : ''}${p.url ? `, captured from ${p.url}` : ''}${p.note ? `: ${p.note}` : ''}${p.rawUrl ? `\n\n  ![${p.name}](${p.rawUrl})` : ''}`);
       const out: Record<string, unknown> = { proofs, markdown: `## Visual proof\n${lines.join('')}\n` };
       if (priv) {
         out.privateRepo = true;
-        if (qs.get('pr') === '1') out.imageError = 'the repository is private, so images pushed to a branch would not show in the pull request; the proof stays text only';
+        if (qs.get('pr') === '1') out.imageError = PRIVATE_REPO;
+      } else if (on && proofs.some((p) => p.kind === 'image' && !p.rawUrl)) {
+        out.imageError = this.proofPublishError ? `some proof images are not published, the last approval could not publish them: ${this.proofPublishError}` : 'some proof images are not published: Overseer publishes them when the reviewer approves the task with Approve the PR or Merge the PR';
       }
       return out;
     }
@@ -2035,7 +2048,7 @@ export class MockDaemon implements DaemonClient {
       if (!this.proofListening.includes(`${c.host}:${c.port}`)) throw new DaemonError(424, `nothing is listening on ${c.host}:${c.port}: start the dev server first`);
       ({ name, note, dark, url } = c);
     } else {
-      const a = checkAttach(body, this.proofFiles);
+      const a = checkAttach(body, this.proofFiles, task.worktreePath ?? task.project);
       ({ name, note, ext, size } = a);
     }
     const [mime, kind] = mimeOf(ext);
@@ -2291,10 +2304,15 @@ export class MockDaemon implements DaemonClient {
     }
     if (action === 'review') {
       if (body?.action === 'approve' && (body.merge === true || body.approvePr === true) && !t.termId) throw new DaemonError(409, 'the agent is not running; start the task again');
+      const images = body?.action === 'approve' && (body.merge === true || body.approvePr === true) && this.proofImagesInPr && (this.proofs.get(t.id) ?? []).some((p) => p.meta.kind === 'image');
+      const imageError = images ? (this.proofRepoPrivate ? PRIVATE_REPO : this.proofPublishError) : null;
+      if (images && !imageError) {
+        for (const p of this.proofs.get(t.id) ?? []) if (p.meta.kind === 'image') this.publishedProofs.add(p.meta.id);
+      }
       t.status = body?.action === 'reject' ? 'in_progress' : 'completed';
       if (body?.action === 'reject') t.progress = { done: 1, total: 5, note: 'Addressing review' };
       const task = this.touch(t);
-      return body?.action === 'commit' ? { task, commit: 'a1b2c3d' } : { task };
+      return body?.action === 'commit' ? { task, commit: 'a1b2c3d' } : { task, ...(imageError ? { imageError } : {}) };
     }
     return structuredClone(t);
   }
@@ -2401,11 +2419,13 @@ export class MockDaemon implements DaemonClient {
     }
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
     await lag(`ATTACH ${termId}`);
     const term = this.terms.find((t) => t.id === termId);
     if (!term) throw new DaemonError(404, `unknown term ${termId}`);
-    const out = (s: string) => onData(enc.encode(s));
+    const history: string[] = [];
+    let live = false;
+    const out = (s: string) => void (live ? onData(enc.encode(s)) : history.push(s));
     this.sinks.set(termId, out);
     const agent = term.agent && !isShellId(term.agent) ? term.agent : null;
     const prompt = agent ? '\r\n\x1b[1m>\x1b[0m ' : `\r\n\x1b[32m${term.cwd}\x1b[0m \x1b[2m$\x1b[0m `;
@@ -2420,6 +2440,10 @@ export class MockDaemon implements DaemonClient {
       out(`\x1b[2mLast login: ${new Date(term.createdAt).toUTCString()} on ttys001\x1b[0m\r\n`);
     }
     out(prompt);
+    live = true;
+    const replay = enc.encode(history.join(''));
+    onReplay?.(replay.length);
+    onData(replay);
     let buf = '';
     let closed = false;
     return {
@@ -2573,6 +2597,12 @@ export class MockDaemon implements DaemonClient {
     this.onConn?.({ phase: 'connected', target, version: '0.2.0' });
   }
 
+  keystore: KeystoreState = { passwords: [], oldKey: false };
+
+  async keystoreState(): Promise<KeystoreState> {
+    return structuredClone(this.keystore);
+  }
+
   private key: DeviceKey = mockDeviceKey('ed25519', 0);
   private keyGen = 0;
 
@@ -2587,7 +2617,7 @@ export class MockDaemon implements DaemonClient {
   }
 
   async forgetPreviousDeviceKey(): Promise<DeviceKey> {
-    this.key = { ...this.key, previous: [] };
+    this.key = { ...this.key, previous: [], previousError: undefined };
     return structuredClone(this.key);
   }
 

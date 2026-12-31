@@ -129,7 +129,7 @@ describe('mock acp daemon', () => {
     const s = await a.acpStart({ agent: 'kiro', cwd: '/w' });
     await settle();
     const cur = await a.acpSession(s.id);
-    expect(cur.state).toBe('auth_required');
+    expect(cur).toMatchObject({ state: 'auth_required', error: 'Authentication required' });
     expect(cur.authMethods?.[0].id).toBe('login');
     expect((await err(d.request('POST', `/v1/acp/sessions/${s.id}/authenticate`, {}))).message).toBe('methodId is required');
     expect((await err(a.acpAuthenticate(s.id, 'x'))).message).toBe('unknown auth method x');
@@ -159,7 +159,39 @@ describe('mock acp daemon', () => {
     expect((await events(s.id)).events.at(-1)).toMatchObject({ stopReason: 'error', error: expect.any(String) });
     await a.acpPrompt(s.id, 'crash');
     await settle(200);
-    expect((await a.acpSession(s.id)).state).toBe('failed');
+    expect(await a.acpSession(s.id)).toMatchObject({ state: 'stopped', error: 'the agent exited (code 1): stub crashed', turnError: 'the agent exited (code 1): stub crashed' });
+  });
+
+  it('keeps the first message until the sign-in and sends it once', async () => {
+    const s = await ready('kiro', 'kick off');
+    expect(await a.acpSession(s.id)).toMatchObject({ state: 'auth_required', unsent: 'kick off' });
+    expect((await events(s.id)).events.at(-1)).toMatchObject({ t: 'turn_end', unsent: true });
+    await a.acpAuthenticate(s.id, 'login');
+    await settle();
+    expect(await a.acpSession(s.id)).toMatchObject({ state: 'ready', unsent: null, lastReply: 'echo: kick off' });
+    const evs = (await events(s.id)).events;
+    expect(evs.filter((e) => e.t === 'prompt')).toHaveLength(1);
+    expect(evs.filter((e) => e.t === 'sent')).toHaveLength(1);
+  });
+
+  it('gives an unsent message back on cancel and never sends it', async () => {
+    const s = await ready('junie', 'wrong one');
+    expect(await a.acpSession(s.id)).toMatchObject({ state: 'failed', unsent: 'wrong one' });
+    expect(await a.acpCancel(s.id)).toMatchObject({ unsent: 'wrong one' });
+    expect(await a.acpCancel(s.id)).toEqual({ ok: true, cancelling: false });
+    expect((await a.acpSession(s.id)).unsent).toBeNull();
+  });
+
+  it('publishes each change of a session and lists the live rows', async () => {
+    const seen: { type: string; data: any }[] = [];
+    d.subscribe((e) => void (e.type.startsWith('acp.') && seen.push(e)));
+    const s = await ready();
+    await a.acpPrompt(s.id, 'perm');
+    await settle();
+    expect(seen.at(-1)).toMatchObject({ type: 'acp.updated', data: { session: { id: s.id, name: 'Goose', state: 'busy', needsInput: true } } });
+    expect(await d.request('GET', '/v1/acp/sessions?live=1')).toEqual([seen.at(-1)!.data.session]);
+    await a.acpDelete(s.id);
+    expect(seen.at(-1)).toMatchObject({ type: 'acp.removed', data: { id: s.id } });
   });
 
   it('plays tool, plan, edit and bigout scripts', async () => {

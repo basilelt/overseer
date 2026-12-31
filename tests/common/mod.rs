@@ -801,8 +801,12 @@ impl App {
         self._d.as_ref().map(|d| d.0.id()).unwrap_or(0)
     }
 
-    pub fn crash_and_restart(&mut self) {
+    pub fn kill_daemon(&mut self) {
         drop(self._d.take());
+    }
+
+    pub fn crash_and_restart(&mut self) {
+        self.kill_daemon();
         let env: Vec<(&str, &str)> = self
             .env
             .iter()

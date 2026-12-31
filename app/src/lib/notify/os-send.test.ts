@@ -28,7 +28,7 @@ const fakeApp = () =>
   ({
     os: 'linux',
     selectedKey: null as string | null,
-    itemWs: new Map([['line:a', 'ws1']]),
+    listedWs: new Map([['line:a', 'ws1']]),
     ws: { groups: [{ id: 'g1', members: ['line:b'] }], workspaces: [] },
     conn: { target: { kind: 'local' } },
     open: vi.fn(),
@@ -261,6 +261,23 @@ describe('system notifications', () => {
       expect(app.open).toHaveBeenCalledWith(null);
     });
 
+    it('goes to the host of the notification first when another one is active', async () => {
+      tauri();
+      focused = false;
+      const app = appOn('linux');
+      const switchHost = vi.fn(async () => {});
+      Object.assign(app, { others: [{ key: 'ssh:prod' }], switchHost });
+      const stop = await started(app);
+      await sendOs(app, { ...note, host: 'ssh:prod' });
+      tap!({ actionId: 'tap', notification: { id: osId({ key: 'line:a', title: note.title }) } });
+      await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith('line:a'));
+      expect(switchHost).toHaveBeenCalledWith('ssh:prod');
+      await sendOs(app, { ...note, host: 'ssh:prod' });
+      listeners.fire('focus');
+      expect(switchHost).toHaveBeenCalledTimes(2);
+      stop();
+    });
+
     it('ignores taps on other actions or unknown notifications', async () => {
       tauri();
       const app = appOn('linux');
@@ -447,6 +464,59 @@ describe('system notifications', () => {
       await vi.waitFor(() => expect(plug.sendNotification).toHaveBeenCalled());
       await vi.waitFor(() => expect(center.entries.map((e) => [e.id, e.title])).toEqual([['line:cooldown', 'a again']]));
       expect(plug.sendNotification).toHaveBeenCalledTimes(1);
+    });
+
+    describe('a question within the gap', () => {
+      const ask = (app: ReturnType<typeof appOn>, key: string, id: string, due: () => boolean) => dispatch(app, { id, kind: 'needsInput', title: id, action: { kind: 'line', key }, due }, vi.fn());
+      const titles = () => plug.sendNotification.mock.calls.map((c) => (c[0] as { title: string }).title);
+
+      beforeEach(() => {
+        tauri();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        settings.notifyCooldown = 20;
+      });
+      afterEach(() => void vi.useRealTimers());
+
+      it('is sent when the gap ends, only the last one', async () => {
+        const app = appOn('linux');
+        ask(app, 'acp:gap', 'one', () => true);
+        await vi.waitFor(() => expect(titles()).toEqual(['one']));
+        ask(app, 'acp:gap', 'two', () => true);
+        ask(app, 'acp:gap', 'three', () => true);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(titles()).toEqual(['one']);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(() => expect(titles()).toEqual(['one', 'three']));
+      });
+
+      it('shows in the app when the user came back to Overseer meanwhile', async () => {
+        settings.notifyOnlyUnfocused = true;
+        focused = false;
+        const app = appOn('linux');
+        const show = vi.fn();
+        for (const id of ['first', 'second']) dispatch(app, { id, kind: 'needsInput', title: id, action: { kind: 'line', key: 'acp:back' }, due: () => true }, show);
+        await vi.waitFor(() => expect(titles()).toEqual(['first']));
+        focused = true;
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(show).toHaveBeenCalledWith('second', 'info', undefined);
+        expect(titles()).toEqual(['first']);
+      });
+
+      it('is dropped when it was answered or the user is looking at it by then', async () => {
+        const app = Object.assign(appOn('linux'), { selectedKey: '' });
+        focused = false;
+        let waits = true;
+        for (const key of ['acp:answered', 'acp:seen']) ask(app, key, key, () => true);
+        await vi.waitFor(() => expect(titles()).toHaveLength(2));
+        ask(app, 'acp:answered', 'late', () => waits);
+        ask(app, 'acp:seen', 'watched', () => true);
+        waits = false;
+        focused = true;
+        app.selectedKey = 'acp:seen';
+        await vi.advanceTimersByTimeAsync(40_000);
+        await vi.dynamicImportSettled();
+        expect(titles()).toEqual(['acp:answered', 'acp:seen']);
+      });
     });
 
     it('toasts instead when sending fails', async () => {

@@ -458,7 +458,9 @@ fn a_turn_open_at_a_kill_is_closed_when_the_session_loads_again() {
     let last = ev.last().unwrap();
     assert_eq!(last["t"], "state");
     assert_eq!(last["state"], "stopped");
-    assert!(!ev.iter().any(|e| e["t"] == "turn_end"));
+    let ends: Vec<&Value> = ev.iter().filter(|e| e["t"] == "turn_end").collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["stopReason"], "interrupted");
     let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
     assert_eq!(state(&app, &id)["state"], "stopped");
@@ -1572,4 +1574,132 @@ fn a_signal_right_after_the_guard_starts_never_orphans_its_command() {
         .args(["-fx", &format!("sleep {tag}")])
         .status();
     assert!(left.stdout.is_empty(), "the guard orphaned a command");
+}
+
+#[test]
+fn an_agent_run_through_npx_starts_in_the_project_and_npx_in_an_empty_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("acp-npx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    let script = |name: &str, body: String| {
+        let p = d.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script(
+        "npx",
+        format!(
+            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3 $4\" > \"$0.args\"\nexport npm_config_call=\"$5\" npm_config_package=\"$2\" npm_config_script_shell=/bin/sh\nPATH=\"{}:$PATH\" sh -c \"$5\"\n",
+            d.join("bin").display()
+        ),
+    );
+    script(
+        "bin/qwen",
+        format!(
+            "pwd -P > \"$0.cwd\"\necho \"$@\" > \"$0.args\"\nenv > \"$0.env\"\nexec {} acp-stub\n",
+            bin()
+        ),
+    );
+    let app = App::with_env(
+        "acp-npx",
+        json!({"autoConcurrency": 0}),
+        &[("PATH", &format!("{}:/usr/bin:/bin", d.display()))],
+    );
+    let project = app.fx.base.join("my \"$HOME\" project");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&project)
+        .status()
+        .unwrap()
+        .success());
+    let project = project.canonicalize().unwrap();
+    let read = |name: &str| std::fs::read_to_string(d.join(name)).unwrap();
+    let id = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "qwen", "cwd": project}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    until(&app, &id, "ready");
+    let first = read("npx.cwd");
+    for round in 0..2 {
+        if round == 1 {
+            app.ok("POST", &path(&id, "/stop"), json!({}));
+            until(&app, &id, "stopped");
+            app.ok("POST", &path(&id, "/resume"), json!({}));
+            until(&app, &id, "ready");
+            assert_ne!(read("npx.cwd"), first);
+        }
+        let home = app.fx.state.canonicalize().unwrap().join("acp").join(&id);
+        assert!(
+            read("npx.cwd").starts_with(home.to_str().unwrap()),
+            "{}",
+            read("npx.cwd")
+        );
+        assert_eq!(read("npx.ls"), "node_modules\n");
+        assert!(
+            read("npx.mode").starts_with("drwx------"),
+            "{}",
+            read("npx.mode")
+        );
+        assert!(
+            read("npx.args").starts_with("--yes --package=@qwen-code/qwen-code@"),
+            "{}",
+            read("npx.args")
+        );
+        assert_eq!(read("bin/qwen.cwd").trim_end(), project.to_str().unwrap());
+        assert_eq!(read("bin/qwen.args"), "--acp\n");
+        assert!(!read("bin/qwen.env").contains("npm_config_"));
+    }
+    assert_eq!(
+        std::fs::read_dir(app.fx.state.join("acp").join(&id).join("run"))
+            .unwrap()
+            .count(),
+        1
+    );
+    app.ok(
+        "POST",
+        &format!("{}?wait=true&timeout=30000", path(&id, "/prompt")),
+        json!({"text": "mcp-call create_task {\"title\":\"follow up\"}"}),
+    );
+    let made = app.ok("GET", "/v1/tasks", Value::Null);
+    let made = made
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "follow up")
+        .unwrap_or_else(|| panic!("{made}"));
+    assert_eq!(made["project"], project.to_str().unwrap());
+    app.ok("DELETE", &path(&id, ""), Value::Null);
+}
+
+#[test]
+fn an_installed_agent_starts_in_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("acp-installed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let qwen = d.join("qwen");
+    std::fs::write(
+        &qwen,
+        format!("#!/bin/sh\npwd -P > \"$0.cwd\"\nexec {} acp-stub\n", bin()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&qwen, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let app = App::with_env(
+        "acp-installed",
+        json!({"autoConcurrency": 0}),
+        &[("PATH", &format!("{}:/usr/bin:/bin", d.display()))],
+    );
+    let id = start(&app, "qwen");
+    until(&app, &id, "ready");
+    let at = std::fs::read_to_string(d.join("qwen.cwd")).unwrap();
+    let want = app.fx.wt.canonicalize().unwrap();
+    assert_eq!(at.trim(), want.to_str().unwrap());
 }

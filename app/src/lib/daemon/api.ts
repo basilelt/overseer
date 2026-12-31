@@ -2,7 +2,7 @@ import { DaemonError, type DaemonClient } from './client';
 import type { StatuslineStatus } from '../usage/types';
 import type { LogTail } from '../diag/diag';
 import type { DirListing } from '../dirs';
-import type { Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
+import type { AcpRow, Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
 
 const enc = encodeURIComponent;
 
@@ -35,6 +35,7 @@ export function api(c: DaemonClient) {
     keys: (id: string, keys: string[], text?: string) => c.request<{ sent: number }>('POST', `/v1/lines/${enc(id)}/keys`, text ? { keys, text } : { keys }),
     commands: (id: string) => c.request<{ commands: CustomCommand[] }>('GET', `/v1/lines/${enc(id)}/commands`),
     terms: () => c.request<Term[]>('GET', '/v1/terms'),
+    acpLive: () => c.request<AcpRow[]>('GET', '/v1/acp/sessions?live=1'),
     createTerm: (t: NewTerm) => c.request<Term>('POST', '/v1/terms', t),
     killTerm: (id: string) => c.request('POST', `/v1/terms/${enc(id)}/kill`, { confirm: true }),
     deleteTerm: (id: string) => c.request('DELETE', `/v1/terms/${enc(id)}`),
@@ -43,10 +44,8 @@ export function api(c: DaemonClient) {
     patchTask: (id: string, patch: Partial<Task>) => c.request<Task>('PATCH', `/v1/tasks/${enc(id)}`, patch),
     deleteTask: (id: string) => c.request('DELETE', `/v1/tasks/${enc(id)}`),
     startTask: (id: string, opts: { inPlace?: boolean } = {}) => c.request<Task>('POST', `/v1/tasks/${enc(id)}/start`, opts.inPlace ? { inPlace: true } : undefined),
-    reviewTask: async (id: string, action: 'approve' | 'reject' | 'commit', message?: string, pr: { merge?: boolean; approvePr?: boolean } = {}): Promise<Task> => {
-      const r = await c.request<{ task: Task; commit?: string }>('POST', `/v1/tasks/${enc(id)}/review`, { action, message, ...pr });
-      return r.task;
-    },
+    reviewTask: (id: string, action: 'approve' | 'reject' | 'commit', message?: string, pr: { merge?: boolean; approvePr?: boolean } = {}): Promise<{ task: Task; imageError?: string }> =>
+      c.request('POST', `/v1/tasks/${enc(id)}/review`, { action, message, ...pr }),
     taskMessages: (id: string) => c.request<TaskMessage[]>('GET', `/v1/tasks/${enc(id)}/messages`),
     sendTaskMessage: (id: string, body: string) => c.request<TaskMessage>('POST', `/v1/tasks/${enc(id)}/messages`, { body }),
     autoOrganize: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/auto-organize'),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonError } from '../daemon/client';
 import { setPresence } from '../presence';
-import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, MAX_FEEDS, needsSession, resetAcpFeeds } from './acp.svelte';
+import { BACKOFF_MS, AcpFeed, WAIT_MS, acpFeed, acpFeedCount, forgetAcpFeed, MAX_FEEDS, needsSession, resetAcpFeeds, STREAM_PAUSE_MS } from './acp.svelte';
 import { daemonErrorText as message } from '../error-text';
 import { acpTitles } from './titles.svelte';
 import { ensureAcpTitles, resetAcpTitles, resetTitlesLoader, TITLES_COOLDOWN_MS, titleOf } from './titles-load';
@@ -36,6 +36,26 @@ afterEach(() => {
   resetTitlesLoader();
   setPresence({ visible: true, focused: true });
   vi.useRealTimers();
+});
+
+describe('acp feed while a reply streams', () => {
+  it('pauses between two pages, but not when the agent asks something', async () => {
+    const api = fake();
+    let seq = 0;
+    let needsInput = false;
+    api.acpEvents.mockImplementation(async () => page([chunk(++seq, 'x')], 'busy', { needsInput }));
+    const f = new AcpFeed('s1', () => api as never);
+    f.attach();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.acpEvents).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STREAM_PAUSE_MS - 1);
+    expect(api.acpEvents).toHaveBeenCalledTimes(1);
+    needsInput = true;
+    api.acpEvents.mockImplementationOnce(async () => page([chunk(++seq, 'x')], 'busy', { needsInput }));
+    api.acpEvents.mockImplementation(() => new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.acpEvents).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('acp feed', () => {

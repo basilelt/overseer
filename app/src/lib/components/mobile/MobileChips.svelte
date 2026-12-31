@@ -25,6 +25,7 @@
   import { chatCapable } from '../../chat/viewmode';
   import { modeOf, setMode } from '../../chat/viewmode.svelte';
   import { pages } from '../../session/session-pages.svelte';
+  import { waitingRow } from '../../session/acp-rows';
   import { STATE_COLOR } from '../../workspace/ws-color';
   import { itemTarget } from '../../review/open';
   import { errorText } from '../../error-text';
@@ -94,6 +95,7 @@
         {:else if tab.kind === 'graph'}<GitBranch size={13} />
         {:else if tab.kind === 'worktrees'}<FolderTree size={13} />
         {/if}
+        {#if waitingRow(tab.key, app.data.acp)}<span class="dot" style:background={STATE_COLOR.attention}></span>{/if}
         <span class="label">{label(tab)}</span>
       </button>
     {/each}

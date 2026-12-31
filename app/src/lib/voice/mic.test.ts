@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LAST_WORDS_MS, STOP_MS, MicError, micFailure, openMic, RESUME_MS } from './mic';
 
+const echoFree = vi.hoisted(() => ({ echoFreeMic: vi.fn(async (): Promise<unknown> => null), stopEchoFree: vi.fn() }));
+vi.mock('./echo-free', () => echoFree);
+
 const handlers = { onFrames: vi.fn(), onLost: vi.fn() };
 
 afterEach(() => vi.unstubAllGlobals());
@@ -88,6 +91,23 @@ describe('openMic', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('listens to the microphone without the echo where the app sets one up, and gives it back when it stops', async () => {
+    const { stop } = device({});
+    const clean = { getTracks: () => [{ stop: stopClean }], getAudioTracks: () => [] };
+    const stopClean = vi.fn();
+    echoFree.echoFreeMic.mockResolvedValueOnce(clean);
+    const mic = await openMic(handlers);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(echoFree.stopEchoFree).not.toHaveBeenCalled();
+    mic.close();
+    expect(stopClean).toHaveBeenCalledTimes(1);
+    expect(echoFree.stopEchoFree).toHaveBeenCalledTimes(1);
+    device({ audioWorklet: { addModule: () => Promise.reject(new Error('no')) } });
+    echoFree.echoFreeMic.mockResolvedValueOnce(clean);
+    await expect(openMic(handlers)).rejects.toMatchObject({ code: 'mic-unavailable' });
+    expect(echoFree.stopEchoFree).toHaveBeenCalledTimes(2);
   });
 
   it('listens at the rate of the device when the browser refuses another one', async () => {

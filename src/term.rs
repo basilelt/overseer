@@ -1506,13 +1506,13 @@ pub fn ws(id: &str, req: &Request, mut s: impl Stream) {
         );
     };
     let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
-    let head = crate::http::switching_protocols(&accept);
+    let ctl = Arc::new(Ctl::default());
+    let (replay, sub) = t.subscribe_waking(&ctl.backlog);
+    let head = crate::http::switching_protocols(&accept, replay.len());
     if s.write_all(head.as_bytes()).is_err() {
         return;
     }
     let _ = s.set_read_timeout(None);
-    let ctl = Arc::new(Ctl::default());
-    let (replay, sub) = t.subscribe_waking(&ctl.backlog);
     let (tx, rx) = sub.unzip();
     let input = match (tx, s.reader()) {
         (Some(tx), Some(r)) => {

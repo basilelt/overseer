@@ -73,9 +73,9 @@ fn tools(file_tasks: bool) -> Value {
                    "waitMs": n("Extra time the page may take to settle, in milliseconds (default 1000)")}),
             json!(["url"])),
         tool("attach_proof", "Keep an image or video file you made yourself (a png, jpg, gif, webp, webm or mp4 of at most 8 MB, for example a test run's screenshot or a screen recording) as visual proof on your task.",
-            json!({"path": s("Absolute path of the file"), "name": s("Short caption"), "note": s("What it proves")}),
+            json!({"path": s("Absolute path of the file, in your worktree or the temporary directory"), "name": s("Short caption"), "note": s("What it proves")}),
             json!(["path"])),
-        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description.",
+        tool("list_proofs", "List the visual proof kept on a task (defaults to your own task), with a markdown section to paste into a pull request description. Images are embedded in it once the reviewer approved the pull request and the user turned that on.",
             json!({"id": s("Task id, defaults to your own task")}),
             json!([])),
         tool("update_task_progress", "Report progress on a task (defaults to your own task).",
@@ -211,6 +211,16 @@ fn git_top() -> Option<String> {
     Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
+fn scoped(target: String, own: Option<&str>) -> String {
+    match own {
+        Some(o) => {
+            let sep = if target.contains('?') { '&' } else { '?' };
+            format!("{target}{sep}from={}", encode(o))
+        }
+        None => target,
+    }
+}
+
 fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result<Value, String> {
     let s = |k: &str| a[k].as_str().filter(|v| !v.is_empty());
     let id = || {
@@ -218,6 +228,13 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             .or(own)
             .map(encode)
             .ok_or("no id given and OVERSEER_TASK_ID is not set")
+    };
+    let get = |call: &mut Call, target: String| daemon(call, "GET", &scoped(target, own), None);
+    let patch_task = |call: &mut Call, id: &str, mut body: Value| {
+        if let Some(o) = own {
+            body["from"] = json!(o);
+        }
+        daemon(call, "PATCH", &format!("/v1/tasks/{id}"), Some(&body))
     };
     match name {
         "list_tasks" => {
@@ -239,11 +256,11 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 true => "/v1/tasks".to_string(),
                 false => format!("/v1/tasks?{}", q.join("&")),
             };
-            daemon(call, "GET", &target, None)
+            get(call, target)
         }
         "get_task" => {
             let id = s("id").ok_or("id is required")?;
-            daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)
+            get(call, format!("/v1/tasks/{}", encode(id)))
         }
         "create_task" | "delegate_task" => {
             let delegating = name == "delegate_task";
@@ -364,7 +381,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             if let Some(v) = a["inheritBranch"].as_bool() {
                 body["inheritBranch"] = json!(v);
             }
-            daemon(call, "PATCH", &format!("/v1/tasks/{id}"), Some(&body))
+            patch_task(call, &id, body)
         }
         "prioritize_task" => {
             refuse_configurator(call, own, "prioritize tasks")?;
@@ -381,7 +398,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             if body.as_object().is_some_and(|o| o.is_empty()) {
                 return Err("give at least one of urgent, important, rank".into());
             }
-            daemon(call, "PATCH", &format!("/v1/tasks/{id}"), Some(&body))
+            patch_task(call, &id, body)
         }
         "send_message" => {
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
@@ -396,13 +413,11 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         }
         "read_messages" => {
             let id = id()?;
-            daemon(call, "GET", &format!("/v1/tasks/{id}/messages"), None)
-                .map(|v| json!({"messages": v}))
+            get(call, format!("/v1/tasks/{id}/messages")).map(|v| json!({"messages": v}))
         }
         "find_overlaps" => {
             let id = id()?;
-            daemon(call, "GET", &format!("/v1/tasks/{id}/overlaps"), None)
-                .map(|v| json!({"overlaps": v}))
+            get(call, format!("/v1/tasks/{id}/overlaps")).map(|v| json!({"overlaps": v}))
         }
         "capture_proof" | "attach_proof" => {
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
@@ -431,7 +446,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
         }
         "list_proofs" => {
             let id = id()?;
-            daemon(call, "GET", &format!("/v1/tasks/{id}/proofs?pr=1"), None)
+            get(call, format!("/v1/tasks/{id}/proofs?pr=1"))
         }
         "update_task_progress" => {
             let id = id()?;
@@ -442,12 +457,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             if let Some(note) = s("note") {
                 progress["note"] = json!(note);
             }
-            daemon(
-                call,
-                "PATCH",
-                &format!("/v1/tasks/{id}"),
-                Some(&json!({"progress": progress})),
-            )
+            patch_task(call, &id, json!({"progress": progress}))
         }
         "set_task_status" => {
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
@@ -466,12 +476,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             if status == crate::status::MERGED {
                 ensure_landed(call, own)?;
             }
-            daemon(
-                call,
-                "PATCH",
-                &format!("/v1/tasks/{}", encode(own)),
-                Some(&json!({"status": status})),
-            )
+            patch_task(call, &encode(own), json!({"status": status}))
         }
         "list_review_comments" => {
             let wt = match s("worktree") {
@@ -485,26 +490,28 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     .ok_or("no worktree given and none could be inferred")?,
             };
             let status = s("status").unwrap_or("sent");
-            daemon(
+            get(
                 call,
-                "GET",
-                &format!(
+                format!(
                     "/v1/review/comments?worktree={}&status={}",
                     encode(&wt),
                     encode(status)
                 ),
-                None,
             )
             .map(|v| json!({"threads": v}))
         }
         "resolve_review_comment" => {
             let id = s("id").ok_or("id is required")?;
             let note = s("note").ok_or("note is required")?;
+            let mut body = json!({"status": "addressed", "note": note});
+            if let Some(o) = own {
+                body["from"] = json!(o);
+            }
             daemon(
                 call,
                 "PATCH",
                 &format!("/v1/review/comments/{}", encode(id)),
-                Some(&json!({"status": "addressed", "note": note})),
+                Some(&body),
             )
         }
         "list_sessions" => {
@@ -517,21 +524,11 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     q.push(format!("{k}={v}"));
                 }
             }
-            daemon(
-                call,
-                "GET",
-                &format!("/v1/organize/sessions?{}", q.join("&")),
-                None,
-            )
+            get(call, format!("/v1/organize/sessions?{}", q.join("&")))
         }
         "get_session_brief" => {
             let id = s("id").ok_or("id is required")?;
-            let v = daemon(
-                call,
-                "GET",
-                &format!("/v1/lines/{}/activity", encode(id)),
-                None,
-            )?;
+            let v = get(call, format!("/v1/lines/{}/activity", encode(id)))?;
             if v["transcript"] == false {
                 return Err(format!("no transcript for line {id}"));
             }
@@ -583,7 +580,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 }
             }
             loop {
-                let t = daemon(call, "GET", &format!("/v1/tasks/{}", encode(id)), None)?;
+                let t = get(call, format!("/v1/tasks/{}", encode(id)))?;
                 let status = t["status"].as_str().unwrap_or_default();
                 let failed = status == crate::status::PENDING && !t["error"].is_null();
                 let done = failed
@@ -603,12 +600,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                     );
                     out["done"] = json!(done);
                     if let Some(l) = t["lineId"].as_str() {
-                        if let Ok(v) = daemon(
-                            call,
-                            "GET",
-                            &format!("/v1/lines/{}/activity", encode(l)),
-                            None,
-                        ) {
+                        if let Ok(v) = get(call, format!("/v1/lines/{}/activity", encode(l))) {
                             out["lastMessage"] = v["lastAssistantText"].clone();
                         }
                     }
@@ -663,16 +655,11 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             )
         }
         "list_projects" => {
-            daemon(call, "GET", "/v1/organize/projects", None).map(|v| json!({"projects": v}))
+            get(call, "/v1/organize/projects".into()).map(|v| json!({"projects": v}))
         }
         "list_worktrees" => {
             let p = s("project").ok_or("project is required")?;
-            let v = daemon(
-                call,
-                "GET",
-                &format!("/v1/projects/{}/worktrees", encode(p)),
-                None,
-            )?;
+            let v = get(call, format!("/v1/projects/{}/worktrees", encode(p)))?;
             let keep = [
                 "path",
                 "branch",
@@ -687,7 +674,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                 "worktrees": v["worktrees"].as_array().into_iter().flatten()
                     .map(|w| pick(w, &keep)).collect::<Vec<_>>()}))
         }
-        "list_layout" => daemon(call, "GET", "/v1/organize/layout", None),
+        "list_layout" => get(call, "/v1/organize/layout".into()),
         "propose_organization" => {
             let own = own
                 .ok_or("OVERSEER_TASK_ID is not set: only the session configurator may propose")?;
@@ -775,6 +762,62 @@ fn instructions(file_tasks: bool) -> String {
         ON_FINDINGS_FIX
     };
     format!("Overseer Kanban tasks and code review. Read and create tasks (always pending), report progress on your task with update_task_progress, and call set_task_status with in_testing when your work is ready for review, with merged once you merged its changes, and with in_progress when you resume work on it after review, merge or close. When the reviewer sends comments, list_review_comments shows them and resolve_review_comment answers each one once addressed. {findings} Call find_overlaps before large edits and before moving your task to in_testing; if another task touches the same files, send_message its agent to agree who changes what. Overseer also warns you by message when your task moves to in_testing and overlaps another. Messages from other agents arrive in your input prefixed [Overseer]; reply with send_message. To hand work to an agent of another CLI or provider, look at list_agents, then delegate_task it and await_task its result (cancel_task stops it); send_session_message talks to a running session that is not your task. The session configurator reads sessions with list_sessions, get_session_brief, list_projects, list_worktrees and list_layout, and records one plan with propose_organization.")
+}
+
+pub const TOOL_NAMES: &[&str] = &[
+    "list_tasks",
+    "get_task",
+    "create_task",
+    "cast_vote",
+    "set_task_dependencies",
+    "prioritize_task",
+    "send_message",
+    "read_messages",
+    "find_overlaps",
+    "capture_proof",
+    "attach_proof",
+    "list_proofs",
+    "update_task_progress",
+    "set_task_status",
+    "list_review_comments",
+    "resolve_review_comment",
+    "list_sessions",
+    "get_session_brief",
+    "list_agents",
+    "delegate_task",
+    "await_task",
+    "cancel_task",
+    "send_session_message",
+    "list_projects",
+    "list_worktrees",
+    "list_layout",
+    "propose_organization",
+];
+
+const CAPPED_TOOLS: &[&str] = &[
+    "list_tasks",
+    "get_task",
+    "read_messages",
+    "find_overlaps",
+    "list_proofs",
+    "list_review_comments",
+    "list_sessions",
+    "get_session_brief",
+    "list_agents",
+    "await_task",
+    "list_projects",
+    "list_worktrees",
+    "list_layout",
+    "update_task_progress",
+    "set_task_status",
+    "cast_vote",
+];
+
+pub fn pre_approved(capped: bool) -> Vec<&'static str> {
+    if capped {
+        return CAPPED_TOOLS.to_vec();
+    }
+    TOOL_NAMES.to_vec()
 }
 
 fn all_tools(file_tasks: bool, call: &mut Call) -> Value {
@@ -988,6 +1031,24 @@ mod tests {
     }
 
     #[test]
+    fn the_tools_approved_in_advance_are_the_built_in_ones() {
+        let built_in = tools(true);
+        let names: Vec<&str> = built_in
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, pre_approved(false));
+        for t in pre_approved(true) {
+            assert!(names.contains(&t), "{t}");
+        }
+        for t in ["delegate_task", "send_session_message", "create_task"] {
+            assert!(!pre_approved(true).contains(&t), "{t}");
+        }
+    }
+
+    #[test]
     fn initialize_roundtrip() {
         let msg = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                          "params": {"protocolVersion": "2024-11-05", "capabilities": {}}});
@@ -1181,7 +1242,7 @@ mod tests {
         assert_eq!(log[0].1, "/v1/tasks/OWN");
         assert_eq!(
             log[1].1,
-            "/v1/tasks?project=%2Fhome%2Fu%2Fmy%20x&status=pending"
+            "/v1/tasks?project=%2Fhome%2Fu%2Fmy%20x&status=pending&from=OWN"
         );
         let (_, log) = with_fake(
             tool("list_tasks", json!({"project": "/other"})),
@@ -1189,7 +1250,7 @@ mod tests {
             answer,
         );
         assert_eq!(log.len(), 1);
-        assert_eq!(log[0].1, "/v1/tasks?project=%2Fother");
+        assert_eq!(log[0].1, "/v1/tasks?project=%2Fother&from=OWN");
     }
 
     #[test]
@@ -1201,7 +1262,7 @@ mod tests {
             ),
             _ => (200, json!([])),
         });
-        assert_eq!(log[1].1, "/v1/tasks");
+        assert_eq!(log[1].1, "/v1/tasks?from=CFG");
         let (_, log) = with_fake(
             tool("list_tasks", json!({})),
             Some("GONE"),
@@ -1210,7 +1271,7 @@ mod tests {
                 _ => (200, json!([])),
             },
         );
-        assert_eq!(log[1].1, "/v1/tasks");
+        assert_eq!(log[1].1, "/v1/tasks?from=GONE");
     }
 
     #[test]
@@ -1396,7 +1457,7 @@ mod tests {
         });
         assert_eq!(
             (log[0].0.as_str(), log[0].1.as_str()),
-            ("GET", "/v1/tasks/OWN/messages")
+            ("GET", "/v1/tasks/OWN/messages?from=OWN")
         );
         assert_eq!(
             out.unwrap()["result"]["structuredContent"]["messages"][0]["id"],
@@ -1431,7 +1492,7 @@ mod tests {
         );
         assert_eq!(
             log[0].2,
-            Some(json!({"progress": {"done": 2, "total": 5, "note": "tests"}}))
+            Some(json!({"progress": {"done": 2, "total": 5, "note": "tests"}, "from": "OWN"}))
         );
         let (_, log) = with_fake(
             tool(
@@ -1476,7 +1537,7 @@ mod tests {
                 (log[1].0.as_str(), log[1].1.as_str()),
                 ("PATCH", "/v1/tasks/OWN")
             );
-            assert_eq!(log[1].2, Some(json!({"status": status})));
+            assert_eq!(log[1].2, Some(json!({"status": status, "from": "OWN"})));
         }
     }
 
@@ -1530,7 +1591,11 @@ mod tests {
         let last = log.last().unwrap();
         assert_eq!(
             (last.0.as_str(), last.1.as_str(), last.2.clone()),
-            ("PATCH", "/v1/tasks/OWN", Some(json!({"status": "merged"})))
+            (
+                "PATCH",
+                "/v1/tasks/OWN",
+                Some(json!({"status": "merged", "from": "OWN"}))
+            )
         );
     }
 
@@ -1582,6 +1647,42 @@ mod tests {
             );
             assert_eq!(out.unwrap()["result"]["isError"], true);
             assert!(log.iter().all(|l| l.0 == "GET"));
+        }
+    }
+
+    #[test]
+    fn tools_that_reach_other_tasks_and_sessions_name_the_caller() {
+        for (name, args) in [
+            ("list_tasks", json!({"project": "/p"})),
+            ("get_task", json!({"id": "T"})),
+            ("await_task", json!({"id": "T", "timeoutSeconds": 0})),
+            ("read_messages", json!({"id": "T"})),
+            ("find_overlaps", json!({"id": "T"})),
+            ("list_proofs", json!({"id": "T"})),
+            (
+                "update_task_progress",
+                json!({"id": "T", "done": 1, "total": 2}),
+            ),
+            ("prioritize_task", json!({"id": "T", "urgent": true})),
+            (
+                "set_task_dependencies",
+                json!({"taskId": "T", "dependsOn": []}),
+            ),
+            ("list_review_comments", json!({"worktree": "/w"})),
+            ("resolve_review_comment", json!({"id": "rt-1", "note": "n"})),
+            ("list_sessions", json!({})),
+            ("get_session_brief", json!({"id": "L"})),
+            ("list_projects", json!({})),
+            ("list_worktrees", json!({"project": "/p"})),
+            ("list_layout", json!({})),
+        ] {
+            let (_, log) = with_fake(tool(name, args), Some("OWN"), ok);
+            let (method, target, body) = log.last().unwrap();
+            let from = match method.as_str() {
+                "GET" => target.ends_with("from=OWN"),
+                _ => body.as_ref().unwrap()["from"] == "OWN",
+            };
+            assert!(from, "{name}: {method} {target} {body:?}");
         }
     }
 
@@ -1660,7 +1761,7 @@ mod tests {
         assert_eq!(log[0].1, "/v1/tasks/OWN");
         assert_eq!(
             log[1].1,
-            "/v1/review/comments?worktree=%2Fw%2Fmy%20wt&status=sent"
+            "/v1/review/comments?worktree=%2Fw%2Fmy%20wt&status=sent&from=OWN"
         );
         let r = &out.unwrap()["result"];
         assert_eq!(r["structuredContent"]["threads"][0]["id"], "rt-1");
@@ -2049,7 +2150,7 @@ not json\n";
             tool("await_task", json!({"id": "C"})),
             Some("OWN"),
             |_, t| match t {
-                "/v1/tasks/C" => (
+                "/v1/tasks/C?from=OWN" => (
                     200,
                     json!({"id": "C", "status": "in_testing", "agent": "codex", "lineId": "L1", "cost": 0.5}),
                 ),

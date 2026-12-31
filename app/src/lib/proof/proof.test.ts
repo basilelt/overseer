@@ -99,7 +99,11 @@ describe('proof writes of the mock daemon', () => {
     const m = new MockDaemon({ live: false, delayMs: 0 });
     const task = m.tasks.find((t) => m.proofs.has(t.id))!;
     const base = `/v1/tasks/${task.id}/proofs`;
-    return { m, task, base };
+    const approvePr = () => {
+      m.tasks.find((t) => t.id === task.id)!.termId = 'term-proof';
+      return m.request('POST', `/v1/tasks/${task.id}/review`, { action: 'approve', approvePr: true, merge: false });
+    };
+    return { m, task, base, approvePr };
   };
 
   it.each(cases.attach)('refuses attach $body exactly as the daemon does', async (c) => {
@@ -124,6 +128,15 @@ describe('proof writes of the mock daemon', () => {
     await expect(m.request('POST', base, { path: '/tmp/e2e/huge.png' })).rejects.toMatchObject({ status: 413, message: 'a proof file may not exceed 8 MB' });
   });
 
+  it('refuses a file outside the worktree and the temporary directory', async () => {
+    const { m, task, base } = setup();
+    const own = `${task.worktreePath ?? task.project}/shot.png`;
+    m.proofFiles['/home/dev/shot.png'] = 10;
+    m.proofFiles[own] = 10;
+    await expect(m.request('POST', base, { path: '/home/dev/shot.png' })).rejects.toMatchObject({ status: 403, message: expect.stringContaining('copy the file into') });
+    expect(await m.request('POST', base, { path: own })).toMatchObject({ name: 'shot' });
+  });
+
   it('stores a capture and an attached video, and evicts past twenty', async () => {
     const { m, task, base } = setup();
     const cap = await m.request<Proof>('POST', `${base}/capture`, { url: ' http://localhost:5173/a ', theme: 'dark', name: 'x'.repeat(100) });
@@ -137,8 +150,9 @@ describe('proof writes of the mock daemon', () => {
   });
 
   it('flags a private repository once images are opted in and leaves them out of the pull request', async () => {
-    const { m, base } = setup();
+    const { m, base, approvePr } = setup();
     m.proofRepoPrivate = true;
+    await approvePr();
     expect(await m.request<Record<string, unknown>>('GET', base)).not.toHaveProperty('privateRepo');
     await m.request('PUT', '/v1/proofs/pr-images', { value: true });
     const plain = await m.request<Record<string, unknown>>('GET', base);
@@ -149,13 +163,14 @@ describe('proof writes of the mock daemon', () => {
     expect(pr.markdown).not.toContain('![');
     expect(pr.proofs.every((p) => !p.rawUrl)).toBe(true);
     m.proofRepoPrivate = false;
+    await approvePr();
     const open = await m.request<{ markdown: string; proofs: Proof[] }>('GET', `${base}?pr=1`);
     expect(open.markdown).toContain('![');
     expect(open).not.toHaveProperty('privateRepo');
   });
 
   it('serves a thumbnail and keeps the setting off until asked', async () => {
-    const { m, base } = setup();
+    const { m, base, approvePr } = setup();
     const [first] = (await m.request<{ proofs: Proof[] }>('GET', base)).proofs;
     expect((await m.request<ProofFile>('GET', `${base}/${first.id}/thumb`)).data.startsWith('iVBORw0KGgo')).toBe(true);
     await expect(m.request('GET', `${base}/..%2Fx/thumb`)).rejects.toMatchObject({ status: 404 });
@@ -164,6 +179,14 @@ describe('proof writes of the mock daemon', () => {
     expect((await m.request<{ markdown: string }>('GET', `${base}?pr=1`)).markdown).not.toContain('![');
     expect(await m.request('PUT', '/v1/proofs/pr-images', { value: true })).toEqual({ value: true });
     expect((await m.request<{ markdown: string }>('GET', base)).markdown).not.toContain('![');
+    const listed = await m.request<{ markdown: string; imageError: string }>('GET', `${base}?pr=1`);
+    expect(listed.markdown).not.toContain('![');
+    expect(listed.imageError).toContain('not published');
+    m.proofPublishError = 'quota reached';
+    expect(await approvePr()).toMatchObject({ imageError: 'quota reached', task: { status: 'completed' } });
+    expect((await m.request<{ imageError: string }>('GET', `${base}?pr=1`)).imageError).toContain('quota reached');
+    m.proofPublishError = null;
+    expect(await approvePr()).not.toHaveProperty('imageError');
     const on = await m.request<{ markdown: string; proofs: Proof[] }>('GET', `${base}?pr=1`);
     expect(on.markdown).toMatch(/!\[Settings page\]\(https:\/\/raw\.githubusercontent\.com\/example\/app\/overseer-proofs\//);
   });
@@ -183,7 +206,7 @@ describe('proof validation helpers', () => {
     expect(cleanText('  a  ', 5)).toBe('a');
     expect(cleanText('   ', 5)).toBeUndefined();
     expect(cleanText(4, 5)).toBeUndefined();
-    expect(checkAttach({ path: '/a/b.c.PNG' }, { '/a/b.c.PNG': 5 })).toMatchObject({ name: 'b.c', ext: 'png' });
+    expect(checkAttach({ path: '/a/b.c.PNG' }, { '/a/b.c.PNG': 5 }, '/a')).toMatchObject({ name: 'b.c', ext: 'png' });
     expect(checkCapture({ url: 'http://localhost', theme: 3 }).dark).toBe(false);
   });
 });

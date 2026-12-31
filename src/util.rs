@@ -314,6 +314,32 @@ pub fn shell_line(cwd: Option<&str>, argv: &[String], powershell: bool) -> Resul
     })
 }
 
+pub fn shell_line_with(
+    env: &[(String, String)],
+    cwd: &str,
+    argv: &[String],
+    powershell: bool,
+) -> Result<String, String> {
+    if env.is_empty() {
+        return shell_line(Some(cwd), argv, powershell);
+    }
+    let set = env.iter().map(|(k, v)| format!("{k}={v}"));
+    let words: Vec<String> = std::iter::once("env".into()).chain(set).collect();
+    let line = shell_line(Some(cwd), &[&words, argv].concat(), false);
+    if !powershell {
+        return line;
+    }
+    line?;
+    let each =
+        |f: &dyn Fn(&(String, String)) -> String| env.iter().map(f).collect::<Vec<_>>().join("; ");
+    Ok(format!(
+        "{}; try {{ {} }} finally {{ {} }}",
+        each(&|(k, v)| format!("$env:{k} = '{}'", v.replace('\'', "''"))),
+        shell_line(Some(cwd), argv, true)?,
+        each(&|(k, _)| format!("Remove-Item Env:{k}"))
+    ))
+}
+
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -436,6 +462,20 @@ pub(crate) fn make_fifo(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_printed_command_sets_its_environment_for_that_command_only() {
+        let env = [("A".to_string(), "x y".to_string())];
+        let argv = ["c".to_string(), "-r".into()];
+        let line = |env: &[_], ps| shell_line_with(env, "/w", &argv, ps).unwrap();
+        assert_eq!(line(&[], false), "cd /w && c -r");
+        assert_eq!(line(&env, false), "cd /w && env 'A=x y' c -r");
+        assert_eq!(
+            line(&env, true),
+            "$env:A = 'x y'; try { Set-Location -LiteralPath /w; if ($?) { c '-r' } } finally { Remove-Item Env:A }"
+        );
+        assert!(shell_line_with(&[("A".into(), "a\nb".into())], "/w", &argv, true).is_err());
+    }
 
     #[test]
     fn same_dir_follows_links_and_spellings() {

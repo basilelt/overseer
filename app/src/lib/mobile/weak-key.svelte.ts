@@ -1,5 +1,6 @@
 import type { DaemonClient } from '../daemon/client';
 import { app } from '../state.svelte';
+import { t } from '../i18n.svelte';
 import { isDemo } from '../daemon/demo';
 import { tour } from '../tour/tour.svelte';
 import { KEY_WEAK_KEY_SNOOZE, readItem, writeItem } from '../storage';
@@ -41,10 +42,10 @@ class WeakKeyPrompt {
   async check(client: DaemonClient | null): Promise<void> {
     if (this.checked || !client) return;
     this.checked = true;
-    if (snoozed()) return;
     try {
       const key = await client.deviceKey();
-      if (key.weak) {
+      if (key.previousError) app.notify(t('app.previousKeyUnreadable'), 'error');
+      if (key.weak && !snoozed()) {
         this.kind = key.kind;
         this.open = true;
       }
