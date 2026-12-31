@@ -94,7 +94,7 @@ export function deriveProgress(entries: ChatEntry[], loadedPlan?: Todo[] | null,
     if (steps[i].state === 'completed') done++;
     else if (steps[i].state === 'in_progress' && current < 0) current = i;
   }
-  return withDelegated({ steps, done, current, activity, agents, running, failed, startedAt }, delegated);
+  return withDelegated({ steps, done, current, activity, agents, running, failed, startedAt }, delegated, entries[turn]?.kind === 'user' ? iso(entries[turn].at) : null);
 }
 
 export function visible(p: RunProgress, busy: boolean, live = true): boolean {
@@ -173,9 +173,9 @@ export function delegatedAgents(list: readonly Delegation[]): ProgressAgent[] {
   });
 }
 
-export function withDelegated(p: RunProgress, delegated: readonly Delegation[]): RunProgress {
+export function withDelegated(p: RunProgress, delegated: readonly Delegation[], turnStart: string | null = null): RunProgress {
   if (!delegated.length) return p;
-  const rows = delegatedAgents(delegated);
+  const rows = delegatedAgents(delegated).filter((a) => a.state === 'running' || !turnStart || !a.endedAt || a.endedAt >= turnStart);
   const have = new Set(p.agents.map((a) => a.id));
   const extra = rows.filter((a) => !have.has(a.id));
   const running = p.running + extra.filter((a) => a.state === 'running').length;

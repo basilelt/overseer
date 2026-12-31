@@ -8,14 +8,14 @@ thread_local! {
 }
 
 // Remembers the last hit, so the calls for growing positions read the text once in total.
-struct Next<'a> {
+pub(crate) struct Next<'a> {
     text: &'a str,
     pattern: &'static str,
     hit: Option<Option<usize>>,
 }
 
 impl<'a> Next<'a> {
-    fn new(text: &'a str, pattern: &'static str) -> Next<'a> {
+    pub(crate) fn new(text: &'a str, pattern: &'static str) -> Next<'a> {
         Next {
             text,
             pattern,
@@ -23,7 +23,7 @@ impl<'a> Next<'a> {
         }
     }
 
-    fn from(&mut self, pos: usize) -> Option<usize> {
+    pub(crate) fn from(&mut self, pos: usize) -> Option<usize> {
         if self.hit.is_none_or(|h| h.is_some_and(|i| i < pos)) {
             let found = self.text[pos..].find(self.pattern).map(|i| pos + i);
             #[cfg(test)]
@@ -34,7 +34,7 @@ impl<'a> Next<'a> {
     }
 }
 
-fn name_len(s: &str) -> usize {
+pub(crate) fn name_len(s: &str) -> usize {
     s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .unwrap_or(s.len())
 }
@@ -133,7 +133,13 @@ fn is_slash_command(s: &str) -> bool {
 }
 
 pub fn clean_prompt(s: &str) -> Option<String> {
-    let text = strip_placeholders(&strip_tags(s));
+    let (typed, pastes) = crate::chat::unwrap_pastes(s, (0, 0));
+    let mut text = strip_placeholders(&strip_tags(&typed));
+    if text.trim().is_empty() {
+        text = strip_placeholders(&strip_tags(
+            &pastes.iter().map(|p| p.text).collect::<Vec<_>>().join("\n"),
+        ));
+    }
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -352,8 +358,39 @@ pub fn plain(s: &str) -> String {
     out
 }
 
+/// Marks as code the HTML tags that nothing closes: the prompt is about them, as in "<div> is misaligned".
+fn quote_lone_tags(s: String) -> String {
+    if s.contains('`') {
+        return s;
+    }
+    let closing = closing_tags(&s);
+    let (mut gt, mut newline) = (Next::new(&s, ">"), Next::new(&s, "\n"));
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    while let Some(i) = s[at..].find('<').map(|i| at + i) {
+        out.push_str(&s[at..=i]);
+        at = i + 1;
+        let name = &s[at..at + name_len(&s[at..])];
+        let shown = is_html_tag(name) && !["br", "hr", "img"].contains(&name);
+        let closed = closing
+            .get(name)
+            .and_then(|q| q.back())
+            .is_some_and(|j| *j > i);
+        let end = gt
+            .from(i)
+            .filter(|e| shown && !closed && newline.from(i).is_none_or(|n| n > *e));
+        if let Some(e) = end.filter(|e| s[e + 1..].starts_with(' ') && !s[..*e].ends_with('/')) {
+            out.pop();
+            out.push_str(&format!("`{}`", &s[i..=e]));
+            at = e + 1;
+        }
+    }
+    out.push_str(&s[at..]);
+    out
+}
+
 pub fn title_from_prompt(s: &str) -> Option<String> {
-    let clean = plain(&clean_prompt(s)?);
+    let clean = plain(&quote_lone_tags(clean_prompt(s)?));
     let line = clean
         .lines()
         .map(|l| {
@@ -384,7 +421,7 @@ mod tests {
         let steps = |s: &str| {
             SEARCHED.set(0);
             plain(s);
-            clean_prompt(s);
+            title_from_prompt(s);
             SEARCHED.get()
         };
         let backticks = |n: usize| {
@@ -407,15 +444,26 @@ mod tests {
                 far("[Image ", n, "\n]"),
                 far("[a](", n, ""),
                 far("```", n, "x"),
+                far("<div ", n, "> x"),
+                far("<div> ", n, "</p>"),
+                far("<pasted_content id=\"1\">", n, ""),
+                far("<pasted_content id=\"1\">", n, "</pasted_content id=\"2\">"),
+                far("</pasted_content id=\"1\">", n, ""),
             ] {
                 let done = steps(&s);
-                assert!(done <= 12 * s.len(), "{:?}: {done}", &s[..8]);
+                assert!(done > 0 && done <= 12 * s.len(), "{:?}: {done}", &s[..8]);
             }
             let s = backticks(n);
             assert!(steps(&s) <= 12 * s.len(), "backticks: {}", steps(&s));
         }
         let distinct: String = (0..20_000).map(|i| format!("<t{i}>")).collect();
         assert_eq!(clean_prompt(&distinct).as_deref(), Some(distinct.as_str()));
+        let pastes = |n: usize| {
+            (0..n)
+                .map(|i| format!("<pasted_content id=\"{i}\">\n"))
+                .collect::<String>()
+        };
+        assert!(steps(&pastes(4_000)) <= 12 * pastes(4_000).len());
     }
 
     #[test]
@@ -479,6 +527,22 @@ mod tests {
     }
 
     #[test]
+    fn a_title_keeps_the_html_tag_the_prompt_is_about() {
+        for (prompt, title) in [
+            ("<div> is misaligned", "<div> is misaligned"),
+            (
+                "why is <span class=\"a\"> too wide",
+                "Why is <span class=\"a\"> too wide",
+            ),
+            ("<b>bold</b> is gone", "Bold is gone"),
+            ("a line <br> break", "A line break"),
+            ("<li>first", "First"),
+        ] {
+            assert_eq!(title_from_prompt(prompt).as_deref(), Some(title));
+        }
+    }
+
+    #[test]
     fn strips_system_reminders_and_command_blocks() {
         let p = "<system-reminder>\nYou are in plan mode.\n</system-reminder>\nfix the login redirect loop";
         assert_eq!(
@@ -524,6 +588,20 @@ mod tests {
             Some("Align the header with the sidebar")
         );
         assert_eq!(title_from_prompt("[Image #1]"), None);
+        let paste = |lines: usize| {
+            let body = "the export button hides the totals\n".repeat(lines);
+            format!("<pasted_content id=\"7a\">\n{body}</pasted_content id=\"7a\">\n")
+        };
+        for lines in [1, 30] {
+            assert_eq!(
+                title_from_prompt(&format!("{}\nexplain this crash", paste(lines))).as_deref(),
+                Some("Explain this crash")
+            );
+            assert_eq!(
+                title_from_prompt(&paste(lines)).as_deref(),
+                Some("The export button hides the totals")
+            );
+        }
         assert_eq!(
             title_from_prompt("look at [the docs] please").as_deref(),
             Some("Look at [the docs] please")

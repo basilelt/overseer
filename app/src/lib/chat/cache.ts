@@ -21,7 +21,8 @@ export const CACHE_CHARS = 2_000_000;
 function chars(e: ChatEntry): number {
   const t = e.tool;
   const d = t?.diff ? ('patch' in t.diff ? t.diff.patch.length : t.diff.old.length + t.diff.new.length) : 0;
-  return 64 + (e.text?.length ?? 0) + (t ? (t.output?.length ?? 0) + (t.command?.length ?? 0) + (t.detail?.length ?? 0) + d : 0);
+  const pasted = e.pastes?.reduce((n, p) => n + p.text.length, 0) ?? 0;
+  return 64 + pasted + (e.text?.length ?? 0) + (t ? (t.output?.length ?? 0) + (t.command?.length ?? 0) + (t.detail?.length ?? 0) + d : 0);
 }
 
 export function weigh(s: ChatSnapshot): number {

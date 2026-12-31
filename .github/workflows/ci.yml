@@ -360,7 +360,7 @@ jobs:
           rust: "true"
 
       - if: needs.changes.outputs.macos_procs == 'true'
-        run: "cargo test --lib -- procs:: ports:: review::watch::"
+        run: "cargo test --lib -- procs:: ports:: review::watch:: sysmon:: gpumon::"
 
       - name: Folder kept out of Apple backups
         if: needs.changes.outputs.macos_procs == 'true'
