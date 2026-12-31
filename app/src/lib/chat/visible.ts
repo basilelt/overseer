@@ -10,8 +10,9 @@ const PICTURE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u20e3]/u;
 /** Scripts written without spaces, where a zero width space tells the words apart. */
 const WRAPS = /(?!\u200b)[\p{Script=Khmer}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Tibetan}]/u;
 const BRAILLE = /[\u2801-\u28ff]/;
-const WORD = /[\p{L}\p{N}\p{M}_]/u;
-const MARKUP = /<[^>]*>|&#?\w+;/g;
+const TAG = /<[^>]*>/;
+/** A row of blank cells alone, in a comment or in a frame: nothing there can be a name or an argument. */
+const EMPTY_ROW = /^\s*(?:#|[\u2500-\u257f\u2800])[\s\u2500-\u257f\u2800]*$/;
 const VARIES = /(?![\u0000-\u00a8\u00aa-\u00ad\u00af-\u00ff])[\p{S}\u{1d400}-\u{1d7ff}\p{Emoji}\p{Script=Han}\p{Script=Myanmar}\p{Script=Phags_Pa}\p{Script=Manichaean}\p{Script=Egyptian_Hieroglyphs}\p{Script=Khitan_Small_Script}\u2010-\u205e\u2100-\u214f\u3000-\u303f\uff01-\uff5e]/u;
 
 const next = (s: string, at: number): string => (at < s.length ? String.fromCodePoint(s.codePointAt(at)!) : '');
@@ -55,13 +56,16 @@ function swap(s: string, as: (c: string) => string, row: (line: string) => boole
 }
 
 /** Spells out the characters that would not show, or would reorder the text around them. */
-export const visible = (s: string): string => swap(s, code, (line) => /^\u2800+\r?$/.test(line) && BRAILLE.test(s));
+export function visible(s: string): string {
+  const drawing = s.includes('\u2800') && BRAILLE.test(s);
+  return swap(s, code, (line) => drawing && /^\u2800+\r?$/.test(line));
+}
 
 export const hidden = (s: string): boolean => visible(s) !== s;
 
 /**
  * The same for escaped or highlighted HTML, as marks that stand out from the text of the file. It gets one line at a time,
- * so a row of blank cells counts as part of a drawing when its line has no words.
+ * so it cannot tell whether other rows of the drawing follow.
  */
 export const visibleHtml = (html: string): string =>
-  swap(html, (c) => `<span class="unseen">${code(c)}</span>`, (line) => !line.split(MARKUP).some((text) => WORD.test(text)));
+  swap(html, (c) => `<span class="unseen">${code(c)}</span>`, (line) => EMPTY_ROW.test(line.split(TAG).join('')));

@@ -58,7 +58,7 @@ describe('characters that do not show', () => {
   });
 
   it('leaves the blank rows of a drawing alone in highlighted code', () => {
-    for (const row of ['⠀⠀⠀', '<span class="hljs-string">⠀⠀⠀</span>', '<span class="hljs-comment"># ⠀⠀⠀</span>', '<span class="hljs-string">&quot;⠀⠀⠀&#39;</span>,', '│⠀⠀⠀│']) expect(visibleHtml(row)).toBe(row);
+    for (const row of ['⠀⠀⠀', '<span class="hljs-string">⠀⠀⠀</span>', '<span class="hljs-comment"># ⠀⠀⠀</span>', '│⠀⠀⠀│\r', '  <span class="hljs-comment"># │⠀⠀│</span>']) expect(visibleHtml(row)).toBe(row);
   });
 
   it.each([
@@ -69,10 +69,29 @@ describe('characters that do not show', () => {
     ['bash', 'sudo\u2800"$x"'],
     ['bash', 'sh \u2800'],
     ['python', 'return\u2800None'],
+    ['bash', '. ./\u2800'],
+    ['bash', '. "./\u2800"'],
+    ['bash', './\u2800 &'],
+    ['bash', '$(\u2800)'],
+    ['bash', '! \u2800 ;'],
+    ['json', '"\u2800": "\u2800",'],
+    ['javascript', '(["\u2800"])'],
+    ['python', '"\u2800\u2800\u2800",'],
     ['python', '"a"\u2800if y'],
   ])('marks a blank cell in highlighted %s: %j', (language, line) => {
     const html = hljs.highlight(line, { language }).value;
     expect(visibleHtml(html)).toContain('<span class="unseen">\\u2800</span>');
+  });
+
+  it('looks for the rest of a drawing once, however many blank rows it has', () => {
+    const tests = vi.spyOn(RegExp.prototype, 'test');
+    const count = (rows: number) => {
+      tests.mockClear();
+      visible('\u2800\n'.repeat(rows));
+      return tests.mock.contexts.filter((re) => (re as RegExp).source === '[\\u2801-\\u28ff]').length - 2 * rows;
+    };
+    expect([count(10), count(1000)]).toEqual([1, 1]);
+    tests.mockRestore();
   });
 
   it('looks at a long line once, however many blank cells it has', () => {
