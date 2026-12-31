@@ -499,7 +499,7 @@ fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
         let why = match how {
             "locked" => {
                 use std::os::unix::fs::PermissionsExt;
-                let none = std::fs::Permissions::from_mode(0);
+                let none = std::fs::Permissions::from_mode(0o000);
                 std::fs::set_permissions(meta.join("logs/HEAD"), none).unwrap();
                 "could not be checked"
             }
