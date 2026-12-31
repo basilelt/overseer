@@ -334,7 +334,7 @@ fn two_stations_lines_appear_in_one_read_and_tokens_are_hashed() {
     let mut a = srv.station("mac-bob", &ta).unwrap();
     assert_eq!(
         a.hello("mac-bob", 0),
-        json!({ "kind": "ack", "seq": 0, "resync": true })
+        json!({ "kind": "ack", "seq": 0, "resync": true, "resultAcks": true })
     );
     a.send(json!({ "kind": "snapshot", "seq": 1, "lines": [
         line("mac-bob-1", "mac-bob", "alice", "active", Some("AS-1")),
@@ -427,7 +427,7 @@ fn station_offline_ten_minutes_resyncs_without_duplicates() {
     let mut s = srv.station("vm", &t).unwrap();
     assert_eq!(
         s.hello("vm", 1),
-        json!({ "kind": "ack", "seq": 2, "resync": false })
+        json!({ "kind": "ack", "seq": 2, "resync": false, "resultAcks": true })
     );
     let replay = [
         json!({ "kind": "delta", "seq": 2, "upsert": [line("vm-1", "vm", "alice", "idle", None)] }),
@@ -1557,4 +1557,36 @@ fn an_admin_lists_users_and_webhooks_without_their_secrets() {
         users[1],
         json!({ "name": "eve", "createdAt": "2026-10-26T07:34:20Z", "revoked": false })
     );
+}
+
+#[test]
+fn a_result_is_announced_and_confirmed_only_once_it_is_stored() {
+    let srv = Srv::start();
+    let t = srv.enrol("vm", "vm");
+    let u = srv.user("alice");
+    let mut s = srv.station("vm", &t).unwrap();
+    assert_eq!(s.hello("vm", 0)["resultAcks"], true);
+    s.snapshot(1, json!([line("vm-1", "vm", "alice", "idle", None)]));
+    assert_eq!(hold(&srv, &u, "vm-1", "c").0, 202);
+    assert_eq!(s.recv()["command"]["id"], "c");
+    let done = json!({ "kind": "command_result", "ack": true, "command": { "id": "c", "status": "succeeded" } });
+    let completed = || srv.count("SELECT count(*) FROM events WHERE type = 'command.completed'");
+    for table in ["UPDATE ON commands", "INSERT ON events"] {
+        srv.db()
+            .execute_batch(&format!(
+                "CREATE TRIGGER full BEFORE {table} BEGIN SELECT RAISE(ABORT, 'full'); END"
+            ))
+            .unwrap();
+        s.send(done.clone());
+        assert_eq!(s.others()["kind"], "stations");
+        assert_eq!(completed(), 0);
+        srv.db().execute_batch("DROP TRIGGER full").unwrap();
+    }
+    s.send(done.clone());
+    assert_eq!(s.recv(), json!({ "kind": "command_saved", "id": "c" }));
+    s.send(done);
+    assert_eq!(s.recv()["kind"], "command_saved");
+    assert_eq!(completed(), 1);
+    let audit = srv.http("GET", "/v1/lines/vm-1/commands", Some(&u), None).1;
+    assert_eq!(audit[0]["status"], "succeeded");
 }

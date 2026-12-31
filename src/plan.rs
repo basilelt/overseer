@@ -61,6 +61,13 @@ impl TaskPlan {
         true
     }
 
+    /// A finished plan ends with the prompt it was made for. The numbering goes on, as the agent's does.
+    pub(crate) fn next_prompt(&mut self) {
+        if self.items.iter().all(|x| x.state == "completed") {
+            self.items.clear();
+        }
+    }
+
     pub(crate) fn awaits(&self, call: &str) -> bool {
         self.items.iter().any(|x| x.call == call)
     }
@@ -91,6 +98,10 @@ impl TaskPlan {
             .map(|x| json!({"text": x.text, "state": x.state}))
             .collect()
     }
+}
+
+pub(crate) fn finished(plan: &[Value]) -> bool {
+    plan.iter().all(|x| x["state"] == "completed")
 }
 
 #[cfg(test)]
@@ -155,6 +166,23 @@ mod tests {
             &json!({"taskId": "7", "status": "in_progress"}),
         );
         assert_eq!(texts(&p), [("A".into(), "in_progress".into())]);
+    }
+
+    #[test]
+    fn a_finished_plan_ends_at_the_next_prompt_and_numbering_goes_on() {
+        let mut p = TaskPlan::default();
+        let done = |id: &str| json!({"taskId": id, "status": "completed"});
+        p.apply("c1", "TaskCreate", &json!({"subject": "A"}));
+        p.next_prompt();
+        p.apply("u1", "TaskUpdate", &done("1"));
+        p.apply("c2", "TaskCreate", &json!({"subject": "B"}));
+        assert_eq!(p.items().len(), 2);
+        p.apply("u2", "TaskUpdate", &done("2"));
+        p.next_prompt();
+        assert!(p.items().is_empty());
+        p.apply("c3", "TaskCreate", &json!({"subject": "C"}));
+        assert!(p.apply("u3", "TaskUpdate", &done("3")));
+        assert_eq!(texts(&p), [("C".into(), "completed".into())]);
     }
 
     #[test]

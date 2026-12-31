@@ -89,7 +89,7 @@ fn a_capture_is_stored_listed_served_and_deleted() {
     assert_eq!(v["note"], "the new button");
     let args = std::fs::read_to_string(d.join("shoot.args")).unwrap();
     assert!(args.contains("--window-size=900,600"), "{args}");
-    assert!(args.contains("preferredColorScheme=1"), "{args}");
+    assert!(args.contains("preferredColorScheme=0"), "{args}");
     assert!(args.contains("--headless"), "{args}");
 
     let list = app.ok("GET", &base, Value::Null);
@@ -208,6 +208,62 @@ fn a_missing_slow_or_failing_browser_is_reported() {
             .len(),
         0
     );
+}
+
+#[test]
+fn a_browser_without_a_sandbox_says_how_to_go_on() {
+    let d = tempfile_dir("proof-sandbox");
+    let (_l, url) = dev_server();
+    for (i, line) in [
+        "[1:1:FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox! If you are running on Ubuntu",
+        "[1:1:ERROR:zygote_host_impl_linux.cc(101)] Running as root without --no-sandbox is not supported. See https://crbug.com/638180.",
+        "[1:1:FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly. Rather than run without sandboxing",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let bin = script(
+            &d,
+            &format!("root{i}"),
+            &format!("echo '{line}' >&2; echo 'Trace/breakpoint trap' >&2; exit 1"),
+        );
+        let (app, _id, base) = app(&format!("proof-sandbox{i}"), &bin);
+        let (code, v) = app.req("POST", &format!("{base}/capture"), json!({"url": url}));
+        assert_eq!(code, 502, "{v}");
+        let e = v["error"].as_str().unwrap();
+        assert!(e.contains("normal user") && e.contains("--no-sandbox"), "{e}");
+    }
+}
+
+#[test]
+fn a_snap_browser_works_in_its_own_folder_and_a_plain_one_in_the_state_directory() {
+    let d = tempfile_dir("proof-snap");
+    let inner = shooter(&d);
+    let refuses_hidden = format!(
+        "for a in \"$@\"; do case $a in */state/.*) echo \"Failed to write file $a: Permission denied\" >&2; exit 0;; esac; done\n[ \"$DBUS_SESSION_BUS_ADDRESS\" = disabled: ] && exit 1\nexec {} \"$@\"\n# exec /snap/bin/chromium",
+        inner.display()
+    );
+    let snap = script(&d, "chromium-browser", &refuses_hidden);
+    let (app, _id, base) = app("proof-snap", &snap);
+    let (_l, url) = dev_server();
+    let v = app.ok("POST", &format!("{base}/capture"), json!({"url": url}));
+    assert_eq!(v["kind"], "image");
+    let args = std::fs::read_to_string(d.join("shoot.args")).unwrap();
+    let common = app.fx.base.join("home/snap/chromium/common");
+    let shot = args
+        .lines()
+        .find_map(|l| l.strip_prefix("--screenshot="))
+        .unwrap();
+    assert!(Path::new(shot).starts_with(&common), "{args}");
+    let page = args.lines().find(|l| l.starts_with("file://")).unwrap();
+    assert!(page.contains("/snap/chromium/common/"), "{args}");
+    assert_eq!(std::fs::read_dir(&common).unwrap().count(), 0);
+
+    let plain = shooter(&d.join("plain"));
+    let (app, _id, base) = self::app("proof-plain", &plain);
+    app.ok("POST", &format!("{base}/capture"), json!({"url": url}));
+    let args = std::fs::read_to_string(d.join("plain/shoot.args")).unwrap();
+    assert!(!args.contains("/snap/"), "{args}");
 }
 
 #[test]
@@ -1025,6 +1081,45 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
 }
 
 #[test]
+fn a_proof_deleted_during_a_publish_stays_deleted() {
+    let d = tempfile_dir("proof-pr-race");
+    let (app, id, base, bare) = app_with_remote("proof-pr-race", &shooter(&d), true);
+    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
+    let f = d.join("a.png");
+    std::fs::write(&f, b"x").unwrap();
+    let gone = app.ok("POST", &base, json!({"path": f, "name": "gone"}));
+    let kept = app.ok("POST", &base, json!({"path": f, "name": "kept"}));
+    let gone = gone["id"].as_str().unwrap();
+    let started = d.join("started");
+    let go = d.join("go");
+    script(
+        &bare.join("hooks"),
+        "pre-receive",
+        &format!(
+            "touch {}; while [ ! -e {} ]; do sleep 0.05; done",
+            started.display(),
+            go.display()
+        ),
+    );
+    std::thread::scope(|s| {
+        let publish = s.spawn(|| app.ok("GET", &format!("{base}?pr=1"), Value::Null));
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        app.ok("DELETE", &format!("{base}/{gone}"), Value::Null);
+        std::fs::write(&go, "").unwrap();
+        let v = publish.join().unwrap();
+        assert_eq!(v["proofs"].as_array().unwrap().len(), 1, "{v}");
+        assert!(!v["markdown"].as_str().unwrap().contains("gone"), "{v}");
+    });
+    let list = app.ok("GET", &base, Value::Null);
+    assert_eq!(list["proofs"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["proofs"][0]["id"], kept["id"]);
+    let dir = app.fx.state.join("proofs").join(&id);
+    assert!(!dir.join(format!("{gone}.json")).exists());
+}
+
+#[test]
 fn publishing_uses_the_git_config_of_the_task_repository() {
     let d = tempfile_dir("proof-pr-cfg");
     let (app, id, base, bare) = app_with_remote("proof-pr-cfg", &shooter(&d), true);
@@ -1340,11 +1435,11 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
         let port = l2.local_addr().unwrap().port();
         std::thread::spawn(move || {
             use std::io::{Read, Write};
-            for s in l2.incoming().flatten().take(8) {
+            for s in l2.incoming().flatten().take(16) {
                 let mut s = s;
                 let mut b = [0u8; 1024];
                 let _ = s.read(&mut b);
-                let body = "<html><body><h1>proof</h1></body></html>";
+                let body = "<html><style>:root{color-scheme:light dark}body{background:#fff}@media(prefers-color-scheme:dark){body{background:#000}}</style><body></body></html>";
                 let _ = write!(
                     s,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1369,6 +1464,44 @@ fn a_real_browser_captures_the_page_when_one_is_installed() {
     assert_eq!(t["mime"], "image/jpeg", "{t}");
     assert!(t["data"].as_str().unwrap().starts_with("/9j/"));
     assert!(t["data"].as_str().unwrap().len() < 60_000);
+
+    let shot = |theme: Option<&str>| {
+        let mut body = json!({"url": url, "width": 400, "height": 300});
+        if let Some(t) = theme {
+            body["theme"] = json!(t);
+        }
+        let v = app.ok("POST", &format!("/v1/tasks/{id}/proofs/capture"), body);
+        let f = app.ok(
+            "GET",
+            &format!("/v1/tasks/{id}/proofs/{}", v["id"].as_str().unwrap()),
+            Value::Null,
+        );
+        f["data"].clone()
+    };
+    let (light, dark) = (shot(Some("light")), shot(Some("dark")));
+    assert_ne!(light, dark);
+    assert_eq!(shot(None), light);
+    assert_eq!(first_pixel(&light), 255);
+    assert_eq!(first_pixel(&dark), 0);
+}
+
+fn first_pixel(data: &Value) -> u8 {
+    const READ: &str = "import sys,base64,zlib,struct
+b=base64.b64decode(sys.argv[1]);z=b'';i=8
+while i<len(b):
+    n=struct.unpack('>I',b[i:i+4])[0]
+    if b[i+4:i+8]==b'IDAT': z+=b[i+8:i+8+n]
+    i+=n+12
+print(zlib.decompress(z)[1])";
+    let out = std::process::Command::new("python3")
+        .args(["-Ic", READ, data.as_str().unwrap()])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 fn publish_with(tag: &str, private: Option<&str>, opted_in: bool) -> (Value, Value, PathBuf) {

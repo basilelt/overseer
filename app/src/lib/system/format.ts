@@ -102,6 +102,10 @@ export function allSystemHidden(hidden?: readonly string[] | null): boolean {
   return SYSTEM_METRICS.every((m) => (hidden ?? []).includes(m));
 }
 
+export function wantsGpu(hidden?: readonly string[] | null): boolean {
+  return !(hidden?.includes('gpu') && hidden.includes('vram'));
+}
+
 export function toggleSystemHidden(hidden: string[] | null | undefined, id: string): string[] {
   const next = new Set(hidden ?? []);
   if (!next.delete(id)) next.add(id);
