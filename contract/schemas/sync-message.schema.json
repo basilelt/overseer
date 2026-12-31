@@ -21,6 +21,7 @@
       "properties": {
         "kind": { "const": "snapshot" },
         "seq": { "type": "integer", "minimum": 1 },
+        "mark": { "type": "integer", "description": "Random number of this update." },
         "lines": { "type": "array", "items": { "$ref": "line.schema.json" } }
       },
       "required": ["kind", "seq", "lines"]
@@ -29,6 +30,7 @@
       "properties": {
         "kind": { "const": "delta" },
         "seq": { "type": "integer", "minimum": 1 },
+        "mark": { "type": "integer", "description": "Random number of this update." },
         "upsert": { "type": "array", "items": { "$ref": "line.schema.json" } },
         "remove": { "type": "array", "items": { "type": "string" } }
       },
@@ -50,6 +52,7 @@
       "properties": {
         "kind": { "const": "ack" },
         "seq": { "type": "integer", "minimum": 0 },
+        "mark": { "type": "integer", "description": "In reply to a hello: the number of the last update the API applied, when it had one. A station that does not know it sends a snapshot." },
         "resync": { "type": "boolean", "description": "API asks for a full snapshot." },
         "resultAcks": { "type": "boolean", "description": "In reply to a hello: the API answers command_result frames that ask for it with command_saved." },
         "notice": { "type": "string", "description": "What to set when the station has no owner, another owner, or skipped lines." }
