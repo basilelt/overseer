@@ -114,3 +114,16 @@ describe('MockDaemon error strings', () => {
     expect(raw.task.id).toBe(t.id);
   });
 });
+
+describe('task model', () => {
+  it('refuses a model that would read as an option, like the daemon', async () => {
+    const { m, a } = setup();
+    const base = { title: 'T', project: '/p', agent: 'claude' };
+    await expect(m.request('POST', '/v1/tasks', { ...base, model: ' --yolo' })).rejects.toMatchObject({ status: 400, message: expect.stringContaining('cannot start with a dash') });
+    await expect(m.request('POST', '/v1/tasks', { ...base, model: 3 })).rejects.toMatchObject({ status: 400 });
+    const t = await m.request<{ id: string; model: string }>('POST', '/v1/tasks', { ...base, model: ' opus ' });
+    expect(t.model).toBe('opus');
+    await expect(m.request('PATCH', `/v1/tasks/${t.id}`, { model: '-c x' })).rejects.toMatchObject({ status: 400 });
+    expect((await a.tasks()).find((x) => x.id === t.id)!.model).toBe('opus');
+  });
+});

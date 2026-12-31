@@ -517,7 +517,7 @@ fn check_effort(e: &str, what: &str, levels: &[&str]) -> Res<()> {
 }
 
 fn check_model(m: &str, what: &str) -> Res<()> {
-    if valid_value(m) {
+    if valid_value(m) && !m.starts_with('-') {
         Ok(())
     } else {
         Err((400, format!("{what}: invalid model {m:?}")))

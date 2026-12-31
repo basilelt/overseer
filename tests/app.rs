@@ -2362,10 +2362,15 @@ fn agents_are_detected_and_launched_from_the_table() {
     let al = wait_for(|| line_of(&app, &atid));
     assert_eq!(al["line"]["agent"], "agy");
     assert_eq!(al["line"]["agentSessionId"], atid.as_str());
-    assert!(al["local"]["resumeCommand"]
-        .as_str()
+    let flags: Vec<&str> = al["local"]["launchArgs"]
+        .as_array()
         .unwrap()
-        .ends_with("agy --continue"));
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let again = [&["agy"], &flags[..], &["--continue"]].concat().join(" ");
+    let shown = al["local"]["resumeCommand"].as_str().unwrap();
+    assert!(shown.ends_with(&again), "{shown}");
 
     let chats = app.fx.base.join("home/.gemini/tmp/repo/chats");
     std::fs::create_dir_all(&chats).unwrap();
@@ -2611,6 +2616,10 @@ fn tasks_take_any_agent_and_deliver_the_prompt_by_flag() {
         "{log}"
     );
     assert!(log.contains("--ask-for-approval never"), "{log}");
+    assert!(
+        log.contains("list_tasks={approval_mode=\"approve\"}"),
+        "{log}"
+    );
     assert!(
         log.contains("-c mcp_servers.overseer.default_tools_approval_mode=\"approve\""),
         "{log}"

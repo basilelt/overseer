@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 pub const ORIGIN: &str = "agent";
 pub const MAX_DEPTH: usize = 3;
 pub const MAX_LIVE_CHILDREN: usize = 8;
+pub const MAX_WORKERS: usize = 32;
 pub const MAX_LIVE_PER_PROJECT: usize = 16;
 const MAX_CHAIN: usize = 32;
 
@@ -26,6 +27,23 @@ fn active(t: &Task) -> bool {
     t.status == status::AUTO
         || t.status == status::IN_PROGRESS
         || (t.status == status::IN_TESTING && t.live_term().is_some())
+}
+
+pub fn check_workers(all: &[Task], root: &Task) -> Res<()> {
+    let live = all
+        .iter()
+        .filter(|t| t.parent_id.as_deref() == Some(root.id.as_str()) && live(t))
+        .count();
+    if live >= MAX_WORKERS {
+        return Err((
+            429,
+            format!(
+                "task #{} already has {MAX_WORKERS} open subtasks: wait for some to finish.",
+                root.number
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn working(t: &Task) -> bool {
@@ -163,7 +181,7 @@ fn level_of(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<crate::agents::Level,
 }
 
 impl Cap {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Cap::None => "none",
             Cap::Ask => "ask",
@@ -267,16 +285,111 @@ pub fn check_child(ctx: &Ctx, reg: &Registry, parent: &Task, agent: &str) -> Res
 
 pub fn check_cap(ctx: &Ctx, reg: &Registry, t: &Task) -> Result<Cap, (u16, String)> {
     let c = cap(ctx, reg, t).map_err(|e| (500, e))?;
-    if c == Cap::ReadOnly && crate::agents::read_only_args(&t.agent).is_none() {
+    check_agent(c, &t.agent)?;
+    Ok(c)
+}
+
+fn check_agent(c: Cap, agent: &str) -> Res<()> {
+    if c == Cap::ReadOnly && crate::agents::read_only_args(agent).is_none() {
         return Err((
             409,
             format!(
-                "{} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy",
-                t.agent
+                "{agent} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy"
             ),
         ));
     }
-    Ok(c)
+    if c == Cap::Ask && !crate::approval_cfg::can_ask(agent) {
+        return Err((
+            409,
+            format!(
+                "Overseer cannot make {agent} ask before it acts, and the delegating agent has to ask: pick claude, codex, gemini, opencode or vibe"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_quorum(ctx: &Ctx, reg: &Registry, t: &Task) -> Res<()> {
+    let Some(q) = &t.quorum else {
+        return Ok(());
+    };
+    let c = of_level(level_of(ctx, reg, t).map_err(|e| (500, e))?);
+    let check = |a: &String| check_agent(c, a);
+    let workers = crate::quorum::list(q, "workers");
+    let refused: Vec<_> = workers.iter().filter_map(|a| check(a).err()).collect();
+    let none = refused.first().filter(|_| refused.len() == workers.len());
+    let reviewers = crate::quorum::list(q, "reviewers");
+    match none
+        .cloned()
+        .or(reviewers.iter().find_map(|a| check(a).err()))
+    {
+        Some((code, e)) => Err((code, format!("this quorum cannot run: {e}"))),
+        None => Ok(()),
+    }
+}
+
+pub struct Relaunch {
+    agent: String,
+    pub flags: Vec<String>,
+    task: Option<String>,
+    capped: bool,
+}
+
+impl Relaunch {
+    pub fn env(&self, env: Vec<(String, String)>) -> Vec<(String, String)> {
+        let env = match self.capped {
+            true => crate::agents::capped_env(&self.agent, env),
+            false => env,
+        };
+        match &self.task {
+            Some(id) => tasks::agent_env(id, env),
+            None => env,
+        }
+    }
+
+    pub fn shell_env(&self) -> Vec<(String, String)> {
+        let mut env = match self.capped {
+            true => crate::agents::capped_env(&self.agent, vec![]),
+            false => vec![],
+        };
+        env.extend(self.task.iter().map(|t| (tasks::ID_ENV.into(), t.clone())));
+        env
+    }
+}
+
+pub fn relaunch(
+    ctx: &Ctx,
+    reg: &Registry,
+    agent: &str,
+    t: Option<&Task>,
+    flags: &[String],
+    cwd: &str,
+) -> Result<Relaunch, String> {
+    let c = t.map_or(Ok(Cap::None), |t| cap(ctx, reg, t))?;
+    let mut out = Relaunch {
+        agent: agent.into(),
+        flags: flags.to_vec(),
+        task: t.map(|t| t.id.clone()),
+        capped: c != Cap::None,
+    };
+    let Some(t) = t.filter(|_| out.capped) else {
+        return Ok(out);
+    };
+    let read_only = c == Cap::ReadOnly;
+    let kept = tasks::without_mcp(agent, flags);
+    out.flags = crate::agents::capped_args(agent, &kept, read_only);
+    if read_only {
+        let args = crate::agents::read_only_args(agent).ok_or_else(|| {
+            format!("{agent} has no read-only mode and the delegating agent runs read-only")
+        })?;
+        out.flags.extend(args.iter().map(|a| (*a).to_string()));
+    } else {
+        let ask = crate::approval_cfg::enforce_ask(agent, &out.flags, std::path::Path::new(cwd));
+        out.flags.extend(ask);
+    }
+    out.flags
+        .extend(tasks::overseer_mcp(ctx, agent, &t.id, true));
+    Ok(out)
 }
 
 pub fn waits_on_delegates(all: &[Task], t: &Task) -> bool {
@@ -364,9 +477,10 @@ pub fn cancel(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 crate::dlog::line("warn", &format!("cancel {}: {e}", s.id));
             }
         }
+        let before = s.clone();
         s.status = status::COMPLETED.into();
         s.error = Some(tasks::CANCELLED.into());
-        tasks::save(ctx, &reg, s)?;
+        tasks::save_changes(ctx, &reg, &before, s, false)?;
     }
     Ok(json!({"id": id, "cancelled": true, "stopped": stopped.len() + acp_stopped}))
 }
@@ -436,10 +550,6 @@ fn child_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<Cap> {
     cap(ctx, reg, &probe).map_err(|e| (500, e))
 }
 
-fn read_only_cap(ctx: &Ctx, reg: &Registry, parent: &Task) -> Res<bool> {
-    Ok(child_cap(ctx, reg, parent)? == Cap::ReadOnly)
-}
-
 fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
     s.set_read_only(true);
     let Some(mode) = s.read_only_mode() else {
@@ -451,6 +561,60 @@ fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()
     s.configure(&json!({"modeId": mode}))
         .map(|_| ())
         .map_err(|(_, e)| (409, format!("cannot make {name} read-only: {e}")))
+}
+
+fn asking_mode(j: &Value) -> Option<Value> {
+    let asks = |id: &Value, name: &Value| {
+        let id = id.as_str().unwrap_or_default().to_ascii_lowercase();
+        let name = name.as_str().unwrap_or_default().to_ascii_lowercase();
+        let t = format!("{id} {name}");
+        !["auto", "yolo", "bypass", "full", "never", "don't"]
+            .iter()
+            .any(|w| t.contains(w))
+            && (matches!(id.as_str(), "default" | "ask" | "manual" | "approve")
+                || name
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "ask"))
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    if let Some(m) = list(&j["modes"]["availableModes"])
+        .iter()
+        .find(|m| asks(&m["id"], &m["name"]))
+    {
+        return Some(json!({"modeId": m["id"]}));
+    }
+    list(&j["configOptions"])
+        .iter()
+        .filter(|c| c["category"] == "mode" || c["id"] == "mode")
+        .find_map(|c| {
+            list(&c["options"])
+                .iter()
+                .find(|o| asks(&o["value"], &o["name"]))
+                .map(|o| json!({"configId": c["id"], "value": o["value"]}))
+        })
+}
+
+fn make_ask(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()> {
+    let Some(mode) = asking_mode(&s.json()) else {
+        return Err((
+            409,
+            format!(
+                "{name} has no mode that asks first over ACP, and the delegating agent has to ask"
+            ),
+        ));
+    };
+    s.configure(&mode)
+        .map(|_| ())
+        .map_err(|(_, e)| (409, format!("cannot make {name} ask first: {e}")))
+}
+
+fn restrict(s: &std::sync::Arc<crate::acp::Session>, name: &str, c: Cap) -> Res<()> {
+    match c {
+        Cap::ReadOnly => make_read_only(s, name),
+        Cap::Ask if s.in_read_only_mode() => Ok(()),
+        Cap::Ask => make_ask(s, name),
+        Cap::None => Ok(()),
+    }
 }
 
 fn live_parent(ctx: &Ctx, reg: &Registry, id: &str) -> Res<Task> {
@@ -475,6 +639,9 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
             "{agent} has a terminal mode: delegate it as a task instead, or send acp: true"
         )));
     }
+    if crate::task_agents::is_organizer(&parent) {
+        return Err(bad("the organizer may not create tasks"));
+    }
     let text = [b["title"].as_str(), b["description"].as_str()]
         .into_iter()
         .flatten()
@@ -491,11 +658,12 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
             parent.project
         )));
     }
-    let read_only = read_only_cap(ctx, &reg, &parent)?;
+    let c = child_cap(ctx, &reg, &parent)?;
+    let read_only = c == Cap::ReadOnly;
     if !entry.agent.is_empty()
-        && child_cap(ctx, &reg, &parent)? != Cap::None
-        && !crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
-            .is_some_and(|l| l <= crate::agents::Level::Ask)
+        && c != Cap::None
+        && crate::approval_cfg::effective(entry.agent, &[], std::path::Path::new(&parent.project))
+            .is_some_and(|l| l > crate::agents::Level::Ask)
     {
         return Err((
             409,
@@ -534,10 +702,8 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
             format!("{} did not start: {why}", entry.name),
         ));
     }
-    if read_only {
-        if let Err((c, e)) = make_read_only(&s, entry.name) {
-            return Err(fail(&s, c, e));
-        }
+    if let Err((code, e)) = restrict(&s, entry.name, c) {
+        return Err(fail(&s, code, e));
     }
     if let Err((c, e)) = s.prompt(vec![json!({"type": "text", "text": text})]) {
         return Err(fail(&s, c, e));
@@ -614,9 +780,13 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
     if body.chars().count() > MAX_BODY {
         return Err(bad(format!("body must be at most {MAX_BODY} characters")));
     }
-    let read_only = read_only_cap(ctx, &reg, &parent)? || s.is_read_only();
-    s.set_read_only(read_only);
-    if s.is_stopped() {
+    let c = match s.is_read_only() {
+        true => Cap::ReadOnly,
+        false => child_cap(ctx, &reg, &parent)?,
+    };
+    s.set_read_only(c == Cap::ReadOnly);
+    let revived = s.is_stopped();
+    if revived {
         {
             let _spawn = spawn_lock();
             let all = tasks::all(&reg)?;
@@ -628,11 +798,11 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
             return Err((502, "the agent did not start again".into()));
         }
     }
-    if read_only {
-        if let Err(e) = make_read_only(&s, "the agent") {
+    if let Err(e) = restrict(&s, "the agent", c) {
+        if revived || c == Cap::ReadOnly {
             s.stop();
-            return Err(e);
         }
+        return Err(e);
     }
     s.prompt(vec![json!({"type": "text", "text": body})])?;
     Ok(json!({"id": sid, "delivered": true}))
@@ -723,6 +893,34 @@ mod tests {
             origin: origin.map(str::to_string),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_mode_that_asks_is_found_in_the_modes_or_in_the_options() {
+        let modes = |v: Value| asking_mode(&json!({"modes": {"availableModes": v}}));
+        assert_eq!(
+            modes(json!([{"id": "yolo", "name": "Yolo"}, {"id": "default", "name": "Always Ask"}])),
+            Some(json!({"modeId": "default"}))
+        );
+        assert_eq!(
+            modes(
+                json!([{"id": "auto", "name": "Ask never, auto"}, {"id": "bypassPermissions", "name": "Bypass"}])
+            ),
+            None
+        );
+        assert_eq!(modes(Value::Null), None);
+        let goose =
+            ["auto", "smart_approve", "approve", "chat"].map(|m| json!({"id": m, "name": m}));
+        assert_eq!(modes(json!(goose)), Some(json!({"modeId": "approve"})));
+        assert_eq!(modes(json!([{"id": "work", "name": "Task"}])), None);
+        let options = json!({"configOptions": [
+            {"id": "model", "category": "model", "options": [{"value": "default", "name": "Default"}]},
+            {"id": "perm", "category": "mode", "options": [
+                {"value": "full", "name": "Full access"}, {"value": "x", "name": "Ask first"}]}]});
+        assert_eq!(
+            asking_mode(&options),
+            Some(json!({"configId": "perm", "value": "x"}))
+        );
     }
 
     #[test]
