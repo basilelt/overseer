@@ -471,7 +471,7 @@ fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
 fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
     let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
     for how in ["detached", "reset", "tag", "nobody"] {
-        let fx = Fx::new(&format!("uninstall-{how}"), 0);
+        let fx = Fx::new(&format!("uninstall-saw-{how}"), 0);
         let clone = clone_in(&fx);
         let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
         std::fs::create_dir_all(wt.parent().unwrap()).unwrap();

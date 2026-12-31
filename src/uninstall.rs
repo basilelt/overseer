@@ -399,9 +399,15 @@ fn worktree_dirs(
                     continue;
                 }
                 let id = wt.to_string_lossy().into_owned();
-                let root = worktrees::project(&id).map(|(r, _)| PathBuf::from(r));
-                let holds = |r: &PathBuf| held.iter().find(|(c, _)| same(c, r));
-                if let Some((_, why)) = root.as_ref().ok().and_then(holds) {
+                let root = match worktrees::project(&id) {
+                    Ok((r, _)) => PathBuf::from(r),
+                    Err((_, why)) => {
+                        rep.kept("worktree", &wt, why);
+                        kept_roots = None;
+                        continue;
+                    }
+                };
+                if let Some((_, why)) = held.iter().find(|(c, _)| same(c, &root)) {
                     rep.kept("worktree", &wt, format!("its repository {why}"));
                     keep_root(&mut kept_roots, &id);
                     continue;
@@ -422,9 +428,7 @@ fn worktree_dirs(
                                 Some("branch") => {
                                     let name = r["name"].as_str().unwrap_or_default();
                                     rep.removed("branch", name);
-                                    if let Ok(root) = &root {
-                                        cleaned.branches.push((root.clone(), name.into()));
-                                    }
+                                    cleaned.branches.push((root.clone(), name.into()));
                                 }
                                 _ => {
                                     rep.removed("worktree", &wt);

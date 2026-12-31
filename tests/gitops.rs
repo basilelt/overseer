@@ -1122,7 +1122,7 @@ fn a_pull_stops_when_the_branch_changes_while_it_fetches() {
 
 #[test]
 fn a_merge_blocked_by_a_lock_says_how_to_get_rid_of_it() {
-    let g = setup("gitops-lock");
+    let g = setup("gitops-left-lock");
     git(&g.work, &["checkout", "-q", "-b", "side"]);
     commit(&g.work, "n.txt", "side\n", "side");
     git(&g.work, &["checkout", "-q", "main"]);
