@@ -23,6 +23,7 @@ pub mod draft;
 pub mod exec;
 pub mod ext_cli;
 pub mod extensions;
+mod extlog;
 pub mod feedback;
 pub mod files;
 pub mod first;

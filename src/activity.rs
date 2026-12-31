@@ -194,13 +194,7 @@ pub fn edit_stats(agent: &str, path: &Path) -> HashMap<String, (u32, u32)> {
 
 fn transcripts(path: &Path) -> Vec<std::path::PathBuf> {
     let mut files = vec![path.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(crate::claude::subagents_dir(path)) {
-        files.extend(
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "jsonl")),
-        );
-    }
+    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
     files
 }
 
@@ -291,8 +285,7 @@ thread_local! {
 
 pub fn spend(agent: &str, path: &Path) -> Option<Spend> {
     let mut out: Option<Spend> = None;
-    let mut files = vec![path.to_path_buf()];
-    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
+    let files = transcripts(path);
     for (i, f) in files.iter().enumerate() {
         let Some(s) = with_state(agent, f, |st| st.spend.clone()) else {
             continue;
@@ -1549,6 +1542,19 @@ mod tests {
         assert_eq!(v["cost"], 20.5);
         assert_eq!(v["models"][0]["model"], "claude-opus-5-5");
         assert_eq!(v["model"], "claude-opus-5-5");
+    }
+
+    #[test]
+    fn files_edited_by_nested_sub_agents_are_touched_by_the_session() {
+        let d = tmp_dir("touched-nested");
+        let f = d.join("s.jsonl");
+        std::fs::write(&f, "").unwrap();
+        let wf = d.join("s").join("subagents").join("workflows").join("wf_1");
+        std::fs::create_dir_all(&wf).unwrap();
+        let edit = json!({"type": "assistant", "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/w/deep.rs", "old_string": "a", "new_string": "b"}}]}});
+        std::fs::write(wf.join("agent-b.jsonl"), format!("{edit}\n")).unwrap();
+        assert_eq!(touched("claude", &f).0, ["/w/deep.rs"]);
     }
 
     #[test]
