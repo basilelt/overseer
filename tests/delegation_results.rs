@@ -322,5 +322,9 @@ fn an_agent_that_asks_something_at_its_start_has_not_finished() {
     std::thread::sleep(std::time::Duration::from_secs(8));
     assert_eq!(app.task(&kid)["status"], "in_progress");
     send(&mut ws, "yes\r");
+    read_until(&mut ws, "deny permission");
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    assert_eq!(app.task(&kid)["status"], "in_progress");
+    send(&mut ws, "yes\r");
     wait_for(|| (app.task(&kid)["status"] == "in_testing").then_some(()));
 }

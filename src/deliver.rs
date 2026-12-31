@@ -906,6 +906,7 @@ pub fn asks_something(t: &Term) -> bool {
 fn question_on(screen: &str) -> bool {
     !crate::hold::empty_box(screen)
         && (crate::hold::menu_open(screen)
+            || crate::hold::choice_open(screen)
             || crate::hold::trust_open(screen)
             || startup_answer(screen.as_bytes()).is_some())
 }
@@ -1178,6 +1179,17 @@ mod tests {
         assert!(question_on(
             "Do you trust the files in this folder? [y/N]\n> \n"
         ));
+        for ask in [
+            "Do you want to proceed?\n> 1. Yes\n  2. Yes, always\n  3. No\n",
+            "Requesting permission for: ls\n  Yes, allow tool call\n> No, deny permission\n\n  esc Cancel\n",
+            "Select login method:\n│ > 1. Google OAuth │\n│   2. API key      │\n",
+        ] {
+            assert!(question_on(ask), "{ask}");
+        }
+        assert!(!question_on(
+            "The mail says:\n> it broke yesterday\nI fixed it.\n"
+        ));
+        assert!(!question_on("> fix it\n  and test it\nDone\n> \n"));
         assert!(!question_on("tick\ntick\n"));
         assert!(!question_on(&format!(
             "❯ 1. Fix the login\n● Do you trust this input? It was not checked.\n{line}\n❯ \n{line}\n"

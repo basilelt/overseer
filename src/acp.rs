@@ -3149,7 +3149,6 @@ impl Session {
         Ok(())
     }
 
-    /// Starts the agent again for `send_when_ready`, which has to follow.
     /// Starts a stopped agent for the message of `send_when_ready`, and returns that start.
     pub fn revive(self: &Arc<Self>) -> Res<u64> {
         make_room();

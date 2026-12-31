@@ -449,26 +449,52 @@ pub fn empty_box(screen: &str) -> bool {
         && input_text(screen).as_deref() == Some("")
 }
 
-/// A trust question that ends the screen, or that has its choices under it.
-pub fn trust_open(screen: &str) -> bool {
-    let lines: Vec<String> = cells(screen)
+/// A list of choices with the cursor on one of them: another choice sits right above or under it.
+pub fn choice_open(screen: &str) -> bool {
+    let lines = cells(screen);
+    let rows: Vec<(usize, String)> = lines
         .iter()
-        .map(|l| trim_box(l).iter().map(|c| c.c).collect::<String>())
-        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let t = trim_box(l);
+            let skipped = l
+                .iter()
+                .take_while(|c| c.c.is_whitespace() || BOX.contains(&c.c))
+                .count();
+            (skipped, t.iter().map(|c| c.c).collect::<String>())
+        })
+        .filter(|(_, t)| !t.is_empty())
         .collect();
-    let last = &lines[lines.len().saturating_sub(12)..];
-    let Some(at) = last
-        .iter()
-        .rposition(|l| l.to_ascii_lowercase().contains("do you trust"))
+    let from = rows.len().saturating_sub(12);
+    let Some(at) = (from..rows.len())
+        .rev()
+        .find(|&i| rows[i].1.starts_with(MARKERS))
     else {
         return false;
     };
-    let chosen = |l: &String| {
-        l.trim()
-            .strip_prefix(MARKERS)
-            .is_some_and(|rest| !rest.trim().is_empty())
+    let (col, chosen) = &rows[at];
+    let text = chosen[chosen.chars().next().map_or(0, char::len_utf8)..].trim_start();
+    if text.is_empty() {
+        return false;
+    }
+    let text_col = col + chosen.chars().count() - text.chars().count();
+    let sibling = |i: usize| {
+        rows.get(i)
+            .is_some_and(|(c, t)| *c == text_col && numbered(t) == numbered(text))
     };
-    at + 4 >= last.len() || last[at + 1..].iter().any(chosen)
+    sibling(at + 1) || at > 0 && sibling(at - 1)
+}
+
+/// A trust question that ends the screen.
+pub fn trust_open(screen: &str) -> bool {
+    let text: Vec<String> = cells(screen)
+        .iter()
+        .map(|l| trim_box(l).iter().map(|c| c.c).collect::<String>())
+        .filter(|l| !l.is_empty())
+        .collect();
+    text.iter()
+        .rev()
+        .take(4)
+        .any(|l| l.to_ascii_lowercase().contains("do you trust"))
 }
 
 pub fn input_empty(screen: Option<&str>) -> Check {

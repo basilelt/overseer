@@ -581,9 +581,10 @@ fn hand_over(
     }
     let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
     for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
-        let since = crate::util::now_ms();
+        let mut since = m.created_ms;
         let _active = crate::deliver::active().map_err(|e| e.to_string())?;
         if !crate::typed::has(&m.id) {
+            since = crate::util::now_ms();
             to.send(&delivery_text(&m), None, "", Some(&m.id))
                 .map_err(|e| e.to_string())?;
         }
