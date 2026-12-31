@@ -541,9 +541,9 @@ describe('startNotifications', () => {
       app.conn = { target: prod.target as never };
       app.data = prod.data;
       vi.advanceTimersByTime(1500);
-      expect(app.notice.mock.calls.map(([n]) => [n.target, n.host]).sort()).toEqual([
-        ['acp:s1', 'local'],
-        ['acp:s2', 'ssh:prod'],
+      expect(app.notice.mock.calls.map(([n]) => [n.target, n.host, n.title.split(':')[0]]).sort()).toEqual([
+        ['acp:s1', 'local', 'Local'],
+        ['acp:s2', 'ssh:prod', 'prod'],
       ]);
       stop();
     });

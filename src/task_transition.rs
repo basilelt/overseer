@@ -28,10 +28,6 @@ impl Origin {
     pub(crate) fn ends_reviewer_on_completed(self) -> bool {
         self == Origin::Reconcile
     }
-
-    pub(crate) fn stops_on_save_error(self) -> bool {
-        matches!(self, Origin::Patch | Origin::Review)
-    }
 }
 
 pub(crate) fn enter(
@@ -48,10 +44,7 @@ pub(crate) fn enter(
     if origin.clears_session_state_on_completed() && t.status == COMPLETED && was != COMPLETED {
         t.session_state = None;
     }
-    let saved = crate::tasks::save_changes(ctx, reg, before, t, origin != Origin::Review);
-    if origin.stops_on_save_error() || matches!(saved, Err((409, _))) {
-        saved?;
-    }
+    crate::tasks::save_changes(ctx, reg, before, t, origin != Origin::Review)?;
     if origin.runs_ready_hooks() && t.status == IN_TESTING && was != IN_TESTING {
         crate::task_agents::spawn_overlap_alert(ctx, t);
         crate::quorum::on_ready(ctx, t);
@@ -80,10 +73,10 @@ mod tests {
     #[test]
     fn each_origin_keeps_its_own_side_effects() {
         let table = [
-            (Origin::Patch, [true, true, true, false, true]),
-            (Origin::Review, [true, false, false, false, true]),
-            (Origin::Reconcile, [false, false, true, true, false]),
-            (Origin::Landed, [false, false, false, false, false]),
+            (Origin::Patch, [true, true, true, false]),
+            (Origin::Review, [true, false, false, false]),
+            (Origin::Reconcile, [false, false, true, true]),
+            (Origin::Landed, [false, false, false, false]),
         ];
         for (o, want) in table {
             let got = [
@@ -91,7 +84,6 @@ mod tests {
                 o.clears_session_state_on_completed(),
                 o.runs_ready_hooks(),
                 o.ends_reviewer_on_completed(),
-                o.stops_on_save_error(),
             ];
             assert_eq!(got, want, "{o:?}");
         }

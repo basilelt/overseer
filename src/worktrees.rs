@@ -1238,19 +1238,7 @@ mod tests {
             Duration::from_millis(500)
         ));
         assert!(begin.elapsed() < Duration::from_secs(5));
-        let child: i32 = std::fs::read_to_string(&pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let gone = (0..100).any(|_| {
-            let alive = crate::procs::alive_not_zombie(child);
-            if alive {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            !alive
-        });
-        assert!(gone, "sleep {child} outlived the timeout");
+        crate::git::tests::assert_gone(&pid);
         assert!(run_timeout(
             d.to_str().unwrap(),
             &["-c", "alias.ok=!true", "ok"],

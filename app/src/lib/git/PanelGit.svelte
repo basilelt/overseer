@@ -4,14 +4,12 @@
   import FolderGit from '@lucide/svelte/icons/folder-git-2';
   import { app } from '../state.svelte';
   import { itemTarget } from '../review/open';
-  import { reviewApi } from '../review/api';
-  import type { Related } from '../review/types';
   import { gitApi } from './api';
   import { Scm, targetKey } from './scm.svelte';
   import SourceControl from './SourceControl.svelte';
   import { gt } from './strings';
-  import type { ScmSubmodule, ScmTarget } from './types';
-  import { worktreeChoices } from './worktrees';
+  import type { ScmTarget } from './types';
+  import { Places } from './wiring.svelte';
 
   const scm = new Scm(
     () => (app.client ? gitApi(app.client) : null),
@@ -19,13 +17,12 @@
   );
 
   let picked = $state<string | null>(null);
-  let related = $state.raw<Related | null>(null);
-  let subs = $state.raw<Record<string, ScmSubmodule[]>>({});
 
   const session = $derived(itemTarget(app.selectedKey));
   const target = $derived<ScmTarget | null>(picked ? { worktree: picked } : session);
   const s = $derived(scm.status);
-  const choices = $derived(worktreeChoices(related, subs, s?.worktree));
+  const places = new Places(scm, () => session);
+  const choices = $derived(places.choices);
   const current = $derived(choices.find((c) => c.current));
 
   let lastSession = untrack(() => targetKey(session));
@@ -38,27 +35,6 @@
 
   $effect(() => {
     scm.setTarget(target);
-  });
-
-  $effect(() => {
-    const t = session;
-    if (!t || !app.client) {
-      related = null;
-      return;
-    }
-    const api = reviewApi(app.client);
-    untrack(() => {
-      api
-        .related(t)
-        .then((r) => (related = r))
-        .catch(() => (related = null));
-    });
-  });
-
-  $effect(() => {
-    const st = s;
-    if (!st?.submodules?.length || subs[st.worktree]) return;
-    untrack(() => (subs = { ...subs, [st.worktree]: st.submodules }));
   });
 
   function menu(e: MouseEvent) {

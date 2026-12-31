@@ -609,3 +609,48 @@ fn hooks_installer_dry_run_apply_idempotent_uninstall() {
     assert!(!t.sb(&["hooks", "install", "--apply"]).status.success());
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{ broken");
 }
+
+#[test]
+fn a_close_that_tmux_refuses_leaves_the_session_as_it_was() {
+    let t = T::new();
+    let pane = t.start_agent("a", SID, "claude --model opus");
+    let id = t.line(SID)["line"]["id"].as_str().unwrap().to_string();
+    let mut c = std::process::Command::new(common::bin());
+    t.env(&mut c);
+    let path = c
+        .get_envs()
+        .find_map(|(k, v)| (k == "PATH").then_some(v?))
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let real = std::env::split_paths(&path)
+        .map(|d| d.join("tmux"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let dir = t.base.join("broken-tmux");
+    std::fs::create_dir_all(&dir).unwrap();
+    let stub = dir.join("tmux");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *'remain-on-exit on'*) echo refused >&2; exit 1;; esac\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let out = common::output(
+        c.env("PATH", format!("{}:{path}", dir.display()))
+            .args(["hold", &id, "--json", "--yes"]),
+        None,
+    );
+    assert!(!out.status.success(), "{out:?}");
+    let l = t.line(SID);
+    assert_eq!(l["line"]["state"], "active", "{l}");
+    assert_eq!(l["local"]["heldAt"], Value::Null, "{l}");
+    let option = |name: &str| t.tmux(&["show-options", "-p", "-v", "-t", &pane, name]);
+    assert_eq!(option("@sb_held").trim(), "");
+    assert_ne!(option("remain-on-exit").trim(), "on");
+    let (_, v) = t.hold(&id, true);
+    assert_eq!(v["action"], "held", "{v}");
+}

@@ -7,11 +7,11 @@ export type AcpDelegationState = 'running' | 'input' | 'done' | 'stopped' | 'fai
 
 const MAX_DEPTH = 8;
 
-export function acpDelegationState(s: Pick<AcpSession, 'state' | 'needsInput'>): AcpDelegationState {
-  if (s.state === 'failed' || s.state === 'auth_required') return 'failed';
-  if (s.state === 'stopped') return 'stopped';
-  if (s.needsInput) return 'input';
-  return s.state === 'ready' ? 'done' : 'running';
+export function acpDelegationState(s: Pick<AcpSession, 'state' | 'needsInput' | 'turnError' | 'stopReason'>): AcpDelegationState {
+  if (s.state === 'starting' || s.state === 'busy') return s.needsInput ? 'input' : 'running';
+  if (s.state === 'auth_required' || (s.needsInput && s.state === 'ready')) return 'input';
+  if (s.state === 'failed' || s.turnError || s.stopReason === 'interrupted') return 'failed';
+  return s.state === 'ready' || s.stopReason === 'end_turn' ? 'done' : 'stopped';
 }
 
 const startedAt = (d: Delegation): number => {
@@ -62,5 +62,5 @@ export function delegatedCost(list: readonly Delegation[]): number | null {
 }
 
 export function live(list: readonly Delegation[]): number {
-  return list.filter((d) => (d.task ? d.task.status === 'auto' || d.task.status === 'in_progress' : d.acp.state === 'starting' || d.acp.state === 'busy' || (d.acp.needsInput && d.acp.state !== 'stopped'))).length;
+  return list.filter((d) => (d.task ? d.task.status === 'auto' || d.task.status === 'in_progress' : ['running', 'input'].includes(acpDelegationState(d.acp)))).length;
 }

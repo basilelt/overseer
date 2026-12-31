@@ -12,9 +12,10 @@
   import { app } from '../state.svelte';
   import { openReview, openReviewBeside } from '../review/open';
   import { isPhone } from '../mobile/ui.svelte';
-  import { commitRequest, fileCount, touches, type Scm } from './scm.svelte';
+  import { fileCount, type Scm } from './scm.svelte';
   import { gt } from './strings';
   import type { ScmFile } from './types';
+  import { commitChanges, reloadOnChange } from './wiring.svelte';
   import { isSubmitChord } from '../chord';
 
   let { scm, filesOnly = false, onopen }: { scm: Scm; filesOnly?: boolean; onopen?: (worktree: string) => void } = $props();
@@ -37,26 +38,11 @@
   });
 
   onMount(() => {
-    if (filesOnly) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const off = app.onChange((_p, _n, e) => {
-      if (!touches(scm.status, e)) return;
-      clearTimeout(timer);
-      timer = setTimeout(() => scm.load(), 300);
-    });
-    return () => {
-      off();
-      clearTimeout(timer);
-    };
+    if (!filesOnly) return reloadOnChange(scm);
   });
 
   async function commit(o: { push?: boolean; amend?: boolean; all?: boolean } = {}) {
-    if (!s) return;
-    const r = await scm.commit(commitRequest(s, message, o));
-    if (r) {
-      message = '';
-      app.notify(gt('sc.committed', { sha: (r.commit ?? '').slice(0, 7) }));
-    }
+    await commitChanges(scm, { get: () => message, set: (text) => (message = text) }, o);
   }
 
   function commitMenu(e: MouseEvent) {

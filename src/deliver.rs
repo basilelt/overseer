@@ -898,6 +898,19 @@ fn trust_answer(screen: &[u8], prompt: &agents::StartupPrompt) -> Option<&'stati
     }
 }
 
+/// Whether the terminal shows a question instead of an agent that has finished.
+pub fn asks_something(t: &Term) -> bool {
+    question_on(&t.grid().ansi())
+}
+
+fn question_on(screen: &str) -> bool {
+    !crate::hold::empty_box(screen)
+        && (crate::hold::menu_open(screen)
+            || crate::hold::choice_open(screen)
+            || crate::hold::trust_open(screen)
+            || startup_answer(screen.as_bytes()).is_some())
+}
+
 fn startup_answer(screen: &[u8]) -> Option<&'static [u8]> {
     agents::AGENTS
         .iter()
@@ -1151,6 +1164,42 @@ mod tests {
         });
         let got = rx.recv_timeout(Duration::from_secs(5));
         assert_eq!(got, Ok((true, false, false, true)));
+    }
+
+    #[test]
+    fn a_question_is_told_from_an_agent_that_has_finished() {
+        let line = "─".repeat(40);
+        assert!(question_on(
+            "loading\nDo you trust the files in this folder?\n\n"
+        ));
+        assert!(question_on("Run rm -rf build?\n❯ 1. Yes\n  2. No\n"));
+        assert!(question_on(
+            "Do you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  up/down Navigate - enter Confirm\n"
+        ));
+        assert!(question_on(
+            "Do you trust the files in this folder? [y/N]\n> \n"
+        ));
+        for ask in [
+            "Do you want to proceed?\n> 1. Yes\n  2. Yes, always\n  3. No\n",
+            "Requesting permission for: ls\n  Yes, allow tool call\n> No, deny permission\n\n  esc Cancel\n",
+            "Select login method:\n│ > 1. Google OAuth │\n│   2. API key      │\n",
+        ] {
+            assert!(question_on(ask), "{ask}");
+        }
+        assert!(!question_on(
+            "The mail says:\n> it broke yesterday\nI fixed it.\n"
+        ));
+        assert!(!question_on("> fix it\n  and test it\nDone\n> \n"));
+        assert!(!question_on("tick\ntick\n"));
+        assert!(!question_on(
+            "Done\n\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-5 · 97% left\n"
+        ));
+        assert!(!question_on(&format!(
+            "❯ 1. Fix the login\n● Do you trust this input? It was not checked.\n{line}\n❯ \n{line}\n"
+        )));
+        assert!(!question_on(
+            "Do you trust the files in this folder?\nyes\nReading\nEditing\nTesting\nDone\n"
+        ));
     }
 
     #[test]

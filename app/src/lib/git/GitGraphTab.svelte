@@ -42,6 +42,8 @@
   let list: HTMLDivElement | undefined = $state();
   let canvas: HTMLCanvasElement | undefined = $state();
   let loader: GraphLoader | null = null;
+  let loadSeq = 0;
+  let treesSeq = 0;
   let showScm = $state(false);
   let phoneView = $state<'changes' | 'graph'>('changes');
   let trees = $state.raw<Worktree[]>([]);
@@ -68,12 +70,12 @@
 
   async function loadTrees() {
     if (!app.client) return;
-    try {
-      const d = await gitApi(app.client).worktrees(projectPath);
-      trees = d.worktrees.filter((w) => w.state !== 'missing');
-    } catch {
-      trees = [];
-    }
+    const n = ++treesSeq;
+    const next = await gitApi(app.client)
+      .worktrees(projectPath)
+      .then((d) => d.worktrees.filter((w) => w.state !== 'missing'))
+      .catch(() => []);
+    if (n === treesSeq) trees = next;
   }
 
   async function mergePick() {
@@ -105,29 +107,31 @@
   async function load(keep = false) {
     if (!app.client) return;
     const sha = commits[selected]?.sha;
+    const n = ++loadSeq;
     loading = !keep;
     error = null;
     try {
-      if (!loader || loader.project !== projectPath || loader.refs !== refs) {
-        loader = new GraphLoader(gitApi(app.client), projectPath, refs);
-        snap = await loader.load();
-      } else {
-        snap = await loader.reload();
-      }
+      const again = !!loader && loader.project === projectPath && loader.refs === refs;
+      const l = again && loader ? loader : (loader = new GraphLoader(gitApi(app.client), projectPath, refs));
+      const got = await (again ? l.reload() : l.load());
+      if (n !== loadSeq) return;
+      snap = got;
       if (keep && sha) selected = snap.commits.findIndex((c) => c.sha === sha);
     } catch (e) {
-      error = errorText(e);
+      if (n === loadSeq) error = errorText(e);
     } finally {
-      loading = false;
+      if (n === loadSeq) loading = false;
     }
   }
 
   async function more() {
-    if (!loader) return;
+    const l = loader;
+    if (!l) return;
     try {
-      snap = await loader.more();
+      const got = await l.more();
+      if (l === loader) snap = got;
     } catch (e) {
-      app.notify(errorText(e), 'error');
+      if (l === loader) app.notify(errorText(e), 'error');
     }
   }
 

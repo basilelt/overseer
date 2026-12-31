@@ -1306,6 +1306,32 @@ fn pending_items(reg: &Registry, wt: &str) -> Res<Vec<(Thread, Vec<Comment>)>> {
     Ok(out)
 }
 
+fn unsend(reg: &Registry, did: &str, items: &[(Thread, Vec<Comment>)]) -> Res<()> {
+    let tx = sql(reg.conn.unchecked_transaction())?;
+    sql(tx.execute("DELETE FROM review_deliveries WHERE id = ?1", [did]))?;
+    for (t, cs) in items {
+        for c in cs {
+            sql(tx.execute(
+                "UPDATE review_comments SET pending = 1 WHERE id = ?1",
+                [&c.id],
+            ))?;
+        }
+        let Some(mut now) = thread(reg, &t.id)
+            .ok()
+            .filter(|n| n.delivery_id.as_deref() == Some(did))
+        else {
+            continue;
+        };
+        if now.status == "sent" {
+            now.status = t.status.clone();
+        }
+        now.sent = t.sent;
+        now.delivery_id = t.delivery_id.clone();
+        save(reg, &now)?;
+    }
+    sql(tx.commit())
+}
+
 fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let kind = match b["kind"].as_str() {
         Some(k @ ("comment" | "request_changes" | "approve")) => k,
@@ -1314,7 +1340,6 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let body = b["body"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let mut tg = target_b(ctx, b)?;
     let reg = open(ctx)?;
-    let items = pending_items(&reg, &tg.worktree)?;
     let all = cached_lines(ctx);
     let via = linker(ctx, &tg.worktree, &all);
     if let Some(l) = via {
@@ -1322,6 +1347,17 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     }
     let now = crate::util::now_ms();
     let did = format!("rd-{}", ulid(now));
+    let task = task_of(ctx, &tg.worktree);
+    let busy = match &task {
+        Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
+        _ => None,
+    };
+    let sending = DELIVER.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = sql(rusqlite::Transaction::new_unchecked(
+        &reg.conn,
+        rusqlite::TransactionBehavior::Immediate,
+    ))?;
+    let items = pending_items(&reg, &tg.worktree)?;
     let fmt: Vec<deliver::Item> = items
         .iter()
         .map(|(t, cs)| deliver::Item {
@@ -1339,43 +1375,52 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
         .collect();
     let text = deliver::format(kind, &fmt, body);
     let ids: Vec<String> = items.iter().map(|(t, _)| t.id.clone()).collect();
-    let task = task_of(ctx, &tg.worktree);
-    let busy = match &task {
-        Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
-        _ => None,
-    };
-    if let (Some(t), Some(busy)) = (&task, &busy) {
+    let reject = || {
+        let (Some(t), Some(busy)) = (&task, &busy) else {
+            return Ok(());
+        };
         let testing =
             crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
-        if testing {
-            let back = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
-            if let Err((409, e)) = back {
-                return Err((409, e));
+        match testing {
+            true => {
+                crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy).map(drop)
             }
+            false => Ok(()),
         }
-    }
+    };
     if items.is_empty() && body.is_none() {
+        drop(tx);
+        reject()?;
         return Ok(json!({
             "delivery": {"id": did, "status": "none", "kind": kind, "target": null, "at": format_rfc3339(now), "threads": []},
             "threads": [], "text": "",
         }));
     }
-    sql(reg.conn.execute(
+    sql(tx.execute(
         "INSERT INTO review_deliveries (id, worktree, kind, status, target, reason, line_id, task_id, text, threads, created_ms, updated_ms)
          VALUES (?1, ?2, ?3, 'queued', NULL, 'waiting for the agent', ?4, ?5, ?6, ?7, ?8, ?8)",
         params![did, tg.worktree, kind, tg.line_id, task.as_ref().map(|t| t.id.clone()), text, json!(ids).to_string(), now],
     ))?;
-    for (mut t, _) in items {
-        sql(reg.conn.execute(
-            "UPDATE review_comments SET pending = 0, updated_ms = ?2 WHERE thread_id = ?1 AND pending = 1",
-            params![t.id, now],
-        ))?;
+    for (t, cs) in &items {
+        let mut t = t.clone();
+        for c in cs {
+            sql(tx.execute(
+                "UPDATE review_comments SET pending = 0, updated_ms = ?2 WHERE id = ?1",
+                params![c.id, now],
+            ))?;
+        }
         t.status = "sent".into();
         t.sent = true;
         t.delivery_id = Some(did.clone());
         t.updated_ms = now;
         save(&reg, &t)?;
     }
+    sql(tx.commit())?;
+    if let Err(e) = reject() {
+        unsend(&reg, &did, &items)?;
+        return Err(e);
+    }
+    drop(sending);
     QUEUE.push(crate::deliver::Job {
         id: did.clone(),
         target: tg.worktree.clone(),
