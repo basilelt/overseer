@@ -346,11 +346,13 @@ fn framed(screen: &str) -> Option<String> {
     let typed: String = lines[start + 1..end]
         .iter()
         .flat_map(|l| trim_box(l))
-        .filter(|c| !c.dim)
         .map(|c| c.c)
         .collect();
     let typed = typed.trim();
-    Some(typed.strip_prefix('❯').unwrap_or(typed).trim().to_string())
+    let typed = typed.strip_prefix('❯').unwrap_or(typed).trim();
+    // Maki writes in a light grey, so only its words tell its hint from a draft.
+    let hint = typed.starts_with("Ask maki to ") && typed.ends_with("...");
+    Some(if hint { "" } else { typed }.to_string())
 }
 
 pub fn input_text(screen: &str) -> Option<String> {
@@ -572,7 +574,12 @@ mod tests {
         assert_eq!(check("pi", &pi("\x1b[7m \x1b[0m")), (true, false));
         assert_eq!(check("pi", &pi("fix\nthis\x1b[7m \x1b[0m")), (false, false));
         assert_eq!(check("maki", &maki("")), (true, false));
-        assert_eq!(check("maki", &maki("fix")), (false, false));
+        let grey = |t: &str| maki(&format!("\x1b[38;5;250m{t}"));
+        assert_eq!(check("maki", &grey("half typed")), (false, false));
+        assert_eq!(
+            check("maki", &maki("Ask maki to \x1b[3mtidy up\x1b[0m...")),
+            (true, false)
+        );
         assert_eq!(check("pi", "no box here"), (false, true));
         assert_eq!(check("claude", &pi("")), (false, true));
     }
