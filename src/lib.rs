@@ -73,6 +73,7 @@ pub mod scanner;
 pub mod screen;
 pub mod session_tasks;
 pub mod shellenv;
+pub mod started;
 pub mod status;
 pub mod statusline;
 pub mod submodules;

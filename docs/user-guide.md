@@ -2505,8 +2505,9 @@ PR reviews") or, on the phone, More → PR reviews.
   (`cargo test`, `./gradlew build`), the pull request runs its own code as soon as that hook fires:
   the dialog says so for every pull request that changes more than text and pictures. When
   Overseer cannot check everything that the agent may start (too much code, a file that is too
-  large, a build tool it does not read, or `docker compose up` with a service that is built from
-  the repository), the dialog says that and lists every changed file. No dialog means that nothing
+  large, a command with a build tool that is not a plain formatter call such as `cargo fmt`, or
+  `docker compose up` with a service that is built from the repository), the dialog says that and
+  lists every changed file. No dialog means that nothing
   was found among the agent files and the code they start by name; it is no proof that the pull
   request cannot run code. Unless you let that run approve on its own, the agent still asks before
   it runs a command itself, but hooks and MCP servers start without asking.

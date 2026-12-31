@@ -1001,7 +1001,6 @@ fn what_a_hook_or_server_command_starts_is_named() {
         ("pre-commit run", ".pre-commit-config.yaml"),
         ("docker compose run --rm x", "compose.yaml"),
         ("mise run hook", "mise.toml"),
-        ("rake hook", "Rakefile"),
         ("npm run hook", ".npmrc"),
     ] {
         case(HOOKS, hook(command), vec![], target);
@@ -1144,6 +1143,11 @@ fn what_cannot_be_read_counts_as_not_checked() {
         (node.as_str(), large.as_str()),
         (&hook("bundle exec rake test"), "1\n"),
         (&hook("rake"), "1\n"),
+        (&hook("bundle exec rubocop"), "1\n"),
+        (&hook("rake hook"), "1\n"),
+        (&hook("env cargo fmt"), "1\n"),
+        (&hook("sh -c 'cargo fmt'"), "1\n"),
+        (&hook("cargo fmt $(cat list)"), "1\n"),
         (&hook("CP=1 java Main"), "1\n"),
         (&hook("node tools/x.js"), "execSync('java Main')\n"),
         (
@@ -1204,10 +1208,8 @@ fn what_cannot_be_read_counts_as_not_checked() {
     let found = found_after(&files, &["src/other.cs"]);
     assert!(found.files.is_empty() && found.complete);
     for (command, path, text) in [
-        ("bundle exec rubocop", "x", "1\n"),
         ("dotnet format && npm run pretty", "x", "1\n"),
         ("dotnet csharpier .", "x", "1\n"),
-        ("mix format", "x", "1\n"),
         ("java -jar /opt/google-java-format.jar -i x", "x", "1\n"),
         ("cargo fmt", "Cargo.toml", "[package]\nname=\"x\"\n"),
         (
@@ -1289,6 +1291,11 @@ fn what_cannot_be_read_counts_as_not_checked() {
             "{command}"
         );
     }
+    let format = hook("dotnet format");
+    let files = [(".claude/settings.json", format.as_str())];
+    let found = found_after(&files, &["src/app.csproj", "src/other.cs", "b/x.targets"]);
+    assert_eq!(found.files, ["b/x.targets", "src/app.csproj"]);
+    assert!(found.complete && !found.runs_project);
     let codex = "[mcp_servers.x]\ncommand = \"swift\"\ncwd = \"srv\"\nargs = [\"run\"]\n";
     let files = [(".codex/config.toml", codex)];
     assert!(!found_after(&files, &["src/other.cs"]).complete);
@@ -1338,6 +1345,7 @@ fn a_hook_that_runs_the_tests_or_build_names_the_changed_code() {
         ("make hook", "Makefile", "hook:\n\t$(CARGO) test\n"),
         ("just hook", "justfile", "hook:\n  @pytest -q\n"),
         ("rake test", "x", "1\n"),
+        ("mix format", "x", "1\n"),
         ("npx tsx --test", "x", "1\n"),
         ("python manage.py test", "x", "1\n"),
         ("cd x\",\"bash\":\"cd x\\ncargo test", "x", "1\n"),

@@ -1,5 +1,6 @@
 use crate::exec::run_stdin;
 use crate::github::{git, Res};
+use crate::started::{self, Kind, Started};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -34,6 +35,15 @@ const RUNNERS: &[Runner] = &[
     (&["bundle", "rubocop"], &["Gemfile", ".rubocop.yml"]),
     (&["mix"], &["mix.exs", ".formatter.exs"]),
     (&["dotnet"], &[".config/dotnet-tools.json"]),
+    (
+        &["cargo"],
+        &[
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            ".cargo/config.toml",
+            ".cargo/config",
+        ],
+    ),
     (&["mise"], &["mise.toml", ".mise.toml", ".config/mise.toml"]),
     (&["pre-commit"], &[".pre-commit-config.yaml"]),
     (&["lefthook"], &["lefthook.yml", ".lefthook.yml"]),
@@ -78,76 +88,6 @@ const WORK_IN: [&str; 6] = [
     "working_directory",
 ];
 const UNREAD: [&str; 4] = ["rb", "pl", "php", "lua"];
-// Tools whose projects are not followed: what they start counts as not checked.
-const UNREAD_TOOLS: [&str; 25] = [
-    "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
-    "bazel", "dart", "zig", "cabal", "stack", "nx", "turbo", "nix", "bundle", "hatch", "cmake",
-    "meson", "ninja", "rake",
-];
-// What these do with a listed tool starts no code of the project, apart from the files in RUNNERS.
-const HARMLESS: [(&str, &[&str]); 7] = [
-    ("dotnet", &["format", "csharpier"]),
-    ("swift", &["format"]),
-    ("dart", &["format"]),
-    ("mix", &["format"]),
-    ("zig", &["fmt"]),
-    ("hatch", &["fmt"]),
-    ("bundle", &["rubocop", "standardrb"]),
-];
-// Plain words too: they count only where a command stands.
-const WORDS: [&str; 8] = [
-    "swift", "mix", "dart", "stack", "bundle", "java", "nix", "ninja",
-];
-const PROJECT: [&str; 12] = [
-    "pytest", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "karma", "ctest",
-    "cypress", "unittest",
-];
-const OF_PROJECT: [(&[&str], &[&str]); 8] = [
-    (&["go"], &["test", "generate"]),
-    (&["bun", "deno", "playwright"], &["test"]),
-    (&["node", "tsx"], &["--test"]),
-    (
-        &["next", "nuxt", "astro", "gatsby"],
-        &["build", "dev", "start"],
-    ),
-    (&["docker", "podman", "buildx"], &["build", "bake"]),
-    (&["manage.py"], &["test", "runserver"]),
-    (&["rails"], &["test", "server", "runner"]),
-    (
-        &["cargo"],
-        &[
-            "build", "b", "check", "c", "test", "t", "clippy", "bench", "doc", "install", "nextest",
-        ],
-    ),
-];
-const STARTS: [&str; 9] = [
-    "exec",
-    "execSync",
-    "spawn",
-    "spawnSync",
-    "system",
-    "run",
-    "Popen",
-    "call",
-    "check_output",
-];
-const VERBS: [&str; 14] = [
-    "test",
-    "tests",
-    "lint",
-    "build",
-    "check",
-    "typecheck",
-    "compile",
-    "package",
-    "verify",
-    "install",
-    "publish",
-    "restore",
-    "clean",
-    "format",
-];
-const RUNS: [&str; 6] = ["run", "exec", "exec:java", "serve", "start", "dev"];
 const ASSETS: [&str; 30] = [
     "png",
     "jpg",
@@ -208,6 +148,7 @@ struct Tree {
     until: Option<Instant>,
     unread: Cell<bool>,
     project: Cell<bool>,
+    builds: Cell<bool>,
     entered: RefCell<HashSet<String>>,
 }
 
@@ -523,150 +464,7 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
     }
 }
 
-// `${DIR}` and `{{dir}}` stand for a word, and do not end the command.
-fn without_variables(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('{') {
-        let (before, after) = rest.split_at(at);
-        let inner = &after[..after.floor_char_boundary(80)];
-        let end = match (before.ends_with('$'), inner.starts_with("{{")) {
-            (true, _) => inner.find('}').map(|e| e + 1),
-            (_, true) => inner.find("}}").map(|e| e + 2),
-            _ => None,
-        };
-        out.push_str(before);
-        out.push(if end.is_some() { ' ' } else { '{' });
-        rest = &after[end.unwrap_or(1)..];
-    }
-    out + rest
-}
-
-fn is_verb(target: &str) -> bool {
-    let known = |p: &str| {
-        let first = p.split('-').next().unwrap_or(p);
-        VERBS.contains(&p) || ["test", "lint", "check", "type"].contains(&first)
-    };
-    target.split(':').any(known)
-}
-
-#[derive(Default, Debug, PartialEq)]
-struct Started {
-    unread: bool,
-    project: bool,
-}
-
-// Judges each command in `text` on its own. In doubt a listed tool starts something.
-// `CP=out exec java Main`
-fn leads(word: &str) -> bool {
-    let before = ["env", "exec", "time", "nice", "timeout", "sudo"];
-    word.contains('=') || before.contains(&word) || word.starts_with(|c: char| c.is_ascii_digit())
-}
-
-fn started_by(text: &str, code: bool) -> Started {
-    let quote = |c: char| "\"'`".contains(c);
-    let ends = |c: char| ";|&{}".contains(c) || (c == '\n' && !code);
-    let at = |t: &str| t.as_ptr() as usize - text.as_ptr() as usize;
-    let in_text = |t: &str| {
-        let before = text[..at(t)].bytes().rev().take(300);
-        let mut line = before.take_while(|b| *b != b'\n').peekable();
-        let mut blank = true;
-        line.peek().is_none()
-            || line.any(|b| {
-                blank &= b == b' ' || b == b'\t';
-                b"\"'`".contains(&b)
-            })
-            || (blank && text[at(t) + t.len()..].starts_with(' '))
-    };
-    // `spawn('jest'`, `run(["jest"` or `'jest --ci'`, and not one name in a list.
-    let called = |t: &str, next: Option<&&str>| {
-        let (before, after) = (&text[..at(t)], &text[at(t) + t.len()..]);
-        let words = after.starts_with(' ') && in_text(t);
-        let option = next.is_some_and(|n| n.starts_with('-') || is_verb(n) || RUNS.contains(n));
-        let call = before.strip_suffix(quote).map(str::trim_end);
-        let call = call.map(|b| b.strip_suffix('[').unwrap_or(b).trim_end());
-        let call = call.filter(|b| !b.ends_with("require(") && !b.ends_with("import("));
-        let call = call.map(|b| b.strip_suffix("args=").unwrap_or(b));
-        words || (option && in_text(t)) || call.is_some_and(|b| b.ends_with('('))
-    };
-    let started = |t: &str| {
-        let before = text[..at(t)].strip_suffix(quote).map(str::trim_end);
-        let before = before.and_then(|b| b.strip_suffix('['));
-        let before = before.or_else(|| text[..at(t)].strip_suffix(quote));
-        let call = before.and_then(|b| b.trim_end().strip_suffix('('));
-        call.is_some_and(|b| STARTS.iter().any(|s| b.ends_with(s)))
-    };
-    let mut out = Started::default();
-    for command in text.split(ends) {
-        let words = command.split(|c: char| !is_word(c) && c != ':');
-        let words = words.filter(|t| !t.is_empty() && ![":", "args"].contains(t));
-        let words: Vec<&str> = words.collect();
-        for (i, first) in words.iter().enumerate() {
-            let tool = first.rsplit('/').next().unwrap_or(first);
-            let tool = tool.strip_suffix(".bat").unwrap_or(tool);
-            let tool = tool.trim_start_matches(['@', '-', '+']);
-            // `$(CARGO) test` in a Makefile.
-            let shouted = !tool.chars().any(char::is_lowercase);
-            let tool = &if shouted {
-                tool.to_ascii_lowercase()
-            } else {
-                tool.into()
-            };
-            let tool = tool.as_str();
-            let reach = if code { 8 } else { 64 };
-            let rest = &words[i + 1..words.len().min(i + 1 + reach)];
-            let next = rest.first();
-            let known = OF_PROJECT.iter().filter(|(tools, _)| tools.contains(&tool));
-            if known
-                .flat_map(|(_, v)| v.iter())
-                .any(|v| rest.iter().take(6).any(|t| t == v))
-            {
-                out.project |= !code || called(first, next);
-            }
-            if PROJECT.contains(&tool) {
-                out.project |= !code || called(first, next);
-            }
-            if !UNREAD_TOOLS.contains(&tool) || (code && !in_text(first)) {
-                continue;
-            }
-            let does = next.is_some_and(|n| n.starts_with('-') || is_verb(n) || RUNS.contains(n));
-            let lead = || command[..at(first) - at(command)].split_whitespace();
-            let stands = match code {
-                true => started(first),
-                false => words[..i].last() == Some(&"command") || lead().all(leads),
-            };
-            if WORDS.contains(&tool) && !does && !stands {
-                continue;
-            }
-            let mut said = rest.iter().filter(|t| !t.starts_with('-') && **t != "exec");
-            let said = said.next();
-            let harmless = HARMLESS.iter().filter(|(t, _)| *t == tool);
-            let mut harmless = harmless.flat_map(|(_, w)| w.iter());
-            let version = ["--version", "-version", "-jar"];
-            if harmless.any(|w| Some(w) == said) || next.is_some_and(|n| version.contains(n)) {
-                continue;
-            }
-            let runs = rest
-                .iter()
-                .position(|t| RUNS.contains(t) || t.ends_with(":run"));
-            let target = runs.map(|r| rest.get(r + 1).is_some_and(|t| is_verb(t)));
-            let builds = target.unwrap_or_else(|| rest.iter().any(|t| is_verb(t)));
-            out.project |= builds;
-            out.unread |= !builds;
-        }
-    }
-    out
-}
-
 const COMPOSE: &str = "compose\0";
-
-fn composes(text: &str, code: bool) -> bool {
-    let commands = text.split(|c: char| ";|&{}".contains(c) || (c == '\n' && !code));
-    commands.filter(|c| c.contains("compose")).any(|c| {
-        let mut words = c.split(|c: char| !is_word(c));
-        words.any(|t| ["up", "run", "watch", "create", "build"].contains(&t))
-    })
-}
 
 // `args` may stand before `command` or far behind it.
 fn commands(v: &serde_json::Value, out: &mut String) {
@@ -1006,6 +804,46 @@ impl Tree {
         }
     }
 
+    // The commands of a file that start something which is not followed.
+    fn judge(&self, file: &str, raw: &str, followed: &str, words: &mut HashSet<String>) {
+        let name = file.rsplit('/').next().unwrap_or_default();
+        let kind = ext(file);
+        if name == "Cargo.toml" || name == "pyproject.toml" || kind == "lock" {
+            return;
+        }
+        let scripts = ["package.json", "deno.json", "deno.jsonc"].contains(&name);
+        let json = name.contains(".json").then(|| match scripts {
+            true => {
+                let lines = followed.lines().map(|l| match serde_json::from_str(l) {
+                    Ok(v) => started::json_lines(&v),
+                    Err(_) => l.to_string(),
+                });
+                lines.collect::<Vec<_>>().join("\n")
+            }
+            false => match serde_json::from_str(raw) {
+                Ok(v) => started::json_lines(&v),
+                Err(_) => without_rules(followed),
+            },
+        });
+        let shell = ["sh", "bash", "zsh"].contains(&kind.as_str());
+        let code = is_code(&kind) && !shell && json.is_none();
+        let text = json.as_deref().unwrap_or(followed);
+        if started::composes(text, code) {
+            words.insert(COMPOSE.into());
+        }
+        let data = ["yml", "yaml", "toml"].contains(&kind.as_str());
+        let kind = match (code, data) {
+            (true, _) => Kind::Code,
+            (_, true) => Kind::Data,
+            _ => Kind::Shell,
+        };
+        let found = Started::read(text, kind);
+        self.unread.set(self.unread.get() || found.unread);
+        self.project.set(self.project.get() || found.project);
+        let builds = text.contains("dotnet") && text.contains("format");
+        self.builds.set(self.builds.get() || builds);
+    }
+
     // What a config can start: the folders that are its program, and the files in them.
     fn started_in(
         &self,
@@ -1051,20 +889,11 @@ impl Tree {
                 self.at(&format!("{d}/{module}"), false, &mut named);
             }
         }
-        let shell = !code || ["sh", "bash", "zsh"].contains(&kind.as_str());
         let compose = file.contains("compose") && ["yml", "yaml"].contains(&kind.as_str());
         let more = ["build:", "include:", "extends:"];
         let compose = compose && words.contains(COMPOSE) && more.iter().any(|m| text.contains(m));
-        let plain = without_variables(&slashes);
-        if composes(&plain, !shell) {
-            words.insert(COMPOSE.into());
-        }
-        let found = started_by(&plain, !shell);
-        if found.unread || compose {
+        if compose {
             self.unread.set(true);
-        }
-        if found.project {
-            self.project.set(true);
         }
         let run = run_folders(&all);
         for d in &bases {
@@ -1383,13 +1212,14 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
             .collect();
         let texts = blobs(&tree, wt, &shas)?;
         let mut next = vec![];
-        let mut follow = |f: &str, text: &str, words: &mut HashSet<String>| {
+        let mut follow = |f: &str, raw: &str, words: &mut HashSet<String>| {
             if ["md", "mdc", "txt"].contains(&ext(f).as_str()) {
-                next.extend(tree.named_in(f, text));
+                next.extend(tree.named_in(f, raw));
                 return;
             }
             let entered = tree.entered.borrow().contains(f);
-            let text = followed(f, text, words, entered);
+            let text = followed(f, raw, words, entered);
+            tree.judge(f, raw, &text, words);
             let (dirs, started) = tree.started_in(f, &text, words);
             reached.started.extend(dirs);
             next.extend(tree.named_in(f, &text).into_iter().chain(started));
@@ -1431,6 +1261,14 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         let text = ["md", "txt"].contains(&ext.as_str()) || ASSETS.contains(&ext.as_str());
         runs_project && !text
     };
+    // `dotnet format` loads the projects, and they may run tasks of their own.
+    let builds = tree.builds.get();
+    let loads = |p: &str| {
+        let projects = [
+            "csproj", "fsproj", "vbproj", "props", "targets", "sln", "slnx", "rsp",
+        ];
+        builds && projects.contains(&ext(p).as_str())
+    };
     let from = match base {
         Some(b) => format!("refs/remotes/origin/{b}"),
         None => "refs/remotes/origin/HEAD".into(),
@@ -1440,7 +1278,9 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         match names(wt, &["diff", "--name-only", "--no-renames", "-z", &range]) {
             Ok(changed) => changed
                 .into_iter()
-                .filter(|p| !complete || is_config(p) || reached.holds(&tree, p) || used(p))
+                .filter(|p| {
+                    !complete || is_config(p) || reached.holds(&tree, p) || used(p) || loads(p)
+                })
                 .collect(),
             Err(_) => reached.seen.into_iter().collect(),
         };
