@@ -2386,10 +2386,14 @@ pub fn resume_workers() {
     }
 }
 
-pub fn on_daemon_start(state: &Path) {
+/// Before the daemon answers, so that nobody sees an extension between two versions.
+pub fn before_listening(state: &Path) {
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(state.to_path_buf());
     reap_orphans(state);
     settle_all(state);
+}
+
+pub fn on_daemon_start(state: &Path) {
     start_workers(state);
 }
 

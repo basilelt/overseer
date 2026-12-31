@@ -873,6 +873,38 @@ fn a_landed_task_moves_to_merged_and_its_agent_can_resume_it() {
 }
 
 #[test]
+fn a_queued_task_whose_worktree_takes_long_does_not_stop_the_board() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::new("slowstart", json!({"autoConcurrency": 1}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let (at, go) = (app.fx.base.join("at"), app.fx.base.join("go"));
+    let out = std::process::Command::new("git")
+        .args(["-C", &wt, "rev-parse", "--path-format=absolute"])
+        .args(["--git-path", "hooks"])
+        .output()
+        .unwrap();
+    let hooks = std::path::PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    let script = format!(
+        "#!/bin/sh\ntouch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+        at.display(),
+        go.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = json!({"title": "slow one", "project": wt, "status": "auto"});
+    let id = app.ok("POST", "/v1/tasks", task)["id"].clone();
+    wait(|| at.exists());
+    let t = app.ok("POST", "/v1/terms", json!({"cwd": wt, "agent": "claude"}));
+    let term = t["id"].as_str().unwrap().to_string();
+    wait_for(|| line_of(&app, &term));
+    assert_eq!(app.task(id.as_str().unwrap())["status"], "auto");
+    std::fs::write(&go, "").unwrap();
+    wait(|| app.task(id.as_str().unwrap())["status"] == "in_progress");
+}
+
+#[test]
 fn auto_runner_respects_concurrency_in_fifo_order() {
     let app = App::new("auto", json!({"autoConcurrency": 1}));
     let wt = app.fx.wt.to_string_lossy().into_owned();

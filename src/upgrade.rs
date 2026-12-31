@@ -455,15 +455,23 @@ mod unix {
         }
         let st = snapshot(p.epoch);
         let fds = fds(&st);
-        for &fd in &fds {
-            set_cloexec(fd, false);
-        }
         let failed = match write_state(&p.file, &st) {
             Err(e) => e,
             Ok(()) => {
                 crate::github::before_exec();
-                Command::new(&p.bin)
-                    .arg("daemon")
+                let passed = fds.clone();
+                let mut c = Command::new(&p.bin);
+                // Right before the exec: a program started once they pass on gets a copy too, and
+                // one that outlives this daemon would keep its lock.
+                unsafe {
+                    c.pre_exec(move || {
+                        for &fd in &passed {
+                            set_cloexec(fd, false);
+                        }
+                        Ok(())
+                    })
+                };
+                c.arg("daemon")
                     .args(daemon_args(std::env::args().skip(1)))
                     .arg("--takeover")
                     .arg(&p.file)
