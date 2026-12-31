@@ -1,10 +1,10 @@
 use serde_json::Value;
 
 // Tools whose projects are not followed: what they start counts as not checked.
-const UNREAD_TOOLS: [&str; 25] = [
+const UNREAD_TOOLS: [&str; 26] = [
     "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
     "bazel", "dart", "zig", "cabal", "stack", "nx", "turbo", "nix", "bundle", "hatch", "cmake",
-    "meson", "ninja", "rake",
+    "meson", "ninja", "rake", "poe",
 ];
 const TESTS: [&str; 13] = [
     "pytest", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "karma", "ctest",
@@ -36,7 +36,7 @@ const HARMLESS: [(&str, &[&str]); 7] = [
     ("cargo", &["fmt", "run", "r", "tree", "metadata"]),
     ("go", &["fmt", "vet", "run", "version"]),
 ];
-const VERSION: [&str; 3] = ["--version", "-version", "-V"];
+const VERSION: [&str; 2] = ["--version", "-version"];
 const OPTIONS: [&str; 24] = [
     "--",
     "--all",
@@ -67,7 +67,14 @@ const OPTIONS: [&str; 24] = [
 const WORDS: [&str; 9] = [
     "swift", "mix", "dart", "stack", "bundle", "java", "nix", "ninja", "go",
 ];
-const STARTS: [&str; 9] = [
+const STARTS: [&str; 17] = [
+    "ProcessBuilder",
+    "execa",
+    "execFile",
+    "execFileSync",
+    "Command",
+    "popen",
+    "Exec",
     "exec",
     "execSync",
     "spawn",
@@ -77,6 +84,7 @@ const STARTS: [&str; 9] = [
     "Popen",
     "call",
     "check_output",
+    "check_call",
 ];
 const VERBS: [&str; 14] = [
     "test",
@@ -96,9 +104,9 @@ const VERBS: [&str; 14] = [
 ];
 const RUNS: [&str; 6] = ["run", "exec", "exec:java", "serve", "start", "dev"];
 const FILTERS: [&str; 7] = ["head", "tail", "grep", "cat", "wc", "sort", "jq"];
-const ABOUT: [&str; 14] = [
+const ABOUT: [&str; 13] = [
     "name", "id", "type", "language", "version", "model", "matcher", "image", "key", "types",
-    "plugins", "extends", "keywords", "env",
+    "plugins", "extends", "keywords",
 ];
 const PROSE: [&str; 5] = ["description", "title", "prompt", "statusMessage", "$schema"];
 const RULES: [&str; 2] = ["permission", "permissions"];
@@ -197,9 +205,17 @@ impl Started {
 
     // A listed tool counts unless its whole line is made of forms that are known to be harmless.
     fn lines(&mut self, text: &str, data: bool) {
-        for line in text.replace("\\\r\n", " ").replace("\\\n", " ").lines() {
+        // What a function or a block says may be run by its caller.
+        let block = |l: &str| {
+            let ends = ["}", ")", "done", "fi", "esac"];
+            l.contains("()")
+                || l.contains("function ")
+                || (l.contains(['|', '>']) && ends.iter().any(|e| l.trim_start().starts_with(e)))
+        };
+        let echoes = !text.lines().any(block);
+        for line in logical_lines(text, data) {
             let line = line.trim();
-            let said = line.trim_start_matches(['@', '-']).starts_with("echo ");
+            let said = echoes && says(line.trim_start_matches(['@', '-']));
             let plain = !line.contains(['$', '`', '|', '&', ';', '<', '>']);
             if line.starts_with('#') || (said && plain) {
                 continue;
@@ -219,7 +235,8 @@ impl Started {
                     }
                 }
             }
-            if listed.is_empty() || (data && is_about(line)) || line_is_harmless(line, data) {
+            if listed.is_empty() || (data && is_about(line)) || line_is_harmless(line, data, echoes)
+            {
                 continue;
             }
             for (t, i) in listed {
@@ -246,21 +263,29 @@ impl Started {
                 continue;
             }
             let (before, after) = (&text[..at(first)], &text[at(first) + first.len()..]);
-            let mut line = before.bytes().rev().take(300).take_while(|b| *b != b'\n');
-            let mut blank = true;
-            let quoted = line.any(|b| {
-                blank &= b == b' ' || b == b'\t';
-                b"\"'`".contains(&b)
-            });
+            let line = &before[before.floor_char_boundary(before.len().saturating_sub(300))..];
+            let line = line.rsplit('\n').next().unwrap_or(line);
+            let quoted = line.contains(quote);
             for (mark, open) in marks.iter().zip(&mut open) {
                 *open ^= before[seen..].matches(mark).count() % 2 == 1;
             }
             seen = before.len();
-            let inside = quoted || open.contains(&true);
-            if !inside && !(blank && after.starts_with(' ')) {
+            let rest: Vec<&str> = near.clone().take(8).collect();
+            // No language has `cargo test` outside of a string or a comment.
+            let next = after.strip_prefix(' ').and_then(|_| rest.first());
+            let said = next.is_some_and(|n| {
+                n.starts_with('-') || is_verb(n) || RUNS.contains(n) || harmless(&t, n)
+            });
+            let comment = ["//", "#", "*", "/*"]
+                .iter()
+                .any(|c| line.trim_start().starts_with(c))
+                || line.contains(" // ")
+                || line.contains(" # ");
+            let bare = said && !comment && !WORDS.contains(&t.as_str());
+            let blank = line.trim().is_empty() && after.starts_with(' ');
+            if !quoted && !open.contains(&true) && !blank && !bare {
                 continue;
             }
-            let rest: Vec<&str> = near.clone().take(8).collect();
             if !listed {
                 self.project |= follows(&t, &rest);
                 continue;
@@ -269,20 +294,16 @@ impl Started {
             let imports = ["require(", "import(", "from", "import"];
             let before = &before[before.floor_char_boundary(before.len().saturating_sub(300))..];
             let list = before.rfind('[').filter(|i| !before[*i..].contains(']'));
-            let key = list.map(|i| {
-                before[..i]
-                    .trim_end()
-                    .trim_end_matches([':', '=', '"', '\''])
-            });
-            let about = after.starts_with(quote)
-                && key.is_some_and(|k| ABOUT.iter().any(|a| k.trim_end().ends_with(a)));
+            let key = list.map(|i| before[..i].trim_end_matches([':', '=', '"', '\'', ' ']));
+            let key = key.and_then(|k| k.rsplit(|c| !is_word(c)).next());
+            let about = after.starts_with(quote) && key.is_some_and(|k| ABOUT.contains(&k));
             // `println!("cargo:rerun-if-changed=x")` in a build script.
             let told = t == "cargo" && after.starts_with(':');
             if about || told || quote_at.is_some_and(|b| imports.iter().any(|i| b.ends_with(i))) {
                 continue;
             }
             let plain = WORDS.contains(&t.as_str());
-            if plain && !is_command(&t, quote_at, after, &rest) {
+            if plain && !is_command(&t, before, quote_at, after, &rest) {
                 continue;
             }
             if !literal_is_harmless(&t, first, before, after) {
@@ -293,7 +314,13 @@ impl Started {
 }
 
 // `spawn('java'`, `['java', '-cp'` or `'java Main'`, and not `t('stack')` or `['go', 'java']`.
-fn is_command(tool_name: &str, open: Option<&str>, after: &str, rest: &[&str]) -> bool {
+fn is_command(
+    tool_name: &str,
+    before: &str,
+    open: Option<&str>,
+    after: &str,
+    rest: &[&str],
+) -> bool {
     let next = rest.first().copied().unwrap_or_default();
     let option = next.starts_with('-') || is_verb(next) || RUNS.contains(&next);
     let option = option || harmless(tool_name, next) || GO.contains(&next);
@@ -311,11 +338,16 @@ fn is_command(tool_name: &str, open: Option<&str>, after: &str, rest: &[&str]) -
         });
         starts || (list.is_some() && more && !is_listed(&tool(next)))
     };
-    option || named || open.is_some_and(call)
+    // `'cd x && ninja'`
+    let joined = ["&&", "||", ";", "|"]
+        .iter()
+        .any(|j| before.trim_end().ends_with(j));
+    option || named || (joined && before.ends_with(' ')) || open.is_some_and(call)
 }
 
 // `'cargo fmt --all'`, or `'cargo', ['fmt'`.
 fn literal_is_harmless(tool: &str, first: &str, before: &str, after: &str) -> bool {
+    let after = &after[..after.floor_char_boundary(2_000)];
     let Some(quote) = before.chars().last().filter(|c| "\"'`".contains(*c)) else {
         return false;
     };
@@ -330,14 +362,19 @@ fn literal_is_harmless(tool: &str, first: &str, before: &str, after: &str) -> bo
         let ends = end.is_empty() || end.starts_with([',', ')', ']', ';', '}']);
         return ends
             && !inner.contains(['\n', '$', '{'])
-            && line_is_harmless(&format!("{tool}{inner}"), false);
+            && line_is_harmless(&format!("{tool}{inner}"), false, true);
     };
     let next = next.trim_start_matches([' ', '\n', '\t', ',', '[']);
     let word = next.strip_prefix(quote).and_then(|n| n.split_once(quote));
     let Some((word, rest)) = word.filter(|(w, _)| harmless(tool, w)) else {
         return false;
     };
-    let args = rest.split([']', ')']).next().unwrap_or_default();
+    if !rest.trim_start().is_empty() && !rest.trim_start().starts_with([',', ']', ')']) {
+        return false;
+    }
+    let Some((args, _)) = rest.split_once([']', ')']) else {
+        return false;
+    };
     let args: Vec<&str> = args.split([',', ' ', '\n', '\t']).collect();
     let args = args
         .iter()
@@ -352,6 +389,30 @@ fn options_are_known(word: &str, args: &[&str]) -> bool {
         let name = a.split('=').next().unwrap_or(a);
         !a.starts_with('-') || OPTIONS.contains(&name)
     })
+}
+
+// Lines as a shell joins them: after a single `\`, and never out of a comment.
+fn logical_lines(text: &str, data: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut open = false;
+    for line in text.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let slashes = line.len() - line.trim_end_matches('\\').len();
+        let folded = |l: &str| data && l.starts_with('-') && !l.starts_with("- ") && l != "---";
+        open |= !out.is_empty() && folded(line.trim_start());
+        let comment = !open && line.trim_start().starts_with('#');
+        let more = slashes % 2 == 1 && !comment;
+        let kept = if more { &line[..line.len() - 1] } else { line };
+        match out.last_mut().filter(|_| open) {
+            Some(last) => {
+                last.push(' ');
+                last.push_str(kept);
+            }
+            None => out.push(kept.into()),
+        }
+        open = more;
+    }
+    out
 }
 
 fn key_of(line: &str) -> Option<(&str, &str)> {
@@ -377,7 +438,7 @@ fn without_variables(text: &str) -> String {
         let (before, after) = rest.split_at(at);
         out.push_str(before);
         let close = |open: &str, close: &str| {
-            let inner = after.strip_prefix(open)?;
+            let inner = after[..after.floor_char_boundary(200)].strip_prefix(open)?;
             let inner = &inner[..inner.find(close)?];
             let plain = !inner.contains(['$', '`', '{', '}', '(', ';', '|', '&']);
             plain.then_some(open.len() + inner.len() + close.len())
@@ -410,7 +471,7 @@ fn mentions(text: &str) -> usize {
     parts.filter(|w| is_listed(&tool(w))).count()
 }
 
-fn line_is_harmless(line: &str, data: bool) -> bool {
+fn line_is_harmless(line: &str, data: bool, echoes: bool) -> bool {
     let mut line = line.trim();
     if let Some((_, value)) = key_of(line).filter(|_| data) {
         line = value;
@@ -420,6 +481,13 @@ fn line_is_harmless(line: &str, data: bool) -> bool {
         (data && !inner.contains(*q)).then_some(inner)
     });
     let line = whole.unwrap_or(line).trim_start_matches(['@', '-', '+']);
+    // `*.rs|*.toml) cargo fmt ;;`
+    let arm = line.split_once(") ").filter(|(p, _)| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_alphanumeric() || "*.|_-?".contains(c))
+    });
+    let line = arm.map_or(line, |(_, l)| l);
     let mut plain = without_variables(line);
     if mentions(&plain) != mentions(line) {
         return false;
@@ -443,15 +511,24 @@ fn line_is_harmless(line: &str, data: bool) -> bool {
         let parts: Vec<&str> = list.split('|').collect();
         let into = parts[1..].iter().all(|p| {
             let first = p.split_whitespace().next().unwrap_or_default();
-            FILTERS.contains(&first)
+            FILTERS.contains(&first) && !p.contains(['<', '>', '`', '$'])
         });
         parts
             .iter()
-            .all(|p| mentions(p) == 0 || (into && command_is_harmless(p)))
+            .all(|p| mentions(p) == 0 || (into && command_is_harmless(p, echoes)))
     })
 }
 
-fn command_is_harmless(command: &str) -> bool {
+// `echo "Run cargo test"`, and not `echo cargo test`: that is a command for someone else.
+fn says(command: &str) -> bool {
+    let first = command.strip_prefix("echo ").map(|t| {
+        let mut words = t.split(|c: char| c.is_whitespace() || "\"'\\".contains(c));
+        words.find(|w| !w.is_empty() && !w.starts_with('-'))
+    });
+    first.is_some_and(|w| !w.is_some_and(|w| is_listed(&tool(w))))
+}
+
+fn command_is_harmless(command: &str, echoes: bool) -> bool {
     let known = ["if", "then", "else", "do", "!"];
     let mut rest = command.trim();
     while let Some((_, after)) = rest.split_once(' ').filter(|(w, _)| known.contains(w)) {
@@ -460,7 +537,7 @@ fn command_is_harmless(command: &str) -> bool {
     if rest.contains(['`', '<', '>', '\\']) || rest.contains("$(") {
         return false;
     }
-    let said = ["echo ", "printf "].iter().any(|e| rest.starts_with(e));
+    let said = echoes && says(rest);
     let asks = ["command -v ", "which ", "type "];
     if said || asks.iter().any(|a| rest.starts_with(a)) {
         return true;
@@ -472,7 +549,11 @@ fn command_is_harmless(command: &str) -> bool {
         return false;
     };
     let bare = name.chars().all(|c| c.is_ascii_lowercase());
-    bare && mentions(command) == 1 && harmless(name, word) && options_are_known(word, args)
+    let version = VERSION.contains(word) && !args.is_empty();
+    bare && !version
+        && mentions(command) == 1
+        && harmless(name, word)
+        && options_are_known(word, args)
 }
 
 // The words of a command without substitution or open quotes.
@@ -513,28 +594,33 @@ fn one_line(v: &Value) -> String {
     all.join(" ")
 }
 
+// `Bash(cargo test:*)`
+fn is_rule(text: &str) -> bool {
+    let name = text.split_once('(').map_or("", |(name, _)| name);
+    let known = name.starts_with(char::is_uppercase) || name == "run_shell_command";
+    let plain = name.chars().all(|c| c.is_alphabetic() || c == '_');
+    known && plain && text.ends_with(')') && !text.contains([';', '{'])
+}
+
 fn walk(key: &str, v: &Value, out: &mut String) {
     match v {
         Value::String(s) => {
             let about = ABOUT.contains(&key) && !s.contains(char::is_whitespace);
-            let rule = s.split_once('(').is_some_and(|(name, _)| {
-                s.ends_with(')') && !name.is_empty() && name.chars().all(char::is_alphabetic)
-            });
-            if !PROSE.contains(&key) && !about && !rule {
+            if !PROSE.contains(&key) && !about && !is_rule(s) {
                 out.push_str(&format!("{s}\n"));
             }
         }
         Value::Array(all) => {
             let about = ABOUT.contains(&key);
             if all.iter().all(Value::is_string) && key != "args" && !about {
-                let lines = all.iter().filter(|a| !one_line(a).contains('('));
+                let lines = all.iter().filter(|a| !is_rule(&one_line(a)));
                 let lines: Vec<String> = lines.map(one_line).collect();
                 out.push_str(&format!("{}\n", lines.join(" ")));
             }
             all.iter().for_each(|v| walk(key, v, out));
         }
         Value::Object(o) => {
-            let started = v.get("command").is_some_and(|c| !c.is_null());
+            let started = v.get("command").is_some_and(|c| !one_line(c).is_empty());
             if RULES.contains(&key) && !started && !v.to_string().contains("\"command\"") {
                 return;
             }
@@ -554,7 +640,6 @@ fn walk(key: &str, v: &Value, out: &mut String) {
 
 // Whether `docker compose` starts or builds something.
 pub fn composes(text: &str, code: bool) -> bool {
-    let text = text.replace("\\\n", " ");
     let starts = |words: &[&str]| {
         let mut at = words
             .iter()
@@ -567,8 +652,8 @@ pub fn composes(text: &str, code: bool) -> bool {
         })
     };
     match code {
-        true => starts(&words(&text)),
-        false => text.lines().any(|l| starts(&words(l))),
+        true => starts(&words(text)),
+        false => logical_lines(text, false).iter().any(|l| starts(&words(l))),
     }
 }
 
@@ -576,10 +661,9 @@ pub fn composes(text: &str, code: bool) -> bool {
 mod tests {
     use super::*;
 
-    const HARMLESS_FORMS: [&str; 12] = [
+    const HARMLESS_FORMS: [&str; 11] = [
         "cargo fmt",
         "cargo fmt --all -- --check",
-        "cargo --version",
         "dotnet format",
         "dotnet csharpier .",
         "swift format -i a.swift",
@@ -610,6 +694,7 @@ mod tests {
                 "npx prettier . && {}; npx eslint .",
                 "# env {} $(",
                 "echo \"run {} first\"",
+                "*.rs|*.x) {} ;;",
                 "{} \\\n  a",
             ] {
                 let text = shape.replacen("{}", form, 1);
@@ -628,6 +713,8 @@ mod tests {
         assert!(!quiet("echo x; next build", Kind::Shell));
         assert!(quiet("spawn('cargo', ['fmt', '--all'])", Kind::Code));
         assert!(quiet("println!(\"cargo:rustc-cfg=x\");", Kind::Code));
+        assert!(quiet("// Run cargo test first\nx()", Kind::Code));
+        assert!(quiet("cargo --version && ctest --version", Kind::Shell));
         assert!(quiet("const a=['swift','java']; run(a)", Kind::Code));
         assert!(quiet("command -v cargo >/dev/null || exit 0", Kind::Shell));
     }
@@ -680,6 +767,8 @@ mod tests {
                 "{} > x.sh",
                 "{} < x",
                 "{} <<EOF",
+                "echo {}",
+                "echo '{}'",
                 "echo {} | sh",
                 "echo {} > x.sh",
                 "echo $({})",
@@ -757,6 +846,35 @@ mod tests {
             }
         }
         for text in [
+            "valid = [\"cargo\", \"test\"]",
+            "let s = r#\"\n  set -e; cargo test\n\"#;",
+            "// it`s\nrun(`\n  x; cargo test\n`)",
+            "x = 'cd a \\\n b; cargo test'",
+            "exec('cd x && ninja')",
+            "execFileSync('ninja')",
+            "execSync('cd srv && java com.x.Main')",
+            "subprocess.check_call([\"ninja\"])",
+            "exec.Command(\"java\", \"com.x.Main\")",
+            "run([\"go\", \"vet\" if q else \"test\"])",
+        ] {
+            assert!(!quiet(text, Kind::Code), "{text}");
+        }
+        let folded = "run: >\n  go vet\n  -vettool=./x\n  ./...";
+        assert!(!quiet(folded, Kind::Data));
+        for text in [
+            "ctest -V",
+            "mvn -V verify",
+            "cargo --version test",
+            "# see \\\ncargo test",
+            "echo x \\\\\ncargo test",
+            "echo \"cargo test\" | cat > x.sh",
+            "echo cargo test",
+            "echo -n \"cargo test\"",
+            "printf 'cargo test'",
+            "echo \"cd x && cargo test\" | sh",
+            "f() {\n  echo cargo test\n}\n$(f)",
+            "{\n  echo cargo test\n} | sh",
+            "for i in 1; do\n  echo cargo test\ndone > x.sh",
             "go vet -vettool=./x ./...",
             "go run -exec ./x ./cmd",
             "cargo fmt --config x",
@@ -765,6 +883,17 @@ mod tests {
         ] {
             assert!(!quiet(text, Kind::Shell), "{text}");
         }
+    }
+
+    #[test]
+    fn unclosed_forms_do_not_scan_the_rest_of_the_file_each_time() {
+        let start = std::time::Instant::now();
+        for unit in ["${", "{{", "'cargo','fmt' ", "'cargo fmt ", "['cargo'"] {
+            let text = format!("cargo fmt {}", unit.repeat(200_000 / unit.len()));
+            Started::read(&text, Kind::Shell);
+            Started::read(&text, Kind::Code);
+        }
+        assert!(start.elapsed().as_secs() < 30);
     }
 
     #[test]
@@ -783,6 +912,9 @@ mod tests {
             json!({"command": "cargo", "args": ["test"]}),
             json!({"args": ["run"], "command": "dotnet"}),
             json!({"x": {"command": ["dotnet", "run"]}}),
+            json!({"command": {"path": "dotnet", "args": ["run"]}}),
+            json!({"env": ["cargo", "test"]}),
+            json!({"bash": "f(){ cargo test; };(f)"}),
             json!({"bash": "cd x\ncargo test"}),
             json!({"run": ["java", "Main"]}),
             json!({"name": "cargo test"}),

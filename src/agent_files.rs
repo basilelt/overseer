@@ -452,7 +452,7 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
             tables.join("\n[")
         }
         n if n.ends_with(".rules") => String::new(),
-        n if n.contains(".json") => {
+        n if ext(n).starts_with("json") => {
             let mut out = unescaped(text);
             match serde_json::from_str(text) {
                 Ok(v) => commands(&v, &mut out),
@@ -812,7 +812,7 @@ impl Tree {
             return;
         }
         let scripts = ["package.json", "deno.json", "deno.jsonc"].contains(&name);
-        let json = name.contains(".json").then(|| match scripts {
+        let json = kind.starts_with("json").then(|| match scripts {
             true => {
                 let lines = followed.lines().map(|l| match serde_json::from_str(l) {
                     Ok(v) => started::json_lines(&v),
@@ -1267,7 +1267,9 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         let projects = [
             "csproj", "fsproj", "vbproj", "props", "targets", "sln", "slnx", "rsp",
         ];
-        builds && projects.contains(&ext(p).as_str())
+        let name = p.rsplit('/').next().unwrap_or(p).to_ascii_lowercase();
+        let restores = ["nuget.config", "global.json"].contains(&name.as_str());
+        builds && (restores || projects.contains(&ext(p).as_str()))
     };
     let from = match base {
         Some(b) => format!("refs/remotes/origin/{b}"),

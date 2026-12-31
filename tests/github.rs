@@ -1335,6 +1335,7 @@ fn a_hook_that_runs_the_tests_or_build_names_the_changed_code() {
         ),
         ("make", "Makefile", "all:\n\tcargo build\n"),
         ("sh tools/x.sh", "tools/x.sh", "set -e\ncargo test\n"),
+        ("sh tools/x.json.sh", "tools/x.json.sh", "cargo test\n"),
         (
             "sh tools/x.sh",
             "tools/x.sh",
