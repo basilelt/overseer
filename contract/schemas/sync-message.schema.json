@@ -51,6 +51,7 @@
         "kind": { "const": "ack" },
         "seq": { "type": "integer", "minimum": 0 },
         "resync": { "type": "boolean", "description": "API asks for a full snapshot." },
+        "resultAcks": { "type": "boolean", "description": "In reply to a hello: the API answers command_result frames that ask for it with command_saved." },
         "notice": { "type": "string", "description": "What to set when the station has no owner, another owner, or skipped lines." }
       },
       "required": ["kind", "seq"]
@@ -85,9 +86,18 @@
     {
       "properties": {
         "kind": { "const": "command_result" },
-        "command": { "$ref": "command.schema.json" }
+        "command": { "$ref": "command.schema.json" },
+        "ack": { "type": "boolean", "description": "Answer with command_saved once the result is stored." }
       },
       "required": ["kind", "command"]
+    },
+    {
+      "description": "API reply to a command_result with ack: the station stops sending it.",
+      "properties": {
+        "kind": { "const": "command_saved" },
+        "id": { "type": "string" }
+      },
+      "required": ["kind", "id"]
     }
   ]
 }

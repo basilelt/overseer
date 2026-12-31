@@ -902,6 +902,7 @@ fn a_confirmation_only_holds_for_the_id_that_was_shown() {
 fn an_install_that_fails_puts_the_earlier_version_and_its_data_back() {
     let app = App::new("ext-install-fails", json!({"autoConcurrency": 0}));
     installed(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
     let saved = with_data(&app);
     let origins = app.fx.state.join("extension-origins.json");
     std::fs::remove_file(&origins).unwrap();
@@ -913,6 +914,267 @@ fn an_install_that_fails_puts_the_earlier_version_and_its_data_back() {
         json!({"path": next, "replace": true, "keepData": false}),
     );
     assert_eq!(code, 500, "{v}");
+    let e = state_of(&app);
+    assert_eq!(
+        (&e["version"], &e["enabled"]),
+        (&json!("0.1.0"), &json!(true))
+    );
+    assert!(saved.is_file());
+}
+
+#[test]
+fn an_install_that_fails_with_nothing_to_replace_leaves_nothing() {
+    let app = App::new("ext-install-fresh", json!({"autoConcurrency": 0}));
+    let saved = with_data(&app);
+    std::fs::create_dir_all(app.fx.state.join("extension-origins.json/x")).unwrap();
+    let src = source(&app, "hello", |_| {});
+    let (code, v) = app.req(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": src, "replace": true, "keepData": false}),
+    );
+    assert_eq!(code, 500, "{v}");
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    assert!(saved.is_file());
+    let left = std::fs::read_dir(app.fx.base.join("home/.overseer/extensions")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn an_undo_cut_short_is_finished_with_the_data_the_origin_and_the_state() {
+    let mut app = App::new("ext-undo-cut", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    let on = app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    assert_eq!(on["enabled"], true);
+    let saved = with_data(&app);
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    let caps = std::fs::read_to_string(app.fx.state.join("extensions.json")).unwrap();
+    let caps: Value = serde_json::from_str(&caps).unwrap();
+    set_aside(&dir, &src, &caps["enabled"]["hello"]["capabilities"]);
+    std::fs::rename(dir.with_file_name(".replaced-hello/version"), &dir).unwrap();
+    std::fs::create_dir_all(dir.with_file_name(".installing-hello")).unwrap();
+    std::fs::write(app.fx.state.join("extension-origins.json"), "{}").unwrap();
+    std::fs::write(app.fx.state.join("extensions.json"), "{}").unwrap();
+    app.crash_and_restart();
+    let v = state_of(&app);
+    assert_eq!(
+        (&v["version"], &v["enabled"]),
+        (&json!("0.1.0"), &json!(true))
+    );
+    let from = std::fs::read_to_string(app.fx.state.join("extension-origins.json")).unwrap();
+    assert!(from.contains(&src), "{from}");
+    assert!(saved.is_file());
+    let left = std::fs::read_dir(dir.parent().unwrap()).unwrap();
+    assert_eq!(left.count(), 1);
+}
+
+/// What an install leaves when it is killed after it moved the version away.
+fn set_aside(dir: &Path, src: &str, enabled: &Value) {
+    let old = dir.with_file_name(".replaced-hello");
+    std::fs::create_dir(&old).unwrap();
+    let note = json!({"had": true, "origin": src, "enabled": enabled});
+    std::fs::write(old.join("undo.json"), note.to_string()).unwrap();
+    std::fs::rename(dir, old.join("version")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_data_of_a_replaced_extension_never_comes_back_to_another_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let app = App::new("ext-readonly-data", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    let list = app.fx.state.join("extension-data");
+    let cache = list.join("hello/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("first"), "x").unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let again = json!({"path": src, "replace": true, "keepData": false});
+    app.ok("POST", "/v1/extensions/install", again.clone());
+    assert!(!list.join(".replaced-hello").exists());
+    let saved = with_data(&app);
+    let origins = app.fx.state.join("extension-origins.json");
+    std::fs::remove_file(&origins).unwrap();
+    std::fs::create_dir_all(origins.join("x")).unwrap();
+    let (code, v) = app.req("POST", "/v1/extensions/install", again);
+    assert_eq!(code, 500, "{v}");
+    assert!(saved.is_file() && !cache.exists());
+}
+
+#[test]
+fn a_daemon_that_starts_leaves_an_install_that_runs_alone() {
+    let mut app = App::new("ext-install-lock", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    set_aside(&dir, &src, &Value::Null);
+    let lock = std::fs::File::create(app.fx.state.join("extensions.lock")).unwrap();
+    lock.lock().unwrap();
+    app.crash_and_restart();
+    assert!(dir.with_file_name(".replaced-hello/version").exists());
+    drop(lock);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !dir.exists() {
+        assert!(std::time::Instant::now() < end, "it is settled afterwards");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(state_of(&app)["version"], "0.1.0");
+}
+
+/// The daemon runs and an install by another process was killed after it moved everything away.
+fn cut_short(app: &App) -> (String, PathBuf) {
+    let src = installed(app);
+    let saved = with_data(app);
+    let list = app.fx.state.join("extension-data");
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    set_aside(&dir, &src, &Value::Null);
+    std::fs::rename(list.join("hello"), list.join(".replaced-hello")).unwrap();
+    (src, saved)
+}
+
+#[test]
+fn an_install_after_one_cut_short_asks_and_clears_as_if_it_had_not_run() {
+    let app = App::new("ext-cut-install", json!({"autoConcurrency": 0}));
+    let (_, saved) = cut_short(&app);
+    let other = source(&app, "other", |m| m["name"] = json!("Other"));
+    let (code, v) = app.req("POST", "/v1/extensions/install", json!({"path": other}));
+    assert_eq!((code, &v["replaces"]["data"]), (409, &json!(true)), "{v}");
+    assert!(saved.is_file());
+
+    let app = App::new("ext-cut-clear", json!({"autoConcurrency": 0}));
+    let (src, saved) = cut_short(&app);
+    app.ok(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": src, "replace": true, "keepData": false}),
+    );
+    assert!(!saved.exists());
+}
+
+#[test]
+fn removing_or_switching_an_extension_after_an_install_cut_short_holds() {
+    let mut app = App::new("ext-cut-remove", json!({"autoConcurrency": 0}));
+    let (_, saved) = cut_short(&app);
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    assert!(saved.is_file());
+    app.crash_and_restart();
+    assert_eq!(state_of(&app)["enabled"], true);
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    set_aside(&dir, "/x", &Value::Null);
+    app.ok("DELETE", "/v1/extensions/hello", Value::Null);
+    app.crash_and_restart();
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    assert!(!saved.exists());
+}
+
+#[test]
+fn a_version_set_aside_without_its_note_comes_back() {
+    let mut app = App::new("ext-no-note", json!({"autoConcurrency": 0}));
+    let (_, saved) = cut_short(&app);
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    let old = dir.with_file_name(".replaced-hello");
+    std::fs::write(old.join("undo.json"), "").unwrap();
+    let left = app.fx.state.join("extensions.tmp1");
+    std::fs::write(&left, "").unwrap();
+    app.crash_and_restart();
+    assert_eq!(state_of(&app)["version"], "0.1.0");
+    assert!(saved.is_file() && !old.exists() && !left.exists());
+    std::fs::write(dir.join("version"), "a file of the extension").unwrap();
+    std::fs::write(dir.join("undo.json"), "{}").unwrap();
+    std::fs::rename(&dir, &old).unwrap();
+    app.crash_and_restart();
+    assert_eq!(
+        state_of(&app)["version"],
+        "0.1.0",
+        "as an earlier Overseer left it"
+    );
+    assert!(dir.join("version").is_file());
+    std::fs::create_dir(&old).unwrap();
+    std::fs::copy(
+        dir.join("overseer-extension.json"),
+        old.join("overseer-extension.json"),
+    )
+    .unwrap();
+    std::fs::write(old.join("version"), "of the older one").unwrap();
+    app.crash_and_restart();
+    assert_eq!(state_of(&app)["version"], "0.1.0");
+    assert!(dir.is_dir() && !old.exists());
+}
+
+#[test]
+fn data_set_aside_without_a_note_or_a_version_leaves_no_other_extension_with_it() {
+    let mut app = App::new("ext-no-note-data", json!({"autoConcurrency": 0}));
+    let (_, saved) = cut_short(&app);
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    let old = dir.with_file_name(".replaced-hello");
+    std::fs::rename(old.join("version"), &dir).unwrap();
+    std::fs::write(old.join("undo.json"), "null").unwrap();
+    app.crash_and_restart();
+    assert_eq!(app.ok("GET", "/v1/extensions", Value::Null), json!([]));
+    assert!(saved.is_file() && !old.exists());
+    source(&app, "hello", |_| {});
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("undo.json"), "").unwrap();
+    std::fs::rename(app.fx.base.join("src-hello"), &dir).unwrap();
+    let list = app.fx.state.join("extension-data");
+    std::fs::rename(list.join("hello"), list.join(".replaced-hello")).unwrap();
+    // The data cannot come back: the undo stops there, and the new version is gone already.
+    std::fs::create_dir(list.join("hello")).unwrap();
+    let mode = |m| std::os::unix::fs::PermissionsExt::from_mode(m);
+    std::fs::set_permissions(&list, mode(0o555)).unwrap();
+    app.crash_and_restart();
+    std::fs::set_permissions(&list, mode(0o700)).unwrap();
+    assert!(!dir.exists());
+    let note = std::fs::read_to_string(old.join("undo.json")).unwrap();
+    assert_eq!(
+        note, r#"{"had":false}"#,
+        "the next undo goes on the same way"
+    );
+    app.crash_and_restart();
+    assert!(saved.is_file() && !old.exists());
+}
+
+#[test]
+fn of_two_installs_at_once_the_second_asks() {
+    let app = App::new("ext-two-at-once", json!({"autoConcurrency": 0}));
+    let from = [
+        source(&app, "one", |m| m["name"] = json!("One")),
+        source(&app, "two", |m| m["name"] = json!("Two")),
+    ];
+    for _ in 0..5 {
+        let mut codes: Vec<u16> = std::thread::scope(|s| {
+            let app = &app;
+            let run = |p| {
+                move || {
+                    app.req("POST", "/v1/extensions/install", json!({"path": p}))
+                        .0
+                }
+            };
+            let all = from.each_ref().map(|p| s.spawn(run(p)));
+            all.map(|t| t.join().unwrap()).to_vec()
+        });
+        codes.sort();
+        assert_eq!(codes, [201, 409]);
+        app.ok("DELETE", "/v1/extensions/hello", Value::Null);
+    }
+}
+
+#[test]
+fn an_install_cut_short_is_undone_when_the_daemon_starts() {
+    let mut app = App::new("ext-install-cut", json!({"autoConcurrency": 0}));
+    let src = installed(&app);
+    let saved = with_data(&app);
+    let list = app.fx.state.join("extension-data");
+    let dir = app.fx.base.join("home/.overseer/extensions/hello");
+    set_aside(&dir, &src, &Value::Null);
+    std::fs::rename(list.join("hello"), list.join(".replaced-hello")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    app.crash_and_restart();
     assert_eq!(state_of(&app)["version"], "0.1.0");
     assert!(saved.is_file());
+    assert_eq!(std::fs::read_dir(&list).unwrap().count(), 1);
+    app.ok(
+        "POST",
+        "/v1/extensions/install",
+        json!({"path": src, "replace": true, "keepData": false}),
+    );
+    assert!(!saved.exists() && !list.join(".replaced-hello").exists());
 }

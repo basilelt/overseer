@@ -3,13 +3,14 @@ use crate::plan::TaskPlan;
 use crate::usage::{Meter, Tokens};
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 500;
+const MAX_PASSED: usize = 50;
 const MAX_DIRS: usize = 256;
 const MAX_SWITCHES: usize = 50;
 
@@ -61,6 +62,8 @@ struct State {
     test_fails: HashMap<String, u32>,
     since_test: HashSet<String>,
     test_calls: HashSet<String>,
+    test_passed: VecDeque<(String, HashSet<String>)>,
+    refused: HashSet<String>,
     meter: Meter,
     spend: Spend,
     turn_model: Option<String>,
@@ -194,13 +197,7 @@ pub fn edit_stats(agent: &str, path: &Path) -> HashMap<String, (u32, u32)> {
 
 fn transcripts(path: &Path) -> Vec<std::path::PathBuf> {
     let mut files = vec![path.to_path_buf()];
-    if let Ok(rd) = std::fs::read_dir(crate::claude::subagents_dir(path)) {
-        files.extend(
-            rd.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "jsonl")),
-        );
-    }
+    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
     files
 }
 
@@ -291,8 +288,7 @@ thread_local! {
 
 pub fn spend(agent: &str, path: &Path) -> Option<Spend> {
     let mut out: Option<Spend> = None;
-    let mut files = vec![path.to_path_buf()];
-    sub_transcripts(&crate::claude::subagents_dir(path), 3, &mut files);
+    let files = transcripts(path);
     for (i, f) in files.iter().enumerate() {
         let Some(s) = with_state(agent, f, |st| st.spend.clone()) else {
             continue;
@@ -538,10 +534,10 @@ impl State {
     fn gemini(&mut self, v: &Value, ts: i64) {
         match v["type"].as_str() {
             Some("user") => match &v["content"] {
-                Value::String(s) => self.prompt(s),
+                Value::String(s) => self.prompt(s, 0, false),
                 Value::Array(a) => {
                     let t: Vec<&str> = a.iter().filter_map(|p| p["text"].as_str()).collect();
-                    self.prompt(&t.join("\n"))
+                    self.prompt(&t.join("\n"), 0, false)
                 }
                 _ => {}
             },
@@ -634,7 +630,7 @@ impl State {
                 let t = t.join("\n");
                 match v["role"].as_str() {
                     Some("user") => {
-                        self.prompt(&t);
+                        self.prompt(&t, 0, false);
                         if !t.trim().is_empty() {
                             self.last_prompt = Some(trunc(&t, 500));
                         }
@@ -703,9 +699,23 @@ impl State {
         }
     }
 
-    fn prompt(&mut self, s: &str) {
+    fn prompt(&mut self, s: &str, images: usize, human: bool) {
+        if crate::chat::starts_turn(s, images, human) {
+            self.tasks.next_prompt();
+            if crate::plan::finished(&self.todos) {
+                self.todos.clear();
+            }
+        }
+        self.first(s, human);
+    }
+
+    fn first(&mut self, s: &str, typed: bool) {
         if self.first_prompt.is_none() {
-            self.first_prompt = crate::naming::clean_prompt(s);
+            self.first_prompt = if typed {
+                crate::naming::clean_typed(s)
+            } else {
+                crate::naming::clean_prompt(s)
+            };
         }
     }
 
@@ -777,12 +787,15 @@ impl State {
 
     fn finish(&mut self, call: &str, failed: bool, ts: i64) {
         if self.test_calls.remove(call) {
+            let edited = std::mem::take(&mut self.since_test);
             if failed {
-                for p in &self.since_test {
-                    *self.test_fails.entry(p.clone()).or_default() += 1;
+                self.test_failed(edited);
+            } else if !edited.is_empty() {
+                self.test_passed.push_back((call.to_string(), edited));
+                if self.test_passed.len() > MAX_PASSED {
+                    self.test_passed.pop_front();
                 }
             }
-            self.since_test.clear();
         }
         for seq in self.calls.remove(call).unwrap_or_default() {
             if let Some(e) = seq
@@ -792,6 +805,31 @@ impl State {
                 e.state = if failed { "failed" } else { "done" };
                 e.at = ts;
             }
+        }
+    }
+
+    fn test_failed(&mut self, edited: HashSet<String>) {
+        for p in edited {
+            *self.test_fails.entry(p).or_default() += 1;
+        }
+    }
+
+    fn refuse(&mut self, call: &str, ts: i64) {
+        let of_call = |e: &&mut Entry| e.id.split(':').next() == Some(call);
+        let mut ended = false;
+        if !self.calls.contains_key(call) {
+            for e in self.entries.iter_mut().filter(of_call) {
+                e.state = "failed";
+                e.at = ts;
+                ended = true;
+            }
+            let run = self.test_passed.iter().position(|(c, _)| c == call);
+            if let Some((_, edited)) = run.and_then(|i| self.test_passed.remove(i)) {
+                self.test_failed(edited);
+            }
+        }
+        if !ended {
+            self.refused.insert(call.to_string());
         }
     }
 
@@ -818,25 +856,28 @@ impl State {
                     }
                 }
             }
-            Some("user") if v["isMeta"] != true => {
-                if let Some(s) = content.as_str() {
-                    self.prompt(s);
+            Some("attachment") => {
+                if let Some(p) = crate::chat::queued_prompt(v) {
+                    let human = crate::chat::typed(&v["attachment"]);
+                    let (text, images) = crate::chat::said(p, human);
+                    self.prompt(&text, images, human);
                 }
+            }
+            Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => {
+                let human = crate::chat::typed(v);
+                let (text, images) = crate::chat::said(content, human);
+                self.prompt(&text, images, human);
                 for c in content.as_array().into_iter().flatten() {
-                    match c["type"].as_str() {
-                        Some("tool_result") => {
-                            let call = c["tool_use_id"].as_str().unwrap_or("");
-                            let failed = c["is_error"] == true;
-                            if self.tasks.awaits(call) {
-                                let out = crate::chat::output_text(&c["content"]);
-                                if self.tasks.result(call, failed, &out) {
-                                    self.todos = self.tasks.items();
-                                }
+                    if c["type"] == "tool_result" {
+                        let call = c["tool_use_id"].as_str().unwrap_or("");
+                        let failed = c["is_error"] == true;
+                        if self.tasks.awaits(call) {
+                            let out = crate::chat::output_text(&c["content"]);
+                            if self.tasks.result(call, failed, &out) {
+                                self.todos = self.tasks.items();
                             }
-                            self.finish(call, failed, ts)
                         }
-                        Some("text") => self.prompt(c["text"].as_str().unwrap_or("")),
-                        _ => {}
+                        self.finish(call, failed, ts)
                     }
                 }
             }
@@ -901,14 +942,20 @@ impl State {
         let call = p["call_id"].as_str().unwrap_or("");
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
-            (Some("event_msg"), Some("user_message")) => {
-                self.prompt(p["message"].as_str().unwrap_or(""))
+            (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
+                if let Some(call) = crate::chat::codex_refused(p) {
+                    self.refuse(call, ts);
+                }
+                if let Some((text, images)) = crate::chat::codex_prompt(p) {
+                    self.prompt(&text, images.len(), false)
+                }
             }
+            (Some("event_msg"), Some("task_started")) => self.refused.clear(),
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
                     let t = c["text"].as_str().unwrap_or("");
                     match p["role"].as_str() {
-                        Some("user") => self.prompt(t),
+                        Some("user") => self.first(t, false),
                         Some("assistant") => self.text(t),
                         _ => {}
                     }
@@ -935,7 +982,8 @@ impl State {
                 n => self.push(call, call.into(), "other", n.unwrap_or("").into(), None, ts),
             },
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
-                self.finish(call, codex_failed(&p["output"]), ts)
+                let failed = self.refused.remove(call) || codex_failed(&p["output"]);
+                self.finish(call, failed, ts)
             }
             _ => {}
         }
@@ -1089,6 +1137,70 @@ mod tests {
         std::fs::write(&p2, s + &more).unwrap();
         let v = activity("claude", &p2, None).unwrap();
         assert_eq!(v["todos"], json!([{"text": "Old", "state": "pending"}]));
+    }
+
+    #[test]
+    fn a_finished_plan_ends_at_the_next_prompt() {
+        let d = tmp_dir("finished-plan");
+        let plan = |a: &str, b: &str| {
+            json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": format!("{a}{b}"), "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": a}, {"content": "Two", "status": b}]}}]}}).to_string() + "\n"
+        };
+        let say = |t: &str| {
+            json!({"type": "user", "message": {"role": "user", "content": t}}).to_string() + "\n"
+        };
+        let left = |name: &str, s: String| {
+            let p = d.join(name);
+            std::fs::write(&p, s).unwrap();
+            let v = activity("claude", &p, None).unwrap();
+            v["todos"].as_array().unwrap().len()
+        };
+        let done = say("Go") + &plan("completed", "completed");
+        assert_eq!(left("a.jsonl", done.clone()), 2);
+        let aside = say("<system-reminder>x</system-reminder>") + &say("[Request interrupted]");
+        assert_eq!(left("b.jsonl", done.clone() + &aside), 2);
+        let line = |v: Value| v.to_string() + "\n";
+        let typed = |content: Value| line(json!({"type": "user", "message": {"content": content}}));
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let hidden = typed(json!([
+            text("<system-reminder>x</system-reminder>"),
+            text("y")
+        ]));
+        assert_eq!(left("e.jsonl", done.clone() + &hidden), 2);
+        assert_eq!(
+            left("f.jsonl", done.clone() + &typed(json!([{"type": "image"}]))),
+            0
+        );
+        let quoted = json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": "[Request interrupted by user] shows twice"}});
+        assert_eq!(left("quoted.jsonl", done.clone() + &line(quoted)), 0);
+        let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        assert_eq!(left("g.jsonl", done.clone() + &line(summary)), 2);
+        let queued = |mode: &str, meta: bool| {
+            line(
+                json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": mode, "isMeta": meta, "prompt": "Next"}}),
+            )
+        };
+        assert_eq!(left("h.jsonl", done.clone() + &queued("prompt", false)), 0);
+        assert_eq!(left("i.jsonl", done.clone() + &queued("prompt", true)), 2);
+        assert_eq!(
+            left(
+                "j.jsonl",
+                done.clone() + &queued("task-notification", false)
+            ),
+            2
+        );
+        let origin = |t: &str, kind: &str| {
+            line(json!({"type": "user", "origin": {"kind": kind}, "message": {"content": t}}))
+        };
+        let html = "<ide_selection>x</ide_selection> <div> is misaligned";
+        assert_eq!(left("k.jsonl", done.clone() + &origin(html, "human")), 0);
+        assert_eq!(left("l.jsonl", done.clone() + &origin(html, "peer")), 2);
+        assert_eq!(
+            left("m.jsonl", done.clone() + &say("<div> is misaligned")),
+            0
+        );
+        assert_eq!(left("c.jsonl", done + &say("Next")), 0);
+        let open = say("Go") + &plan("completed", "pending") + &say("Next");
+        assert_eq!(left("d.jsonl", open), 2);
     }
 
     #[test]
@@ -1362,6 +1474,159 @@ mod tests {
     }
 
     #[test]
+    fn a_paginated_codex_file_gives_the_title_the_calls_and_the_end_of_a_plan() {
+        let dir = tmp_dir("codex-paginated");
+        let path = dir.join("t.jsonl");
+        let text = std::fs::read_to_string(fixture("../chat/codex-paginated.jsonl")).unwrap();
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let plan = json!({"plan": [{"step": "One", "status": "completed"}]}).to_string();
+        let plan = line(
+            "response_item",
+            json!({"type": "function_call", "call_id": "p", "name": "update_plan", "arguments": plan}),
+        );
+        std::fs::write(&path, format!("{text}{plan}")).unwrap();
+        let v = activity("codex", &path, None).unwrap();
+        assert_eq!(v["title"], "tidy the header");
+        assert_eq!(v["todos"].as_array().unwrap().len(), 1);
+        let states: Vec<_> = v["workLog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| &e["state"])
+            .collect();
+        assert_eq!(states, ["done", "done", "done", "failed"]);
+        let next = line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": "Next"}]}}),
+        );
+        std::fs::write(&path, format!("{text}{plan}{next}")).unwrap();
+        assert_eq!(activity("codex", &path, None).unwrap()["todos"], json!([]));
+    }
+
+    #[test]
+    fn a_codex_call_is_failed_whether_its_end_comes_before_or_after_its_output() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let call = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}),
+            )
+        };
+        let edit = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "custom_tool_call", "call_id": id, "name": "apply_patch", "input": "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch"}),
+            )
+        };
+        let out = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call_output", "call_id": id, "output": "text"}),
+            )
+        };
+        let failed = |id: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": "failed"}}),
+            )
+        };
+        let patch = |id: &str| {
+            line(
+                "event_msg",
+                json!({"type": "patch_apply_end", "call_id": id, "success": false}),
+            )
+        };
+        let dir = tmp_dir("codex-late");
+        let path = dir.join("t.jsonl");
+        let text = [
+            call("a"),
+            out("a"),
+            failed("a"),
+            call("b"),
+            failed("b"),
+            out("b"),
+            call("c"),
+            out("c"),
+            edit("d"),
+            patch("d"),
+            out("d"),
+            edit("e"),
+            out("e"),
+            patch("e"),
+        ];
+        std::fs::write(&path, text.concat()).unwrap();
+        let v = activity("codex", &path, None).unwrap();
+        let log = v["workLog"].as_array().unwrap();
+        let states: Vec<_> = log.iter().map(|e| e["state"].as_str().unwrap()).collect();
+        assert_eq!(states, ["failed", "failed", "done", "failed", "failed"]);
+    }
+
+    #[test]
+    fn a_codex_test_run_that_fails_after_its_first_output_is_read_since_then_and_counted() {
+        let line = |sec: u32, t: &str, p: Value| {
+            json!({"timestamp": ts(sec), "type": t, "payload": p}).to_string() + "\n"
+        };
+        let edit = json!({"type": "custom_tool_call", "call_id": "e", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: a.txt\n+x\n*** End Patch"});
+        let run = |id: &str, cmd: &str| json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": json!({"cmd": cmd}).to_string()});
+        let out =
+            |id: &str| json!({"type": "function_call_output", "call_id": id, "output": "text"});
+        let failed = |id: &str| json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": "failed"}});
+        let path = tmp_dir("codex-late-test").join("t.jsonl");
+        let mut text = [
+            line(1, "response_item", edit),
+            line(1, "response_item", out("e")),
+            line(2, "response_item", run("a", "make test")),
+            line(3, "response_item", out("a")),
+            line(4, "event_msg", failed("b")),
+            line(4, "event_msg", json!({"type": "task_started"})),
+            line(5, "response_item", run("b", "pnpm vitest")),
+            line(6, "response_item", out("b")),
+        ]
+        .concat();
+        std::fs::write(&path, &text).unwrap();
+        let since = |s: u32| {
+            let v = activity("codex", &path, parse_rfc3339(&ts(s))).unwrap();
+            let log = v["workLog"].as_array().unwrap();
+            log.iter()
+                .map(|e| format!("{} {}", e["id"], e["state"]).replace('"', ""))
+                .collect::<Vec<_>>()
+        };
+        let stats = || edit_stats("codex", &path).into_values().collect::<Vec<_>>();
+        assert_eq!(since(5), ["b done"], "an end in an earlier turn is dropped");
+        assert_eq!(stats(), [(1, 0)]);
+        text += &line(8, "event_msg", failed("a"));
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(since(6), ["a failed"]);
+        assert_eq!(stats(), [(1, 1)], "another run in between changes nothing");
+        text += &line(9, "event_msg", failed("a"));
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(stats(), [(1, 1)], "a run told to have failed twice");
+    }
+
+    #[test]
+    fn what_an_agent_tells_itself_in_a_tag_is_not_the_title() {
+        let dir = tmp_dir("naming-tags");
+        let path = dir.join("t.jsonl");
+        let typed = "<task>fix the login</task>";
+        for own in ["codex_internal_context", "realtime_delegation"] {
+            let own = format!("<{own}>\nContinue\n</{own}>");
+            let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": own}]}});
+            let event =
+                json!({"type": "event_msg", "payload": {"type": "user_message", "message": own}});
+            std::fs::write(&path, format!("{item}\n{event}\n")).unwrap();
+            let v = activity("codex", &path, None).unwrap();
+            assert_eq!((&v["title"], &v["goal"]), (&Value::Null, &Value::Null));
+        }
+        for (kind, title) in [("human", json!("fix the login")), ("peer", Value::Null)] {
+            let v =
+                json!({"type": "user", "origin": {"kind": kind}, "message": {"content": typed}});
+            let p = dir.join(kind);
+            std::fs::write(&p, format!("{v}\n")).unwrap();
+            assert_eq!(activity("claude", &p, None).unwrap()["title"], title);
+        }
+    }
+
+    #[test]
     fn title_from_a_heading_prompt_drops_markers_and_keeps_html_text() {
         let dir = tmp_dir("naming-heading");
         let path = dir.join("t.jsonl");
@@ -1473,6 +1738,19 @@ mod tests {
         assert_eq!(v["cost"], 20.5);
         assert_eq!(v["models"][0]["model"], "claude-opus-5-5");
         assert_eq!(v["model"], "claude-opus-5-5");
+    }
+
+    #[test]
+    fn files_edited_by_nested_sub_agents_are_touched_by_the_session() {
+        let d = tmp_dir("touched-nested");
+        let f = d.join("s.jsonl");
+        std::fs::write(&f, "").unwrap();
+        let wf = d.join("s").join("subagents").join("workflows").join("wf_1");
+        std::fs::create_dir_all(&wf).unwrap();
+        let edit = json!({"type": "assistant", "timestamp": "2026-10-29T10:01:00.000Z", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/w/deep.rs", "old_string": "a", "new_string": "b"}}]}});
+        std::fs::write(wf.join("agent-b.jsonl"), format!("{edit}\n")).unwrap();
+        assert_eq!(touched("claude", &f).0, ["/w/deep.rs"]);
     }
 
     #[test]

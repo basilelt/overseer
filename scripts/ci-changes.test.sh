@@ -30,6 +30,7 @@ expect "root markdown runs nothing" "" README.md
 expect "issue template runs nothing" "" .github/ISSUE_TEMPLATE/bug.yml
 expect "nested markdown runs nothing" "" sub/notes.md
 expect "daemon source" "rust app windows " src/main.rs
+expect "system monitor source runs its macOS tests" "rust app windows macos_procs " src/gpumon.rs
 expect "windows state folder check" "windows store_guard " scripts/windows-state-access.ps1
 expect "wire vocabulary shared by the daemon and the relay" "rust app windows " contract/wire.rs
 expect "app source" "app " app/src/main.ts

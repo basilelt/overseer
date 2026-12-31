@@ -277,16 +277,24 @@ impl App {
     }
 
     fn emit(&self, db: &Connection, ty: &str, data: Value) {
+        match self.record(db, ty, data) {
+            Ok(ev) => self.announce(ev),
+            Err(e) => eprintln!("overseer-api: cannot record event {ty}: {e}"),
+        }
+    }
+
+    fn record(&self, db: &Connection, ty: &str, data: Value) -> rusqlite::Result<Value> {
         let at = self.now();
-        let r = db.execute(
+        db.execute(
             "INSERT INTO events (type, at_ms, data) VALUES (?1, ?2, ?3)",
             params![ty, at, data.to_string()],
-        );
-        if let Err(e) = r {
-            eprintln!("overseer-api: cannot record event {ty}: {e}");
-            return;
-        }
-        let ev = json!({ "id": db.last_insert_rowid().to_string(), "type": ty, "at": rfc3339(at), "data": data });
+        )?;
+        Ok(
+            json!({ "id": db.last_insert_rowid().to_string(), "type": ty, "at": rfc3339(at), "data": data }),
+        )
+    }
+
+    fn announce(&self, ev: Value) {
         let _ = self.events.send(ev.clone());
         let _ = self.hooks.send(ev);
     }

@@ -995,6 +995,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let obj = b.as_object().ok_or_else(|| bad("JSON object expected"))?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        s.write_task(&t)?;
+    }
     let before = t.clone();
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let mut _spawn = None;
@@ -1583,7 +1586,26 @@ pub fn agent_env(task_id: &str, extra: Vec<(String, String)>) -> Vec<(String, St
     env
 }
 
+// The end of the agent's turn moves a task to In testing by itself; any other change was asked for.
+fn moved_during_review(before: &Task, now: &Task) -> bool {
+    now.status != before.status
+        && (before.status != status::IN_PROGRESS || now.status != status::IN_TESTING)
+}
+
+/// The agent already has the text by then, so a status changed meanwhile is kept, not refused.
+fn moved_while_told(reg: &Registry, before: &Task) -> Res<Option<Task>> {
+    let now = get(reg, &before.id)?;
+    let moved = moved_during_review(before, &now) && now.status != status::IN_PROGRESS;
+    Ok(moved.then_some(now))
+}
+
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
+    let busy = crate::proof::approving(id)?;
+    review_with(ctx, id, b, &busy)
+}
+
+/// The review itself, for a caller that already holds the task's review.
+pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approving) -> Res<Value> {
     let action = pick(b, "action", &["approve", "reject", "commit"], "")?;
     if action.is_empty() {
         return Err(bad("action required"));
@@ -1594,7 +1616,7 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .filter(|m| !m.is_empty());
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
-    let before = t.clone();
+    let mut before = t.clone();
     let mut out = json!({});
     match action {
         "reject" if t.from_session() => {
@@ -1607,20 +1629,39 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.status = status::IN_PROGRESS.into();
         }
         "approve" => {
-            if let Some(text) = pr_followup(
+            if let Some(mut text) = pr_followup(
                 b["merge"] == true,
                 b["approvePr"] == true,
                 crate::proof::count(ctx, id),
             ) {
-                let term = t.live_term().ok_or_else(|| {
+                let stopped = || {
                     (
                         409,
                         "the agent is not running; start the task again".to_string(),
                     )
-                })?;
+                };
+                t.live_term().ok_or_else(stopped)?;
+                if let Some(e) = crate::proof::publish_approved(ctx, id) {
+                    text.push_str(&format!(" The proof images are not published: {e}."));
+                    out["imageError"] = json!(e);
+                }
+                t = get(&reg, id)?;
+                if moved_during_review(&before, &t) {
+                    let how = match status::is_done(&t.status) {
+                        true => "ended",
+                        false => "was moved",
+                    };
+                    return Err((409, format!("the task {how} while its proof images were being published, so it was not approved")));
+                }
+                before = t.clone();
+                let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
                 crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
                     .map_err(|e| (500, e))?;
+                if let Some(now) = moved_while_told(&reg, &before)? {
+                    out["task"] = now.to_json(&ctx.config.station_id);
+                    return Ok(out);
+                }
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1631,6 +1672,10 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 if let Some(m) = m {
                     crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")
                         .map_err(|e| (500, e))?;
+                    if let Some(now) = moved_while_told(&reg, &before)? {
+                        out["task"] = now.to_json(&ctx.config.station_id);
+                        return Ok(out);
+                    }
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -1659,6 +1704,12 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 .and_then(|_| git_out(&wt, &["rev-parse", "HEAD"]))
                 .map_err(|e| (409, e))?;
             out["commit"] = json!(sha.trim());
+            t = get(&reg, id)?;
+            if moved_during_review(&before, &t) {
+                out["task"] = t.to_json(&ctx.config.station_id);
+                return Ok(out);
+            }
+            before = t.clone();
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
         }
@@ -2027,6 +2078,38 @@ mod tests {
             .0,
             404
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_changed_while_the_agent_is_told_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-told-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        let mut t = Task {
+            id: "K".into(),
+            title: "Job".into(),
+            project: dir.to_string_lossy().into_owned(),
+            status: status::IN_TESTING.into(),
+            agent: "claude".into(),
+            ..Default::default()
+        };
+        insert(&reg, &mut t, "st").unwrap();
+        let before = t.clone();
+        let mut to = |s: &str| {
+            t.status = s.into();
+            store(&reg, &mut t, "st").unwrap();
+            moved_while_told(&reg, &before).unwrap().map(|t| t.status)
+        };
+        assert_eq!(to(status::IN_TESTING), None);
+        assert_eq!(to(status::IN_PROGRESS), None, "the agent took the text");
+        assert_eq!(to(PENDING).as_deref(), Some(PENDING));
+        assert_eq!(to(COMPLETED).as_deref(), Some(COMPLETED));
+        drop(reg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

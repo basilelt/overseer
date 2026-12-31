@@ -1,10 +1,9 @@
 use crate::install::{hook_file, MARKER};
 use crate::sys::PermissionsExt;
-use crate::{actions, daemon, scan, Ctx};
+use crate::{actions, agents, daemon, scan, Ctx};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 
 pub struct Item {
     pub level: &'static str,
@@ -18,22 +17,6 @@ fn item(level: &'static str, name: &'static str, detail: impl Into<String>) -> I
         name,
         detail: detail.into(),
     }
-}
-
-fn version(cmd: &str) -> Option<String> {
-    let out = crate::exec::output_within(
-        Command::new(cmd).arg("--version"),
-        crate::exec::PROBE_TIMEOUT,
-    )
-    .ok()?;
-    out.status.success().then(|| {
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    })
 }
 
 fn hooks_check(path: &Path, events: &[&str]) -> (usize, usize) {
@@ -239,8 +222,13 @@ fn codex_trust_item(hooks: &Path, config: &Path, events: &[&str]) -> Item {
     }
 }
 
+// Doctor runs on slow, loaded machines too, where a CLI can take seconds to start.
+fn version(bin: &str) -> Option<String> {
+    agents::version_within(bin, crate::exec::PROBE_TIMEOUT)
+}
+
 fn agent_bin(id: &str) -> &'static str {
-    crate::agents::get(id).map_or("", |a| a.bin)
+    agents::get(id).map_or("", |a| a.bin)
 }
 
 pub fn run(ctx: &Ctx) -> Vec<Item> {
@@ -400,7 +388,16 @@ pub fn run(ctx: &Ctx) -> Vec<Item> {
         Ok(lines) => {
             let st = actions::status(ctx, &lines);
             let text = actions::status_line(&st);
-            out.push(item("ok", "lines", text.lines().next().unwrap_or_default()));
+            let level = if st["apiBehind"] == true {
+                "warn"
+            } else {
+                "ok"
+            };
+            out.push(item(
+                level,
+                "lines",
+                text.lines().next().unwrap_or_default(),
+            ));
             out.push(match actions::memory_line(&st) {
                 None => item("skip", "memory policy", "off (config memoryPolicy)"),
                 Some(m) if st["memoryPolicy"]["over"] == true => item("warn", "memory policy", m),

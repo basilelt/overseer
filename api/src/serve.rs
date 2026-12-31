@@ -38,7 +38,7 @@ impl Default for Limits {
 }
 
 // `eprintln!` panics once whatever reads stderr is gone.
-fn log(text: &str) {
+pub(crate) fn log(text: &str) {
     let _ = writeln!(std::io::stderr(), "overseer-api: {text}");
 }
 

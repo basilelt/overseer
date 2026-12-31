@@ -28,9 +28,10 @@
     if (!task) return;
     busy = action;
     try {
-      const updated = await app.api.reviewTask(task.id, action, undefined, action === 'approve' ? { approvePr, merge } : {});
-      replaceTask(updated);
+      const done = await app.api.reviewTask(task.id, action, undefined, action === 'approve' ? { approvePr, merge } : {});
+      replaceTask(done.task);
       app.notify(t('action.done', { action: t(`review.${action}` as Key) }));
+      if (done.imageError) app.notify(t('review.imagesNotPublished', { why: done.imageError }), 'error');
       onclose();
     } catch (e) {
       app.notify(errorText(e), 'error');

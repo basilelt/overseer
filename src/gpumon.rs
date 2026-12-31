@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gpu {
@@ -23,6 +25,8 @@ pub struct GpuProc {
 pub struct Reading {
     pub gpus: Vec<Gpu>,
     pub procs: Vec<GpuProc>,
+    /// The driver did not answer for some figures: they are the last known ones, or missing.
+    pub failed: bool,
 }
 
 impl Gpu {
@@ -95,18 +99,6 @@ impl Gpus {
         Gpus { backends }
     }
 
-    pub fn shared() -> &'static Mutex<Gpus> {
-        static SHARED: OnceLock<Mutex<Gpus>> = OnceLock::new();
-        SHARED.get_or_init(|| Mutex::new(Gpus::probe()))
-    }
-
-    pub fn read_shared() -> Reading {
-        Self::shared()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .read()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.backends.is_empty()
     }
@@ -115,13 +107,6 @@ impl Gpus {
         for b in &mut self.backends {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| b.release()));
         }
-    }
-
-    pub fn release_shared() {
-        Self::shared()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release()
     }
 
     pub fn read(&mut self) -> Reading {
@@ -133,6 +118,114 @@ impl Gpus {
             out.procs.extend(r.procs);
         }
         out
+    }
+}
+
+enum Ask {
+    Read,
+    Release,
+}
+
+/// How long the last figures stand in for a read that takes its time or fails.
+const KEEP: Duration = Duration::from_secs(10);
+
+struct Kept<T> {
+    last: Option<(Instant, T)>,
+    keep: Duration,
+}
+
+impl<T: Clone + Default> Kept<T> {
+    fn new(keep: Duration) -> Self {
+        Kept { last: None, keep }
+    }
+
+    fn note(&mut self, at: Instant, v: &T) {
+        self.last = Some((at, v.clone()));
+    }
+
+    fn recent(&self) -> T {
+        self.last
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < self.keep)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+}
+
+// Reads the GPUs on a thread of its own, so that a hung driver costs the GPU figures and nothing else.
+pub struct Reader {
+    ask: Sender<Ask>,
+    got: Receiver<Reading>,
+    asked: Option<Instant>,
+    kept: Kept<Reading>,
+}
+
+impl Reader {
+    pub fn new(make: impl FnOnce() -> Gpus + Send + 'static) -> Self {
+        let (ask, asks) = channel();
+        let (out, got) = channel();
+        let _ = std::thread::Builder::new()
+            .name("gpumon".into())
+            .spawn(move || {
+                let mut gpus = make();
+                for a in asks {
+                    match a {
+                        Ask::Read => {
+                            if out.send(gpus.read()).is_err() {
+                                return;
+                            }
+                        }
+                        Ask::Release => gpus.release(),
+                    }
+                }
+            });
+        Reader {
+            ask,
+            got,
+            asked: None,
+            kept: Kept::new(KEEP),
+        }
+    }
+
+    pub fn read(&mut self, wait: Duration) -> Reading {
+        if let Some(at) = self.asked {
+            match self.got.try_recv() {
+                Ok(r) => {
+                    self.asked = None;
+                    if at.elapsed() < self.kept.keep {
+                        self.kept.note(at, &r);
+                        return r;
+                    }
+                }
+                Err(_) => return self.kept.recent(),
+            }
+        }
+        let at = Instant::now();
+        if self.ask.send(Ask::Read).is_err() {
+            return Reading::default();
+        }
+        match self.got.recv_timeout(wait) {
+            Ok(r) => {
+                self.kept.note(at, &r);
+                r
+            }
+            Err(_) => {
+                self.asked = Some(at);
+                self.kept.recent()
+            }
+        }
+    }
+
+    pub fn release(&self) {
+        let _ = self.ask.send(Ask::Release);
+    }
+
+    pub fn shared() -> std::sync::MutexGuard<'static, Reader> {
+        static SHARED: OnceLock<Mutex<Reader>> = OnceLock::new();
+        SHARED
+            .get_or_init(|| Mutex::new(Reader::new(Gpus::probe)))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -148,6 +241,46 @@ fn text(path: &Path) -> Option<String> {
 
 pub fn runtime_asleep(dev: &Path) -> bool {
     text(&dev.join("power/runtime_status")).as_deref() == Some("suspended")
+}
+
+/// A card with a screen on stays awake whatever its power setting says.
+fn drives_display(dev: &Path) -> bool {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
+    let says = |port: &Path, file, v| text(&port.join(file)).as_deref() == Some(v);
+    list(&dev.join("drm"))
+        .flat_map(|card| list(&card.path()))
+        .map(|port| port.path())
+        .any(|port| says(&port, "enabled", "enabled") && !says(&port, "dpms", "Off"))
+}
+
+const REST: Duration = Duration::from_secs(30);
+
+// Reading a card counts as use and holds off its power saving, so an idle card that may
+// sleep is left alone for a while and keeps its last figures.
+struct Rests {
+    every: Duration,
+    last: Vec<Option<(Instant, Gpu)>>,
+}
+
+impl Rests {
+    fn new(cards: usize, every: Duration) -> Self {
+        Rests {
+            every,
+            last: vec![None; cards],
+        }
+    }
+
+    fn at_rest(&self, i: usize) -> Option<&Gpu> {
+        let (at, g) = self.last[i].as_ref()?;
+        (at.elapsed() < self.every).then_some(g)
+    }
+
+    fn note(&mut self, i: usize, dev: &Path, g: &Gpu) {
+        let idle = g.util.is_none_or(|u| u < 1.0);
+        let may_sleep =
+            text(&dev.join("power/control")).as_deref() == Some("auto") && !drives_display(dev);
+        self.last[i] = (idle && may_sleep).then(|| (Instant::now(), g.clone()));
+    }
 }
 
 pub fn nvidia_pci(root: &Path) -> Vec<PathBuf> {
@@ -177,6 +310,8 @@ pub fn open_nvidia(bus: &[String]) -> Option<Box<dyn Backend>> {
 }
 
 const RETRY_TICKS: u32 = 30;
+// By then the last known figures are gone too: a card that never answers must not keep the others awake.
+const GIVE_UP: u32 = 5;
 
 type Opener = Box<dyn FnMut(&[String]) -> Option<Box<dyn Backend>> + Send>;
 
@@ -186,19 +321,26 @@ pub struct Gated {
     inner: Option<Box<dyn Backend>>,
     open_set: Vec<usize>,
     wait: u32,
+    failed: u32,
     names: Vec<Option<String>>,
+    rests: Rests,
+    procs: Vec<GpuProc>,
 }
 
 impl Gated {
     pub fn new(devs: Vec<PathBuf>, open: Opener) -> Self {
         let names = vec![None; devs.len()];
+        let rests = Rests::new(devs.len(), REST);
         Gated {
+            rests,
             devs,
             open,
             inner: None,
             open_set: vec![],
             wait: 0,
+            failed: 0,
             names,
+            procs: vec![],
         }
     }
 
@@ -228,6 +370,18 @@ impl Backend for Gated {
         let awake: Vec<usize> = (0..self.devs.len())
             .filter(|&i| !runtime_asleep(&self.devs[i]))
             .collect();
+        // One handle reads every card and lists the processes of all, so the cards rest together.
+        let resting: Vec<Gpu> = awake
+            .iter()
+            .map(|&i| self.rests.at_rest(i).cloned())
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+        let (known, awake) = if resting.is_empty() {
+            (vec![], awake)
+        } else {
+            (awake, vec![])
+        };
+        let mut kept = resting.into_iter();
         if self.inner.is_some() && self.open_set != awake {
             self.inner = None;
             self.open_set.clear();
@@ -255,23 +409,38 @@ impl Backend for Gated {
             self.wait = RETRY_TICKS;
             inner = Reading::default();
         }
+        if self.inner.is_some() {
+            self.failed = if inner.failed { self.failed + 1 } else { 0 };
+        }
         for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
             g.id = format!("nvidia{i}");
             self.names[i] = Some(g.name.clone());
+            if self.failed == 0 || self.failed >= GIVE_UP {
+                self.rests.note(i, &self.devs[i], g);
+            }
+        }
+        if (0..self.devs.len()).all(|i| !awake.contains(&i) || self.rests.at_rest(i).is_some()) {
+            self.release();
         }
         let mut gpus = vec![];
         let mut live = inner.gpus.into_iter();
         for i in 0..self.devs.len() {
             if awake.contains(&i) {
                 gpus.extend(live.next());
+            } else if known.contains(&i) {
+                gpus.extend(kept.next());
             } else {
                 gpus.push(self.sleeping(i));
             }
         }
         gpus.extend(live);
+        if known.is_empty() {
+            self.procs = inner.procs;
+        }
         Reading {
             gpus,
-            procs: inner.procs,
+            procs: self.procs.clone(),
+            failed: inner.failed,
         }
     }
 
@@ -298,13 +467,25 @@ pub struct SysfsCard {
 
 pub struct Sysfs {
     pub cards: Vec<SysfsCard>,
+    rests: Rests,
+    busy: fn(&Path) -> std::io::Result<String>,
 }
 
 impl Sysfs {
     pub fn detect(root: &Path) -> Self {
+        let cards = Self::cards(root);
+        let rests = Rests::new(cards.len(), REST);
+        Sysfs {
+            cards,
+            rests,
+            busy: |p| std::fs::read_to_string(p),
+        }
+    }
+
+    fn cards(root: &Path) -> Vec<SysfsCard> {
         let mut cards = vec![];
         let Ok(rd) = std::fs::read_dir(root) else {
-            return Sysfs { cards };
+            return cards;
         };
         let mut names: Vec<(u32, String)> = rd
             .flatten()
@@ -332,16 +513,34 @@ impl Sysfs {
                 name,
             });
         }
-        Sysfs { cards }
+        cards
+    }
+}
+
+/// The load, or none when the card has no such figure.
+fn amd_load(read: std::io::Result<String>) -> Result<Option<f64>, ()> {
+    // Older cards have the file but answer EOPNOTSUPP or EINVAL each time.
+    const NEVER: [Option<i32>; 2] = [Some(95), Some(22)];
+    match read {
+        Ok(s) => s
+            .trim()
+            .parse()
+            .map(|v: u64| Some(v.min(100) as f64))
+            .map_err(drop),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if NEVER.contains(&e.raw_os_error()) => Ok(None),
+        Err(_) => Err(()),
     }
 }
 
 impl Backend for Sysfs {
     fn read(&mut self) -> Reading {
+        let (rests, busy) = (&mut self.rests, self.busy);
         let gpus = self
             .cards
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 let dev = c.dir.join("device");
                 if runtime_asleep(&dev) {
                     return Gpu {
@@ -353,9 +552,15 @@ impl Backend for Sysfs {
                         ..Gpu::default()
                     };
                 }
+                if let Some(g) = rests.at_rest(i) {
+                    return g.clone();
+                }
+                let mut failed = false;
                 let (util, used, total) = if c.vendor == "amd" {
+                    let busy = amd_load(busy(&dev.join("gpu_busy_percent")));
+                    failed = busy.is_err();
                     (
-                        num(&dev.join("gpu_busy_percent")).map(|v| v.min(100) as f64),
+                        busy.unwrap_or_default(),
                         num(&dev.join("mem_info_vram_used")),
                         num(&dev.join("mem_info_vram_total")),
                     )
@@ -368,7 +573,7 @@ impl Backend for Sysfs {
                         total,
                     )
                 };
-                Gpu {
+                let g = Gpu {
                     id: c.id.clone(),
                     vendor: c.vendor,
                     name: c.name.clone(),
@@ -376,12 +581,17 @@ impl Backend for Sysfs {
                     vram_used: used,
                     vram_total: total,
                     asleep: false,
+                };
+                if !failed {
+                    rests.note(i, &dev, &g);
                 }
+                g
             })
             .collect();
         Reading {
             gpus,
             procs: vec![],
+            failed: false,
         }
     }
 }
@@ -426,25 +636,37 @@ pub fn parse_smi_procs(text: &str) -> Vec<GpuProc> {
     out
 }
 
+const TOOL_LIMIT: Duration = Duration::from_secs(5);
+
 pub struct Smi {
     bus: Vec<String>,
+    tool: PathBuf,
+    limit: Duration,
+    skip: u32,
+    skip_procs: u32,
+    kept: Kept<Vec<Gpu>>,
+    kept_procs: Kept<Vec<GpuProc>>,
 }
 
 impl Smi {
+    fn new(bus: &[String], tool: PathBuf, limit: Duration) -> Self {
+        Smi {
+            bus: bus.to_vec(),
+            tool,
+            limit,
+            skip: 0,
+            skip_procs: 0,
+            kept: Kept::new(KEEP),
+            kept_procs: Kept::new(KEEP),
+        }
+    }
+
     fn run(&self, args: &[&str]) -> Option<String> {
-        let mut c = std::process::Command::new("nvidia-smi");
+        let mut c = std::process::Command::new(&self.tool);
         if !self.bus.is_empty() {
             c.arg("-i").arg(self.bus.join(","));
         }
-        let o = c
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        o.status
-            .success()
-            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        crate::exec::stdout_ok(c.args(args), self.limit)
     }
 
     fn gpus(&self) -> Vec<Gpu> {
@@ -457,23 +679,62 @@ impl Smi {
     }
 
     pub fn detect(bus: &[String]) -> Option<Self> {
-        let s = Smi { bus: bus.to_vec() };
+        let s = Smi::new(bus, "nvidia-smi".into(), TOOL_LIMIT);
         (!s.gpus().is_empty()).then_some(s)
+    }
+}
+
+impl Smi {
+    fn procs(&mut self) -> Vec<GpuProc> {
+        if self.skip_procs > 0 {
+            self.skip_procs -= 1;
+            return self.kept_procs.recent();
+        }
+        let at = Instant::now();
+        let Some(t) = self.run(&[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ]) else {
+            self.skip_procs = RETRY_TICKS;
+            return self.kept_procs.recent();
+        };
+        let procs = parse_smi_procs(&t);
+        self.kept_procs.note(at, &procs);
+        procs
     }
 }
 
 impl Backend for Smi {
     fn read(&mut self) -> Reading {
-        let procs = self
-            .run(&[
-                "--query-compute-apps=pid,used_memory",
-                "--format=csv,noheader,nounits",
-            ])
-            .map(|t| parse_smi_procs(&t))
-            .unwrap_or_default();
+        let mut gpus = vec![];
+        if self.skip > 0 {
+            self.skip -= 1;
+        } else {
+            let at = Instant::now();
+            gpus = self.gpus();
+            if gpus.is_empty() {
+                self.skip = RETRY_TICKS;
+            } else {
+                self.kept.note(at, &gpus);
+            }
+        }
+        if gpus.is_empty() {
+            gpus = self.kept.recent();
+            let procs = if gpus.is_empty() {
+                vec![]
+            } else {
+                self.kept_procs.recent()
+            };
+            return Reading {
+                failed: true,
+                gpus,
+                procs,
+            };
+        }
         Reading {
-            gpus: self.gpus(),
-            procs,
+            gpus,
+            procs: self.procs(),
+            failed: false,
         }
     }
 }
@@ -539,31 +800,63 @@ fn ioreg_vendor(class: &str, name: &str) -> &'static str {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub struct Ioreg;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub struct Ioreg {
+    tool: PathBuf,
+    limit: Duration,
+    skip: u32,
+    kept: Kept<Vec<Gpu>>,
+}
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Ioreg {
-    fn run() -> String {
-        std::process::Command::new("ioreg")
-            .args(["-r", "-d", "1", "-w0", "-c", "IOAccelerator"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default()
+    fn new(tool: PathBuf, limit: Duration) -> Self {
+        Ioreg {
+            tool,
+            limit,
+            skip: 0,
+            kept: Kept::new(KEEP),
+        }
     }
 
+    fn run(&self) -> Option<String> {
+        let mut c = std::process::Command::new(&self.tool);
+        c.args(["-r", "-d", "1", "-w0", "-c", "IOAccelerator"]);
+        crate::exec::stdout_ok(&mut c, self.limit)
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn detect() -> Option<Self> {
-        (!parse_ioreg(&Self::run()).is_empty()).then_some(Ioreg)
+        let m = Ioreg::new("ioreg".into(), TOOL_LIMIT);
+        (!parse_ioreg(&m.run()?).is_empty()).then_some(m)
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 impl Backend for Ioreg {
     fn read(&mut self) -> Reading {
+        let mut out = None;
+        let at = Instant::now();
+        if self.skip > 0 {
+            self.skip -= 1;
+        } else {
+            out = self.run();
+            if out.is_none() {
+                self.skip = RETRY_TICKS;
+            }
+        }
+        let failed = out.is_none();
+        let gpus = match out {
+            Some(t) => {
+                let gpus = parse_ioreg(&t);
+                self.kept.note(at, &gpus);
+                gpus
+            }
+            None => self.kept.recent(),
+        };
         Reading {
-            gpus: parse_ioreg(&Self::run()),
+            failed,
+            gpus,
             procs: vec![],
         }
     }
@@ -600,6 +893,8 @@ mod nvml {
     }
 
     const MEM_V2_VERSION: c_uint = (std::mem::size_of::<MemV2>() as c_uint) | (2 << 24);
+    // Not supported, no permission, function not found, version mismatch: asking again gives the same.
+    const NEVER: [c_int; 4] = [3, 4, 13, 25];
     const INSUFFICIENT_SIZE: c_int = 7;
 
     #[repr(C)]
@@ -626,6 +921,10 @@ mod nvml {
         h: *mut c_void,
         id: String,
         name: String,
+        util: Kept<Option<f64>>,
+        vram: Kept<Option<(u64, u64)>>,
+        compute: Kept<Option<Vec<ProcInfo>>>,
+        graphics: Kept<Option<Vec<ProcInfo>>>,
     }
 
     pub struct Nvml {
@@ -708,6 +1007,10 @@ mod nvml {
                         h,
                         id: format!("nvidia{i}"),
                         name: label,
+                        util: Kept::new(KEEP),
+                        vram: Kept::new(KEEP),
+                        compute: Kept::new(KEEP),
+                        graphics: Kept::new(KEEP),
                     });
                 }
             }
@@ -730,13 +1033,15 @@ mod nvml {
             })
         }
 
-        fn procs(f: Option<Procs>, h: *mut c_void) -> Vec<ProcInfo> {
-            let Some(f) = f else { return vec![] };
+        fn procs(f: Option<Procs>, h: *mut c_void) -> Option<Vec<ProcInfo>> {
+            let f = f?;
             fetch_procs(|n, buf| unsafe { f(h, n, buf) })
         }
     }
 
-    fn fetch_procs(mut call: impl FnMut(&mut c_uint, *mut ProcInfo) -> c_int) -> Vec<ProcInfo> {
+    fn fetch_procs(
+        mut call: impl FnMut(&mut c_uint, *mut ProcInfo) -> c_int,
+    ) -> Option<Vec<ProcInfo>> {
         let mut cap = 64usize;
         for _ in 0..4 {
             let mut buf = vec![ProcInfo::default(); cap];
@@ -744,13 +1049,13 @@ mod nvml {
             match call(&mut n, buf.as_mut_ptr()) {
                 0 => {
                     buf.truncate((n as usize).min(cap));
-                    return buf;
+                    return Some(buf);
                 }
                 INSUFFICIENT_SIZE => cap = ((n as usize).max(cap) + 16).min(65536),
-                _ => return vec![],
+                _ => return None,
             }
         }
-        vec![]
+        None
     }
 
     fn add_device_procs(out: &mut Vec<GpuProc>, lists: &[&[ProcInfo]]) {
@@ -776,34 +1081,64 @@ mod nvml {
         }
     }
 
+    /// The figure, or none when the card has no such figure.
+    fn answer<T>(code: c_int, v: T) -> Result<Option<T>, ()> {
+        match code {
+            0 => Ok(Some(v)),
+            c if NEVER.contains(&c) => Ok(None),
+            _ => Err(()),
+        }
+    }
+
     fn pick_mem(
         v2: Option<&dyn Fn(&mut MemV2) -> c_int>,
         v1: &dyn Fn(&mut Mem) -> c_int,
-    ) -> Option<(u64, u64)> {
+    ) -> Result<Option<(u64, u64)>, ()> {
         if let Some(f) = v2 {
             let mut m = MemV2 {
                 version: MEM_V2_VERSION,
                 ..MemV2::default()
             };
             if f(&mut m) == 0 {
-                return Some((m.used, m.total));
+                return Ok(Some((m.used, m.total)));
             }
         }
         let mut m = Mem::default();
-        (v1(&mut m) == 0).then_some((m.used, m.total))
+        let code = v1(&mut m);
+        answer(code, (m.used, m.total))
+    }
+
+    impl<T: Clone> Kept<Option<T>> {
+        /// The answer, or the last one while it is recent.
+        fn or_last(&mut self, at: Instant, r: Result<Option<T>, ()>) -> Option<T> {
+            match r {
+                Ok(v) => {
+                    self.note(at, &v);
+                    v
+                }
+                Err(()) => self.recent(),
+            }
+        }
     }
 
     impl Backend for Nvml {
         fn read(&mut self) -> Reading {
             let mut r = Reading::default();
-            for d in &self.devs {
+            for d in &mut self.devs {
+                let (at, h) = (Instant::now(), d.h);
                 let mut u = Util::default();
-                let util = (unsafe { (self.rates)(d.h, &mut u) } == 0).then_some(u.gpu as f64);
-                let v2 = self.mem2.map(|f| move |m: &mut MemV2| unsafe { f(d.h, m) });
+                let code = unsafe { (self.rates)(h, &mut u) };
+                let util = answer(code, u.gpu as f64);
+                let v2 = self.mem2.map(|f| move |m: &mut MemV2| unsafe { f(h, m) });
                 let mem = pick_mem(
                     v2.as_ref().map(|f| f as &dyn Fn(&mut MemV2) -> c_int),
-                    &|m| unsafe { (self.mem)(d.h, m) },
+                    &|m| unsafe { (self.mem)(h, m) },
                 );
+                let c = Self::procs(self.compute, h);
+                let g = Self::procs(self.graphics, h);
+                r.failed |= util.is_err() || mem.is_err();
+                let util = d.util.or_last(at, util);
+                let mem = d.vram.or_last(at, mem);
                 r.gpus.push(Gpu {
                     id: d.id.clone(),
                     vendor: "nvidia",
@@ -813,8 +1148,14 @@ mod nvml {
                     vram_total: mem.map(|m| m.1),
                     asleep: false,
                 });
-                let c = Self::procs(self.compute, d.h);
-                let g = Self::procs(self.graphics, d.h);
+                let c = d
+                    .compute
+                    .or_last(at, c.map(Some).ok_or(()))
+                    .unwrap_or_default();
+                let g = d
+                    .graphics
+                    .or_last(at, g.map(Some).ok_or(()))
+                    .unwrap_or_default();
                 add_device_procs(&mut r.procs, &[&c, &g]);
             }
             r
@@ -871,18 +1212,88 @@ mod nvml {
                 *n = want;
                 0
             });
-            assert_eq!(got.len(), 200);
+            assert_eq!(got.unwrap().len(), 200);
             assert_eq!(calls, 2);
         }
 
         #[test]
         fn other_errors_and_endless_growth_return_nothing() {
-            assert!(fetch_procs(|_, _| 3).is_empty());
+            assert!(fetch_procs(|_, _| 3).is_none());
             assert!(fetch_procs(|n, _| {
                 *n += 1;
                 INSUFFICIENT_SIZE
             })
-            .is_empty());
+            .is_none());
+        }
+
+        static BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+        fn rc() -> c_int {
+            BROKEN.load(std::sync::atomic::Ordering::SeqCst) as c_int
+        }
+
+        unsafe extern "C" fn rates(_: *mut c_void, u: *mut Util) -> c_int {
+            (*u).gpu = 7;
+            rc()
+        }
+
+        unsafe extern "C" fn memory(_: *mut c_void, m: *mut Mem) -> c_int {
+            (*m).used = 10;
+            (*m).total = 20;
+            rc()
+        }
+
+        unsafe extern "C" fn running(_: *mut c_void, n: *mut c_uint, p: *mut ProcInfo) -> c_int {
+            *n = 1;
+            *p = pi(42, 9);
+            rc()
+        }
+
+        #[test]
+        fn figures_outlive_a_library_that_returns_errors_for_a_while_only() {
+            let mut n = Nvml {
+                lib: unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW) },
+                devs: vec![Dev {
+                    h: std::ptr::null_mut(),
+                    id: "nvidia0".into(),
+                    name: "GTX".into(),
+                    util: Kept::new(KEEP),
+                    vram: Kept::new(KEEP),
+                    compute: Kept::new(KEEP),
+                    graphics: Kept::new(KEEP),
+                }],
+                rates,
+                mem: memory,
+                mem2: None,
+                compute: Some(running),
+                graphics: None,
+                shutdown: None,
+            };
+            let good = n.read();
+            let g = &good.gpus[0];
+            assert_eq!(
+                (g.util, g.vram_used, g.vram_total),
+                (Some(7.0), Some(10), Some(20))
+            );
+            assert_eq!((good.procs.len(), good.failed), (1, false));
+            BROKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+            let old = Reading {
+                failed: true,
+                ..good.clone()
+            };
+            assert_eq!((n.read(), n.read()), (old.clone(), old));
+            let d = &mut n.devs[0];
+            d.util.keep = Duration::ZERO;
+            d.vram.keep = Duration::ZERO;
+            d.compute.keep = Duration::ZERO;
+            let none = n.read();
+            let g = &none.gpus[0];
+            assert_eq!(
+                (g.util, g.vram_used, none.procs.len(), none.failed),
+                (None, None, 0, true)
+            );
+            BROKEN.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(n.read(), good);
         }
 
         #[test]
@@ -898,10 +1309,11 @@ mod nvml {
                 m.used = 1580;
                 0
             };
-            assert_eq!(pick_mem(Some(&v2), &v1), Some((1516, 4096)));
-            assert_eq!(pick_mem(None, &v1), Some((1580, 4096)));
-            assert_eq!(pick_mem(Some(&|_| 3), &v1), Some((1580, 4096)));
-            assert_eq!(pick_mem(Some(&|_| 3), &|_| 3), None);
+            assert_eq!(pick_mem(Some(&v2), &v1), Ok(Some((1516, 4096))));
+            assert_eq!(pick_mem(None, &v1), Ok(Some((1580, 4096))));
+            assert_eq!(pick_mem(Some(&|_| 3), &v1), Ok(Some((1580, 4096))));
+            assert_eq!(pick_mem(Some(&|_| 3), &|_| 3), Ok(None));
+            assert_eq!(pick_mem(Some(&|_| 3), &|_| 9), Err(()));
         }
     }
 }
@@ -1097,6 +1509,7 @@ mod tests {
                     ..Gpu::default()
                 }],
                 procs: vec![GpuProc { pid: 1, vram: 2 }],
+                failed: false,
             }
         }
     }
@@ -1198,6 +1611,7 @@ mod tests {
                     ..Gpu::default()
                 }],
                 procs: vec![],
+                failed: false,
             }
         }
     }
@@ -1258,6 +1672,7 @@ mod tests {
                     })
                     .collect(),
                 procs: vec![],
+                failed: false,
             }
         }
     }
@@ -1375,6 +1790,381 @@ mod tests {
             g.read();
         }
         assert_eq!(opened.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_idle_card_that_may_sleep_is_left_alone_for_a_while() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let r = tmp("gate-rest");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        let b = pci(&r, "0000:02:00.0", "0x10de\n", "0x030200\n", "active\n");
+        fs::write(a.join("power/control"), "auto\n").unwrap();
+        fs::write(b.join("power/control"), "on\n").unwrap();
+        let (mut g, opened, shut) = tracked_gate(vec![a.clone(), b]);
+        g.read();
+        g.read();
+        assert_eq!(opened.lock().unwrap().len(), 1, "a busy card is still read");
+
+        let c = pci(&r, "0000:03:00.0", "0x10de\n", "0x030200\n", "active\n");
+        fs::write(c.join("power/control"), "auto\n").unwrap();
+        let (mut g, opened, _) = tracked_gate(vec![a.clone(), c]);
+        g.open = idle_open(std::mem::replace(&mut g.open, Box::new(|_| None)));
+        g.read();
+        g.rests.last[1] = None;
+        let r2 = g.read();
+        assert_eq!((r2.gpus.len(), r2.procs.len()), (2, 1));
+        assert_eq!(
+            opened.lock().unwrap().len(),
+            2,
+            "both are read again together"
+        );
+        assert!(g.rests.last[1].is_some());
+
+        let (mut g, opened, shut2) = tracked_gate(vec![a.clone()]);
+        g.open = idle_open(std::mem::replace(&mut g.open, Box::new(|_| None)));
+        for _ in 0..5 {
+            let mut r = g.read();
+            let x = r.gpus.remove(0);
+            assert_eq!((x.util, x.asleep, x.vram_used), (Some(0.0), false, Some(1)));
+            assert_eq!(r.procs, [GpuProc { pid: 9, vram: 1 }]);
+        }
+        assert_eq!((opened.lock().unwrap().len(), shut2.load(SeqCst)), (1, 1));
+        fs::write(a.join("power/runtime_status"), "suspended\n").unwrap();
+        let r = g.read();
+        assert!(r.gpus[0].asleep && r.procs.is_empty());
+        fs::write(a.join("power/runtime_status"), "active\n").unwrap();
+        g.rests.every = Duration::ZERO;
+        g.read();
+        assert_eq!(opened.lock().unwrap().len(), 2);
+        assert_eq!(shut.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_failed_read_does_not_let_the_card_rest() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::Arc;
+        let r = tmp("gate-kept");
+        let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
+        fs::create_dir_all(a.join("power")).unwrap();
+        fs::write(a.join("power/control"), "auto\n").unwrap();
+        struct Failing(Arc<AtomicBool>, Option<f64>);
+        impl Backend for Failing {
+            fn read(&mut self) -> Reading {
+                Reading {
+                    gpus: vec![Gpu {
+                        util: self.1,
+                        ..Gpu::default()
+                    }],
+                    procs: vec![],
+                    failed: self.0.load(SeqCst),
+                }
+            }
+        }
+        for util in [Some(0.0), None] {
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = failing.clone();
+            let open: Opener =
+                Box::new(move |_| Some(Box::new(Failing(f.clone(), util)) as Box<dyn Backend>));
+            let mut g = Gated::new(vec![a.clone()], open);
+            for _ in 1..GIVE_UP {
+                assert!(g.read().failed);
+                assert!(g.rests.at_rest(0).is_none());
+            }
+            failing.store(false, SeqCst);
+            assert!(!g.read().failed);
+            assert!(g.rests.at_rest(0).is_some());
+            failing.store(true, SeqCst);
+            g.rests.last = vec![None];
+            for n in 1..=GIVE_UP {
+                assert!(g.read().failed);
+                assert_eq!(g.rests.at_rest(0).is_some(), n == GIVE_UP);
+            }
+            g.rests.last = vec![None];
+            g.read();
+            assert!(g.rests.at_rest(0).is_some());
+        }
+    }
+
+    struct Idle(Box<dyn Backend>);
+    impl Backend for Idle {
+        fn read(&mut self) -> Reading {
+            let mut r = self.0.read();
+            r.gpus.iter_mut().for_each(|g| g.util = Some(0.0));
+            r.procs = vec![GpuProc { pid: 9, vram: 1 }];
+            r
+        }
+    }
+
+    fn idle_open(mut real: Opener) -> Opener {
+        Box::new(move |bus| Some(Box::new(Idle(real(bus)?)) as Box<dyn Backend>))
+    }
+
+    #[test]
+    fn an_idle_amd_card_that_may_sleep_keeps_its_last_figures() {
+        let r = tmp("amd-rest");
+        let busy = r.join("card0/device/gpu_busy_percent");
+        card(
+            &r,
+            "card0",
+            "0x1002",
+            &[
+                ("device/power/control", "auto\n"),
+                ("device/gpu_busy_percent", "40\n"),
+                ("device/mem_info_vram_used", "5\n"),
+            ],
+        );
+        let mut s = Sysfs::detect(&r);
+        let mut read = |v: &str| {
+            fs::write(&busy, v).unwrap();
+            s.read().gpus.remove(0).util
+        };
+        assert_eq!((read(""), read("40\n")), (None, Some(40.0)));
+        assert_eq!(read("0\n"), Some(0.0));
+        assert_eq!(read("90\n"), Some(0.0));
+        s.rests.every = Duration::ZERO;
+        assert_eq!(s.read().gpus.remove(0).util, Some(90.0));
+        s.rests.every = REST;
+        for (busy, rests) in [
+            (
+                (|_| Err(std::io::Error::from_raw_os_error(95))) as fn(&Path) -> _,
+                true,
+            ),
+            (|_| Err(std::io::Error::from_raw_os_error(22)), true),
+            (|_| Err(std::io::Error::from_raw_os_error(2)), true),
+            (|_| Err(std::io::Error::from_raw_os_error(16)), false),
+            (|_| Err(std::io::Error::from_raw_os_error(1)), false),
+            (|_| Ok(String::new()), false),
+        ] {
+            s.rests.last = vec![None];
+            s.busy = busy;
+            assert_eq!(s.read().gpus[0].util, None);
+            assert_eq!(s.rests.at_rest(0).is_some(), rests);
+        }
+        s.busy = |p| fs::read_to_string(p);
+        fs::write(r.join("card0/device/power/control"), "on\n").unwrap();
+        s.rests.every = REST;
+        fs::write(&busy, "0\n").unwrap();
+        s.rests.last = vec![None];
+        s.read();
+        fs::write(&busy, "70\n").unwrap();
+        assert_eq!(s.read().gpus.remove(0).util, Some(70.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_nvidia_smi_is_stopped_and_not_started_again_at_once() {
+        let d = tmp("smi-hang");
+        let tool = d.join("nvidia-smi");
+        let runs = d.join("runs");
+        script(
+            &tool,
+            &format!("#!/bin/sh\necho x >> {}\nexec sleep 60\n", runs.display()),
+        );
+        let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
+        let start = Instant::now();
+        for _ in 0..RETRY_TICKS {
+            assert_eq!(
+                s.read(),
+                Reading {
+                    failed: true,
+                    ..Reading::default()
+                }
+            );
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_list_that_hangs_costs_no_gpu_figures_and_is_not_asked_again_at_once() {
+        let d = tmp("smi-procs-hang");
+        let tool = d.join("nvidia-smi");
+        let runs = d.join("runs");
+        script(
+            &tool,
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *compute*) echo x >> {}; exec sleep 60;; esac\necho '0, GTX, 5, 10, 20'\n",
+                runs.display()
+            ),
+        );
+        let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
+        for _ in 0..RETRY_TICKS {
+            assert_eq!(s.read().gpus.len(), 1);
+        }
+        assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    }
+
+    // Written by another process: a child forked meanwhile by another test would hold the file open and fail its start.
+    #[cfg(unix)]
+    fn script(path: &Path, body: &str) {
+        let done = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn figures_outlive_a_tool_that_stops_answering_for_a_while_only() {
+        let d = tmp("smi-kept");
+        let tool = d.join("nvidia-smi");
+        let broken = d.join("broken");
+        script(
+            &tool,
+            &format!(
+                "#!/bin/sh\n[ -e {} ] && exit 1\ncase \"$*\" in *compute*) echo '42, 10';; *) echo '0, GTX, 5, 10, 20';; esac\n",
+                broken.display()
+            ),
+        );
+        let mut s = Smi::new(&[], tool, Duration::from_secs(10));
+        let good = s.read();
+        assert_eq!((good.gpus.len(), good.procs.len()), (1, 1));
+        fs::write(&broken, "").unwrap();
+        for _ in 0..3 {
+            let old = s.read();
+            assert_eq!((&old.gpus, &old.procs), (&good.gpus, &good.procs));
+            assert!(old.failed && !good.failed);
+        }
+        s.kept.keep = Duration::ZERO;
+        assert_eq!(
+            s.read(),
+            Reading {
+                failed: true,
+                ..Reading::default()
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ioreg_figures_outlive_a_failing_ioreg_for_a_while_only() {
+        let d = tmp("ioreg-kept");
+        let (tool, broken, runs) = (d.join("ioreg"), d.join("broken"), d.join("runs"));
+        fs::write(d.join("out"), IOREG).unwrap();
+        script(
+            &tool,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {}\n[ -e {} ] && exit 1\ncat {}\n",
+                runs.display(),
+                broken.display(),
+                d.join("out").display()
+            ),
+        );
+        let mut m = Ioreg::new(tool, Duration::from_secs(10));
+        let good = m.read();
+        assert_eq!(good.gpus, parse_ioreg(IOREG));
+        assert!(!good.gpus.is_empty());
+        fs::write(&broken, "").unwrap();
+        for _ in 0..3 {
+            let old = m.read();
+            assert_eq!(old.gpus, good.gpus);
+            assert!(old.failed && !good.failed);
+        }
+        let asked = fs::read_to_string(&runs).unwrap();
+        assert_eq!(asked, "-r -d 1 -w0 -c IOAccelerator\n".repeat(2));
+        m.kept.keep = Duration::ZERO;
+        assert_eq!(
+            m.read(),
+            Reading {
+                failed: true,
+                ..Reading::default()
+            }
+        );
+        m.kept.keep = KEEP;
+        m.skip = 0;
+        fs::remove_file(&broken).unwrap();
+        assert_eq!(m.read(), good);
+    }
+
+    struct Steps(std::sync::mpsc::Receiver<f64>);
+
+    impl Backend for Steps {
+        fn read(&mut self) -> Reading {
+            Reading {
+                gpus: vec![Gpu {
+                    util: self.0.recv().ok(),
+                    ..Gpu::default()
+                }],
+                procs: vec![],
+                failed: false,
+            }
+        }
+    }
+
+    fn util(r: Reading) -> Option<f64> {
+        r.gpus.first().and_then(|g| g.util)
+    }
+
+    #[test]
+    fn a_slow_read_shows_the_last_figures_until_they_are_too_old() {
+        let (go, gate) = channel();
+        let mut r = Reader::new(move || Gpus::with(vec![Box::new(Steps(gate))]));
+        go.send(1.0).unwrap();
+        assert_eq!(util(r.read(Duration::from_secs(5))), Some(1.0));
+        assert_eq!(util(r.read(Duration::from_millis(1))), Some(1.0));
+        assert_eq!(util(r.read(Duration::from_millis(1))), Some(1.0));
+        r.kept.keep = Duration::ZERO;
+        assert_eq!(util(r.read(Duration::from_millis(1))), None);
+        go.send(2.0).unwrap();
+        go.send(3.0).unwrap();
+        let next = std::iter::repeat_with(|| util(r.read(Duration::from_secs(5))));
+        let next = next.inspect(|_| std::thread::sleep(Duration::from_millis(1)));
+        assert_eq!(next.take(5000).flatten().next(), Some(3.0));
+    }
+
+    #[test]
+    fn a_card_with_a_screen_on_is_read_every_time() {
+        let d = tmp("rest-screen");
+        fs::create_dir_all(d.join("power")).unwrap();
+        fs::write(d.join("power/control"), "auto\n").unwrap();
+        let port = d.join("drm/card0/card0-DP-1");
+        fs::create_dir_all(&port).unwrap();
+        fs::write(port.join("enabled"), "disabled\n").unwrap();
+        let mut rests = Rests::new(1, REST);
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_some());
+        fs::write(port.join("enabled"), "enabled\n").unwrap();
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_none());
+        fs::write(port.join("dpms"), "Off\n").unwrap();
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_some());
+    }
+
+    #[test]
+    fn a_stuck_driver_costs_one_short_wait_and_recovers() {
+        struct Stuck(std::sync::mpsc::Receiver<()>);
+        impl Backend for Stuck {
+            fn read(&mut self) -> Reading {
+                let _ = self.0.recv();
+                Reading {
+                    gpus: vec![Gpu::default()],
+                    procs: vec![],
+                    failed: false,
+                }
+            }
+        }
+        let (go, gate) = channel();
+        let mut r = Reader::new(move || Gpus::with(vec![Box::new(Stuck(gate))]));
+        let start = Instant::now();
+        for _ in 0..50 {
+            assert!(r.read(Duration::from_millis(100)).gpus.is_empty());
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(go);
+        let mut seen = false;
+        for _ in 0..200 {
+            seen |= !r.read(Duration::from_millis(50)).gpus.is_empty();
+            if seen {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(seen);
     }
 
     #[test]

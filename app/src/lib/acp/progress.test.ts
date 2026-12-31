@@ -94,6 +94,13 @@ describe('acpProgress with delegated children', () => {
     expect(p.running).toBe(1);
   });
 
+  it('drops sessions that ended before the last prompt', () => {
+    const kid = (id: string, state: string, updatedAt: number) => ({ acp: { id, agent: 'goose', name: 'goose', title: null, state, needsInput: false, createdAt: 1000, updatedAt }, depth: 1 });
+    const d = [kid('old', 'failed', 2000), kid('run', 'busy', 2000), kid('new', 'failed', 9000)] as unknown as Parameters<typeof acpProgress>[2];
+    const v = { ...EMPTY_VIEW, blocks: [{ id: 'u', seq: 1, kind: 'user' as const, text: 'go', at: 5000 }] };
+    expect(acpProgress(v, null, d).agents.map((a) => a.id)).toEqual(['acp:run', 'acp:new']);
+  });
+
   it('does not count a running agent once the session is idle', () => {
     const v = reduce(EMPTY_VIEW, [prompt(1), up(2, { sessionUpdate: 'tool_call', toolCallId: 'a', title: 'Task', kind: 'other', status: 'in_progress', rawInput: { subagent_type: 'Explore', description: 'Map it' } })]);
     expect(acpProgress(v, session({ state: 'busy' })).running).toBe(1);

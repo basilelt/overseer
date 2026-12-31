@@ -1,3 +1,4 @@
+import { mark } from './pastes';
 import type { ChatEntry, ChatPage, CustomCommand, ScreenText } from '../types';
 
 export const MOCK_SCREEN = [
@@ -45,6 +46,16 @@ export const MOCK_COMMANDS: CustomCommand[] = [
 
 function at(now: number, minutesAgo: number): string {
   return new Date(now - minutesAgo * 60_000).toISOString();
+}
+
+/** As the daemon shows a long message, which Claude receives as a paste. */
+export function folded(text: string): Pick<ChatEntry, 'text' | 'pastes'> {
+  const lines = text.replace(/\n$/, '').split('\n').length;
+  const bytes = new TextEncoder().encode(text);
+  if (lines <= 10 && bytes.length <= 800) return { text };
+  const CAP = 16 << 10;
+  const kept = new TextDecoder().decode(bytes.subarray(0, CAP), { stream: true });
+  return { text: mark(1, lines), pastes: [{ at: 0, lines, text: kept, truncated: bytes.length > CAP }] };
 }
 
 export function seedChat(now = Date.now()): ChatEntry[] {

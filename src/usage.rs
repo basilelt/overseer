@@ -1857,7 +1857,7 @@ pub fn init(state_dir: &Path, dirs: Dirs) {
 }
 
 fn demanded(s: &Shared, now: i64) -> bool {
-    s.demand_at > 0 && (now - s.demand_at < DEMAND_MS || crate::board::subscribers() > 0)
+    s.demand_at > 0 && (now - s.demand_at < DEMAND_MS || crate::board::clients() > 0)
 }
 
 pub fn tap_changed(state_dir: &Path, seen: &mut Option<std::time::SystemTime>) -> bool {
@@ -1975,7 +1975,7 @@ fn claude_limits_due(idx: &Index, tap: Option<&Limits>) -> bool {
         let Some(s) = g.as_ref() else { return false };
         (s.oauth_wanted_at, s.oauth_attempt_at, s.claude_dir.clone())
     };
-    let wanted = wanted_at > 0 && now - wanted_at < DEMAND_MS && crate::board::subscribers() > 0;
+    let wanted = wanted_at > 0 && now - wanted_at < DEMAND_MS && crate::board::clients() > 0;
     if !crate::claude_limits::due(
         wanted,
         now,

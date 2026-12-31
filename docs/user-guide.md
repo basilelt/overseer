@@ -222,8 +222,10 @@ connection and uses the new enrolment within 15 seconds. When `sync.json` is del
 The station id comes from `config.json`, and so does `owner`: set it to your API user name. `sync`
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
-deltas, last pushed lines): an outage is replayed from the outbox, a lost outbox costs one
-snapshot.
+deltas, last pushed lines): an outage is replayed from the outbox, which
+keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost, the current state is
+sent as one snapshot. While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
+station is not synced, since when if it was connected before, and how many updates wait.
 
 ### 3.5 Login (user token)
 
@@ -821,9 +823,11 @@ GET /v1/stations           # online, lastSeenAt, activeCount, memory, revoked
 ### 9.5 Sync WebSocket
 
 `GET /v1/stations/{id}/sync` (station token) carries `hello`/`ack`, `snapshot`/`delta`,
-`heartbeat`, `command`/`command_result` frames (`contract/schemas/sync-message.schema.json`). In
+`heartbeat`, `command`/`command_result`/`command_saved` frames (`contract/schemas/sync-message.schema.json`). In
 reply to each heartbeat the API also sends a `stations` frame: the other stations with their
 `lastSeenAt` and the open lines of this station's owner, which `sync` writes to `<state>/stations/` for the Board.
+A command is acknowledged once it is stored on the station and runs once, even when it is sent again;
+its result is sent again until the API has stored it.
 
 ### 9.6 Events
 
@@ -1503,9 +1507,13 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted
   again unless the set of shared files changes.
 - **Agent messaging**: agents only message tasks of their own project; a message to a task of
-  another project is refused (403, "belongs to another project"), and `list_tasks` lists the
-  agent's own project unless it names another. There is no switch for it (the old **Agents
+  another project is refused (403, "belongs to another project"). There is no switch for it (the old **Agents
   message each other** setting is gone: a stored value is dropped on upgrade).
+- **What an agent can reach**: with the MCP tools an agent reads the tasks, sessions, worktrees,
+  proof and review comments of its own project, and changes only its own task, the tasks it
+  created or delegated (in any project) and the review comments on its own worktree. Anything else
+  is refused (403, "Do not retry"). The Kanban organizer and the session configurator reach every
+  project, and so do the app, the CLI and an MCP server you configured yourself, which has no task.
 - **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
   installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
   you name, in its own worktree and in the caller's project, started at once; the same as
@@ -1897,7 +1905,10 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
   3 % CPU, 450 MB" (click to open it);
 - the top 10 processes by CPU or by memory.
 
-A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it.
+A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it. A card that may sleep, drives no screen and is awake but unused is read once every 30 s
+instead of every 2 s, so watching it does not keep it awake; its last figures stay on screen in between.
+An NVIDIA card without kernel modesetting does not say whether it drives a screen, so it counts as one that drives none. A driver
+or tool that stops answering or fails leaves the last GPU figures for 10 s, then none, and never delays the rest.
 
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU
@@ -1905,7 +1916,7 @@ is detected). The choice is remembered.
 
 It costs nothing when nobody looks: the daemon samples only while a client is watching (the
 panel polls every 2 s, the chip alone every 15 s, each poll keeps the sampler alive 5 s, so about 6 s of sampling
-per 15 s while the window is focused), and the
+per 15 s while the window is focused), the chip leaves the GPU alone while **GPU** and **VRAM** are both unticked (the System view still reads it while open, to list them), and the
 app stops polling when its window is hidden or not focused. Measured on Linux with ~80 processes,
 the sampler thread used 0.14 s of CPU per minute of sampling (0.2 % of one core, debug build).
 macOS reports no per-core CPU and no disk I/O; Windows daemons report nothing yet. The history
@@ -1913,6 +1924,7 @@ only covers the time something was watching.
 
 ```
 curl --unix-socket "$S" http://unix/v1/system | jq '.current | {cpu, mem}'
+curl --unix-socket "$S" 'http://unix/v1/system?gpu=0'
 curl -N --unix-socket "$S" http://unix/v1/system/stream
 ```
 
@@ -2038,6 +2050,11 @@ dir.
 The same server has two review tools (§14.8): `list_review_comments {status?, worktree?}` (default
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
+
+The tools send the caller's task id as `from` (in the query of a read, in the body of a change) and
+the daemon keeps the call to what that agent may reach (see **What an agent can reach** in
+section 14.2). Without `from` a request is not limited: `list_sessions`, `list_projects` and
+`list_layout` then cover every project.
 
 Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
 height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.
@@ -2383,7 +2400,9 @@ An agent shows that its change works by leaving evidence on its task. Two MCP to
   Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
   viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
 - `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
-  8 MB, which is how a screen recording is added.
+  8 MB, which is how a screen recording is added. The file must be in the task's worktree or the
+  temporary directory (`/tmp`, `TMPDIR`) and its content must match its extension; anything else is
+  refused with what to do instead (copy the file into the worktree).
 
 Each proof records its caption, note, the page address and the commit the task's worktree was at.
 They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
@@ -2397,12 +2416,17 @@ To put the pictures in the pull request too, turn on **Show visual proof images 
 in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
-can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+can read the repository can see them, and on a public repository that is everyone. The images are
+published when you approve with **Approve the PR** or **Merge the PR**, never when an agent only
+lists its proof. The images stay on that branch when you later delete the proof or the task; delete the branch to
 remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
 the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
 repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
-pushes nothing and shows a warning above the proof strip while the setting is on. If the push
-fails, or the repository is private, the agent still gets the text-only markdown, with the reason.
+pushes nothing and shows a warning above the proof strip while the setting is on. Publishing works in a
+temporary repository, never in yours, and gets 15 seconds: past that it is stopped and the approval goes through without the images. If the push
+fails or is stopped, or the repository is private, the instruction the agent gets says why and the
+markdown is text only; the app shows the same reason, and `list_proofs` repeats it until a later
+approval publishes them. Approving a task again while its approval is still running is refused.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
 64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
@@ -2411,13 +2435,18 @@ you open it. Proof is deleted with its task however the task goes, and proof of 
 longer exists, or leftover capture scratch older than 30 days, is swept (proof of a task that
 still exists is never swept). Errors tell the agent what to do: no browser found,
 nothing listening on that port (start the dev server first), the page did not finish loading, the
-file is too big.
+file is too big, or the browser cannot start its sandbox (a daemon run as root or in some containers):
+run the daemon as a normal user, or point `OVERSEER_PROOF_BROWSER` at a script that starts the
+browser with `--no-sandbox`.
+
+A browser installed as a snap (Ubuntu's Chromium) can only read and write its own folder, so its
+captures are made in `~/snap/<name>/common/` and moved to the state directory at once.
 
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
 `/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
-as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
-embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (embeds the published
+images when the setting is on; `imageError` says why some are missing) and `GET`/`PUT /v1/proofs/pr-images`
 (`{value}`).
 
 ### 14.8a PR reviews (GitHub)
@@ -2620,6 +2649,7 @@ choice is remembered per tab. Other agents always show the terminal.
   size and the "Fit" button.
 - **Messages**: your messages on the right; the agent's replies as Markdown with code blocks
   (copy button, highlighting loaded on demand); timestamps and the model. Thinking is hidden.
+  A long text pasted into Claude is folded to its first line; click it to read the rest.
 - **Select and copy**: message text, code blocks, tool output and sub-agent transcripts can be
   selected with the mouse (or a long-press on the phone) and copied with Cmd/Ctrl+C; buttons and
   chips stay out of the selection. Each message has a copy button next to its time (on hover on
@@ -2718,7 +2748,10 @@ chat tab.
 - **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
   is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
   agents first, then those that can run through `npx` or `uvx`, then the others with their install
-  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  command. An agent started through `npx` is the exact version this release of Overseer names, and
+  `npx` looks it up in a private directory under the state directory, so the project's npm
+  settings and packages are not used; the agent then starts in the folder you picked. To run another
+  version, install it yourself: an installed agent is used first. Pick the folder (it defaults to the selected session's folder or the current workspace)
   and an optional first message.
 - **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
   (click the bin twice).
