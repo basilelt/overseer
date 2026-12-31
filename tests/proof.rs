@@ -1082,39 +1082,30 @@ fn publishing_again_after_a_lost_marker_succeeds_and_concurrent_calls_agree() {
 
 #[test]
 fn a_proof_deleted_during_a_publish_stays_deleted() {
-    let d = tempfile_dir("proof-pr-race");
-    let (app, id, base, bare) = app_with_remote("proof-pr-race", &shooter(&d), true);
-    app.ok("PUT", "/v1/proofs/pr-images", json!({"value": true}));
-    let f = d.join("a.png");
-    std::fs::write(&f, b"x").unwrap();
-    let gone = app.ok("POST", &base, json!({"path": f, "name": "gone"}));
-    let kept = app.ok("POST", &base, json!({"path": f, "name": "kept"}));
-    let gone = gone["id"].as_str().unwrap();
-    let started = d.join("started");
-    let go = d.join("go");
-    script(
-        &bare.join("hooks"),
-        "pre-receive",
-        &format!(
-            "touch {}; while [ ! -e {} ]; do sleep 0.05; done",
-            started.display(),
-            go.display()
-        ),
+    let (app, id, d) = publishing_slowly("proof-pr-race");
+    let base = format!("/v1/tasks/{id}/proofs");
+    let kept = app.ok("GET", &base, Value::Null)["proofs"][0]["id"].clone();
+    let gone = app.ok(
+        "POST",
+        &base,
+        json!({"path": d.join("a.png"), "name": "gone"}),
     );
+    let gone = gone["id"].as_str().unwrap();
     std::thread::scope(|s| {
-        let publish = s.spawn(|| app.ok("GET", &format!("{base}?pr=1"), Value::Null));
-        while !started.exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let publish = s.spawn(|| approve(&app, &id));
+        common::wait(|| d.join("bin/git.on").exists());
         app.ok("DELETE", &format!("{base}/{gone}"), Value::Null);
-        std::fs::write(&go, "").unwrap();
-        let v = publish.join().unwrap();
-        assert_eq!(v["proofs"].as_array().unwrap().len(), 1, "{v}");
-        assert!(!v["markdown"].as_str().unwrap().contains("gone"), "{v}");
+        publish.join().unwrap();
     });
-    let list = app.ok("GET", &base, Value::Null);
-    assert_eq!(list["proofs"].as_array().unwrap().len(), 1, "{list}");
-    assert_eq!(list["proofs"][0]["id"], kept["id"]);
+    let v = app.ok("GET", &format!("{base}?pr=1"), Value::Null);
+    assert!(v.get("imageError").is_none(), "{v}");
+    let markdown = v["markdown"].as_str().unwrap();
+    assert!(
+        markdown.contains("![home]") && !markdown.contains("gone"),
+        "{v}"
+    );
+    assert_eq!(v["proofs"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["proofs"][0]["id"], kept);
     let dir = app.fx.state.join("proofs").join(&id);
     assert!(!dir.join(format!("{gone}.json")).exists());
 }

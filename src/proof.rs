@@ -1180,7 +1180,8 @@ fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
         }
         proofs.retain(|p| {
             let id = p["id"].as_str().unwrap_or("");
-            dir.join(format!("{id}.json")).is_file()
+            let file = p["file"].as_str().unwrap_or("");
+            dir.join(format!("{id}.json")).is_file() && dir.join(file).is_file()
         });
     }
     for p in proofs.iter_mut().filter(|p| p["published"] == true) {
@@ -1298,6 +1299,7 @@ fn push_images(
     let scratch = Scratch::new(repo, work, until)?;
     let git = |args: &[&str]| scratch.git(args);
     let spec = format!("+refs/heads/{PROOF_BRANCH}:refs/proofs");
+    let deleted = |f: &str| !dir.join(f).exists();
     let push = || {
         let fetch = ["fetch", "-q", "--no-tags", "--depth=1"];
         let from = ["--filter=blob:none", "origin", &spec];
@@ -1311,9 +1313,15 @@ fn push_images(
         for f in &files {
             let path = dir.join(f);
             let path = path.to_string_lossy();
-            let sha = git(&["hash-object", "-w", "--no-filters", "--", &path])?;
+            let sha = match git(&["hash-object", "-w", "--no-filters", "--", &path]) {
+                Err(_) if deleted(f) => continue,
+                r => r?,
+            };
             let entry = format!("100644,{sha},{task}/{f}");
             git(&["update-index", "--add", "--cacheinfo", &entry])?;
+        }
+        if files.iter().all(|f| deleted(f)) {
+            return Ok(());
         }
         let tree = git(&["write-tree", "--missing-ok"])?;
         if let Some(p) = &parent {
