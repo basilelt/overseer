@@ -54,6 +54,7 @@ describe('agent files of a pull request', () => {
     made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, partial: true, runsProject: true } } });
     flushSync();
     expect(document.body.textContent).toContain('runs its tests or build');
+    expect(document.body.textContent).toContain('could not check everything else');
     expect(document.body.textContent).toContain('This pull request may run its own code');
   });
 

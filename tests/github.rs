@@ -1142,6 +1142,14 @@ fn what_cannot_be_read_counts_as_not_checked() {
     let node = hook("node tools/x.js");
     for (settings, tool) in [
         (node.as_str(), large.as_str()),
+        (&hook("bundle exec rake test"), "1\n"),
+        (&hook("rake"), "1\n"),
+        (&hook("CP=1 java Main"), "1\n"),
+        (&hook("node tools/x.js"), "execSync('java Main')\n"),
+        (
+            &hook("node tools/x.js"),
+            "run(`\n    cd srv\n    dotnet run\n`)\n",
+        ),
         (&hook("dotnet run --project tools/mcp"), "1\n"),
         (&hook("cd tools && ./gradlew -q :mcp:run"), "1\n"),
         (&hook("npx nx run mcp:serve"), "1\n"),
@@ -1202,6 +1210,11 @@ fn what_cannot_be_read_counts_as_not_checked() {
         ("mix format", "x", "1\n"),
         ("java -jar /opt/google-java-format.jar -i x", "x", "1\n"),
         ("cargo fmt", "Cargo.toml", "[package]\nname=\"x\"\n"),
+        (
+            "go vet ./...\"},{\"matcher\":\"x\",\"command\":\"echo test",
+            "x",
+            "1\n",
+        ),
         ("npx prettier --write . && npx eslint --fix .", "x", "1\n"),
         ("gofmt -w . && go vet ./...", "x", "1\n"),
         (
@@ -1261,6 +1274,21 @@ fn what_cannot_be_read_counts_as_not_checked() {
             "{command}"
         );
     }
+    let node = "spawn('docker', [\n  'compose',\n  'up',\n])\n";
+    let shell = "docker compose \\\n  -f ${FILE} \\\n  up -d\n";
+    for (command, script) in [("node t/h.js", node), ("sh t/h.sh", shell)] {
+        let hook = hook(command);
+        let path = command.split(' ').nth(1).unwrap();
+        let files = [
+            (".claude/settings.json", hook.as_str()),
+            ("compose.yaml", web),
+            (path, script),
+        ];
+        assert!(
+            !found_after(&files, &["src/other.cs"]).complete,
+            "{command}"
+        );
+    }
     let codex = "[mcp_servers.x]\ncommand = \"swift\"\ncwd = \"srv\"\nargs = [\"run\"]\n";
     let files = [(".codex/config.toml", codex)];
     assert!(!found_after(&files, &["src/other.cs"]).complete);
@@ -1300,6 +1328,20 @@ fn a_hook_that_runs_the_tests_or_build_names_the_changed_code() {
         ),
         ("make", "Makefile", "all:\n\tcargo build\n"),
         ("sh tools/x.sh", "tools/x.sh", "set -e\ncargo test\n"),
+        (
+            "sh tools/x.sh",
+            "tools/x.sh",
+            "cargo \\\n  --locked \\\n  test\n",
+        ),
+        ("sh tools/x.sh", "tools/x.sh", "go -C ${DIR} test ./...\n"),
+        ("make hook", "Makefile", "hook:\n\t@cargo test\n"),
+        ("make hook", "Makefile", "hook:\n\t$(CARGO) test\n"),
+        ("just hook", "justfile", "hook:\n  @pytest -q\n"),
+        ("rake test", "x", "1\n"),
+        ("npx tsx --test", "x", "1\n"),
+        ("python manage.py test", "x", "1\n"),
+        ("cd x\",\"bash\":\"cd x\\ncargo test", "x", "1\n"),
+        ("python3 t/h.py", "t/h.py", "run(args=[\"pytest\"])\n"),
         (
             "python3 t/h.py",
             "t/h.py",

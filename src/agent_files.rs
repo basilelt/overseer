@@ -79,10 +79,10 @@ const WORK_IN: [&str; 6] = [
 ];
 const UNREAD: [&str; 4] = ["rb", "pl", "php", "lua"];
 // Tools whose projects are not followed: what they start counts as not checked.
-const UNREAD_TOOLS: [&str; 24] = [
+const UNREAD_TOOLS: [&str; 25] = [
     "dotnet", "gradle", "gradlew", "mvn", "mvnw", "java", "kotlin", "scala", "sbt", "swift", "mix",
     "bazel", "dart", "zig", "cabal", "stack", "nx", "turbo", "nix", "bundle", "hatch", "cmake",
-    "meson", "ninja",
+    "meson", "ninja", "rake",
 ];
 // What these do with a listed tool starts no code of the project, apart from the files in RUNNERS.
 const HARMLESS: [(&str, &[&str]); 7] = [
@@ -92,7 +92,7 @@ const HARMLESS: [(&str, &[&str]); 7] = [
     ("mix", &["format"]),
     ("zig", &["fmt"]),
     ("hatch", &["fmt"]),
-    ("bundle", &["rubocop", "standardrb", "rake"]),
+    ("bundle", &["rubocop", "standardrb"]),
 ];
 // Plain words too: they count only where a command stands.
 const WORDS: [&str; 8] = [
@@ -102,15 +102,16 @@ const PROJECT: [&str; 12] = [
     "pytest", "jest", "vitest", "mocha", "tox", "nox", "rspec", "phpunit", "karma", "ctest",
     "cypress", "unittest",
 ];
-const OF_PROJECT: [(&[&str], &[&str]); 7] = [
+const OF_PROJECT: [(&[&str], &[&str]); 8] = [
     (&["go"], &["test", "generate"]),
     (&["bun", "deno", "playwright"], &["test"]),
-    (&["node"], &["--test"]),
+    (&["node", "tsx"], &["--test"]),
     (
         &["next", "nuxt", "astro", "gatsby"],
         &["build", "dev", "start"],
     ),
     (&["docker", "podman", "buildx"], &["build", "bake"]),
+    (&["manage.py"], &["test", "runserver"]),
     (&["rails"], &["test", "server", "runner"]),
     (
         &["cargo"],
@@ -118,6 +119,17 @@ const OF_PROJECT: [(&[&str], &[&str]); 7] = [
             "build", "b", "check", "c", "test", "t", "clippy", "bench", "doc", "install", "nextest",
         ],
     ),
+];
+const STARTS: [&str; 9] = [
+    "exec",
+    "execSync",
+    "spawn",
+    "spawnSync",
+    "system",
+    "run",
+    "Popen",
+    "call",
+    "check_output",
 ];
 const VERBS: [&str; 14] = [
     "test",
@@ -511,6 +523,25 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
     }
 }
 
+// `${DIR}` and `{{dir}}` stand for a word, and do not end the command.
+fn without_variables(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        let (before, after) = rest.split_at(at);
+        let inner = &after[..after.floor_char_boundary(80)];
+        let end = match (before.ends_with('$'), inner.starts_with("{{")) {
+            (true, _) => inner.find('}').map(|e| e + 1),
+            (_, true) => inner.find("}}").map(|e| e + 2),
+            _ => None,
+        };
+        out.push_str(before);
+        out.push(if end.is_some() { ' ' } else { '{' });
+        rest = &after[end.unwrap_or(1)..];
+    }
+    out + rest
+}
+
 fn is_verb(target: &str) -> bool {
     let known = |p: &str| {
         let first = p.split('-').next().unwrap_or(p);
@@ -526,6 +557,12 @@ struct Started {
 }
 
 // Judges each command in `text` on its own. In doubt a listed tool starts something.
+// `CP=out exec java Main`
+fn leads(word: &str) -> bool {
+    let before = ["env", "exec", "time", "nice", "timeout", "sudo"];
+    word.contains('=') || before.contains(&word) || word.starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn started_by(text: &str, code: bool) -> Started {
     let quote = |c: char| "\"'`".contains(c);
     let ends = |c: char| ";|&{}".contains(c) || (c == '\n' && !code);
@@ -533,7 +570,13 @@ fn started_by(text: &str, code: bool) -> Started {
     let in_text = |t: &str| {
         let before = text[..at(t)].bytes().rev().take(300);
         let mut line = before.take_while(|b| *b != b'\n').peekable();
-        line.peek().is_none() || line.any(|b| b"\"'`".contains(&b))
+        let mut blank = true;
+        line.peek().is_none()
+            || line.any(|b| {
+                blank &= b == b' ' || b == b'\t';
+                b"\"'`".contains(&b)
+            })
+            || (blank && text[at(t) + t.len()..].starts_with(' '))
     };
     // `spawn('jest'`, `run(["jest"` or `'jest --ci'`, and not one name in a list.
     let called = |t: &str, next: Option<&&str>| {
@@ -543,7 +586,15 @@ fn started_by(text: &str, code: bool) -> Started {
         let call = before.strip_suffix(quote).map(str::trim_end);
         let call = call.map(|b| b.strip_suffix('[').unwrap_or(b).trim_end());
         let call = call.filter(|b| !b.ends_with("require(") && !b.ends_with("import("));
+        let call = call.map(|b| b.strip_suffix("args=").unwrap_or(b));
         words || (option && in_text(t)) || call.is_some_and(|b| b.ends_with('('))
+    };
+    let started = |t: &str| {
+        let before = text[..at(t)].strip_suffix(quote).map(str::trim_end);
+        let before = before.and_then(|b| b.strip_suffix('['));
+        let before = before.or_else(|| text[..at(t)].strip_suffix(quote));
+        let call = before.and_then(|b| b.trim_end().strip_suffix('('));
+        call.is_some_and(|b| STARTS.iter().any(|s| b.ends_with(s)))
     };
     let mut out = Started::default();
     for command in text.split(ends) {
@@ -553,6 +604,15 @@ fn started_by(text: &str, code: bool) -> Started {
         for (i, first) in words.iter().enumerate() {
             let tool = first.rsplit('/').next().unwrap_or(first);
             let tool = tool.strip_suffix(".bat").unwrap_or(tool);
+            let tool = tool.trim_start_matches(['@', '-', '+']);
+            // `$(CARGO) test` in a Makefile.
+            let shouted = !tool.chars().any(char::is_lowercase);
+            let tool = &if shouted {
+                tool.to_ascii_lowercase()
+            } else {
+                tool.into()
+            };
+            let tool = tool.as_str();
             let reach = if code { 8 } else { 64 };
             let rest = &words[i + 1..words.len().min(i + 1 + reach)];
             let next = rest.first();
@@ -570,7 +630,11 @@ fn started_by(text: &str, code: bool) -> Started {
                 continue;
             }
             let does = next.is_some_and(|n| n.starts_with('-') || is_verb(n) || RUNS.contains(n));
-            let stands = !code && (i == 0 || words[i - 1] == "command");
+            let lead = || command[..at(first) - at(command)].split_whitespace();
+            let stands = match code {
+                true => started(first),
+                false => words[..i].last() == Some(&"command") || lead().all(leads),
+            };
             if WORDS.contains(&tool) && !does && !stands {
                 continue;
             }
@@ -596,8 +660,8 @@ fn started_by(text: &str, code: bool) -> Started {
 
 const COMPOSE: &str = "compose\0";
 
-fn composes(text: &str) -> bool {
-    let commands = text.split(|c: char| ";|&{}\n".contains(c));
+fn composes(text: &str, code: bool) -> bool {
+    let commands = text.split(|c: char| ";|&{}".contains(c) || (c == '\n' && !code));
     commands.filter(|c| c.contains("compose")).any(|c| {
         let mut words = c.split(|c: char| !is_word(c));
         words.any(|t| ["up", "run", "watch", "create", "build"].contains(&t))
@@ -612,9 +676,11 @@ fn commands(v: &serde_json::Value, out: &mut String) {
         let all: Vec<&str> = all.filter_map(|a| a.as_str()).collect();
         all.join(" ")
     };
-    let command = list(&v["command"]);
-    if !command.is_empty() {
-        out.push_str(&format!("\n{command} {}", list(&v["args"])));
+    for key in ["command", "bash", "powershell"] {
+        let command = list(&v[key]);
+        if !command.is_empty() {
+            out.push_str(&format!("\n{command} {}", list(&v["args"])));
+        }
     }
     let inner = v.as_object().into_iter().flat_map(|o| o.values());
     let inner = inner.chain(v.as_array().into_iter().flatten());
@@ -965,7 +1031,8 @@ impl Tree {
         {
             words.insert(DEFAULT.into());
         }
-        let slashes = text.replace("\\\\", "/").replace('\\', "/");
+        let joined = text.replace("\\\n", " ");
+        let slashes = joined.replace("\\\\", "/").replace('\\', "/");
         let all: Vec<&str> = tokens(&slashes).map(|(t, _)| t).collect();
         let unique: HashSet<&str> = tokens(&slashes)
             .filter(|(t, quoted)| (!code || *quoted) && t.contains(char::is_alphanumeric))
@@ -988,10 +1055,11 @@ impl Tree {
         let compose = file.contains("compose") && ["yml", "yaml"].contains(&kind.as_str());
         let more = ["build:", "include:", "extends:"];
         let compose = compose && words.contains(COMPOSE) && more.iter().any(|m| text.contains(m));
-        if composes(&slashes) {
+        let plain = without_variables(&slashes);
+        if composes(&plain, !shell) {
             words.insert(COMPOSE.into());
         }
-        let found = started_by(&slashes, !shell);
+        let found = started_by(&plain, !shell);
         if found.unread || compose {
             self.unread.set(true);
         }
