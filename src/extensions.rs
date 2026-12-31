@@ -1,5 +1,5 @@
 use crate::http::{err, res, Request};
-use crate::Ctx;
+use crate::{extlog, Ctx};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -31,8 +31,6 @@ const MAX_ITEMS: usize = 64;
 const MAX_UI_DEPTH: usize = 12;
 const MAX_UI_NODES: usize = 2000;
 const MAX_UI_TEXT: usize = 10_000;
-const LOG_CAP: u64 = 256 * 1024;
-const LOG_RETRY: Duration = Duration::from_secs(5);
 const WASM_MEMORY: u64 = 256 * 1024 * 1024;
 const WASM_MEMORIES: u32 = 4;
 const ORIGINS: &str = "extension-origins.json";
@@ -580,6 +578,7 @@ struct Slot {
     cadence: Arc<Mutex<Cadence>>,
     buckets: Arc<Mutex<HashMap<&'static str, Bucket>>>,
     told: AtomicBool,
+    removed: Mutex<Arc<Mutex<bool>>>,
 }
 
 #[derive(Default)]
@@ -640,6 +639,7 @@ fn slot(id: &str) -> Arc<Slot> {
                 cadence: Arc::new(Mutex::new(Cadence::default())),
                 buckets: Arc::new(Mutex::new(HashMap::new())),
                 told: AtomicBool::new(false),
+                removed: Mutex::default(),
             })
         })
         .clone()
@@ -948,71 +948,14 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
 
 fn pump_log(state: &Path, id: &str, err: impl Read + Send + 'static) {
     let path = log_file(state, id);
+    let removed = slot(id)
+        .removed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let _ = std::thread::Builder::new()
         .name(format!("ext-log-{id}"))
-        .spawn(move || copy_log(&path, err, LOG_RETRY));
-}
-
-/// A log that can't be written, on a full disk for instance, is tried again with a later line.
-fn copy_log(path: &Path, mut err: impl Read, retry: Duration) {
-    let mut log = open_log(path);
-    let mut tried = Instant::now();
-    let mut buf = [0u8; 8192];
-    while let Ok(n) = err.read(&mut buf) {
-        if n == 0 {
-            break;
-        }
-        let there = std::fs::metadata(path).ok();
-        // Somebody may have deleted or replaced the file.
-        let moved = log
-            .as_ref()
-            .is_some_and(|(_, id)| there.as_ref().map(file_id) != Some(*id));
-        if moved || log.is_none() && tried.elapsed() >= retry {
-            log = open_log(path);
-            tried = Instant::now();
-        }
-        let Some((file, _)) = log.as_mut() else {
-            continue;
-        };
-        if there.is_some_and(|m| m.len() + n as u64 > LOG_CAP) {
-            keep_newest(path);
-        }
-        if file.write_all(&buf[..n]).is_err() {
-            log = None;
-        }
-    }
-}
-
-#[cfg(unix)]
-fn file_id(m: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    (m.dev(), m.ino())
-}
-
-#[cfg(not(unix))]
-fn file_id(_: &std::fs::Metadata) -> (u64, u64) {
-    (0, 0)
-}
-
-fn open_log(path: &Path) -> Option<(std::fs::File, (u64, u64))> {
-    let _ = std::fs::create_dir_all(path.parent()?);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()?;
-    let id = file_id(&file.metadata().ok()?);
-    Some((file, id))
-}
-
-fn keep_newest(path: &Path) {
-    let all = std::fs::read(path).unwrap_or_default();
-    let half = &all[all.len().saturating_sub(LOG_CAP as usize / 2)..];
-    let line = half
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(half.len(), |i| i + 1);
-    let _ = std::fs::write(path, &half[line..]);
+        .spawn(move || extlog::copy(&path, err, extlog::RETRY, &removed));
 }
 
 fn read_capped(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -1958,6 +1901,12 @@ fn clear_data(state: &Path, id: &str) -> std::io::Result<()> {
     }
 }
 
+/// Installed again, it starts with a log of its own.
+fn end_logs(id: &str) {
+    let old = std::mem::take(&mut *slot(id).removed.lock().unwrap_or_else(|e| e.into_inner()));
+    *old.lock().unwrap_or_else(|e| e.into_inner()) = true;
+}
+
 pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     if !valid_id(id) {
         return Err((400, format!("invalid extension id {id}")));
@@ -1973,6 +1922,7 @@ pub fn uninstall(state: &Path, id: &str) -> Result<Value, (u16, String)> {
     }
     stop(id);
     std::fs::remove_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    end_logs(id);
     let _ = clear_data(state, id);
     let _ = set_origin(state, id, None);
     changed(id);
@@ -2734,83 +2684,6 @@ mod tests {
         assert!(enabled_manifests(&state).is_empty());
         assert_eq!(tool_list(&state), json!([]));
         assert!(!running("ghost"));
-    }
-
-    struct Steps(Vec<Box<dyn FnMut() -> Vec<u8>>>);
-
-    impl Read for Steps {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0.is_empty() {
-                return Ok(0);
-            }
-            let out = self.0.remove(0)();
-            buf[..out.len()].copy_from_slice(&out);
-            Ok(out.len())
-        }
-    }
-
-    fn step(f: impl FnMut() -> Vec<u8> + 'static) -> Box<dyn FnMut() -> Vec<u8>> {
-        Box::new(f)
-    }
-
-    #[test]
-    fn a_log_deleted_by_hand_is_written_again_and_stays_capped() {
-        let path = dir().join("extension-logs/x.log");
-        let chunk = || step(|| b"0123456\n".repeat(1024));
-        let gone = path.clone();
-        let mut steps = vec![
-            chunk(),
-            step(move || {
-                std::fs::remove_file(&gone)
-                    .map(|_| b"x\n".to_vec())
-                    .unwrap()
-            }),
-        ];
-        steps.extend((0..40).map(|_| chunk()));
-        steps.push(step(|| b"last\n".to_vec()));
-        copy_log(&path, Steps(steps), LOG_RETRY);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.ends_with("0123456\nlast\n"));
-        assert!(text.len() as u64 <= LOG_CAP);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_full_log_found_by_a_retry_or_put_in_place_of_the_log_is_trimmed_first() {
-        for start in ["/dev/full", "/dev/null"] {
-            let d = dir();
-            let (path, full) = (d.join("x.log"), d.join("full.log"));
-            std::os::unix::fs::symlink(start, &path).unwrap();
-            std::fs::write(&full, b"0123456\n".repeat(LOG_CAP as usize / 8)).unwrap();
-            let to = path.clone();
-            let back = step(move || {
-                std::fs::rename(&full, &to)
-                    .map(|_| b"new\n".to_vec())
-                    .unwrap()
-            });
-            let steps = vec![step(|| b"one\n".to_vec()), back];
-            copy_log(&path, Steps(steps), Duration::ZERO);
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(text.ends_with("0123456\nnew\n"), "{start}");
-            assert!(text.len() as u64 <= LOG_CAP, "{start}: {}", text.len());
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_log_that_could_not_be_written_is_tried_again() {
-        for (retry, want) in [(Duration::ZERO, "two\n"), (Duration::from_secs(3600), "")] {
-            let path = dir().join("x.log");
-            std::os::unix::fs::symlink("/dev/full", &path).unwrap();
-            let full = path.clone();
-            let freed = step(move || {
-                std::fs::remove_file(&full)
-                    .map(|_| b"two\n".to_vec())
-                    .unwrap()
-            });
-            copy_log(&path, Steps(vec![step(|| b"one\n".to_vec()), freed]), retry);
-            assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want);
-        }
     }
 
     type Hook = (&'static str, Box<dyn FnOnce() + Send>);

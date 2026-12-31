@@ -763,6 +763,32 @@ fn a_line_written_after_the_log_was_deleted_shows_at_once() {
 }
 
 #[test]
+fn a_child_left_by_an_uninstalled_extension_does_not_bring_its_log_back() {
+    let app = App::new("ext-ghostlog", json!({"autoConcurrency": 0}));
+    let (go, done) = (app.fx.base.join("go"), app.fx.base.join("done"));
+    let child = format!(
+        "setsid sh -c 'echo child >&2; while [ ! -e {} ]; do sleep 0.05; done; head -c 300000 /dev/zero >&2; touch {}' </dev/null >/dev/null &\n",
+        go.display(),
+        done.display()
+    );
+    let serve = format!("while read l; do echo mark >&2; {ANSWER}; done\n");
+    named_ext(&app, "ghost", &format!("{INIT}{child}{serve}"), json!([]));
+    let run = || app.ok("POST", "/v1/extensions/ghost/commands/go", json!({}));
+    let shown = || app.ok("GET", "/v1/extensions/ghost/log", Value::Null)["log"].to_string();
+    run();
+    wait(|| shown().contains("child") && shown().contains("mark"));
+    app.ok("DELETE", "/v1/extensions/ghost", Value::Null);
+    let log = app.fx.state.join("extension-logs/ghost.log");
+    assert!(!log.exists());
+    std::fs::write(&go, "").unwrap();
+    wait(|| done.exists());
+    assert!(!log.exists());
+    named_ext(&app, "ghost", &format!("{INIT}{serve}"), json!([]));
+    run();
+    wait(|| shown() == "\"mark\"");
+}
+
+#[test]
 fn a_new_process_on_a_nearly_full_log_keeps_the_newest_lines() {
     let app = App::new("ext-nearlyfull", json!({"autoConcurrency": 0}));
     let body = format!("{INIT}echo started >&2\nwhile read l; do {ANSWER}; done\n");
