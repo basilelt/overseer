@@ -329,6 +329,30 @@ fn typed_text(
         .to_string())
 }
 
+/// What is typed in Pi and Maki: they draw their input box as the lines between two rules, with no
+/// marker or a grey one.
+fn between_rules(screen: &str) -> Result<String, &'static str> {
+    framed(screen).ok_or("prompt not found on screen")
+}
+
+fn framed(screen: &str) -> Option<String> {
+    let lines = cells(screen);
+    let mut rules = (0..lines.len()).rev().filter(|&i| is_rule(&lines[i]));
+    let (end, start) = (rules.next()?, rules.next()?);
+    let below = lines[end + 1..].iter().filter(|l| !trim_box(l).is_empty());
+    if below.count() > 5 {
+        return None;
+    }
+    let typed: String = lines[start + 1..end]
+        .iter()
+        .flat_map(|l| trim_box(l))
+        .filter(|c| !c.dim)
+        .map(|c| c.c)
+        .collect();
+    let typed = typed.trim();
+    Some(typed.strip_prefix('❯').unwrap_or(typed).trim().to_string())
+}
+
 pub fn input_text(screen: &str) -> Option<String> {
     typed_text(screen, true, MARKERS, 15, &|_| false).ok()
 }
@@ -440,10 +464,14 @@ pub fn menu_open(screen: &str) -> bool {
 }
 
 pub fn input_empty(screen: Option<&str>) -> Check {
+    box_empty(screen, prompt_input)
+}
+
+fn box_empty(screen: Option<&str>, typed: impl Fn(&str) -> Result<String, &'static str>) -> Check {
     let Some(screen) = screen else {
         return check_unknown("inputEmpty", "terminal content unavailable");
     };
-    match prompt_input(screen) {
+    match typed(screen) {
         Ok(typed) => check("inputEmpty", typed.is_empty(), "input box is not empty"),
         Err(e) => check_unknown("inputEmpty", e),
     }
@@ -467,7 +495,13 @@ pub fn evaluate(i: &HoldInput) -> Vec<Check> {
         alive(i.alive, i.duplicate),
         in_tmux(i.pane.as_deref(), i.term.as_deref()),
         at_prompt(i.busy, i.last_event.as_deref()),
-        input_empty(i.screen.as_deref()),
+        box_empty(
+            i.screen.as_deref(),
+            match i.agent.as_str() {
+                crate::agents::PI | crate::agents::MAKI => between_rules,
+                _ => prompt_input,
+            },
+        ),
         no_tool_running(&children, &i.mcp_hints, i.subagents, i.tasks),
         not_pinned(i.pinned),
         not_needs_input(i.needs_input),
@@ -516,6 +550,31 @@ mod tests {
             let got = input_text(&screen(shown));
             assert_eq!(got.as_deref(), Some(typed), "{shown:?}");
         }
+    }
+
+    #[test]
+    fn the_box_of_pi_and_maki_is_what_stands_between_the_last_two_rules() {
+        let rule = "─".repeat(40);
+        let pi = |t: &str| format!("answer\n\n{rule}\n{t}\n{rule}\n~/w (main)\n1.2%/100k\n");
+        let maki = |t: &str| {
+            format!("{rule}\nold\n{rule}\nanswer\n{rule}\n\x1b[38;5;241m❯ \x1b[0m{t}\n{rule}\n [BUILD]\n")
+        };
+        let check = |agent: &str, screen: &str| {
+            let i = HoldInput {
+                agent: agent.into(),
+                screen: Some(screen.into()),
+                ..Default::default()
+            };
+            let mut all = evaluate(&i).into_iter();
+            let c = all.find(|c| c.name == "inputEmpty").unwrap();
+            (c.ok, c.unknown)
+        };
+        assert_eq!(check("pi", &pi("\x1b[7m \x1b[0m")), (true, false));
+        assert_eq!(check("pi", &pi("fix\nthis\x1b[7m \x1b[0m")), (false, false));
+        assert_eq!(check("maki", &maki("")), (true, false));
+        assert_eq!(check("maki", &maki("fix")), (false, false));
+        assert_eq!(check("pi", "no box here"), (false, true));
+        assert_eq!(check("claude", &pi("")), (false, true));
     }
 
     #[test]
