@@ -461,13 +461,13 @@ fn followed(path: &str, text: &str, words: &HashSet<String>, entered: bool) -> S
 }
 
 fn runs_unread(text: &str, code: bool) -> bool {
-    let start = text.as_ptr() as usize;
+    let at = |t: &str| t.as_ptr() as usize - text.as_ptr() as usize;
     let split = text.split(|c: char| !is_word(c) && c != ':');
     let all: Vec<&str> = split
         .filter(|t| !t.is_empty() && ![":", "args"].contains(t))
         .collect();
     let in_text = |t: &str| {
-        let before = &text[..t.as_ptr() as usize - start];
+        let before = &text[..at(t)];
         let line = before.bytes().rev().take(300).take_while(|b| *b != b'\n');
         line.into_iter().any(|b| b"\"'`".contains(&b))
     };
@@ -480,6 +480,13 @@ fn runs_unread(text: &str, code: bool) -> bool {
         }
         let mut option = false;
         for (k, t) in all.iter().enumerate().skip(i + 1).take(8) {
+            // In code both are in one string, or each is a string of its own.
+            let quote = |c: char| "\"'`".contains(c);
+            let between = &text[at(all[i]) + all[i].len()..at(t)];
+            if code && between.contains(quote) && !between.ends_with(quote) {
+                option = false;
+                continue;
+            }
             if ["-cp", "-classpath"].contains(t) {
                 return true;
             }

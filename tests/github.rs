@@ -1154,6 +1154,10 @@ fn what_cannot_be_read_counts_as_not_checked() {
             "require('child_process').execSync('cd srv && dotnet run')\n",
         ),
         (
+            &hook("node tools/x.js"),
+            "require('child_process').spawn('dotnet', ['-v', 'q', 'run'])\n",
+        ),
+        (
             r#"{"mcpServers":{"x":{"args":["run"],"command":"dotnet"}}}"#,
             "1\n",
         ),
@@ -1179,6 +1183,11 @@ fn what_cannot_be_read_counts_as_not_checked() {
         ("npx turbo run lint", "x", "1\n"),
         ("npx nx run app:lint", "x", "1\n"),
         ("bundle exec rubocop", "x", "1\n"),
+        (
+            "node .claude/h.js",
+            ".claude/h.js",
+            "const a=['swift','zig']; run(a)\n",
+        ),
         ("echo mix it and then run", "x", "1\n"),
         (
             "docker compose exec web ls",
