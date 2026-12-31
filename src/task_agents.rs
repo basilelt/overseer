@@ -542,12 +542,16 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     }
 }
 
-/// Sessions and reviews answer the app without asking who reads; an agent gets its own project's.
+/// Sessions, reviews and git answer the app without asking who reads; an agent gets its own project's.
 pub fn check_agent_read(me: &str, r: &crate::http::Request) -> Res<()> {
     let segs: Vec<&str> = r.path.trim_matches('/').split('/').collect();
     let probe = crate::procs::System;
     let ctx = &Ctx::from_env(&probe);
     let scope = || scope(ctx, &db(ctx)?, Some(me));
+    let all_in = |dirs: Vec<String>| match scope()? {
+        Some(s) => dirs.iter().try_for_each(|d| s.read_dir(d)),
+        None => Ok(()),
+    };
     match (r.method.as_str(), segs.as_slice()) {
         ("GET" | "HEAD", ["v1", "lines", id, _, ..]) => {
             let lines = crate::daemon::cached_lines(ctx, Some(id)).map_err(|e| (500, e))?;
@@ -557,10 +561,13 @@ pub fn check_agent_read(me: &str, r: &crate::http::Request) -> Res<()> {
             }
         }
         ("GET" | "HEAD", ["v1", "review", rest @ ..]) if rest != ["comments"] => {
-            match (crate::review::read_place(ctx, r), scope()?) {
-                (Ok(dir), Some(s)) => s.read_dir(&dir),
-                _ => Ok(()),
-            }
+            all_in(crate::review::read_places(ctx, r))
+        }
+        ("GET" | "HEAD", ["v1", "git", ..]) => {
+            all_in(crate::gitops::read_place(ctx, r).into_iter().collect())
+        }
+        ("GET" | "HEAD", ["v1", "projects", p, "graph" | "commits", ..]) => {
+            all_in(vec![crate::util::percent_decode(p)])
         }
         _ => Ok(()),
     }

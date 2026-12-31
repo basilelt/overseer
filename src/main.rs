@@ -390,6 +390,20 @@ fn main() -> ExitCode {
         complain!("overseer: {e}\n{USAGE}");
         return ExitCode::from(2);
     }
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    let acts = match cmd {
+        "hold" | "close" => has("--yes"),
+        "resume" | "patch" => !has("--print"),
+        "open" | "link" | "pin" | "login" | "enroll" | "sync" => true,
+        "hooks" | "uninstall" | "statusline-tap" => has("--apply"),
+        "daemon" => has("--replace"),
+        _ => false,
+    };
+    if acts {
+        if let Err(e) = overseer::caller::user_only(&format!("overseer {cmd}")) {
+            return fail(e);
+        }
+    }
     match cmd {
         "login" => return remote::cli_login(rest),
         "enroll" => return overseer::sync::cli_enroll(rest),
@@ -465,18 +479,6 @@ fn main() -> ExitCode {
     let ctx = Ctx::from_env(&probe);
     let flag = |f: &str| rest.iter().any(|a| a == f);
     let target = rest.iter().find(|a| !a.starts_with("--"));
-    let acts = match cmd {
-        "hold" | "close" => flag("--yes"),
-        "resume" | "patch" => !flag("--print"),
-        "open" | "link" | "pin" => true,
-        "hooks" | "uninstall" => flag("--apply"),
-        _ => false,
-    };
-    if acts {
-        if let Err(e) = overseer::caller::user_only(&format!("overseer {cmd}")) {
-            return fail(e);
-        }
-    }
     match cmd {
         "ls" => ls(&ctx, rest),
         "status" => match scan(&ctx) {

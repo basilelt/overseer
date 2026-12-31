@@ -160,22 +160,36 @@ fn groups(_pid: u32) -> [Option<u32>; 2] {
     [None, None]
 }
 
-/// Who a process tree works for. A line is an agent resumed by hand: it may have a task.
+/// Who a process works for. A line is a running agent that may have a task.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acts {
     Task(String),
     Line(String),
 }
 
-fn owner_of<T: Clone>(
+fn owner_of(
     pid: u32,
-    roots: &[(u32, T)],
+    roots: &[(u32, Acts)],
     parent: impl Fn(u32) -> Option<u32>,
-) -> Option<T> {
-    let at = |p: u32| roots.iter().find(|r| r.0 == p).map(|r| r.1.clone());
+    task_of_line: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut own = vec![];
+    let mut at = |p: u32| {
+        for (_, acts) in roots.iter().filter(|r| r.0 == p) {
+            match acts {
+                Acts::Task(id) => return Some(id.clone()),
+                Acts::Line(l) if own.contains(l) => {}
+                Acts::Line(l) => match task_of_line(l) {
+                    Some(id) => return Some(id),
+                    None => own.push(l.clone()),
+                },
+            }
+        }
+        None
+    };
     let mut p = pid;
     for _ in 0..MAX_ANCESTORS {
-        let found = at(p).or_else(|| groups(p).into_iter().flatten().find_map(at));
+        let found = at(p).or_else(|| groups(p).into_iter().flatten().find_map(&mut at));
         if found.is_some() {
             return found;
         }
@@ -188,6 +202,8 @@ fn roots() -> Vec<(u32, Acts)> {
     let mut all = crate::term::agent_roots();
     let sessions = crate::acp::roots();
     all.extend(sessions.into_iter().map(|(p, id)| (p, Acts::Task(id))));
+    let agents = crate::scanner::agents();
+    all.extend(agents.into_iter().map(|(p, id)| (p, Acts::Line(id))));
     all.retain(|r| r.0 > 1);
     all
 }
@@ -199,22 +215,32 @@ fn task_of_line(line: &str) -> Option<String> {
 }
 
 fn known(id: &str) -> bool {
-    crate::acp::live_parent_of(id).is_some()
-        || crate::registry::Registry::open(&crate::default_state_dir())
+    let state = crate::default_state_dir();
+    crate::acp::exists(&state, id)
+        || crate::registry::Registry::open(&state)
             .is_ok_and(|reg| crate::tasks::get(&reg, id).is_ok())
 }
 
 /// The task this process was started for, by its environment: a program its agent left behind keeps
-/// it once nothing else ties the two together. Another daemon's task is nobody here.
-pub fn named(pid: u32) -> Option<String> {
-    crate::procs::env_var(pid, crate::tasks::ID_ENV).filter(|id| known(id))
+/// it once nothing else ties the two together. Another daemon's task is nobody here. In a terminal
+/// it says nothing: a tmux server an agent started hands it to every pane the user opens later.
+#[cfg(unix)]
+fn named(pid: u32) -> Option<String> {
+    let id = crate::procs::env_var(pid, crate::tasks::ID_ENV)?;
+    (!crate::procs::in_terminal(pid) && known(&id)).then_some(id)
+}
+
+#[cfg(not(unix))]
+fn named(_pid: u32) -> Option<String> {
+    None
 }
 
 const AS_AGENT: &str = "is for the user, and this command runs for a task's agent";
 
 /// Says no to a command that acts without the daemon when a task's agent runs it.
 pub fn user_only(what: &str) -> Result<(), String> {
-    match std::env::var(crate::tasks::ID_ENV).is_ok_and(|id| known(&id)) {
+    let by_agent = asked().unwrap_or_else(|| named(std::process::id()).is_some());
+    match by_agent {
         true => Err(format!(
             "{what} {AS_AGENT}: ask the user to run it in their own terminal or in the app. Do not retry."
         )),
@@ -222,10 +248,25 @@ pub fn user_only(what: &str) -> Result<(), String> {
     }
 }
 
+/// Whether the daemon sees this process as a task's agent; `None` when no daemon can say.
+fn asked() -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let sock = crate::daemon::socket_path(&crate::default_state_dir());
+        let _ = tx.send(crate::daemon::request(&sock, "GET", ROUTE, None));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(Ok((200, v))) => Some(v["task"].is_string()),
+        _ => None,
+    }
+}
+
+pub const ROUTE: &str = "/v1/caller";
+
 /// The task or ACP session the program at the other end works for; `None` is the owner.
 pub fn task_of(peer: impl FnOnce() -> Option<u32>) -> Option<String> {
     let roots = roots();
-    // Windows shows no environment, so without an agent there is nothing to look for.
+    // The environment is not read on Windows, so without an agent there is nothing to look for.
     if cfg!(windows) && roots.is_empty() {
         return None;
     }
@@ -243,10 +284,7 @@ fn below(pid: u32, roots: &[(u32, Acts)]) -> Option<String> {
     let parent = |p| parents.of(p);
     #[cfg(not(windows))]
     let parent = |p| crate::procs::Probe::ppid(&crate::procs::System, p);
-    match owner_of(pid, roots, parent)? {
-        Acts::Task(id) => Some(id),
-        Acts::Line(line) => task_of_line(&line),
-    }
+    owner_of(pid, roots, parent, task_of_line)
 }
 
 fn owner_only(r: &Request) -> (u16, String) {
@@ -410,21 +448,37 @@ mod tests {
             (FAR + 9, FAR + 8),
             (FAR + 8, 1),
         ]);
-        let roots = [(FAR + 1, "T".to_string())];
-        assert_eq!(owner_of(FAR + 3, &roots, &tree).as_deref(), Some("T"));
-        assert_eq!(owner_of(FAR + 1, &roots, &tree).as_deref(), Some("T"));
-        assert_eq!(owner_of(FAR + 9, &roots, &tree), None);
-        assert_eq!(
-            owner_of(FAR + 7, &roots, &tree),
-            None,
-            "unknown is the owner"
-        );
+        let roots = [(FAR + 1, Acts::Task("T".into()))];
+        let who = |p| owner_of(p, &roots, &tree, |_| None);
+        assert_eq!(who(FAR + 3).as_deref(), Some("T"));
+        assert_eq!(who(FAR + 1).as_deref(), Some("T"));
+        assert_eq!(who(FAR + 9), None);
+        assert_eq!(who(FAR + 7), None, "unknown is the owner");
+    }
+
+    #[test]
+    fn an_agent_without_a_task_counts_as_what_is_above_it() {
+        let tree = tree([(FAR + 3, FAR + 2), (FAR + 2, FAR + 1), (FAR + 1, 1)]);
+        let line = |l: &str| Acts::Line(l.into());
+        let of_line = |l: &str| (l == "resumed").then(|| "R".to_string());
+        let who = |roots: &[(u32, Acts)]| owner_of(FAR + 3, roots, &tree, of_line);
+        let task = (FAR + 1, Acts::Task("T".into()));
+        let nested = [(FAR + 2, line("own")), task.clone()];
+        assert_eq!(who(&nested).as_deref(), Some("T"));
+        assert_eq!(who(&nested[..1]), None);
+        let resumed = [(FAR + 2, line("resumed")), task];
+        assert_eq!(who(&resumed).as_deref(), Some("R"));
     }
 
     #[test]
     fn a_loop_in_the_process_table_ends() {
         let tree = tree([(FAR + 1, FAR + 2), (FAR + 2, FAR + 1)]);
-        assert_eq!(owner_of(FAR + 1, &[(FAR + 5, "T")], &tree), None);
+        assert_eq!(
+            owner_of(FAR + 1, &[(FAR + 5, Acts::Task("T".into()))], &tree, |_| {
+                None
+            }),
+            None
+        );
     }
 
     #[cfg(unix)]
@@ -444,8 +498,8 @@ mod tests {
         )
         .unwrap();
         let orphan: u32 = line.trim().parse().unwrap();
-        let roots = [(root.id(), "T".to_string())];
-        let found = owner_of(orphan, &roots, |_| None);
+        let roots = [(root.id(), Acts::Task("T".into()))];
+        let found = owner_of(orphan, &roots, |_| None, |_| None);
         unsafe { libc::kill(-(root.id() as i32), libc::SIGKILL) };
         root.wait().unwrap();
         assert_eq!(found.as_deref(), Some("T"));

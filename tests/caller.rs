@@ -332,9 +332,36 @@ fn an_acp_agent_and_the_commands_it_runs_are_its_session() {
         answer(&std::fs::read_to_string(&out).unwrap()),
         "the ACP agent",
     );
-    let r = acp_reply(&app, &s, &format!("term sh {}", ready.display()));
-    let got = r.strip_prefix("term:0:").unwrap_or_else(|| panic!("{r}"));
-    is_refused(answer(got), "its command");
+    let in_acp = |script: &str| {
+        std::fs::write(&ready, format!("{script}\n")).unwrap();
+        let r = acp_reply(&app, &s, &format!("term sh {}", ready.display()));
+        r.strip_prefix("term:0:")
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_string()
+    };
+    is_refused(answer(&in_acp(&ask)), "its command");
+
+    let line = {
+        let t = agent(&app, "Other").task;
+        wait_for(|| app.task(&t)["lineId"].as_str().map(String::from))
+    };
+    let pin = in_acp(&format!("'{}' pin {line} 2>&1; true", bin()));
+    assert!(pin.contains("is for the user"), "{pin}");
+    if cfg!(target_os = "linux") {
+        let left = app.fx.base.join("left");
+        let ask = curl(&app, "PUT", "/v1/tasks/agent-tasks", OFF);
+        let late = app.fx.base.join("left.sh");
+        let text = format!("sleep 1; {ask} > {0}; mv {0} {0}.done\n", left.display());
+        std::fs::write(&late, text).unwrap();
+        in_acp(&format!(
+            "setsid sh {} > /dev/null 2>&1 & sleep 0.5",
+            late.display()
+        ));
+        let done = left.with_extension("done");
+        wait(|| done.exists());
+        let got = std::fs::read_to_string(done).unwrap();
+        is_refused(answer(&got), "what its command left");
+    }
 }
 
 #[test]
@@ -426,4 +453,170 @@ fn an_agent_reads_the_sessions_and_reviews_of_its_own_project() {
     );
     let (code, v) = a.sends("GET", &format!("/v1/review?task={}", a.task), json!({}));
     assert_eq!(code, 200, "{v}");
+    let own = app.task(&a.task)["worktreePath"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let map = |with: &str| {
+        let t = format!("/v1/review/map?task={}&with={with}", a.task);
+        a.sends("GET", &t, json!({}))
+    };
+    is_refused(map(&far), "map");
+    assert_eq!(map(&own).0, 200);
+    let git = |wt: &str| a.sends("GET", &format!("/v1/git/status?worktree={wt}"), json!({}));
+    is_refused(git(&far), "git");
+    assert_eq!(git(&own).0, 200);
+    let graph = |p: &str| {
+        let p = p.replace('/', "%2F");
+        a.sends("GET", &format!("/v1/projects/{p}/graph"), json!({}))
+    };
+    is_refused(graph(&far), "graph");
+    assert_eq!(graph(&app.fx.wt.to_string_lossy()).0, 200);
+}
+
+fn runs_line(app: &App, line: &str) -> bool {
+    let all = app.ok("GET", "/v1/lines", Value::Null);
+    let l = all.as_array().unwrap().iter();
+    let mut l = l.filter(|l| l["line"]["id"] == line);
+    l.any(|l| l["local"]["pid"].is_u64())
+}
+
+#[test]
+fn an_agent_started_from_a_shell_is_its_task_and_the_shell_is_the_user() {
+    let app = App::new("caller-shell", json!({"autoConcurrency": 0}));
+    let a = agent(&app, "Mine");
+    let line = wait_for(|| app.task(&a.task)["lineId"].as_str().map(String::from));
+    let sid = {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let l = all.as_array().unwrap().iter();
+        let mut l = l.filter(|l| l["line"]["id"] == line.as_str());
+        let l = l.next().unwrap();
+        l["line"]["agentSessionId"].as_str().unwrap().to_string()
+    };
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{}/kill", a.term),
+        json!({"confirm": true}),
+    );
+    wait(|| !runs_line(&app, &line));
+    let wt = app.task(&a.task)["worktreePath"].clone();
+    let shell = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh"], "cols": 200, "rows": 30}),
+    ));
+    let ask = curl(&app, "PUT", "/v1/tasks/agent-tasks", OFF);
+    let claude = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/claude");
+    let mut ws = app.ws(&shell);
+    send(&mut ws, &format!("{claude} --resume {sid}\r"));
+    read_until(&mut ws, "❯");
+    wait(|| runs_line(&app, &line));
+    is_refused(answer(&run_in(&app, &shell, "run ", &ask)), "in a shell");
+    let mut ws = app.ws(&shell);
+    send(&mut ws, "\x04");
+    wait(|| !runs_line(&app, &line));
+    assert_eq!(answer(&run_in(&app, &shell, "", &ask)).0, 200);
+}
+
+#[test]
+fn a_session_resumed_from_its_held_tab_is_its_task_until_it_quits() {
+    let app = App::new("caller-held", json!({"autoConcurrency": 0}));
+    let a = agent(&app, "Mine");
+    let line = wait_for(|| app.task(&a.task)["lineId"].as_str().map(String::from));
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{}/kill", a.term),
+        json!({"confirm": true}),
+    );
+    let term = resumed(&app, &line);
+    wait(|| runs_line(&app, &line));
+    app.ok(
+        "POST",
+        &format!("/v1/lines/{line}/hold?dryRun=false"),
+        Value::Null,
+    );
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "press Enter to resume");
+    send(&mut ws, "\r");
+    wait(|| runs_line(&app, &line));
+    read_until(&mut app.ws(&term), "❯");
+    let ask = curl(&app, "PUT", "/v1/tasks/agent-tasks", OFF);
+    is_refused(answer(&run_in(&app, &term, "run ", &ask)), "held");
+    let mut ws = app.ws(&term);
+    send(&mut ws, "\x04");
+    wait(|| !runs_line(&app, &line));
+    assert_eq!(answer(&run_in(&app, &term, "", &ask)).0, 200);
+}
+
+#[test]
+fn what_an_agents_variable_does_not_make_an_agent() {
+    let app = App::new("caller-var", json!({"autoConcurrency": 0}));
+    let a = agent(&app, "Mine");
+    let line = wait_for(|| app.task(&a.task)["lineId"].as_str().map(String::from));
+    let ask = curl(&app, "PUT", "/v1/tasks/agent-tasks", OFF);
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let shell = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "cmd": ["/bin/sh"], "cols": 200, "rows": 24}),
+    ));
+    let named = |id: &str, ask: &str| format!("export OVERSEER_TASK_ID={id}\n{ask}");
+    let got = run_in(&app, &shell, "", &named(&a.task, &ask));
+    assert_eq!(answer(&got).0, 200, "a terminal the user types in: {got}");
+    let pin = format!("'{}' pin {line}; echo \"exit $?\"", bin());
+    let got = run_in(&app, &shell, "", &named(&a.task, &pin));
+    assert!(got.contains("exit 0"), "{got}");
+
+    if cfg!(target_os = "linux") {
+        for (id, code) in [(a.task.as_str(), 403), ("another-daemons-task", 200)] {
+            let out = std::process::Command::new("setsid")
+                .args(["sh", "-c", &named(id, &ask)])
+                .output()
+                .unwrap();
+            let got = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(answer(&got).0, code, "{id}: {got}");
+        }
+    }
+}
+
+#[test]
+fn a_session_of_the_users_own_with_a_card_is_the_user() {
+    let app = App::new("caller-card", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "agent": "claude", "cols": 200, "rows": 24}),
+    ));
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "❯");
+    send(&mut ws, "busy\r");
+    wait(|| {
+        let all = app.ok("GET", "/v1/tasks", Value::Null);
+        all.as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["origin"] == "session" && t["lineId"].is_string())
+    });
+    let ask = curl(&app, "PUT", "/v1/tasks/agent-tasks", OFF);
+    assert_eq!(answer(&run_in(&app, &term, "run ", &ask)).0, 200);
+}
+
+#[test]
+fn an_agent_that_quits_after_a_hot_upgrade_leaves_its_shell() {
+    let app = App::new("caller-quit", json!({"autoConcurrency": 0}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "agent": "claude", "cols": 200, "rows": 24}),
+    ));
+    read_until(&mut app.ws(&term), "❯");
+    app.ok("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
+    wait_for(|| version(&app.fx.sock).filter(|v| v["epoch"] == 1));
+    let mut ws = app.ws(&term);
+    send(&mut ws, "\x04");
+    read_until(&mut ws, "resume with:");
+    send(&mut ws, "echo SHELL-$((40+2))\r");
+    read_until(&mut ws, "SHELL-42");
 }

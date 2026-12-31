@@ -496,6 +496,7 @@ mod session_tests {
             "TMUX",
             "TMUX_PANE",
             "STY",
+            "OVERSEER_TASK_ID",
         ] {
             assert!(session_bound(k, "x"), "{k}");
         }

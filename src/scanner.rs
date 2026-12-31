@@ -186,6 +186,14 @@ pub fn current(run: impl FnOnce() -> Result<Vec<Line>, String>) -> Result<Vec<Li
 static POKE_LOCK: Mutex<()> = Mutex::new(());
 static POKE: Condvar = Condvar::new();
 
+/// The running agents of the last scan: process and line. Never starts a scan.
+pub fn agents() -> Vec<(u32, String)> {
+    let last = S.last.lock().unwrap_or_else(|e| e.into_inner());
+    last.iter()
+        .filter_map(|l| Some((l.pid?, l.id.clone())))
+        .collect()
+}
+
 pub fn poke() {
     POKED.store(true, Ordering::Release);
     let _g = POKE_LOCK.lock().unwrap_or_else(|e| e.into_inner());

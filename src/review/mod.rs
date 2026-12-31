@@ -524,9 +524,18 @@ fn target_q(ctx: &Ctx, r: &Request) -> Res<Target> {
     Ok(t)
 }
 
-/// The worktree a review request reads, for the check of what an agent may read.
-pub fn read_place(ctx: &Ctx, r: &Request) -> Res<String> {
-    target_q(ctx, r).map(|t| t.worktree)
+/// The worktrees a review request reads, for the check of what an agent may read.
+pub fn read_places(ctx: &Ctx, r: &Request) -> Vec<String> {
+    let main = target_q(ctx, r).map(|t| t.worktree).ok();
+    main.into_iter().chain(with(r)).collect()
+}
+
+fn with(r: &Request) -> Vec<String> {
+    r.query
+        .iter()
+        .filter(|(k, _)| k == "with")
+        .map(|(_, v)| percent_decode(v))
+        .collect()
 }
 
 fn target_b(ctx: &Ctx, b: &Value) -> Res<Target> {
@@ -1672,15 +1681,7 @@ pub fn routes(r: &Request, segs: &[&str], body: &Value, ctx: &Ctx) -> Option<(u1
         ),
         ("GET", ["v1", "review", "map"]) => res(
             200,
-            target_q(ctx, r).and_then(|t| {
-                let with: Vec<String> = r
-                    .query
-                    .iter()
-                    .filter(|(k, _)| k == "with")
-                    .map(|(_, v)| percent_decode(v))
-                    .collect();
-                map::route(ctx, &t, &with)
-            }),
+            target_q(ctx, r).and_then(|t| map::route(ctx, &t, &with(r))),
         ),
         ("GET", ["v1", "review", "worktrees"]) => res(
             200,

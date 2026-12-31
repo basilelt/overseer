@@ -286,6 +286,16 @@ paths:
                   workspaceId: { type: [string, "null"] }
         "400": { description: Bad body }
         "404": { description: Unknown line or workspace }
+  /caller:
+    get:
+      summary: Which task's agent the calling process belongs to (null for the user); the CLI asks before it acts on its own
+      operationId: getCaller
+      responses:
+        "200":
+          description: The task or ACP session
+          content:
+            application/json:
+              schema: { type: object, required: [task], properties: { task: { type: [string, "null"] } } }
   /hook-events:
     post:
       summary: Ingest one hook event (also accepted as a line appended to $STATE_DIR/spool/*.jsonl)

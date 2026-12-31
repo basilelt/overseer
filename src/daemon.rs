@@ -1298,6 +1298,9 @@ fn admit(s: impl Stream, token: Option<&str>, waiting: Option<Pass>) {
         return respond_err(&mut s, 400, "bad request");
     }
     req.body = body;
+    if req.method == "GET" && req.path == crate::caller::ROUTE {
+        return respond(&mut s, 200, &json!({ "task": me }));
+    }
     if let Some(me) = &me {
         let allowed = crate::caller::admit(me, &mut req)
             .and_then(|()| crate::task_agents::check_agent_read(me, &req));

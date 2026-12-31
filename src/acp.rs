@@ -3915,6 +3915,10 @@ pub fn live_parent_of(id: &str) -> Option<Option<String>> {
     Some(meta["parent"].as_str().map(String::from))
 }
 
+pub fn exists(state: &Path, id: &str) -> bool {
+    valid_id(id) && load_meta(&acp_dir(state).join(id)).is_some()
+}
+
 /// The agent of every running session and the commands it runs through `terminal/create`.
 pub fn roots() -> Vec<(u32, String)> {
     let all: Vec<_> = lock(sessions()).values().cloned().collect();

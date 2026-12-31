@@ -160,6 +160,23 @@ pub fn env_var(pid: u32, key: &str) -> Option<String> {
     value_in(&std::fs::read(format!("/proc/{pid}/environ")).ok()?, key)
 }
 
+/// Whether `pid` runs in a terminal: a program a person uses rather than one left in the background.
+#[cfg(unix)]
+pub fn in_terminal(pid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::in_terminal(pid);
+    #[cfg(not(target_os = "macos"))]
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| stat_tty(&s))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stat_tty(stat: &str) -> bool {
+    let tty = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(4));
+    tty.is_some_and(|t| t != "0")
+}
+
 fn split_procargs(buf: &[u8]) -> Option<(Vec<String>, &[u8])> {
     let raw = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
     let argc = usize::try_from(raw).ok()?;
@@ -365,6 +382,10 @@ pub mod mac {
 
     fn bsd(pid: u32) -> Option<libc::proc_bsdinfo> {
         pidinfo(pid, libc::PROC_PIDTBSDINFO)
+    }
+
+    pub fn in_terminal(pid: u32) -> bool {
+        bsd(pid).is_some_and(|b| !matches!(b.e_tdev, 0 | u32::MAX))
     }
 
     pub fn ppid(pid: u32) -> Option<u32> {
@@ -852,6 +873,14 @@ mod tests {
         assert_eq!(procargs_env(&b, "HOM"), None);
         assert_eq!(procargs_env(&b, "claude"), None);
         assert!(parse_procargs(&[1, 0]).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_background_program_has_no_terminal() {
+        assert!(stat_tty("12 (a) b (c)) S 1 12 12 34816 12 4194304"));
+        assert!(!stat_tty("12 (a) b (c)) S 1 12 12 0 -1 4194304"));
+        assert!(!stat_tty(""));
     }
 
     #[test]
