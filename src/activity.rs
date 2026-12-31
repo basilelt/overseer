@@ -920,9 +920,7 @@ impl State {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
             (Some("event_msg"), Some("user_message")) => {
                 let images = p["images"].as_array().map_or(0, Vec::len);
-                let text = p["message"].as_str().unwrap_or("");
-                self.first(text, true);
-                self.prompt(text, images, false)
+                self.prompt(p["message"].as_str().unwrap_or(""), images, false)
             }
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
@@ -1449,21 +1447,16 @@ mod tests {
     fn what_an_agent_tells_itself_in_a_tag_is_not_the_title() {
         let dir = tmp_dir("naming-tags");
         let path = dir.join("t.jsonl");
-        let own = "<codex_internal_context source=\"goal\">\nContinue\n</codex_internal_context>";
-        let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": own}]}});
-        std::fs::write(&path, format!("{item}\n")).unwrap();
-        assert_eq!(
-            activity("codex", &path, None).unwrap()["title"],
-            Value::Null
-        );
         let typed = "<task>fix the login</task>";
-        let event =
-            json!({"type": "event_msg", "payload": {"type": "user_message", "message": typed}});
-        std::fs::write(&path, format!("{item}\n{event}\n")).unwrap();
-        assert_eq!(
-            activity("codex", &path, None).unwrap()["title"],
-            "fix the login"
-        );
+        for own in ["codex_internal_context", "realtime_delegation"] {
+            let own = format!("<{own}>\nContinue\n</{own}>");
+            let item = json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": own}]}});
+            let event =
+                json!({"type": "event_msg", "payload": {"type": "user_message", "message": own}});
+            std::fs::write(&path, format!("{item}\n{event}\n")).unwrap();
+            let v = activity("codex", &path, None).unwrap();
+            assert_eq!((&v["title"], &v["goal"]), (&Value::Null, &Value::Null));
+        }
         for (kind, title) in [("human", json!("fix the login")), ("peer", Value::Null)] {
             let v =
                 json!({"type": "user", "origin": {"kind": kind}, "message": {"content": typed}});

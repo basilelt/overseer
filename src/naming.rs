@@ -418,10 +418,14 @@ fn quote_lone_tags(s: String) -> String {
         let said = |e: &usize| match s[e + 1..].chars().next() {
             Some('\n') | None => {
                 let before = s[..i].trim_end_matches([' ', '\t']);
-                before.len() < i && !before.is_empty() && !before.ends_with(['\n', '>'])
+                let markup_next = s[e + 1..].trim_start().starts_with('<');
+                before.len() < i
+                    && !markup_next
+                    && !before.is_empty()
+                    && !before.ends_with(['\n', '>'])
             }
             Some(c @ ('"' | '\'')) => s[..i].ends_with(c),
-            Some(c) => " ,.;:!?)/".contains(c),
+            Some(c) => " ,.;:!?)".contains(c) || s[e + 1..].starts_with("/<"),
         };
         if let Some(e) = end.filter(|e| said(e) && !s[..*e].ends_with('/')) {
             out.pop();
@@ -593,6 +597,8 @@ mod tests {
             ("one<BR>\ntwo", "One"),
             ("one <BR> two", "One two"),
             ("a list:<ul>\n<li>one", "A list"),
+            ("a list: <ul>\n<li>one", "A list"),
+            ("text<p>/usr/bin x", "Text x"),
             ("<ul>\n<li>one", "One"),
             ("<ul><li>\none", "One"),
         ] {
