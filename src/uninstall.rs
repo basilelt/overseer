@@ -349,6 +349,11 @@ fn stores(ctx: &Ctx) -> Vec<PathBuf> {
     v
 }
 
+fn entries(p: &Path) -> Vec<PathBuf> {
+    let list = std::fs::read_dir(p).into_iter().flatten().flatten();
+    list.map(|e| e.path()).collect()
+}
+
 fn subdirs(p: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(p)
         .into_iter()
@@ -561,7 +566,24 @@ fn reflogs(dir: &str, git_dir: &Path) -> Result<Vec<String>, String> {
     ]
     .map(String::from)
     .to_vec();
+    // Git reads a reflog it cannot open as an empty one.
+    let readable = |p: PathBuf, e: std::io::Result<()>| match e {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
+        _ => Ok(()),
+    };
+    let file = |p: PathBuf| {
+        let e = std::fs::File::open(&p).map(drop);
+        readable(p, e)
+    };
+    file(git_dir.join("logs/HEAD"))?;
+    let trees = git_dir.join("worktrees");
+    let listed = std::fs::read_dir(&trees).map(drop);
+    readable(trees, listed)?;
     for d in subdirs(&git_dir.join("worktrees")) {
+        file(d.join("logs/HEAD"))?;
+        if d.join("BISECT_LOG").exists() || !entries(&d.join("refs/bisect")).is_empty() {
+            return Err(format!("a bisect is running in {}", d.display()));
+        }
         let name = d.file_name().unwrap_or_default().to_string_lossy();
         args.push(format!("worktrees/{name}/HEAD"));
     }

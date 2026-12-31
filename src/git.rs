@@ -250,16 +250,19 @@ pub fn fetched(
     let urls = |ours: bool| -> Vec<&str> {
         remotes
             .lines()
-            .filter_map(|l| l.strip_suffix(" (fetch)")?.split_once('\t'))
+            .filter_map(|l| l.split_once(" (fetch)")?.0.split_once('\t'))
             .filter(|(name, _)| (*name == remote) == ours)
             .map(|(_, url)| url)
             .collect()
     };
     let from = |l: &str, urls: &[&str]| {
-        let at = l.rsplit_once(" of ").map(|(_, u)| u);
+        let at = l.split_once("' of ").map(|(_, u)| u);
         at.is_some_and(|at| urls.iter().any(|u| same_remote(u, at)))
     };
-    let (ours, others) = (urls(true), urls(false));
+    let (mut ours, others) = (urls(true), urls(false));
+    if remote == "." {
+        ours.push(".");
+    }
     let foreign = |l: &&str| from(l, &others) && !from(l, &ours);
     if lines.len() > wanted.len() || !lines.iter().all(named) || lines.iter().any(foreign) {
         return Err("another fetch ran during the pull: pull again".into());

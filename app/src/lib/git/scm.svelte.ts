@@ -117,7 +117,7 @@ export class Scm {
 
 export type Primary = 'commit' | 'merge' | 'publish' | 'pull' | 'push' | 'none';
 
-export function primaryAction(s: ScmStatus | null, message: string): { kind: Primary; n: number; enabled: boolean } {
+export function primaryAction(s: ScmStatus | null, message: string): { kind: Primary; n: number | string; enabled: boolean } {
   if (!s) return { kind: 'none', n: 0, enabled: false };
   const msg = !!message.trim();
   if (s.operation || s.conflicts.length) return { kind: 'merge', n: s.conflicts.length, enabled: msg && !s.conflicts.length && s.staged.length > 0 };
@@ -126,5 +126,6 @@ export function primaryAction(s: ScmStatus | null, message: string): { kind: Pri
   if (s.branch && !s.upstream) return { kind: 'publish', n: 0, enabled: true };
   if (s.behind) return { kind: 'pull', n: s.behind, enabled: true };
   if (s.ahead) return { kind: 'push', n: s.ahead, enabled: true };
+  if (s.upstream && (s.behind === null || s.ahead === null)) return { kind: s.behind === null ? 'pull' : 'push', n: '?', enabled: true };
   return { kind: 'none', n: 0, enabled: false };
 }

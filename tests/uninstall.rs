@@ -470,7 +470,7 @@ fn uninstall_removes_a_review_clone_with_nothing_of_the_users() {
 #[test]
 fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
     let ident = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
-    for how in ["detached", "reset", "tag", "nobody"] {
+    for how in ["detached", "reset", "tag", "nobody", "locked", "bisect"] {
         let fx = Fx::new(&format!("uninstall-saw-{how}"), 0);
         let clone = clone_in(&fx);
         let wt = fx.base.join("home/.overseer/worktrees/api-x/review-5");
@@ -495,8 +495,23 @@ fn uninstall_keeps_a_clone_whose_review_worktree_saw_commits_of_the_user() {
         if ["tag", "nobody"].contains(&how) {
             git(&wt, &["reflog", "expire", "--expire=all", "--all"]);
         }
+        let meta = clone.join(".git/worktrees/review-5");
+        let why = match how {
+            "locked" => {
+                use std::os::unix::fs::PermissionsExt;
+                let none = std::fs::Permissions::from_mode(0);
+                std::fs::set_permissions(meta.join("logs/HEAD"), none).unwrap();
+                "could not be checked"
+            }
+            "bisect" => {
+                git(&wt, &["update-ref", "refs/bisect/bad", "HEAD@{1}"]);
+                git(&wt, &["reflog", "expire", "--expire=all", "--all"]);
+                "could not be checked"
+            }
+            _ => "on no remote",
+        };
         let dry = common::out(&fx.sb(&["uninstall"]));
-        assert!(dry.contains("on no remote"), "{how}: {dry}");
+        assert!(dry.contains(why), "{how}: {dry}");
         common::out(&fx.sb(&["uninstall", "--apply"]));
         assert!(clone.join(".git").exists() && wt.exists(), "{how}");
     }
