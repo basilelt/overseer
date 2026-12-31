@@ -584,10 +584,13 @@
             </div>
             {#each autoApproveAgents as agent (agent.id)}
               <label class="row nested" class:hit={hit('defaults', 'autoApprove')}>
-                <span>{agent.name}</span>
+                <span>{agent.name}{#if agent.id === 'maki'}<small>{t('settings.autoApproveMaki')}</small>{/if}</span>
                 <input type="checkbox" class="switch" checked={autoApprove[agent.id]} disabled={!autoApproveLoaded || autoApproveBusy !== null} onchange={(e) => setAgentAutoApprove(agent.id, e.currentTarget)} />
               </label>
             {/each}
+            {#if autoApproveLoaded && app.agents.some((agent) => agent.id === 'pi')}
+              <div class="row nested"><span>Pi<small>{t('settings.autoApprovePi')}</small></span></div>
+            {/if}
           {/if}
           {#if hasModel(info) && row('defaults', 'defaultModel')}
             <div class="row" class:hit={hit('defaults', 'defaultModel')}>

@@ -2525,7 +2525,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|g| g["agent"] == id)
-                .unwrap_or_else(|| panic!("{v}"))["cost"]
+                .unwrap_or_else(|| panic!("{v}"))["usage"]["cost"]
                 .as_f64()
                 .unwrap()
         };

@@ -33,7 +33,7 @@ describe('usage feed', () => {
     const stop = s.feed.use('local:', s.client, s.subscribe, { range: 'today', by: 'agent' });
     await vi.runOnlyPendingTimersAsync();
     expect(s.calls).toEqual(['/v1/usage?range=today&by=agent&tzOffset=60']);
-    expect(s.feed.data?.agents.length).toBe(9);
+    expect(s.feed.data?.agents.length).toBe(11);
     expect(s.feed.data?.agents.map((a) => a.agent)).toEqual(['agy', 'amp', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'maki', 'opencode', 'pi', 'vibe']);
     s.emit('line.activity');
     s.emit('usage.updated');
@@ -243,7 +243,7 @@ describe('useChipFeed', () => {
     const offPanel = useChipFeed('local:', s.client, s.subscribe, q);
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
     expect(s.calls.length).toBe(1);
-    expect(chipFeed.data?.agents.length).toBe(9);
+    expect(chipFeed.data?.agents.length).toBe(11);
     offChip();
     offChip();
     s.emit('usage.updated');

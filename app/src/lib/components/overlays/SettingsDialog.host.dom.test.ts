@@ -129,3 +129,14 @@ it('puts a choice back when its host refuses it', async () => {
   flushSync();
   expect([box.checked, settings.agentTasks]).toEqual([true, true]);
 });
+
+it('says what Pi and Maki do without approval, and gives Pi no switch', async () => {
+  await open(new Daemon({ live: false, delayMs: 0 }), { kind: 'local', label: 'Local' });
+  dialog = mount(SettingsDialog, { target: document.body, props: { onclose: () => {} } });
+  flushSync();
+  showAgents();
+  const row = (hint: string) => [...document.querySelectorAll('.row.nested')].find((r) => r.textContent?.includes(hint));
+  await vi.waitFor(() => expect(row(en['settings.autoApprovePi'])).toBeTruthy());
+  expect(row(en['settings.autoApprovePi'])!.querySelector('input')).toBeNull();
+  expect(row(en['settings.autoApproveMaki'])!.querySelector('input')).not.toBeNull();
+});

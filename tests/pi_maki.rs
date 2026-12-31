@@ -113,7 +113,10 @@ fn follows_a_session(agent: &str, start: Value, options: &[&str], resume: &str, 
     let line_id = l["line"]["id"].as_str().unwrap();
     let chat = app.ok("GET", &format!("/v1/lines/{line_id}/chat"), Value::Null);
     let e = chat["entries"].as_array().unwrap();
-    assert_eq!((&e[0]["kind"], &e[0]["text"]), (&json!("user"), &json!(title)));
+    assert_eq!(
+        (&e[0]["kind"], &e[0]["text"]),
+        (&json!("user"), &json!(title))
+    );
     assert_eq!(e[2]["tool"]["kind"], "bash");
     assert!(e[3]["text"].as_str().unwrap().starts_with(REPLY));
     let act = app.ok("GET", &format!("/v1/lines/{line_id}/activity"), Value::Null);
@@ -131,7 +134,13 @@ fn follows_a_session(agent: &str, start: Value, options: &[&str], resume: &str, 
     } else {
         "PermissionRequest"
     };
-    hook(&app, agent, "UserPromptSubmit", pid, json!({"session_id": sid}));
+    hook(
+        &app,
+        agent,
+        "UserPromptSubmit",
+        pid,
+        json!({"session_id": sid}),
+    );
     now((true, false));
     hook(&app, agent, ask, pid, json!({"session_id": sid}));
     wait(|| line(&app, agent, &sid).is_some_and(|l| l["local"]["needsInput"] == true));
@@ -146,7 +155,10 @@ fn follows_a_session(agent: &str, start: Value, options: &[&str], resume: &str, 
         (back.as_deref() == Some(sid.as_str())).then_some(c)
     });
     assert!(!again.contains(&"--".to_string()), "{again:?}");
-    assert!(again.windows(options.len()).any(|w| w == options), "{again:?}");
+    assert!(
+        again.windows(options.len()).any(|w| w == options),
+        "{again:?}"
+    );
     wait(|| line(&app, agent, &sid).is_some_and(|l| l["local"]["termId"] == tid.as_str()));
 }
 
@@ -167,7 +179,7 @@ fn a_maki_session_is_followed_from_its_start_to_after_a_crash() {
         "maki",
         json!({"model": "fake/one"}),
         &["-m", "fake/one"],
-        "maki -m fake/one --yolo --resume",
+        "maki --yolo -m fake/one --resume",
         "RUN touch x9",
     );
 }
@@ -176,7 +188,10 @@ fn a_maki_session_is_followed_from_its_start_to_after_a_crash() {
 fn a_run_nobody_can_type_in_is_not_a_session() {
     let app = App::new("pi-maki-headless", json!({}));
     let cwd = wt(&app);
-    for (agent, id) in [("pi", "11111111-1c1e-4b7a-9d3e-0a1b2c3d4e5f"), ("maki", "8YmYUAC5")] {
+    for (agent, id) in [
+        ("pi", "11111111-1c1e-4b7a-9d3e-0a1b2c3d4e5f"),
+        ("maki", "8YmYUAC5"),
+    ] {
         record(&app, agent, id, &cwd);
         wait(|| line(&app, agent, id).is_some());
         hook(
@@ -204,7 +219,13 @@ fn a_task_trusts_its_worktree_only_when_the_user_trusted_the_project() {
         let s = app.ok("POST", &path, json!({}));
         strs(&term(&app, s["termId"].as_str().unwrap())["cmd"])
     };
-    let flag = |agent: &str| if agent == "pi" { "--approve" } else { "--trust" };
+    let flag = |agent: &str| {
+        if agent == "pi" {
+            "--approve"
+        } else {
+            "--trust"
+        }
+    };
     for agent in ["pi", "maki"] {
         let c = start(agent);
         assert!(!c.contains(&flag(agent).to_string()), "{c:?}");
@@ -229,12 +250,7 @@ fn a_task_trusts_its_worktree_only_when_the_user_trusted_the_project() {
 
 #[test]
 fn neither_runs_with_fewer_limits_than_the_task_that_delegates() {
-    let app = App::with_args(
-        "pi-maki-limits",
-        json!({"autoConcurrency": 6}),
-        &[],
-        &[],
-    );
+    let app = App::with_args("pi-maki-limits", json!({"autoConcurrency": 6}), &[], &[]);
     let project = wt(&app);
     let delegate = |parent: &Value, agent: &str| {
         app.req(
@@ -295,7 +311,11 @@ fn a_read_only_task_gives_them_their_reading_tools_and_a_restart_keeps_them() {
     let mut terms = vec![];
     for (agent, flag, tools) in [
         ("pi", "--tools", "read,grep,find,ls"),
-        ("maki", "--allowed-tools", "read,list,glob,grep,index,todo_write,question"),
+        (
+            "maki",
+            "--allowed-tools",
+            "read,list,glob,grep,index,todo_write,question",
+        ),
     ] {
         let t = app.ok(
             "POST",
@@ -336,7 +356,11 @@ fn their_hooks_are_installed_and_removed_over_the_api() {
     ];
     let send = |verb: &str| {
         let path = format!("/v1/hooks/{verb}");
-        let v = app.ok("POST", &path, json!({"agents": ["pi", "maki"], "dryRun": false}));
+        let v = app.ok(
+            "POST",
+            &path,
+            json!({"agents": ["pi", "maki"], "dryRun": false}),
+        );
         for r in v["results"].as_array().unwrap() {
             assert!(r["error"].is_null(), "{r}");
         }
@@ -346,7 +370,7 @@ fn their_hooks_are_installed_and_removed_over_the_api() {
         for id in ["pi", "maki"] {
             let rows = v["agents"].as_array().unwrap();
             let row = rows.iter().find(|r| r["agent"] == id).unwrap();
-            assert_eq!(row["state"] == "installed", want, "{row}");
+            assert!(row["installed"] == want, "{row}");
         }
     };
     on(false);

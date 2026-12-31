@@ -677,6 +677,7 @@ fn level_of(id: &str, name: &str, value: &str) -> Option<Level> {
             _ => Level::Ask,
         },
         "claude" if name == "--allow-dangerously-skip-permissions" => Level::Ask,
+        MAKI if takes_value(id, name) => return None,
         _ => Level::Permissive,
     })
 }

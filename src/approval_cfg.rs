@@ -581,7 +581,8 @@ mod tests {
             let level = crate::agents::explicit_level(a.id, &told);
             let read = matches!(a.id, "claude" | "codex" | "gemini");
             assert!(read || !can_ask(a.id) || a.id == "opencode" || level == Some(Level::Ask));
-            assert!(read || effective(a.id, &[], &tmp).is_none(), "{}", a.id);
+            let known = (a.id == "pi").then_some(Level::Permissive);
+            assert!(read || effective(a.id, &[], &tmp) == known, "{}", a.id);
         }
     }
 

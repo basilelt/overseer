@@ -1309,7 +1309,10 @@ mod tests {
         for s in SPECS {
             let a = crate::agents::get(s.agent)
                 .unwrap_or_else(|| panic!("spec for unknown agent {}", s.agent));
-            let want = if s.owned.is_some_and(|o| matches!(o, Owned::Plugin)) {
+            let want = if s
+                .owned
+                .is_some_and(|o| matches!(o, Owned::Plugin | Owned::MakiLua))
+            {
                 Hooks::Plugin
             } else {
                 Hooks::Native
@@ -1340,12 +1343,20 @@ mod tests {
                 ("copilot", "hooks"),
                 ("cursor", "hooks"),
                 ("vibe", "hooks"),
+                ("pi", "plugin"),
+                ("maki", "plugin"),
                 ("shell", "polling"),
             ]
         );
         assert_eq!(note("codex"), Some(crate::agents::CODEX_TRUST));
         assert!(note("amp").unwrap().starts_with("Amp has no"));
         assert!(note("agy").unwrap().starts_with("No stable hook file"));
+        for never in ["pi", "maki"] {
+            assert!(
+                note(never).unwrap().contains("without asking")
+                    || note(never).unwrap().contains("never asks")
+            );
+        }
         for none in ["claude", "gemini", "copilot", "opencode", "shell"] {
             assert_eq!(note(none), None, "{none}");
         }

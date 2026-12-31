@@ -44,6 +44,7 @@ fn feed<T: Digest>(f: &mut std::fs::File, from: u64, to: u64, kept: &mut T) -> O
     Some(from + end as u64)
 }
 
+#[allow(clippy::new_without_default)]
 impl<T: Digest> Follow<T> {
     pub const fn new() -> Follow<T> {
         Follow(Mutex::new(None))
