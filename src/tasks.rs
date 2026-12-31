@@ -1559,6 +1559,12 @@ pub fn agent_env(task_id: &str, extra: Vec<(String, String)>) -> Vec<(String, St
     env
 }
 
+// The end of the agent's turn moves a task to In testing by itself; any other change was asked for.
+fn moved_during_review(before: &Task, now: &Task) -> bool {
+    now.status != before.status
+        && (before.status != status::IN_PROGRESS || now.status != status::IN_TESTING)
+}
+
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let action = pick(b, "action", &["approve", "reject", "commit"], "")?;
     if action.is_empty() {
@@ -1602,8 +1608,12 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                     out["imageError"] = json!(e);
                 }
                 t = get(&reg, id)?;
-                if status::is_done(&t.status) && !status::is_done(&before.status) {
-                    return Err((409, "the task ended while its proof images were being published, so it was not approved".into()));
+                if moved_during_review(&before, &t) {
+                    let how = match status::is_done(&t.status) {
+                        true => "ended",
+                        false => "was moved",
+                    };
+                    return Err((409, format!("the task {how} while its proof images were being published, so it was not approved")));
                 }
                 before = t.clone();
                 let term = t.live_term().ok_or_else(stopped)?;
@@ -1646,6 +1656,12 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 .and_then(|_| git_out(&wt, &["rev-parse", "HEAD"]))
                 .map_err(|e| (409, e))?;
             out["commit"] = json!(sha.trim());
+            t = get(&reg, id)?;
+            if moved_during_review(&before, &t) {
+                out["task"] = t.to_json(&ctx.config.station_id);
+                return Ok(out);
+            }
+            before = t.clone();
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
         }
