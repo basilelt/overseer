@@ -90,6 +90,10 @@ fn spec(cmd: &str) -> Option<Spec> {
                 "--trickle-load",
                 "--chatty-init",
                 "--silent-set-mode",
+                "--die-if",
+                "--auth-if",
+                "--deaf",
+                "--ask-first",
             ],
             max: 2,
             ..NONE

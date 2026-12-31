@@ -327,7 +327,7 @@ describe('terminals', () => {
     const r = rig(
       (req) =>
         req.path === '/v1/terms/t1/io'
-          ? { upgrade: (w) => ((ws = w), (w.onMessage = (op, d) => frames.push([op, text(d)])), w.send(utf8('prompt$ '))) }
+          ? { upgrade: (w) => ((ws = w), (w.onMessage = (op, d) => frames.push([op, text(d)])), w.send(utf8('prompt$ '))), replay: 8 }
           : req.path.startsWith('/v1/terms/') ? json({ error: 'term not found' }, 404) : base(req),
       {},
       over,
@@ -339,8 +339,8 @@ describe('terminals', () => {
     const { r, frames, server } = termRig();
     await r.connect();
     const out: string[] = [];
-    const io = await r.d.attachTerm('t1', (b) => out.push(text(b)));
-    await vi.waitFor(() => expect(out).toEqual(['prompt$ ']));
+    const io = await r.d.attachTerm('t1', (b) => out.push(text(b)), undefined, (n) => out.push(`replay ${n}`));
+    await vi.waitFor(() => expect(out).toEqual(['replay 8', 'prompt$ ']));
     io.write('ls\r');
     io.resize(100, 30);
     io.resize(100, 30, { width: 9, height: 18 });

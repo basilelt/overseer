@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ app: { view: 'tasks', selectedKey: '' }, ui: { tab: 'tasks' }, phone: false, opened: [] as string[] }));
+const h = vi.hoisted(() => ({ app: { view: 'tasks', selectedKey: '', open: vi.fn() }, ui: { tab: 'tasks' }, phone: false, opened: [] as string[] }));
 vi.mock('../state.svelte', () => ({ app: h.app }));
 vi.mock('../mobile/ui.svelte', () => ({ isPhone: () => h.phone, ui: h.ui }));
 vi.mock('../tabs/tabs', () => ({ newTabKey: (kind: string, id: string) => `${kind}:${id}` }));
@@ -31,5 +31,23 @@ describe('openAcpTab', () => {
     openAcpTab('s2');
     expect(h.ui.tab).toBe('agents');
     h.phone = false;
+  });
+});
+
+describe('openDelegated', () => {
+  beforeEach(() => (h.opened.length = 0));
+
+  it('opens the task or the session behind a delegated row', async () => {
+    const { openDelegated } = await import('./open');
+    expect(openDelegated('task:tk_1')).toBe(true);
+    expect(h.app.open).toHaveBeenCalledWith('taskDetail', 'tk_1');
+    expect(openDelegated('acp:01X')).toBe(true);
+    expect(h.opened).toEqual(['acp:01X']);
+  });
+
+  it('leaves the ids of the agent\'s own subagents to the transcript', async () => {
+    const { openDelegated } = await import('./open');
+    expect(openDelegated('toolu_01')).toBe(false);
+    expect(h.opened).toEqual([]);
   });
 });

@@ -10,7 +10,7 @@
   import { hostMenu, openOnHost, toggleFold } from '../../host/host-actions';
   import type { HostLink } from '../../host/host-link.svelte';
   import { hostColor, hostName } from '../../host/hosts';
-  import { itemsOf } from '../../host/host-watch';
+  import { itemsOf } from '../../host/host-items';
   import { t } from '../../i18n.svelte';
   import { settings } from '../../settings/settings.svelte';
   import { spaces } from '../../workspace/spaces';
@@ -34,7 +34,7 @@
   }
 
   function count(l: HostLink): number {
-    const items = l === app.link ? app.items : itemsOf(l).items;
+    const items = l === app.link ? app.listed : itemsOf(l).items;
     return items.filter((i) => isAgentItem(i)).length;
   }
 

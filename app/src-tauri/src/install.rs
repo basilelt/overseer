@@ -100,6 +100,9 @@ pub struct ServerUpdate {
     pub running: String,
     pub installed: String,
     pub terms: usize,
+    pub turns: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
     pub reason: String,
 }
 
@@ -113,15 +116,18 @@ pub fn fallback(
     running: &str,
     wanted: &str,
     terms: Option<usize>,
+    turns: Option<usize>,
     reason: &str,
     replaced: bool,
 ) -> Fallback {
-    match terms {
-        Some(0) if !replaced => Fallback::Replace,
+    match (terms, turns) {
+        (Some(0), Some(0)) if !replaced => Fallback::Replace,
         _ => Fallback::Offer(ServerUpdate {
             running: running.into(),
             installed: wanted.into(),
             terms: terms.unwrap_or(0),
+            turns: turns.unwrap_or(0),
+            waiting: false,
             reason: reason.into(),
         }),
     }
@@ -131,6 +137,14 @@ pub fn live_terms(body: &serde_json::Value) -> Option<usize> {
     body.as_array().map(|a| {
         a.iter()
             .filter(|t| t.get("exited").and_then(|e| e.as_bool()) != Some(true))
+            .count()
+    })
+}
+
+pub fn live_turns(body: &serde_json::Value) -> Option<usize> {
+    body.as_array().map(|a| {
+        a.iter()
+            .filter(|s| s["needsInput"] == true || s["state"] == "busy" || s["state"] == "starting")
             .count()
     })
 }
@@ -380,7 +394,7 @@ mod tests {
     #[test]
     fn fallback_replaces_an_idle_daemon_and_offers_otherwise() {
         assert_eq!(
-            fallback("0.7.0", "0.8.0", Some(0), "no hot upgrade", false),
+            fallback("0.7.0", "0.8.0", Some(0), Some(0), "no hot upgrade", false),
             Fallback::Replace
         );
         let offer = |terms, reason: &str| {
@@ -388,18 +402,36 @@ mod tests {
                 running: "0.7.0".into(),
                 installed: "0.8.0".into(),
                 terms,
+                turns: 0,
+                waiting: false,
                 reason: reason.into(),
             })
         };
         assert_eq!(
-            fallback("0.7.0", "0.8.0", Some(3), "no hot upgrade", false),
+            fallback("0.7.0", "0.8.0", Some(3), Some(0), "no hot upgrade", false),
             offer(3, "no hot upgrade")
         );
         assert_eq!(
-            fallback("0.7.0", "0.8.0", Some(0), "still 0.7.0", true),
+            fallback("0.7.0", "0.8.0", Some(0), Some(0), "still 0.7.0", true),
             offer(0, "still 0.7.0")
         );
-        assert_eq!(fallback("0.7.0", "0.8.0", None, "x", false), offer(0, "x"));
+        assert_eq!(
+            fallback("0.7.0", "0.8.0", None, Some(0), "x", false),
+            offer(0, "x")
+        );
+        assert_eq!(
+            fallback("0.7.0", "0.8.0", Some(0), None, "x", false),
+            offer(0, "x")
+        );
+        let Fallback::Offer(u) = fallback("0.7.0", "0.8.0", Some(0), Some(2), "x", false) else {
+            panic!("a running agent turn must not be cut without asking");
+        };
+        assert_eq!((u.terms, u.turns), (0, 2));
+        let v = serde_json::json!([
+            {"state": "busy"}, {"state": "ready"}, {"state": "ready", "needsInput": true},
+            {"state": "starting"}, {"state": "stopped"}, {"state": "auth_required"}
+        ]);
+        assert_eq!(live_turns(&v), Some(3));
         let v = serde_json::json!([{"id": "a", "exited": false}, {"id": "b", "exited": true}, {"id": "c"}]);
         assert_eq!(live_terms(&v), Some(2));
         assert_eq!(live_terms(&serde_json::json!({"error": "x"})), None);
@@ -408,7 +440,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(u).unwrap(),
-            serde_json::json!({"running": "0.7.0", "installed": "0.8.0", "terms": 2, "reason": "r"})
+            serde_json::json!({"running": "0.7.0", "installed": "0.8.0", "terms": 2, "turns": 0, "reason": "r"})
         );
     }
 

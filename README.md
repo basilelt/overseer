@@ -80,7 +80,7 @@ your sessions, tasks, workspaces and settings in one click (also in Settings, He
 Besides the terminal agents, Overseer speaks the Agent Client Protocol (ACP): the daemon starts the
 agent for you and the app shows it as a chat tab, with the agent's messages, tool calls and diffs,
 its plan, a mode switch, and a card that asks you before it does something it needs permission
-for. Run **New ACP agent session** from the command palette, pick an agent (installed ones come
+for. An agent that waits for you shows in the sidebar and notifies you wherever you are. Run **New ACP agent session** from the command palette, pick an agent (installed ones come
 first, the others show how to install them) and a folder; **Open ACP session** brings back any
 past session, history included, even after the daemon restarted. Goose, Qwen Code, Kimi, Kiro,
 Cline, Auggie, Junie, Droid, Gemini CLI, Codex, Claude, Copilot, OpenCode, Cursor, Amp, Mistral

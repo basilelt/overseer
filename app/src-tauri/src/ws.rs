@@ -51,14 +51,17 @@ pub fn resize_frame(cols: u16, rows: u16, cell: Option<(u16, u16)>) -> Message {
     )
 }
 
-pub async fn connect<S>(stream: S, path: &str) -> Result<WebSocketStream<S>, String>
+/// Also gives how many bytes of history come first, which a daemon before 1.0 does not say.
+pub async fn connect<S>(stream: S, path: &str) -> Result<(WebSocketStream<S>, Option<u64>), String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (ws, _) = client_async(format!("ws://localhost{path}"), stream)
+    let (ws, res) = client_async(format!("ws://localhost{path}"), stream)
         .await
         .map_err(|e| format!("websocket handshake failed: {e}"))?;
-    Ok(ws)
+    let replay = res.headers().get("x-overseer-replay");
+    let replay = replay.and_then(|v| v.to_str().ok()?.parse().ok());
+    Ok((ws, replay))
 }
 
 pub async fn pump<S, F>(
@@ -170,8 +173,10 @@ mod tests {
         let (client, server) = duplex(64 * 1024);
         let srv = tokio::spawn(async move {
             let mut path = String::new();
-            let mut ws = accept_hdr_async(server, |req: &Request, res: Response| {
+            let mut ws = accept_hdr_async(server, |req: &Request, mut res: Response| {
                 path = req.uri().path().to_string();
+                let size = "10".parse().unwrap();
+                res.headers_mut().insert("x-overseer-replay", size);
                 Ok(res)
             })
             .await
@@ -188,7 +193,8 @@ mod tests {
             }
             (path, seen)
         });
-        let ws = connect(client, "/v1/terms/t1/io").await.unwrap();
+        let (ws, replay) = connect(client, "/v1/terms/t1/io").await.unwrap();
+        assert_eq!(replay, Some(10));
         let (tx, rx) = mpsc::channel(8);
         let (out_tx, mut out_rx) = mpsc::unbounded_channel();
         let pumping = tokio::spawn(pump(ws, rx, move |b| out_tx.send(b).unwrap()));
@@ -227,7 +233,9 @@ mod tests {
             }
             let _ = ws.close(None).await;
         });
-        (connect(client, "/v1/terms/t1/io").await.unwrap(), h)
+        let (ws, replay) = connect(client, "/v1/terms/t1/io").await.unwrap();
+        assert_eq!(replay, None);
+        (ws, h)
     }
 
     #[test]

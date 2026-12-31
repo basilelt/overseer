@@ -18,6 +18,7 @@ export interface ServerReply {
   chunked?: boolean;
   keep?: (push: (b: Uint8Array | string) => void, end: () => void) => void;
   upgrade?: (ws: ServerWs) => void;
+  replay?: number;
 }
 
 export interface ServerWs {
@@ -138,7 +139,7 @@ export class FakeProxy {
     const r = this.handler(req) ?? { status: 404, body: '{"error":"not found"}' };
     const reason = (code: number) => (code === 200 ? 'OK' : code === 101 ? 'Switching Protocols' : 'Status');
     if (r.upgrade) {
-      this.send(DATA, id, utf8('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n'));
+      this.send(DATA, id, utf8(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n${r.replay === undefined ? '' : `X-Overseer-Replay: ${r.replay}\r\n`}\r\n`));
       const handle: ServerWs = {
         onMessage: null,
         send: (data) => this.send(DATA, id, serverFrame(typeof data === 'string' ? TEXT : BINARY, typeof data === 'string' ? utf8(data) : data)),

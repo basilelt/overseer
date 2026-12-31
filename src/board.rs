@@ -28,6 +28,16 @@ struct Bus {
     recent: VecDeque<(u64, Arc<String>)>,
 }
 
+impl Bus {
+    // Ids go on from those of the daemon this one replaces, so an app sees what is news to it.
+    fn new() -> Bus {
+        Bus {
+            next: crate::util::now_ms() as u64,
+            ..Bus::default()
+        }
+    }
+}
+
 static BUS: Mutex<Option<Bus>> = Mutex::new(None);
 type Prev = (
     HashMap<String, Seen>,
@@ -39,7 +49,9 @@ static PREV: Mutex<Option<Prev>> = Mutex::new(None);
 pub fn subscribe(after: Option<u64>) -> (Receiver<Arc<String>>, Vec<Arc<String>>) {
     let (tx, rx) = channel();
     let mut g = BUS.lock().unwrap_or_else(|e| e.into_inner());
-    let bus = g.get_or_insert_with(Bus::default);
+    let bus = g.get_or_insert_with(Bus::new);
+    // An id from the future comes from a daemon whose clock ran ahead: all of it is news.
+    let after = after.map(|a| if a > bus.next { 0 } else { a });
     let backlog = after
         .map(|a| {
             bus.recent
@@ -61,7 +73,7 @@ pub fn sse_frame(id: u64, kind: &str, env: &Value) -> String {
 
 pub fn publish(kind: &str, data: Value) {
     let mut g = BUS.lock().unwrap_or_else(|e| e.into_inner());
-    let bus = g.get_or_insert_with(Bus::default);
+    let bus = g.get_or_insert_with(Bus::new);
     bus.next += 1;
     let id = bus.next;
     let env = json!({"id": id.to_string(), "type": kind, "at": format_rfc3339(crate::util::now_ms()), "data": data});
@@ -759,6 +771,29 @@ mod tests {
         let gone = carry_missing(prev, &mut next, |s| partial.contains(&s), at);
         *prev = next;
         gone.len()
+    }
+
+    #[test]
+    fn an_app_that_followed_the_replaced_daemon_gets_all_that_happened_since() {
+        publish("test.replay", json!({"n": 41}));
+        let (_rx, all) = subscribe(Some(u64::MAX));
+        assert!(all.iter().any(|f| f.contains("test.replay")));
+        let last = lock_next();
+        let (_rx, none) = subscribe(Some(last));
+        assert!(!none.iter().any(|f| f.contains("\"n\":41")));
+    }
+
+    #[test]
+    fn a_new_daemon_numbers_its_events_after_those_of_the_one_it_replaced() {
+        let before = crate::util::now_ms() as u64;
+        assert!(Bus::new().next >= before);
+    }
+
+    fn lock_next() -> u64 {
+        BUS.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |b| b.next)
     }
 
     #[test]

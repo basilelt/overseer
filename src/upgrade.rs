@@ -60,6 +60,10 @@ pub fn version_json() -> Value {
     let mut v = crate::daemon::version();
     v["epoch"] = json!(EPOCH.load(Ordering::SeqCst));
     v["pid"] = json!(std::process::id());
+    #[cfg(unix)]
+    {
+        v["upgrading"] = json!(in_progress());
+    }
     if let Some(f) = FROM.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         v["upgradedFrom"] = json!(f);
     }
@@ -277,6 +281,11 @@ mod unix {
     static LOCK_FD: AtomicI32 = AtomicI32::new(-1);
     static LISTENER_FD: AtomicI32 = AtomicI32::new(-1);
     static UPGRADING: AtomicBool = AtomicBool::new(false);
+    static WAITING: Mutex<Option<Value>> = Mutex::new(None);
+
+    fn waiting() -> std::sync::MutexGuard<'static, Option<Value>> {
+        WAITING.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     pub struct Plan {
         bin: PathBuf,
@@ -385,13 +394,18 @@ mod unix {
         }
     }
 
-    fn plan(body: &Value) -> Result<Plan, (u16, String)> {
+    fn checked(body: &Value) -> Result<(PathBuf, String), (u16, String)> {
         let bin = target(body).map_err(|e| (400, e))?;
+        let v = preflight(&bin, None).map_err(|e| (409, e))?;
+        let to = compatible(&v, OWN, body["force"] == true).map_err(|e| (409, e))?;
+        Ok((bin, to))
+    }
+
+    fn plan(body: &Value) -> Result<Plan, (u16, String)> {
         if LOCK_FD.load(Ordering::SeqCst) < 0 || LISTENER_FD.load(Ordering::SeqCst) < 0 {
             return Err((409, "this daemon has no socket to hand over".into()));
         }
-        let v = preflight(&bin, None).map_err(|e| (409, e))?;
-        let to = compatible(&v, OWN, body["force"] == true).map_err(|e| (409, e))?;
+        let (bin, to) = checked(body)?;
         let epoch = EPOCH.load(Ordering::SeqCst) + 1;
         let file = crate::default_state_dir().join(format!("takeover-{}.json", std::process::id()));
         write_state(&file, &snapshot(epoch)).map_err(|e| (500, e))?;
@@ -407,14 +421,29 @@ mod unix {
         })
     }
 
+    fn wait_for_turns() -> Result<Plan, String> {
+        loop {
+            crate::acp::wait_quiet();
+            if crate::acp::hold() {
+                break;
+            }
+        }
+        let body = waiting().take().unwrap_or(Value::Null);
+        plan(&body).map_err(|(_, e)| {
+            crate::acp::release();
+            e
+        })
+    }
+
     fn go(p: Plan) {
+        crate::acp::stop_idle(Duration::from_secs(3));
+        crate::extensions::stop_all(Duration::from_secs(3));
         if !crate::term::freeze(Duration::from_secs(2)) {
             crate::dlog::line(
                 "warn",
                 "overseer daemon: some terminal readers did not pause before the upgrade",
             );
         }
-        crate::extensions::stop_all(Duration::from_secs(3));
         let st = snapshot(p.epoch);
         let fds = fds(&st);
         for &fd in &fds {
@@ -439,6 +468,7 @@ mod unix {
         let _ = std::fs::remove_file(&p.file);
         crate::term::thaw();
         crate::extensions::resume_workers();
+        crate::acp::release();
         UPGRADING.store(false, Ordering::SeqCst);
         let msg = format!(
             "overseer daemon: hot upgrade to {} ({}) failed: {failed}; still serving {OWN}",
@@ -446,35 +476,84 @@ mod unix {
             p.bin.display()
         );
         crate::dlog::line("error", &msg);
+        given_up(&failed);
+    }
+
+    fn given_up(why: &str) {
+        crate::board::publish("daemon.upgrade_failed", json!({"error": why}));
+    }
+
+    pub fn in_progress() -> bool {
+        UPGRADING.load(Ordering::SeqCst)
     }
 
     pub fn serve(req: &Request, mut s: impl Write) {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
         if UPGRADING.swap(true, Ordering::SeqCst) {
-            return respond_err(&mut s, 409, "an upgrade is already in progress");
+            return join(&body, s);
         }
-        match plan(&body) {
-            Ok(p) => {
-                respond(
-                    &mut s,
-                    202,
-                    &json!({"from": OWN, "to": p.to, "epoch": p.epoch}),
-                );
-                let _ = s.flush();
-                drop(s);
-                let msg = format!(
-                    "overseer daemon: hot upgrade {OWN} -> {} ({})",
-                    p.to,
-                    p.bin.display()
-                );
-                crate::dlog::line("info", &msg);
-                go(p);
-            }
+        let p = match plan(&body) {
+            Ok(p) => p,
             Err((code, e)) => {
                 UPGRADING.store(false, Ordering::SeqCst);
-                respond_err(&mut s, code, &e);
+                return respond_err(&mut s, code, &e);
             }
+        };
+        let turns = if crate::acp::hold() {
+            0
+        } else {
+            crate::acp::active().max(1)
+        };
+        let mut v = json!({"from": OWN, "to": p.to, "epoch": p.epoch});
+        if turns > 0 {
+            v["waiting"] = json!(turns);
+            *waiting() = Some(body);
         }
+        respond(&mut s, 202, &v);
+        let _ = s.flush();
+        drop(s);
+        let p = if turns == 0 {
+            p
+        } else {
+            let _ = std::fs::remove_file(&p.file);
+            crate::dlog::line(
+                "info",
+                &format!("overseer daemon: the upgrade waits for {turns} agent turns"),
+            );
+            match wait_for_turns() {
+                Ok(p) => p,
+                Err(e) => {
+                    UPGRADING.store(false, Ordering::SeqCst);
+                    let msg = format!("overseer daemon: hot upgrade given up: {e}");
+                    crate::dlog::line("error", &msg);
+                    return given_up(&e);
+                }
+            }
+        };
+        let msg = format!(
+            "overseer daemon: hot upgrade {OWN} -> {} ({})",
+            p.to,
+            p.bin.display()
+        );
+        crate::dlog::line("info", &msg);
+        go(p);
+    }
+
+    fn join(body: &Value, mut s: impl Write) {
+        const BUSY: &str = "an upgrade is already in progress";
+        if waiting().is_none() {
+            return respond_err(&mut s, 409, BUSY);
+        }
+        let to = match checked(body) {
+            Ok((_, to)) => to,
+            Err((code, e)) => return respond_err(&mut s, code, &e),
+        };
+        match waiting().as_mut() {
+            Some(b) => *b = body.clone(),
+            None => return respond_err(&mut s, 409, BUSY),
+        }
+        let v = json!({"from": OWN, "to": to, "epoch": EPOCH.load(Ordering::SeqCst) + 1, "waiting": crate::acp::active().max(1)});
+        respond(&mut s, 202, &v);
     }
 }
 

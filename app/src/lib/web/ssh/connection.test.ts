@@ -137,6 +137,8 @@ describe('Connection keepalive', () => {
     for (const n of [1, 2, 3]) {
       vi.advanceTimersByTime(1000);
       await vi.waitFor(() => expect(pings(c)).toBe(n));
+      // The server logs a ping before its answer is back, and the next interval would find it unanswered.
+      await vi.waitFor(() => expect(c.session).toMatchObject({ keepAliveOutstanding: false }));
     }
     expect(closed).not.toHaveBeenCalled();
     c.session.close();

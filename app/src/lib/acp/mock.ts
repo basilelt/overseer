@@ -1,4 +1,5 @@
 import { DaemonError } from '../daemon/client';
+import type { AcpRow } from '../types';
 import type { AcpAgent, AcpAuthMethod, AcpEvent, AcpEventsPage, AcpModes, AcpPlanEntry, AcpSession, AcpState, AcpToolCall, PermissionOption } from './types';
 
 const PAGE = 500;
@@ -25,6 +26,7 @@ interface Live {
   events: AcpEvent[];
   next: number;
   asks: Map<string, Ask>;
+  askedAt: number;
   title: string | null;
   modes: AcpModes;
   plan: AcpPlanEntry[];
@@ -36,6 +38,9 @@ interface Live {
   waiters: Set<() => void>;
   timers: Set<ReturnType<typeof setTimeout>>;
   cancelled: boolean;
+  pending: string[];
+  turnError: string | null;
+  announced: string;
   authDone?: boolean;
   gen: number;
 }
@@ -93,6 +98,7 @@ export class MockAcp {
   constructor(
     private bootMs = 150,
     private stepMs = 40,
+    private publish: (type: 'acp.updated' | 'acp.removed', data: unknown) => void = () => {},
   ) {}
 
   private now() {
@@ -112,8 +118,21 @@ export class MockAcp {
     s.events.push(e);
     if (s.events.length > KEEP) s.events.shift();
     s.updatedAt = e.at ?? s.updatedAt;
+    this.announce(s);
     for (const w of [...s.waiters]) w();
     return e;
+  }
+
+  private row(s: Live): AcpRow {
+    return { id: s.id, agent: s.agent.id, name: s.agent.name, cwd: s.cwd, parent: s.parent, state: this.stateOf(s), needsInput: s.asks.size > 0, ask: s.asks.size || s.proc === 'auth_required' ? s.askedAt : null, error: s.error, turnError: s.turnError, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt };
+  }
+
+  private announce(s: Live) {
+    const row = this.row(s);
+    const sig = JSON.stringify({ ...row, updatedAt: null });
+    if (sig === s.announced) return;
+    s.announced = sig;
+    this.publish('acp.updated', { session: row });
   }
 
   private setProc(s: Live, p: Proc, error: string | null = null) {
@@ -136,6 +155,8 @@ export class MockAcp {
       state: this.stateOf(s),
       needsInput: s.asks.size > 0,
       error: s.error,
+      turnError: s.turnError,
+      unsent: s.pending.length ? s.pending.join('\n') : null,
       title: s.title,
       agentInfo: { name: 'stub', version: '0' },
       authMethods: s.authMethods,
@@ -159,13 +180,19 @@ export class MockAcp {
       if (s.gen !== gen) return;
       if (s.agent.id === 'junie') {
         s.stderr = ['stub refuses to start'];
+        this.end(s, s.turn, 'error', 'the agent exited during startup');
         return this.setProc(s, 'failed', 'the agent exited during startup');
       }
       if (s.agent.id === 'kiro' && !s.authMethods.length) {
         s.authMethods = [{ id: 'login', name: 'Sign in with Kiro' }];
       }
-      if (s.agent.id === 'kiro' && !s.authDone) return this.setProc(s, 'auth_required');
+      if (s.agent.id === 'kiro' && !s.authDone) {
+        s.askedAt = Math.max(Date.now(), s.askedAt + 1);
+        this.setProc(s, 'auth_required', 'Authentication required');
+        return this.end(s, s.turn, 'error', 'the session is auth_required');
+      }
       this.setProc(s, 'ready');
+      this.flush(s);
     });
   }
 
@@ -184,7 +211,9 @@ export class MockAcp {
   private end(s: Live, turn: number, stop: string, error?: string) {
     if (!s.busy) return;
     s.busy = false;
-    this.push(s, error ? { t: 'turn_end', turn, stopReason: stop, text: s.reply, error } : { t: 'turn_end', turn, stopReason: stop, text: s.reply });
+    const unsent = s.pending.length ? { unsent: true } : {};
+    if (!s.pending.length) s.turnError = error ?? null;
+    this.push(s, { t: 'turn_end', turn, stopReason: stop, text: s.reply, ...unsent, ...(error ? { error } : {}) });
   }
 
   private step(s: Live, turn: number, gen: number, steps: (() => void)[]) {
@@ -240,7 +269,7 @@ export class MockAcp {
         return this.later(s, this.stepMs, () => {
           if (s.gen !== gen || !s.busy) return;
           const req = `p${++this.askN}`;
-          this.push(s, { t: 'permission', reqId: req, toolCall: text.includes('full') ? FULL_CALL : { toolCallId: 'c2', title: 'Edit file' }, options: ALLOW });
+          s.askedAt = Math.max(Date.now(), s.askedAt + 1);
           s.asks.set(req, {
             options: ALLOW.map((o) => o.optionId),
             done: (o) =>
@@ -250,6 +279,7 @@ export class MockAcp {
                 this.end(s, turn, s.cancelled ? 'cancelled' : 'end_turn');
               }),
           });
+          this.push(s, { t: 'permission', reqId: req, toolCall: text.includes('full') ? FULL_CALL : { toolCallId: 'c2', title: 'Edit file' }, options: ALLOW });
         });
       case 'slow': {
         this.say(s, 'working');
@@ -264,8 +294,8 @@ export class MockAcp {
       case 'crash':
         return this.later(s, this.stepMs, () => {
           s.gen++;
-          this.end(s, turn, 'error', 'the agent exited unexpectedly');
-          this.setProc(s, 'failed', 'the agent exited unexpectedly');
+          this.end(s, turn, 'error', 'the agent exited (code 1): stub crashed');
+          this.setProc(s, 'stopped', 'the agent exited (code 1): stub crashed');
         });
       case 'error':
         return this.later(s, this.stepMs, () => this.end(s, turn, 'error', 'the agent reported an internal error'));
@@ -302,6 +332,7 @@ export class MockAcp {
       events: [],
       next: 1,
       asks: new Map(),
+      askedAt: 0,
       title: null,
       modes: structuredClone(MODES),
       plan: [],
@@ -313,49 +344,56 @@ export class MockAcp {
       waiters: new Set(),
       timers: new Set(),
       cancelled: false,
+      pending: [],
+      turnError: null,
+      announced: '',
       gen: 0,
     };
     this.live.set(id, s);
     this.boot(s);
     const first = typeof body?.text === 'string' ? body.text.trim() : '';
-    if (first) this.afterReady(s, first);
+    if (first) this.accept(s, first);
     return this.json(s);
   }
 
-  private afterReady(s: Live, text: string, tries = 0) {
-    this.later(s, this.bootMs + 20, () => {
-      if (s.proc === 'ready') this.prompt(s, text, false);
-      else if (s.proc === 'starting' && tries < 20) this.afterReady(s, text, tries + 1);
-    });
-  }
-
-  private prompt(s: Live, text: string, strict = true): { turn: number } {
+  private prompt(s: Live, text: string): { turn: number } {
     if (s.busy) throw err(409, 'the agent is already working on a prompt');
     if (s.proc === 'starting') throw err(409, 'the agent is still starting');
     if (s.proc === 'auth_required') throw err(409, 'the agent needs authentication');
-    if (strict && s.proc !== 'ready' && s.proc !== 'stopped' && s.proc !== 'failed') throw err(409, `the session is ${s.proc}`);
-    if (strict && (s.proc === 'stopped' || s.proc === 'failed')) this.requireSlot();
+    const stopped = s.proc !== 'ready';
+    if (stopped) this.requireSlot();
+    this.accept(s, text);
+    if (stopped) this.boot(s);
+    else this.deliver(s);
+    return { turn: s.turn };
+  }
+
+  private accept(s: Live, text: string) {
     s.busy = true;
     s.cancelled = false;
     s.turn++;
     s.reply = '';
-    const turn = s.turn;
-    const go = () => {
-      this.push(s, { t: 'prompt', turn, content: [{ type: 'text', text }] });
-      this.script(s, turn, text);
-    };
-    if (s.proc === 'ready') go();
-    else {
-      this.boot(s);
-      const wait = (n: number) =>
-        this.later(s, this.bootMs + 20, () => {
-          if (s.proc === 'ready') return go();
-          if (s.proc === 'starting' && n < 20) return wait(n + 1);
-          this.end(s, turn, 'error', s.error ?? `the session is ${s.proc}`);
-        });
-      wait(0);
-    }
-    return { turn };
+    s.turnError = null;
+    s.pending.push(text);
+    this.push(s, { t: 'prompt', turn: s.turn, content: [{ type: 'text', text }] });
+  }
+
+  private deliver(s: Live) {
+    const text = s.pending.join('\n');
+    s.pending = [];
+    if (!text) return this.end(s, s.turn, 'cancelled');
+    this.script(s, s.turn, text);
+  }
+
+  private flush(s: Live) {
+    if (s.busy) return this.deliver(s);
+    if (!s.pending.length) return;
+    s.busy = true;
+    s.cancelled = false;
+    s.reply = '';
+    s.turnError = null;
+    this.push(s, { t: 'sent', turn: s.turn });
+    this.deliver(s);
   }
 
   private cancelAsks(s: Live) {
@@ -372,10 +410,7 @@ export class MockAcp {
     this.cancelAsks(s);
     for (const t of s.timers) clearTimeout(t);
     s.timers.clear();
-    if (s.busy) {
-      s.busy = false;
-      this.push(s, { t: 'turn_end', turn: s.turn, stopReason: 'cancelled', text: s.reply });
-    }
+    this.end(s, s.turn, 'cancelled');
     if (s.proc !== 'stopped') this.setProc(s, 'stopped');
   }
 
@@ -412,6 +447,10 @@ export class MockAcp {
     return [...this.live.values()].map((s) => this.json(s)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
+  liveRows(): AcpRow[] {
+    return [...this.live.values()].map((s) => this.row(s)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  }
+
   route(method: string, path: string, q: URLSearchParams, body: any): unknown {
     const m = path.match(/^\/v1\/acp\/(agents|sessions)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?$/);
     if (!m) return undefined;
@@ -421,7 +460,7 @@ export class MockAcp {
       return undefined;
     }
     if (!rawId) {
-      if (method === 'GET') return this.list();
+      if (method === 'GET') return q.get('live') === '1' ? this.liveRows() : this.list();
       if (method === 'POST') return this.start(body);
       return undefined;
     }
@@ -432,6 +471,7 @@ export class MockAcp {
         const s = this.get(id);
         this.stop(s);
         this.live.delete(id);
+        this.publish('acp.removed', { id });
         return { ok: true };
       }
       return undefined;
@@ -460,7 +500,12 @@ export class MockAcp {
         const busy = s.busy;
         if (busy) s.cancelled = true;
         this.cancelAsks(s);
-        return { ok: true, cancelling: busy };
+        if (!s.pending.length) return { ok: true, cancelling: busy };
+        const unsent = s.pending.join('\n');
+        const from = s.events.filter((e) => e.t === 'prompt').at(-s.pending.length)?.seq;
+        s.pending = [];
+        this.push(s, { t: 'taken_back', turn: s.turn, from });
+        return { ok: true, cancelling: busy, unsent };
       }
       case 'stop':
         this.stop(s);
@@ -483,7 +528,9 @@ export class MockAcp {
         if (s.proc !== 'auth_required') throw err(409, 'the session does not wait for authentication');
         if (!s.authMethods.some((a) => a.id === body.methodId)) throw err(400, `unknown auth method ${body.methodId}`);
         s.authDone = true;
+        this.setProc(s, 'starting');
         this.setProc(s, 'ready');
+        this.flush(s);
         return this.json(s);
       }
       case 'permissions': {

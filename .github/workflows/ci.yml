@@ -362,6 +362,14 @@ jobs:
       - if: needs.changes.outputs.macos_procs == 'true'
         run: "cargo test --lib -- procs:: ports:: review::watch::"
 
+      - name: Folder kept out of Apple backups
+        if: needs.changes.outputs.macos_procs == 'true'
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --edition 2021 --test --emit=metadata --target aarch64-apple-ios -o "$RUNNER_TEMP/ios.rmeta" app/src-tauri/src/backup.rs
+          rustc --edition 2021 --test -o "$RUNNER_TEMP/backup" app/src-tauri/src/backup.rs
+          "$RUNNER_TEMP/backup"
+
   release-version:
     needs: changes
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
