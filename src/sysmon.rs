@@ -1821,7 +1821,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         let hub = Hub::new(
             Duration::from_millis(every),
             Duration::from_millis(prime),
-            1,
+            20,
             linger,
             Box::new(move || Box::new(Timed(a.clone(), w.clone())) as Box<dyn Source>),
         );
@@ -1830,12 +1830,13 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
 
     #[test]
     fn a_client_back_right_after_a_sample_does_not_get_one_measured_over_no_time() {
-        let (hub, at, _) = timed_hub(1000, 100, Duration::from_secs(20));
+        let (hub, at, _) = timed_hub(300, 100, Duration::from_secs(20));
         hub.snapshot(None, true, Duration::from_secs(5));
         for n in 3..6 {
-            std::thread::sleep(Duration::from_millis(5));
-            hub.snapshot(None, true, Duration::from_secs(5));
-            assert!(until(|| at.lock().unwrap().len() >= n));
+            assert!(until(|| {
+                hub.lease(true);
+                at.lock().unwrap().len() >= n
+            }));
         }
         let at = at.lock().unwrap();
         for w in at.windows(2) {

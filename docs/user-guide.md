@@ -1877,7 +1877,7 @@ menu (a workspace tab) or in More on the phone, to open the System panel:
 
 A GPU that the system has put to sleep (the discrete card of a hybrid laptop) is never woken to be read: its card shows `asleep` and 0% until something else wakes it. A card that may sleep, drives no screen and is awake but unused is read once every 30 s
 instead of every 2 s, so watching it does not keep it awake; its last figures stay on screen in between. A driver
-that stops answering leaves the last GPU figures for 10 s, then none, and never delays the rest.
+or tool that stops answering or fails leaves the last GPU figures for 10 s, then none, and never delays the rest.
 
 The **Metrics** dropdown at the top of the System view chooses which of CPU, Memory, GPU and VRAM
 show, both in the title bar chip and as cards in the view (GPU and VRAM are listed only when a GPU

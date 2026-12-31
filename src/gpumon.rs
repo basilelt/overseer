@@ -124,17 +124,39 @@ enum Ask {
     Release,
 }
 
+/// How long the last figures stand in for a read that takes its time or fails.
+const KEEP: Duration = Duration::from_secs(10);
+
+struct Kept<T> {
+    last: Option<(Instant, T)>,
+    keep: Duration,
+}
+
+impl<T: Clone + Default> Kept<T> {
+    fn new(keep: Duration) -> Self {
+        Kept { last: None, keep }
+    }
+
+    fn note(&mut self, at: Instant, v: &T) {
+        self.last = Some((at, v.clone()));
+    }
+
+    fn recent(&self) -> T {
+        self.last
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < self.keep)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    }
+}
+
 // Reads the GPUs on a thread of its own, so that a hung driver costs the GPU figures and nothing else.
 pub struct Reader {
     ask: Sender<Ask>,
     got: Receiver<Reading>,
     asked: Option<Instant>,
-    last: Option<(Instant, Reading)>,
-    keep: Duration,
+    kept: Kept<Reading>,
 }
-
-/// How long the last figures stand in for a read that takes its time.
-const KEEP: Duration = Duration::from_secs(10);
 
 impl Reader {
     pub fn new(make: impl FnOnce() -> Gpus + Send + 'static) -> Self {
@@ -159,8 +181,7 @@ impl Reader {
             ask,
             got,
             asked: None,
-            last: None,
-            keep: KEEP,
+            kept: Kept::new(KEEP),
         }
     }
 
@@ -169,12 +190,12 @@ impl Reader {
             match self.got.try_recv() {
                 Ok(r) => {
                     self.asked = None;
-                    if at.elapsed() < self.keep {
-                        self.last = Some((at, r.clone()));
+                    if at.elapsed() < self.kept.keep {
+                        self.kept.note(at, &r);
                         return r;
                     }
                 }
-                Err(_) => return self.recent(),
+                Err(_) => return self.kept.recent(),
             }
         }
         let at = Instant::now();
@@ -183,22 +204,14 @@ impl Reader {
         }
         match self.got.recv_timeout(wait) {
             Ok(r) => {
-                self.last = Some((at, r.clone()));
+                self.kept.note(at, &r);
                 r
             }
             Err(_) => {
                 self.asked = Some(at);
-                self.recent()
+                self.kept.recent()
             }
         }
-    }
-
-    fn recent(&self) -> Reading {
-        self.last
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < self.keep)
-            .map(|(_, r)| r.clone())
-            .unwrap_or_default()
     }
 
     pub fn release(&self) {
@@ -231,9 +244,11 @@ pub fn runtime_asleep(dev: &Path) -> bool {
 /// A card with a screen on stays awake whatever its power setting says.
 fn drives_display(dev: &Path) -> bool {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
+    let says = |port: &Path, file, v| text(&port.join(file)).as_deref() == Some(v);
     list(&dev.join("drm"))
         .flat_map(|card| list(&card.path()))
-        .any(|port| text(&port.path().join("enabled")).as_deref() == Some("enabled"))
+        .map(|port| port.path())
+        .any(|port| says(&port, "enabled", "enabled") && !says(&port, "dpms", "Off"))
 }
 
 const REST: Duration = Duration::from_secs(30);
@@ -590,9 +605,23 @@ pub struct Smi {
     limit: Duration,
     skip: u32,
     skip_procs: u32,
+    kept: Kept<Vec<Gpu>>,
+    kept_procs: Kept<Vec<GpuProc>>,
 }
 
 impl Smi {
+    fn new(bus: &[String], tool: PathBuf, limit: Duration) -> Self {
+        Smi {
+            bus: bus.to_vec(),
+            tool,
+            limit,
+            skip: 0,
+            skip_procs: 0,
+            kept: Kept::new(KEEP),
+            kept_procs: Kept::new(KEEP),
+        }
+    }
+
     fn run(&self, args: &[&str]) -> Option<String> {
         let mut c = std::process::Command::new(&self.tool);
         if !self.bus.is_empty() {
@@ -611,40 +640,58 @@ impl Smi {
     }
 
     pub fn detect(bus: &[String]) -> Option<Self> {
-        let s = Smi {
-            bus: bus.to_vec(),
-            tool: "nvidia-smi".into(),
-            limit: TOOL_LIMIT,
-            skip: 0,
-            skip_procs: 0,
-        };
+        let s = Smi::new(bus, "nvidia-smi".into(), TOOL_LIMIT);
         (!s.gpus().is_empty()).then_some(s)
+    }
+}
+
+impl Smi {
+    fn procs(&mut self) -> Vec<GpuProc> {
+        if self.skip_procs > 0 {
+            self.skip_procs -= 1;
+            return self.kept_procs.recent();
+        }
+        let at = Instant::now();
+        let Some(t) = self.run(&[
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ]) else {
+            self.skip_procs = RETRY_TICKS;
+            return self.kept_procs.recent();
+        };
+        let procs = parse_smi_procs(&t);
+        self.kept_procs.note(at, &procs);
+        procs
     }
 }
 
 impl Backend for Smi {
     fn read(&mut self) -> Reading {
+        let mut gpus = vec![];
         if self.skip > 0 {
             self.skip -= 1;
-            return Reading::default();
-        }
-        let gpus = self.gpus();
-        if gpus.is_empty() {
-            self.skip = RETRY_TICKS;
-            return Reading::default();
-        }
-        let mut procs = vec![];
-        if self.skip_procs > 0 {
-            self.skip_procs -= 1;
-        } else if let Some(t) = self.run(&[
-            "--query-compute-apps=pid,used_memory",
-            "--format=csv,noheader,nounits",
-        ]) {
-            procs = parse_smi_procs(&t);
         } else {
-            self.skip_procs = RETRY_TICKS;
+            let at = Instant::now();
+            gpus = self.gpus();
+            if gpus.is_empty() {
+                self.skip = RETRY_TICKS;
+            } else {
+                self.kept.note(at, &gpus);
+            }
         }
-        Reading { gpus, procs }
+        if gpus.is_empty() {
+            gpus = self.kept.recent();
+            let procs = if gpus.is_empty() {
+                vec![]
+            } else {
+                self.kept_procs.recent()
+            };
+            return Reading { gpus, procs };
+        }
+        Reading {
+            gpus,
+            procs: self.procs(),
+        }
     }
 }
 
@@ -712,6 +759,7 @@ fn ioreg_vendor(class: &str, name: &str) -> &'static str {
 #[cfg(target_os = "macos")]
 pub struct Ioreg {
     skip: u32,
+    kept: Kept<Vec<Gpu>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -723,23 +771,36 @@ impl Ioreg {
     }
 
     pub fn detect() -> Option<Self> {
-        (!parse_ioreg(&Self::run()?).is_empty()).then_some(Ioreg { skip: 0 })
+        (!parse_ioreg(&Self::run()?).is_empty()).then(|| Ioreg {
+            skip: 0,
+            kept: Kept::new(KEEP),
+        })
     }
 }
 
 #[cfg(target_os = "macos")]
 impl Backend for Ioreg {
     fn read(&mut self) -> Reading {
+        let mut out = None;
+        let at = Instant::now();
         if self.skip > 0 {
             self.skip -= 1;
-            return Reading::default();
+        } else {
+            out = Self::run();
+            if out.is_none() {
+                self.skip = RETRY_TICKS;
+            }
         }
-        let out = Self::run();
-        if out.is_none() {
-            self.skip = RETRY_TICKS;
-        }
+        let gpus = match out {
+            Some(t) => {
+                let gpus = parse_ioreg(&t);
+                self.kept.note(at, &gpus);
+                gpus
+            }
+            None => self.kept.recent(),
+        };
         Reading {
-            gpus: parse_ioreg(&out.unwrap_or_default()),
+            gpus,
             procs: vec![],
         }
     }
@@ -1659,13 +1720,7 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut s = Smi {
-            bus: vec![],
-            tool,
-            limit: Duration::from_millis(400),
-            skip: 0,
-            skip_procs: 0,
-        };
+        let mut s = Smi::new(&[], tool, Duration::from_millis(400));
         let start = Instant::now();
         for _ in 0..RETRY_TICKS {
             assert_eq!(s.read(), Reading::default());
@@ -1690,17 +1745,38 @@ mod tests {
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut s = Smi {
-            bus: vec![],
-            tool,
-            limit: Duration::from_millis(400),
-            skip: 0,
-            skip_procs: 0,
-        };
+        let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
         for _ in 0..RETRY_TICKS {
             assert_eq!(s.read().gpus.len(), 1);
         }
         assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn figures_outlive_a_tool_that_stops_answering_for_a_while_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("smi-kept");
+        let tool = d.join("nvidia-smi");
+        let broken = d.join("broken");
+        fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\n[ -e {} ] && exit 1\ncase \"$*\" in *compute*) echo '42, 10';; *) echo '0, GTX, 5, 10, 20';; esac\n",
+                broken.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = Smi::new(&[], tool, Duration::from_secs(10));
+        let good = s.read();
+        assert_eq!((good.gpus.len(), good.procs.len()), (1, 1));
+        fs::write(&broken, "").unwrap();
+        for _ in 0..3 {
+            assert_eq!(s.read(), good);
+        }
+        s.kept.keep = Duration::ZERO;
+        assert_eq!(s.read(), Reading::default());
     }
 
     struct Steps(std::sync::mpsc::Receiver<f64>);
@@ -1725,7 +1801,7 @@ mod tests {
     fn a_slow_read_shows_the_last_figures_until_they_are_too_old() {
         let (go, gate) = channel();
         let mut r = Reader::new(move || Gpus::with(vec![Box::new(Steps(gate))]));
-        r.keep = Duration::from_millis(300);
+        r.kept.keep = Duration::from_millis(300);
         go.send(1.0).unwrap();
         assert_eq!(util(r.read(Duration::from_secs(5))), Some(1.0));
         assert_eq!(util(r.read(Duration::from_millis(1))), Some(1.0));
@@ -1752,6 +1828,9 @@ mod tests {
         fs::write(port.join("enabled"), "enabled\n").unwrap();
         rests.note(0, &d, &Gpu::default());
         assert!(rests.at_rest(0).is_none());
+        fs::write(port.join("dpms"), "Off\n").unwrap();
+        rests.note(0, &d, &Gpu::default());
+        assert!(rests.at_rest(0).is_some());
     }
 
     #[test]
