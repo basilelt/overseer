@@ -35,7 +35,7 @@ fn read_line(line: &str) -> Line<'_> {
             '[' => opened += 1,
             ']' => opened -= 1,
             '"' | '\'' => {
-                let run = line[i..].chars().take_while(|x| *x == c).count();
+                let run = line[i..].chars().take(3).take_while(|x| *x == c).count();
                 let quotes = &line[i..i + if run >= 3 { 3 } else { 1 }];
                 match end_of_string(&line[i + quotes.len()..], quotes) {
                     Some(n) => i += quotes.len() + n,
@@ -65,9 +65,14 @@ fn end_of_string(rest: &str, quotes: &str) -> Option<usize> {
     let mut i = 0;
     while let Some(c) = rest[i..].chars().next() {
         if rest[i..].starts_with(quotes) {
-            let more = |s: &str| s.chars().take_while(|x| quotes.starts_with(*x)).count();
+            let more = |s: &str| {
+                s.chars()
+                    .take(5)
+                    .take_while(|x| quotes.starts_with(*x))
+                    .count()
+            };
             let own = if quotes.len() == 3 {
-                more(&rest[i..]).min(5)
+                more(&rest[i..])
             } else {
                 1
             };
@@ -259,11 +264,13 @@ impl CodexConfig {
     }
 
     /// Whether a value read from a process lets a session do no more than it would without it. An agent
-    /// can write the project's settings, so they never count for more than the user's own.
+    /// can write the project's settings, so they never count for more than the user's own, also when
+    /// they can't be read.
     pub fn allows_value(&self, key: &str, value: &str) -> bool {
-        let now = self.strictest(key).or(codex_rank(key, &Found::Missing));
+        let user = default_rank(self.user(), key).unwrap_or(0);
+        let all = default_rank(&self.texts, key).or(codex_rank(key, &Found::Missing));
         let then = codex_rank(key, &Found::Value(value.into()));
-        then.is_some() && then <= now
+        then.is_some_and(|v| v <= user) && then <= all
     }
 
     pub fn allows_profile(&self, profile: &str) -> bool {
@@ -579,9 +586,28 @@ mod tests {
     }
 
     #[test]
+    fn a_line_with_many_quotes_is_read_in_one_go() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for quote in ["\"", "'"] {
+                let text = format!("x = {}\n", quote.repeat(1_000_000));
+                let _ = tx.send(toml_get(&text, "sandbox_mode"));
+            }
+        });
+        for _ in 0..2 {
+            let found = rx.recv_timeout(std::time::Duration::from_secs(60));
+            assert!(
+                found.is_ok(),
+                "the time must not grow with the square of the length"
+            );
+        }
+    }
+
+    #[test]
     fn a_table_is_found_by_its_name() {
-        let t = "[profiles.calm]\nmodel = \"o3\"\n[profiles.\"my p\".tools]\n";
+        let t = "[profiles.calm]\nmodel = \"o3\"\n[profiles.\"my p\".tools]\nx = 1\n[profiles]\ndot.model = \"o3\"\n";
         for (name, there) in [
+            ("dot", true),
             ("calm", true),
             ("my p", true),
             ("cal", false),

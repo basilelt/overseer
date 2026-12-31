@@ -555,6 +555,57 @@ fn a_codex_session_keeps_what_was_recorded_whatever_the_settings_become() {
 }
 
 #[test]
+fn only_the_users_own_settings_say_what_a_codex_option_allows() {
+    let last = |user: &str, project: Option<&str>, cmds: &[&str]| {
+        let fx = Fx::new();
+        std::fs::write(fx.codex().join("config.toml"), user).unwrap();
+        let file = Path::new(&fx.wt_chore).join(".codex/config.toml");
+        let mut out = String::new();
+        for (i, cmd) in cmds.iter().enumerate() {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            match project.filter(|_| i + 1 == cmds.len()) {
+                Some("") => std::fs::create_dir(&file).unwrap(),
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => {}
+            }
+            let at = Some(fx.wt_chore.clone());
+            let lines = fx.scan(&Fake(vec![(5000, "1", argv(cmd), at)]));
+            out = find(&lines, CX).launch_args.join(" ");
+        }
+        out
+    };
+    let ask = "approval_policy = \"untrusted\"\n";
+    let odd = "x = [\n  \"\"\"\n\"\"\"]\napproval_policy = \"untrusted\"\n";
+    let more = "codex -a on-request";
+    for (user, project) in [
+        (ask, None),
+        (ask, Some("garbage")),
+        (ask, Some("")),
+        (odd, None),
+    ] {
+        assert_eq!(last(user, project, &[more]), "", "{user} {project:?}");
+        let recorded = ["codex -a untrusted", more];
+        assert_eq!(
+            last(user, project, &recorded),
+            "-a untrusted",
+            "{project:?}"
+        );
+    }
+    let never = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
+    for project in [None, Some("garbage"), Some("")] {
+        assert_eq!(last(never, project, &[more]), "-a on-request");
+    }
+
+    let profiles = "[profiles.wide]\nsandbox_mode = \"danger-full-access\"\n";
+    let narrowed = "[profiles.wide]\nsandbox_mode = \"read-only\"\n";
+    assert_eq!(last(profiles, Some(narrowed), &["codex -p wide"]), "");
+    let calm = format!("{never}[profiles.calm]\nsandbox_mode = \"read-only\"\n");
+    let widened = "[profiles.calm]\nsandbox_mode = \"danger-full-access\"\n";
+    let kept = last(&calm, Some(widened), &["codex -p calm", "codex"]);
+    assert_eq!(kept, "-p calm");
+}
+
+#[test]
 fn a_codex_session_keeps_the_profile_that_makes_it_ask_more() {
     let fx = Fx::new();
     std::fs::write(

@@ -726,7 +726,13 @@ mod tests {
         assert_eq!(seen("-p plain", "", "-p calm"), "-p plain");
         assert_eq!(seen("", "", "-p plain -p yolo -p gone"), "");
         set("not toml at all");
-        for unread in ["-a never", "-a on-failure", "-s workspace-write", "-p calm"] {
+        for unread in [
+            "-a never",
+            "-a on-failure",
+            "-a on-request",
+            "-s workspace-write",
+            "-p calm",
+        ] {
             assert_eq!(seen(unread, "", ""), "", "{unread}");
         }
         assert_eq!(seen("-a untrusted", "", ""), "-a untrusted");
