@@ -158,6 +158,25 @@ describe('ReviewStore loading', () => {
     expect(s.live).toBe(true);
   });
 
+  it('keeps the newest list of worktrees when an older answer comes last', async () => {
+    const s = await loaded();
+    const real = MockDaemon.prototype.request.bind(d);
+    const old = deferred<unknown>();
+    let first = true;
+    vi.spyOn(d, 'request').mockImplementation((m: string, p: string, b?: unknown) => {
+      if (!first || !p.startsWith('/v1/review/worktrees')) return real(m, p, b) as never;
+      first = false;
+      return old.promise as never;
+    });
+    const late = s.loadScope();
+    await s.loadScope();
+    const shown = s.related;
+    old.resolve({ worktrees: [] });
+    await late;
+    expect(first).toBe(false);
+    expect(s.related).toBe(shown);
+  });
+
   it('keeps the last diff on a failed reload but marks the review offline', async () => {
     const s = await loaded();
     const diff = s.diff;

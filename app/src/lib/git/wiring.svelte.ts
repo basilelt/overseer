@@ -67,9 +67,16 @@ export function reloadOnChange(scm: Scm): () => void {
   };
 }
 
-export async function commitChanges(scm: Scm, message: string, o: { push?: boolean; amend?: boolean; all?: boolean }): Promise<boolean> {
-  if (!scm.status) return false;
-  const r = await scm.commit(commitRequest(scm.status, message, o));
-  if (r) app.notify(gt('sc.committed', { sha: (r.commit ?? '').slice(0, 7) }));
-  return !!r;
+export interface Message {
+  get: () => string;
+  set: (text: string) => void;
+}
+
+export async function commitChanges(scm: Scm, message: Message, o: { push?: boolean; amend?: boolean; all?: boolean }) {
+  if (!scm.status) return;
+  const sent = message.get();
+  const r = await scm.commit(commitRequest(scm.status, sent, o));
+  if (!r) return;
+  if (message.get() === sent) message.set('');
+  app.notify(gt('sc.committed', { sha: (r.commit ?? '').slice(0, 7) }));
 }

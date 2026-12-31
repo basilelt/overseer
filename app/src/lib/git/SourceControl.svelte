@@ -42,8 +42,7 @@
   });
 
   async function commit(o: { push?: boolean; amend?: boolean; all?: boolean } = {}) {
-    const sent = message;
-    if ((await commitChanges(scm, sent, o)) && message === sent) message = '';
+    await commitChanges(scm, { get: () => message, set: (text) => (message = text) }, o);
   }
 
   function commitMenu(e: MouseEvent) {

@@ -63,18 +63,40 @@ it('closes the reply box once the reply is sent', async () => {
   expect(area()).toBeNull();
 });
 
-it('keeps a summary changed while the review was being submitted', async () => {
+it.each([
+  ['done', null, 1, ''],
+  ['done, one more thing', null, 0, 'done, one more thing'],
+  ['done', { body: 'a line comment' }, 0, ''],
+])('stays open for what was typed while the review was being submitted (%s, %j)', async (after, draft, closes, left) => {
   const sent = deferred<object>();
   const onsubmitted = vi.fn();
-  const store = { threads: [], submitting: null, delivery: null, submit: () => sent.promise } as unknown as ReviewStore;
+  const store = { threads: [], submitting: null, delivery: null, draft, submit: () => sent.promise } as unknown as ReviewStore;
   made = mount(SubmitBar, { target: document.body, props: { store, onsubmitted } });
   document.querySelector<HTMLButtonElement>('.pending')!.click();
   flushSync();
   type('done');
   document.querySelector<HTMLButtonElement>('.btn.primary')!.click();
-  type('done, one more thing');
+  type(after);
   sent.resolve({ delivery: null, threads: [] });
-  await vi.waitFor(() => expect(onsubmitted).toHaveBeenCalled());
+  for (let i = 0; i < 10; i++) await settle();
+  expect(onsubmitted).toHaveBeenCalledTimes(closes);
+  expect(area()?.value ?? '').toBe(left);
+});
+
+it('sends an edit once and keeps what was typed meanwhile', async () => {
+  const sent = deferred<boolean>();
+  const edit = vi.fn(() => sent.promise);
+  const waiting = { ...thread, comments: [{ ...thread.comments[0], pending: true }] };
+  made = mount(Thread, { target: document.body, props: { thread: waiting, store: { edit } as unknown as ReviewStore } });
+  document.querySelector<HTMLButtonElement>('.icon-btn')!.click();
   flushSync();
-  expect(area()?.value).toBe('done, one more thing');
+  type('why not?');
+  const go = () => area()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+  go();
+  go();
+  expect(edit).toHaveBeenCalledTimes(1);
+  type('why not? really');
+  sent.resolve(true);
+  await settle();
+  expect(area()?.value).toBe('why not? really');
 });

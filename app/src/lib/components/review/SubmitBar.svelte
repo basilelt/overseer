@@ -35,11 +35,10 @@
     const sent = body;
     const r = await submitAll(store, linked, kind, sent);
     if (!r) return;
-    if (body === sent) {
-      body = '';
-      expanded = false;
-    }
-    onsubmitted?.(kind);
+    if (body !== sent) return;
+    body = '';
+    expanded = false;
+    if (!store.draft?.body.trim()) onsubmitted?.(kind);
   }
 </script>
 

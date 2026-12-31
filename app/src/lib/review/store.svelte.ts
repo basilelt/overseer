@@ -64,6 +64,8 @@ export class ReviewStore {
   private pending: Set<string> | null | undefined;
   private seq = 0;
   private loads = 0;
+  private scopes = 0;
+  private shownScope = 0;
   private scopeTimer: ReturnType<typeof setTimeout> | undefined;
 
   target: ReviewTarget;
@@ -177,8 +179,12 @@ export class ReviewStore {
   async loadScope() {
     if (!app.client || this.notRepo) return;
     const t = this.worktree ? { worktree: this.worktree } : this.target;
+    const n = ++this.scopes;
     const related = await this.api.related(t).catch(() => null);
-    if (related) this.related = related;
+    if (related && n > this.shownScope) {
+      this.shownScope = n;
+      this.related = related;
+    }
   }
 
   private scopeSoon() {
