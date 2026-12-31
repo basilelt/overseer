@@ -478,6 +478,8 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     };
     match segs {
         ["v1", "tasks", id, ..] => match scoped()? {
+            // An ACP session has an id of its own but no task.
+            (Some(s), _) if s.me.id == *id => Ok(()),
             (Some(s), reg) => s.read_task(&tasks::get(&reg, id)?),
             _ => Ok(()),
         },
