@@ -1571,6 +1571,12 @@ pub fn run(
     let _ = std::fs::write(state_dir.join("daemon.pid"), std::process::id().to_string());
     let _wal_keeper = crate::registry::Registry::open(&state_dir).ok();
     let adopted = crate::upgrade::resume(saved, &state_dir);
+    crate::pasted::load(&state_dir);
+    crate::first::load(&state_dir);
+    crate::typed::load(&state_dir);
+    if restarted {
+        crate::deliver::resume_first();
+    }
     crate::shellenv::init();
     let unstarted = crate::lifecycle::on_start(&state_dir, restarted || once);
     crate::power::on_start(&state_dir);
@@ -1637,6 +1643,7 @@ pub fn run(
                     let st = actions::status(&ctx, &lines);
                     write_status(&state_dir, st.to_string());
                     crate::board::observe(&ctx, &lines);
+                    crate::deliver::observe(&lines);
                     crate::term::link_lines(&lines);
                     crate::term::trim_exited(ctx.now_ms);
                     crate::lifecycle::persist(&state_dir, &lines);

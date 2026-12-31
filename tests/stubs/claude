@@ -21,7 +21,10 @@ mkdir -p "$proj"
 transcript() {
   printf '{"type":"user","sessionId":"%s","cwd":"%s","timestamp":"%s","entrypoint":"%s"}\n' "$sid" "$PWD" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$entry" >> "$proj/$sid.jsonl"
 }
-# SB_STUB_LAZY: like the real CLI, no transcript until the first prompt.
+# SB_STUB_LAZY: like the real CLI, no transcript until the first prompt, and none to resume then.
+if [ -n "${SB_STUB_LAZY:-}" ] && ! ls "$dir/projects"/*/"$sid.jsonl" >/dev/null 2>&1; then
+  case " $* " in *" --resume "*) echo "No conversation found with session ID: $sid"; exit 1 ;; esac
+fi
 [ -n "${SB_STUB_LAZY:-}" ] || transcript
 status() {
   now=$(date +%s)000
@@ -44,10 +47,31 @@ if [ -e "$SB_STUB_LOG.trust" ]; then
 fi
 status idle
 hook SessionStart
-prompt() { printf '%s\n' "────────────────────────────────────────"; printf '❯ '; }
+# SB_STUB_HINT: the hint of an empty input box, with its colours.
+prompt() { printf '%s\n' "────────────────────────────────────────"; printf "❯ ${SB_STUB_HINT:-}"; }
 prompt
 held=
+esc=$(printf '\033')
+# SB_STUB_PASTE: like the real CLI, a pasted text stays one message until Enter.
+[ -n "${SB_STUB_PASTE:-}" ] && { stty -echoctl; printf '\033[?2004h'; }
 while IFS= read -r line; do
+  case $line in
+    "$esc[200~"*)
+      while [ "${line%"$esc[201~"*}" = "$line" ] && IFS= read -r more; do
+        line="$line
+$more"
+      done
+      line=${line#"$esc[200~"}
+      line=${line%"$esc[201~"*}
+      ;;
+  esac
+  # Takes no Enter while this file is there; "clear" empties the input box and removes it.
+  if [ -e "$SB_STUB_LOG.stuck" ]; then
+    [ "$line" = clear ] && { rm "$SB_STUB_LOG.stuck"; held=; printf '\033[2J\033[H'; prompt; continue; }
+    [ -n "$line" ] && { stuck=$line; held=$line; }
+    printf '\033[2J\033[H%s\n❯ %s\n%s\n' "────────────────────────────────────────" "$stuck" "────────────────────────────────────────"
+    continue
+  fi
   if [ -n "${SB_STUB_DROP_ENTER:-}" ]; then
     SB_STUB_DROP_ENTER=
     held=$line
@@ -83,7 +107,9 @@ while IFS= read -r line; do
     unsub) hook SubagentStop ;;
     task) hook TaskCreated ;;
     untask) hook TaskCompleted ;;
-    *) printf 'got: %s\n' "$line" ;;
+    *) printf 'got: %s\n' "$line"
+      # SB_STUB_SAID: the transcript holds what the user said.
+      [ -z "${SB_STUB_SAID:-}" ] || printf '{"type":"user","sessionId":"%s","cwd":"%s","entrypoint":"%s","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$sid" "$PWD" "$entry" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "$line" | tr -d '\\"' | tr '\n\t' '  ')" >> "$proj/$sid.jsonl" ;;
   esac
   prompt
 done

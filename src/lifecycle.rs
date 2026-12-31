@@ -474,10 +474,8 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
-    let saved = remap_codex_roots(&codex_dir, state_dir, saved);
-    let probe = crate::procs::System;
-    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
-    let (saved, mut restart) = triage(keep, |agent, sid| {
+    let mut saved = remap_codex_roots(&codex_dir, state_dir, saved);
+    let transcript = |agent: &str, sid: &str| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
             &codex_dir,
@@ -485,8 +483,25 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
             agent,
             sid,
         )
-        .is_some()
-    });
+    };
+    let mut waiting = std::collections::HashMap::new();
+    for s in &mut saved {
+        let agent = s.agent.as_deref().and_then(crate::agents::get);
+        let written = agent
+            .zip(s.session.as_deref())
+            .and_then(|(a, sid)| transcript(a.id, sid));
+        crate::deliver::settle_taken(&s.id, agent, written.as_deref());
+        let Some(first) = crate::deliver::unfinished(&s.id, agent, written.as_deref()) else {
+            continue;
+        };
+        waiting.insert(s.id.clone(), first);
+        // An agent that was told nothing yet has no session to resume.
+        let blank = agent.is_some_and(|a| a.transcript.is_some()) && written.is_none();
+        s.unstarted |= blank && s.task_id.is_some();
+    }
+    let probe = crate::procs::System;
+    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
+    let (saved, mut restart) = triage(keep, |agent, sid| transcript(agent, sid).is_some());
     restart.extend(again);
     let restart = if mode == AfterReboot::Agents {
         restart
@@ -524,16 +539,17 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
-            if s.busy && agent.is_some() {
-                resumed += 1;
-                let (t, text) = (t.clone(), nudge.clone());
-                std::thread::spawn(move || {
-                    crate::deliver::when_started(
-                        &t,
-                        &text,
-                        crate::deliver::StartupPrompt::WaitForUser,
-                    )
+            let first = waiting.remove(&s.id);
+            if first.is_none() {
+                crate::first::forget(&s.id);
+            }
+            if agent.is_some() && (s.busy || first.is_some()) {
+                resumed += usize::from(first.is_none());
+                let first = first.unwrap_or_else(|| crate::first::First {
+                    text: nudge.clone(),
+                    ..Default::default()
                 });
+                crate::deliver::when_started(t, first);
             }
         }
         match spawned {
