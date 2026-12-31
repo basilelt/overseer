@@ -329,6 +329,7 @@
             <div class="msg" class:mine={m.from === null && !fromOverseer(m)} class:out={m.from === task.id}>
               <div class="who"><span>{sender(m)}</span>{#if !m.delivered}<span class="faint">{t('task.undelivered')}</span>{/if}</div>
               <div class="text">{m.body}</div>
+              {#if !m.delivered && m.held}<div class="hint faint">{t('task.held', { why: m.held })}</div>{/if}
             </div>
           {:else}
             <div class="empty faint">{loaded ? t('task.noMessages') : ''}</div>

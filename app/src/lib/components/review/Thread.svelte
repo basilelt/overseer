@@ -46,8 +46,12 @@
   }
 
   async function saveEdit(id: string) {
+    if (sending) return;
+    sending = true;
     const sent = editBody;
-    if (!(await store.edit(id, sent))) return;
+    const ok = await store.edit(id, sent);
+    sending = false;
+    if (!ok) return;
     if (editing === id && editBody === sent) editing = null;
   }
 

@@ -55,6 +55,29 @@ describe('chat sender', () => {
     expect(s.asking).toBe(true);
   });
 
+  it('keeps the reason a message was held back until the next try', async () => {
+    const why = "the agent's input box already has text: send or clear it in its terminal first";
+    let results = [{ target: 'line:x', result: 'skipped' as const, reason: why }] as BroadcastResponse['results'];
+    const s = new ChatSender(async () => ({ id: 'b', results }));
+    s.reset('x');
+    expect(await s.send('hi', 'x', undefined, 'now')).toEqual({ kind: 'busy' });
+    expect([s.asking, s.reason]).toEqual([true, why]);
+    results = [{ target: 'line:x', result: 'skipped', reason: 'busy' }];
+    await s.send('hi', 'x', undefined, 'idle');
+    expect([s.asking, s.reason]).toEqual([true, '']);
+    results = [{ target: 'line:x', result: 'skipped', reason: why }];
+    await s.send('hi', 'x', undefined, 'idle');
+    s.reset('y');
+    expect(s.reason).toBe('');
+  });
+
+  it('is told why an agent that asks a question gets no message sent now', async () => {
+    line.local = { ...line.local!, needsInput: true };
+    expect(await send('hi', 'now')).toEqual({ kind: 'busy' });
+    expect(sender.reason).toContain('waiting for your answer');
+    expect(delivered()).toEqual([]);
+  });
+
   it('ignores an empty message and does not raise the prompt for it', async () => {
     expect(await send('   ')).toEqual({ kind: 'none' });
     busy(true);

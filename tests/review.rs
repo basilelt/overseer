@@ -364,7 +364,7 @@ fn delivery_pastes_into_the_agents_tmux_pane() {
     common::git(&t.wt, &["add", "-A"]);
     common::git(&t.wt, &["commit", "-qm", "init"]);
     std::fs::write(t.wt.join("a.txt"), "one\ntwo\n").unwrap();
-    let pane = t.start_agent("a", common::SID, "claude --model opus");
+    let pane = t.start_agent("a", common::SID, "SB_STUB_PASTE=1 claude --model opus");
     let sock =
         std::env::temp_dir().join(format!("sb-test-review-tmux-{}.sock", std::process::id()));
     std::fs::create_dir_all(t.base.join("state")).unwrap();
@@ -455,12 +455,6 @@ fn a_review_that_cannot_be_stored_leaves_the_task_and_its_comments_alone() {
     );
     let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER full BEFORE INSERT ON review_threads
-         WHEN NEW.status = 'sent' AND NEW.path = 'b.txt'
-         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-    )
-    .unwrap();
     let submit = || {
         app.req(
             "POST",
@@ -468,25 +462,34 @@ fn a_review_that_cannot_be_stored_leaves_the_task_and_its_comments_alone() {
             json!({"taskId": task, "kind": "request_changes"}),
         )
     };
-    let (code, v) = submit();
-    assert_eq!(code, 500, "{v}");
-    assert_eq!(state(), overseer::status::IN_TESTING);
-    let threads = app.ok(
-        "GET",
-        &format!("/v1/review/comments?task={task}"),
-        Value::Null,
-    );
-    let threads = threads.as_array().unwrap();
-    assert_eq!(threads.len(), 2);
-    for t in threads {
-        assert_eq!(t["status"], "pending", "{t}");
-        assert_eq!(t["comments"][0]["pending"], true, "{t}");
-    }
-    let sent: u32 = db
-        .query_row("SELECT count(*) FROM review_deliveries", [], |r| r.get(0))
+    for full in [
+        "INSERT ON review_threads WHEN NEW.status = 'sent' AND NEW.path = 'b.txt'",
+        "UPDATE ON tasks WHEN NEW.status != OLD.status",
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE {full} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        ))
         .unwrap();
-    assert_eq!(sent, 0);
-    db.execute_batch("DROP TRIGGER full").unwrap();
+        let (code, v) = submit();
+        assert_eq!(code, 500, "{v}");
+        assert_eq!(state(), overseer::status::IN_TESTING);
+        let threads = app.ok(
+            "GET",
+            &format!("/v1/review/comments?task={task}"),
+            Value::Null,
+        );
+        let threads = threads.as_array().unwrap();
+        assert_eq!(threads.len(), 2);
+        for t in threads {
+            assert_eq!(t["status"], "pending", "{t}");
+            assert_eq!(t["comments"][0]["pending"], true, "{t}");
+        }
+        let sent: u32 = db
+            .query_row("SELECT count(*) FROM review_deliveries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sent, 0);
+        db.execute_batch("DROP TRIGGER full").unwrap();
+    }
     let (code, v) = submit();
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["threads"].as_array().unwrap().len(), 2);

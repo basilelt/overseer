@@ -1,5 +1,5 @@
 use crate::deliver::Channel;
-use crate::hold::sgr_dim;
+use crate::hold::Look;
 use crate::http::err;
 use crate::Ctx;
 use serde_json::{json, Value};
@@ -13,10 +13,13 @@ const MAX_TEXT: usize = 64 << 10;
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Cell {
     c: char,
-    dim: bool,
+    look: Look,
 }
 
-const BLANK: Cell = Cell { c: ' ', dim: false };
+const BLANK: Cell = Cell {
+    c: ' ',
+    look: Look::PLAIN,
+};
 
 pub struct Grid {
     rows: Vec<Vec<Cell>>,
@@ -51,15 +54,19 @@ impl Grid {
             .iter()
             .map(|l| {
                 let mut s = String::new();
-                let mut dim = false;
+                let mut look = Look::PLAIN;
                 for c in l.iter() {
-                    if c.dim != dim {
-                        s.push_str(if c.dim { "\x1b[2m" } else { "\x1b[0m" });
-                        dim = c.dim;
+                    if c.look != look {
+                        if look != Look::PLAIN {
+                            s.push_str("\x1b[0m");
+                        }
+                        look = c.look;
+                        s.push_str(if look.dim { "\x1b[2m" } else { "" });
+                        s.push_str(if look.inverse { "\x1b[7m" } else { "" });
                     }
                     s.push(c.c);
                 }
-                if dim {
+                if look != Look::PLAIN {
                     s.push_str("\x1b[0m");
                 }
                 s
@@ -87,10 +94,10 @@ struct Vt {
     alt: bool,
     x: usize,
     y: usize,
-    dim: bool,
+    look: Look,
     top: usize,
     bottom: usize,
-    saved: (usize, usize, bool),
+    saved: (usize, usize, Look),
     wrap: bool,
 }
 
@@ -160,10 +167,10 @@ impl Vt {
             alt: false,
             x: 0,
             y: 0,
-            dim: false,
+            look: Look::PLAIN,
             top: 0,
             bottom: rows - 1,
-            saved: (0, 0, false),
+            saved: (0, 0, Look::PLAIN),
             wrap: false,
         }
     }
@@ -174,9 +181,9 @@ impl Vt {
             .chain(&mut self.other)
             .for_each(Row::clear);
         self.alt = false;
-        (self.x, self.y, self.dim) = (0, 0, false);
+        (self.x, self.y, self.look) = (0, 0, Look::PLAIN);
         (self.top, self.bottom) = (0, self.rows - 1);
-        self.saved = (0, 0, false);
+        self.saved = (0, 0, Look::PLAIN);
         self.wrap = false;
     }
 
@@ -213,7 +220,7 @@ impl Vt {
             self.x = 0;
             self.lf();
         }
-        self.screen[self.y].put(self.x, Cell { c, dim: self.dim });
+        self.screen[self.y].put(self.x, Cell { c, look: self.look });
         if self.x + 1 < self.cols {
             self.x += 1;
         } else {
@@ -236,7 +243,7 @@ impl Vt {
             return;
         }
         if on && save {
-            self.saved = (self.x, self.y, self.dim);
+            self.saved = (self.x, self.y, self.look);
         }
         std::mem::swap(&mut self.screen, &mut self.other);
         self.alt = on;
@@ -245,7 +252,7 @@ impl Vt {
         } else if save {
             let (x, y, d) = self.saved;
             self.goto(x, y);
-            self.dim = d;
+            self.look = d;
         }
     }
 
@@ -326,13 +333,13 @@ impl Vt {
                     self.goto(0, 0);
                 }
             }
-            's' => self.saved = (self.x, self.y, self.dim),
+            's' => self.saved = (self.x, self.y, self.look),
             'u' => {
                 let (x, y, d) = self.saved;
                 self.goto(x, y);
-                self.dim = d;
+                self.look = d;
             }
-            'm' => sgr_dim(&body, &mut self.dim),
+            'm' => self.look.sgr(&body),
             _ => {}
         }
     }
@@ -370,13 +377,13 @@ impl Vt {
                     '[' => St::Csi(String::new()),
                     ']' | 'P' | '_' | '^' | 'X' => St::Str,
                     '7' => {
-                        self.saved = (self.x, self.y, self.dim);
+                        self.saved = (self.x, self.y, self.look);
                         St::Ground
                     }
                     '8' => {
                         let (x, y, d) = self.saved;
                         self.goto(x, y);
-                        self.dim = d;
+                        self.look = d;
                         St::Ground
                     }
                     'M' => {

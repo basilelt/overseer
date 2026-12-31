@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import { reviewApi } from '../review/api';
 import type { Related, ReviewTarget } from '../review/types';
 import { app } from '../state.svelte';
-import { commitRequest, touches, type Scm } from './scm.svelte';
+import { commitRequest, targetKey, touches, type Scm } from './scm.svelte';
 import { gt } from './strings';
 import type { ScmSubmodule } from './types';
 import { worktreeChoices } from './worktrees';
@@ -15,23 +15,32 @@ export class Places {
     private scm: Scm,
     session: () => ReviewTarget | null,
   ) {
+    let sent = 0;
+    let shown = 0;
+    let key = '';
+    let from: typeof app.client = null;
     $effect(() => {
       const t = session();
       const client = app.client;
+      const here = targetKey(t);
+      if (here !== key || client !== from) shown = sent;
+      key = here;
+      from = client;
       if (!t || !client) {
         this.related = null;
         return;
       }
-      let current = true;
+      const n = ++sent;
       untrack(() => {
         reviewApi(client)
           .related(t)
           .catch(() => null)
           .then((r) => {
-            if (current) this.related = r;
+            if (n <= shown) return;
+            shown = n;
+            this.related = r;
           });
       });
-      return () => (current = false);
     });
     $effect(() => {
       const st = scm.status;
