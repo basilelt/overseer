@@ -64,7 +64,9 @@ Overseer to the extension, requests unless noted:
 | `event` (notification) | `{type, data}` | none |
 | `shutdown` (notification) | `{}` | exit; a daemon upgrade sends it, then closes stdin, and gives the extension about 3 s to exit before killing it |
 
-The extension to Overseer, gated by capabilities (a refused call gets error `-32001`):
+The extension to Overseer, gated by capabilities (a refused call gets error `-32001`). Keep reading
+stdin while you send requests: an extension that leaves more than 4 MiB of answers unread is stopped,
+and its log says so.
 
 | Method | Capability | Params | Result |
 |--------|------------|--------|--------|

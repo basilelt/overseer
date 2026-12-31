@@ -532,6 +532,59 @@ fn an_extension_gets_the_answer_to_its_request_when_events_have_filled_its_queue
     });
 }
 
+fn asks_without_reading(name: &str, times: u32, method: &str, then: &str) -> App {
+    let app = App::with_env(
+        name,
+        json!({"autoConcurrency": 0}),
+        &[("OVERSEER_EXT_CALL_MS", "10000")],
+    );
+    let body = format!(
+        "read l\necho '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"api\":1}}}}'\nread l\nm={method}\ni=0\nwhile [ $i -lt {times} ]; do printf '{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"%s\"}}\\n' \"$m\"; i=$((i+1)); done\n{then}\n"
+    );
+    script_ext(&app, &body, |m| m["events"] = json!([]));
+    app
+}
+
+#[test]
+fn a_call_ends_even_if_the_extension_never_read_the_answers_to_its_requests() {
+    let app = asks_without_reading(
+        "ext-unread",
+        5000,
+        "host/none",
+        "echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"text\":\"done\"}}'; while read l; do :; done",
+    );
+    let (code, v) = app.req("POST", "/v1/extensions/script/commands/go", json!({}));
+    assert_eq!((code, &v["result"]["text"]), (200, &json!("done")), "{v}");
+}
+
+#[test]
+fn the_end_of_an_extension_is_noticed_while_its_child_keeps_the_unread_answers() {
+    let app = asks_without_reading(
+        "ext-unread-child",
+        5000,
+        "host/none",
+        "exec 3<&0; sleep 7777 <&3 >/dev/null 2>&1 & exit 0",
+    );
+    let (code, v) = app.req("POST", "/v1/extensions/script/commands/go", json!({}));
+    assert_eq!(code, 502, "{v}");
+}
+
+#[test]
+fn an_extension_that_leaves_too_many_answers_unread_is_stopped_and_its_log_says_why() {
+    let app = asks_without_reading(
+        "ext-unread-flood",
+        12,
+        "$(head -c 500000 /dev/zero | tr '\\0' x)",
+        "exec sleep 7777",
+    );
+    let (code, v) = app.req("POST", "/v1/extensions/script/commands/go", json!({}));
+    let why = "it does not read the answers to its requests";
+    assert_eq!(code, 502, "{v}");
+    assert!(v["error"].as_str().unwrap().contains(why), "{v}");
+    let log = app.ok("GET", "/v1/extensions/script/log", Value::Null);
+    assert!(log["log"].as_str().unwrap().contains(why), "{log}");
+}
+
 fn event_threads(app: &App) -> usize {
     std::fs::read_dir(format!("/proc/{}/task", app.daemon_pid()))
         .unwrap()
