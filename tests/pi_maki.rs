@@ -240,7 +240,7 @@ fn a_maki_session_out_of_sight_keeps_its_state_and_gets_nothing_typed() {
         "/v1/broadcast",
         json!({"lineIds": [id], "text": "hello"}),
     );
-    assert_eq!(r["results"][0]["result"], "skipped", "{r}");
+    assert_eq!(r["results"][0]["result"], "refused", "{r}");
     let (code, v) = app.req("POST", &format!("/v1/lines/{id}/close"), json!({}));
     assert!(code >= 400, "{code} {v}");
     assert!(v["error"].as_str().unwrap().contains("/sessions"), "{v}");
