@@ -177,7 +177,7 @@ impl Workspace {
             "parentId": self.parent_id, "folderId": self.folder_id, "pinned": self.pinned, "archived": self.archived,
             "auto": self.auto, "rank": self.rank, "tabs": self.tabs, "notifyIdle": self.notify_idle,
             "worktrees": self.worktrees, "missing": self.missing(),
-            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
+            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms), "updatedMs": self.updated_ms,
         })
     }
 }
@@ -187,7 +187,7 @@ impl Folder {
         json!({
             "id": self.id, "name": self.name, "parentId": self.parent_id, "rank": self.rank,
             "collapsed": self.collapsed,
-            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
+            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms), "updatedMs": self.updated_ms,
         })
     }
 }
@@ -197,7 +197,7 @@ impl Group {
         json!({
             "id": self.id, "name": self.name, "rank": self.rank, "members": self.members,
             "notifyIdle": self.notify_idle,
-            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
+            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms), "updatedMs": self.updated_ms,
         })
     }
 }

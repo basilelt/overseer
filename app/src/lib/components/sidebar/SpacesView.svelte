@@ -10,7 +10,7 @@
   import { visibleClock } from '../../visible-clock';
   import { app, NO_WORKSPACE } from '../../state.svelte';
   import { aggregate, byRank } from '../../workspace/workspaces';
-  import { WsDrag } from '../../workspace/ws-drag.svelte';
+  import { WsDrag, patchFolder } from '../../workspace/ws-drag.svelte';
   import { WS_COLOR } from '../../workspace/ws-color';
   import { loadKnown } from '../../tabs/known-tabs';
   import { stableTabs, tabOrder } from '../../tabs/tab-order';
@@ -30,8 +30,8 @@
 
   onMount(() => visibleClock((n) => (now = n)));
 
-  const nodes = $derived(folderSpaces(spaces(app.ws.workspaces, app.items, app.itemWs, filter, showArchived), app.ws.folders, filter));
-  const banner = $derived(attention(app.items, app.itemWs));
+  const nodes = $derived(folderSpaces(spaces(app.ws.workspaces, app.listed, app.listedWs, filter, showArchived), app.ws.folders, filter));
+  const banner = $derived(attention(app.listed, app.listedWs));
   const trail = $derived(spaceTrail(app.ws));
   const hk = $derived(hostKey(app.conn.target));
   const saved = $derived(settings.spacesOpen?.[hk]);
@@ -62,13 +62,11 @@
     if (next) saveSettings({ spacesOpen: { ...settings.spacesOpen, [hostKey(app.conn.target)]: next } });
   }
 
-  async function toggleFolder(id: string) {
+  function toggleFolder(id: string) {
     if (drag.suppressed) return;
     if (q) return;
     const f = app.ws.folders.find((x) => x.id === id);
-    if (!f) return;
-    app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === id ? { ...x, collapsed: !x.collapsed } : x)) };
-    await app.api.patchFolder(id, { collapsed: !f.collapsed }).catch(() => {});
+    if (f) void patchFolder(id, { collapsed: !f.collapsed });
   }
 
   const kidsFor = (w: Workspace | null) =>

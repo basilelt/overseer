@@ -4,11 +4,17 @@ import { flushSync, mount, unmount } from 'svelte';
 import { settings } from '../../settings/settings.svelte';
 
 const tap = vi.fn();
-const attachTerm = vi.fn(() => ({ write() {}, close() {}, resize() {} }));
+const write = vi.fn();
+const attachTerm = vi.fn(() => ({ write, close() {}, resize() {} }));
+const notify = vi.fn();
+const copyText = vi.fn(async () => {});
+const conn: Record<string, unknown> = { target: { kind: 'local' } };
+const selectionManager: { copyToClipboard?: (text: string) => void } = {};
+let typed: (data: string) => void = () => {};
 
 vi.mock('../../terminal/terminal', () => {
   const Terminal = function () {
-    return new Proxy({ cols: 80, rows: 24 }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
+    return new Proxy({ cols: 80, rows: 24, selectionManager, onData: (cb: typeof typed) => ((typed = cb), { dispose() {} }) }, { get: (t: Record<string, unknown>, k: string) => (k in t ? t[k] : () => ({ dispose() {} })) });
   };
   const FitAddon = function () {
     return { proposeDimensions: () => ({ cols: 80, rows: 24 }) };
@@ -18,7 +24,7 @@ vi.mock('../../terminal/terminal', () => {
     termTheme: () => ({}),
   };
 });
-vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, conn: { target: { kind: 'local' } }, requireClient: () => ({ attachTerm }), client: null, notify: () => {}, openUrl: () => {} } }));
+vi.mock('../../state.svelte', () => ({ app: { data: { terms: [] }, get conn() { return conn; }, requireClient: () => ({ attachTerm }), client: null, copyText: (...a: []) => copyText(...a), notify: (...a: unknown[]) => notify(...a), openUrl: () => {} } }));
 vi.mock('../../theme/fonts', async (orig) => ({ ...(await orig<object>()), loadFonts: async () => {} }));
 
 import TerminalPane from './TerminalPane.svelte';
@@ -31,6 +37,10 @@ afterEach(() => {
   settings.kittyGraphics = false;
   tap.mockReset();
   attachTerm.mockClear();
+  write.mockClear();
+  notify.mockClear();
+  delete conn.version;
+  delete conn.server;
 });
 
 async function open() {
@@ -51,5 +61,59 @@ describe('TerminalPane kitty graphics option', () => {
     settings.kittyGraphics = true;
     await open();
     await vi.waitFor(() => expect(tap).toHaveBeenCalledTimes(1));
+  });
+
+  it('tells the image code when the history ends, and lets go of what it holds when the link drops', async () => {
+    const flush = vi.fn();
+    tap.mockResolvedValue({ off() {}, reset() {}, dispose() {}, flush });
+    settings.kittyGraphics = true;
+    await open();
+    const [, data, closed, replay] = attachTerm.mock.calls[0] as unknown as [string, (b: Uint8Array) => void, () => void, (n: number) => void];
+    const host = tap.mock.calls[0][1] as { more(): boolean | undefined; replaying(): boolean };
+    await vi.waitFor(() => expect(host.replaying()).toBe(false));
+    replay(10);
+    data(new Uint8Array(6));
+    expect([host.more(), host.replaying()]).toEqual([true, true]);
+    data(new Uint8Array(4));
+    expect(host.more()).toBe(false);
+    closed();
+    await vi.waitFor(() => expect(flush).toHaveBeenCalled());
+  });
+
+  it('still opens the terminal when the image code cannot be loaded, says so, and tries again', async () => {
+    tap.mockRejectedValue(new Error('no chunk'));
+    settings.kittyGraphics = true;
+    await open();
+    expect(notify).toHaveBeenCalledWith('no chunk', 'error');
+    settings.kittyGraphics = false;
+    flushSync();
+    settings.kittyGraphics = true;
+    flushSync();
+    await vi.waitFor(() => expect(tap).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('TerminalPane terminal reports', () => {
+  it.each([
+    ['0.40.4', undefined, true],
+    ['1.0.0', undefined, false],
+    ['1.0.0', { running: '0.40.4' }, true],
+  ])('with app server %s and running server %j the terminal answers a status query: %s', async (version, server, answers) => {
+    Object.assign(conn, { version, server });
+    await open();
+    await vi.waitFor(() => {
+      write.mockClear();
+      typed('x\x1b[0n');
+      expect(write.mock.calls.map(([d]) => d).join('')).toBe(answers ? 'x\x1b[0n' : 'x');
+    });
+  });
+});
+
+describe('TerminalPane selection', () => {
+  it('hands the text of a mouse selection to the copy that reports failures', async () => {
+    selectionManager.copyToClipboard = () => {};
+    await open();
+    selectionManager.copyToClipboard!('picked');
+    expect(copyText).toHaveBeenCalledWith('picked');
   });
 });

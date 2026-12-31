@@ -172,7 +172,7 @@ impl Task {
             "description": self.description, "project": self.project, "status": self.status,
             "agent": self.agent, "model": self.model, "effort": self.effort, "station": station,
             "rank": self.rank, "origin": self.origin.as_deref().unwrap_or("user"),
-            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms),
+            "createdAt": format_rfc3339(self.created_ms), "updatedAt": format_rfc3339(self.updated_ms), "updatedMs": self.updated_ms,
             "dependsOn": self.depends_on,
         });
         for (k, val) in [
@@ -713,10 +713,15 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     Some((root, repo))
 }
 
-pub fn limited_lines(reg: &Registry) -> Res<std::collections::HashSet<String>> {
-    let mut q = sql(reg
-        .conn
-        .prepare("SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)"))?;
+/// Lines and terminals of the tasks with limits. A new session is in its terminal before its line is
+/// written on the task.
+pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> {
+    let mut q = sql(reg.conn.prepare(
+        "SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)
+         UNION SELECT term_id FROM tasks WHERE term_id IS NOT NULL AND cap IN (?1, ?2)
+         UNION SELECT lines.id FROM lines JOIN tasks ON tasks.id = lines.task_id
+               WHERE tasks.cap IN (?1, ?2)",
+    ))?;
     let caps = [
         crate::delegation::Cap::Ask,
         crate::delegation::Cap::ReadOnly,
@@ -731,7 +736,8 @@ pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
         .conn
         .query_row(
             &format!(
-                "SELECT {COLS} FROM tasks WHERE line_id = ?1
+                "SELECT {COLS} FROM tasks
+                 WHERE line_id = ?1 OR id = (SELECT task_id FROM lines WHERE id = ?1)
                  ORDER BY origin = 'session', created_ms DESC LIMIT 1"
             ),
             [line],
@@ -1015,8 +1021,12 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
                         .as_deref()
                         .and_then(|p| crate::delegation::owner(ctx, &reg, p).ok())
                     {
-                        if p.quorum.is_none() {
-                            crate::delegation::check_spawn(&all(&reg)?, &p, &t.project)?;
+                        let mut others = all(&reg)?;
+                        others.retain(|x| x.id != t.id);
+                        if p.quorum.is_some() {
+                            crate::delegation::check_workers(&others, &p)?;
+                        } else {
+                            crate::delegation::check_spawn(&others, &p, &t.project)?;
                         }
                     }
                 }
@@ -1810,6 +1820,8 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                 "task not saved after a failed start",
                 save_changes(ctx, &reg, &before, &mut n, true),
             );
+            // Counting the failure as a vote can stop other reviewers, which takes this lock.
+            drop(_g);
             crate::quorum::start_failed(ctx, &reg, &n);
         }
     }

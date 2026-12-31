@@ -586,8 +586,15 @@ fn a_replay_past_the_ring_keeps_the_screen_and_mouse_modes() {
     let mut first = app.ws(&id);
     read_until(&mut first, "flood-done");
     drop(first);
-    let mut ws = app.ws(&id);
+    let s = UnixStream::connect(&app.fx.sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let (mut ws, res) = tungstenite::client(format!("ws://localhost/v1/terms/{id}/io"), s).unwrap();
     let replay = read_until(&mut ws, "flood-done");
+    assert_eq!(
+        res.headers()["x-overseer-replay"],
+        replay.len().to_string().as_str()
+    );
     let head = &replay[..replay.find('x').unwrap()];
     for mode in [
         "\x1b[?1049h",
@@ -1860,9 +1867,11 @@ fn version_socket_path_and_detach_is_idempotent() {
     let mut live = serde_json::from_str::<Value>(&body).unwrap();
     assert_eq!(live["epoch"], 0);
     assert_eq!(live["pid"].to_string(), pid.trim());
+    assert_eq!(live["upgrading"], false);
     let o = live.as_object_mut().unwrap();
     o.remove("epoch");
     o.remove("pid");
+    o.remove("upgrading");
     assert_eq!(live, v);
 }
 
@@ -2353,10 +2362,15 @@ fn agents_are_detected_and_launched_from_the_table() {
     let al = wait_for(|| line_of(&app, &atid));
     assert_eq!(al["line"]["agent"], "agy");
     assert_eq!(al["line"]["agentSessionId"], atid.as_str());
-    assert!(al["local"]["resumeCommand"]
-        .as_str()
+    let flags: Vec<&str> = al["local"]["launchArgs"]
+        .as_array()
         .unwrap()
-        .ends_with("agy --continue"));
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let again = [&["agy"], &flags[..], &["--continue"]].concat().join(" ");
+    let shown = al["local"]["resumeCommand"].as_str().unwrap();
+    assert!(shown.ends_with(&again), "{shown}");
 
     let chats = app.fx.base.join("home/.gemini/tmp/repo/chats");
     std::fs::create_dir_all(&chats).unwrap();
@@ -2606,7 +2620,10 @@ fn tasks_take_any_agent_and_deliver_the_prompt_by_flag() {
         log.contains("list_tasks={approval_mode=\"approve\"}"),
         "{log}"
     );
-    assert!(!log.contains("default_tools_approval_mode"), "{log}");
+    assert!(
+        log.contains("-c mcp_servers.overseer.default_tools_approval_mode=\"approve\""),
+        "{log}"
+    );
     assert!(log.contains("-c model_reasoning_effort=low"), "{log}");
     for t in [s["termId"].as_str().unwrap(), &tid] {
         app.ok(

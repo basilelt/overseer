@@ -21,7 +21,9 @@
   async function resume(i: PickUpItem) {
     busy = i.lineId;
     try {
+      const here = app.here();
       const term = await app.api.resume(i.lineId);
+      if (!here()) return;
       app.upsertTerm(term);
       organizer.close();
       app.select(lineKey(i.lineId));
@@ -40,7 +42,7 @@
   }
 </script>
 
-<Modal title={t('org.pickUp')} onclose={() => organizer.close()} width={640}>
+<Modal closeOnEscape title={t('org.pickUp')} onclose={() => organizer.close()} width={640}>
   {#if !shown.length}
     <p class="faint">{t('org.nothingPick')}</p>
   {/if}

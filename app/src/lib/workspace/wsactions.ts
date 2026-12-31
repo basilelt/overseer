@@ -1,3 +1,4 @@
+import { isAcpKey } from '../session/acp-rows';
 import Archive from '@lucide/svelte/icons/archive';
 import ArchiveRestore from '@lucide/svelte/icons/archive-restore';
 import Bell from '@lucide/svelte/icons/bell';
@@ -78,14 +79,18 @@ export async function rescanFolders() {
 
 export async function createFolder(parentId: string | null = null) {
   askName(t('ws.newFolder'), t('ws.name'), '', async (name) => {
+    const here = app.here();
     const f = await app.api.createFolder({ name, parentId });
+    if (!here()) return;
     app.ws = { ...app.ws, folders: [...app.ws.folders.filter((x) => x.id !== f.id), f] };
   });
 }
 
 export async function createGroup(keys: string[]) {
   askName(t('grp.new'), t('ws.name'), '', async (name) => {
+    const here = app.here();
     const g = await app.api.createGroup({ name, members: keys });
+    if (!here()) return;
     app.ws = { ...app.ws, groups: [...app.ws.groups.filter((x) => x.id !== g.id), g] };
     app.multi = new Set();
   });
@@ -189,7 +194,7 @@ export function folderMenu(f: Folder): MenuItem[] {
       run: () =>
         askName(t('ws.rename'), t('ws.name'), f.name, async (name) => {
           const next = await app.api.patchFolder(f.id, { name });
-          app.ws = { ...app.ws, folders: app.ws.folders.map((x) => (x.id === next.id ? next : x)) };
+          app.ws = { ...app.ws, folders: app.edits.folders.over(app.ws.folders.map((x) => (x.id === next.id ? next : x))) };
         }),
     },
     ...(f.parentId ? [] : [{ label: t('ws.newSubfolder'), icon: FolderPlus, run: () => createFolder(f.id) }]),
@@ -271,7 +276,7 @@ function runLineAction(a: LineAction, key: string, keys: string[]) {
   if (a === 'close') return holdAll({ kind: 'items', keys }, 'close');
   if (a === 'hold') return holdAll({ kind: 'items', keys }, 'hold');
   return (a === 'resume' ? app.resumeLine(item) : app.openTerm(item))
-    .then(() => app.select(key))
+    .then((term) => term !== null && app.select(key))
     .catch(fail);
 }
 
@@ -354,7 +359,7 @@ export function itemMenu(key: string): MenuItem[] {
 }
 
 export function selectSession(key: string, e?: MouseEvent) {
-  if (e && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+  if (e && !isAcpKey(key) && (e.metaKey || e.ctrlKey || e.shiftKey)) {
     const next = new Set(app.multi);
     if (!next.delete(key)) next.add(key);
     if (app.selectedKey && !next.size) next.add(app.selectedKey);
@@ -369,6 +374,7 @@ let lastMenuAt = { clientX: 0, clientY: 0 };
 
 export const itemMenuAt = (key: string, title: string, e: MouseEvent) => {
   e.preventDefault();
+  if (isAcpKey(key)) return;
   lastMenuAt = { clientX: e.clientX, clientY: e.clientY };
   app.openMenu(e, title, itemMenu(key));
 };

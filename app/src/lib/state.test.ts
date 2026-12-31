@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serverBanner } from './daemon/server';
 import { FALLBACK_AGENTS } from './agents';
 import { DaemonError, setClient } from './daemon/client';
 import { t } from './i18n.svelte';
@@ -13,6 +14,7 @@ import { app, NO_WORKSPACE, projectName, statusLine } from './state.svelte';
 import { allTabs, closeTabAt, EMPTY_LAYOUT, openInFocused, workspace } from './workspace/workspace.svelte';
 import type { Activity, ConnState, DaemonEvent, HostTarget, PlatformInfo, Project, SavedHost, Term, Workspace } from './types';
 import { flush } from '../test/flush';
+import { patchOptimistic } from './kanban/task-store';
 
 type Handler = (body: unknown) => unknown;
 
@@ -295,6 +297,70 @@ describe('connecting', () => {
     expect(m.hits(/GET \/v1\/lines$/)).toHaveLength(1);
   });
 
+  it('lists an ACP session that waits for the user until it is answered anywhere', async () => {
+    await connect();
+    const row = { id: 's1', agent: 'qwen', name: 'Qwen Code', cwd: '/w', state: 'busy', needsInput: true };
+    const has = () => app.listed.some((i) => i.key === 'acp:s1');
+    m.emit('acp.updated', { session: row });
+    await vi.waitFor(() => expect(has()).toBe(true));
+    expect(app.items.some((i) => i.key === 'acp:s1')).toBe(false);
+    m.emit('acp.updated', { session: { ...row, needsInput: false } });
+    await vi.waitFor(() => expect(has()).toBe(false));
+  });
+
+  it('catches up with the ACP sessions after a lost connection', async () => {
+    await connect();
+    const seen: string[] = [];
+    const off = app.onChange((prev, next, e) => void (e.type === 'sync' && prev.acp !== next.acp && seen.push(next.acp?.[0]?.state ?? '')));
+    m.override['GET /v1/acp/sessions'] = () => [{ id: 's1', agent: 'qwen', cwd: '/w', state: 'auth_required', needsInput: false }];
+    m.onState!({ phase: 'reconnecting', target: local, attempt: 1 });
+    m.onState!({ phase: 'connected', target: local });
+    await vi.waitFor(() => expect(seen).toEqual(['auth_required']));
+    expect(app.listed.some((i) => i.key === 'acp:s1')).toBe(true);
+    off();
+  });
+
+  it('finishes a refresh although a listener fails on it', async () => {
+    const off = app.onChange((_p, _n, e) => {
+      if (e.type === 'sync') throw new Error('boom');
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await connect();
+    expect(app.conn.phase).toBe('connected');
+    expect(app.synced).toBe(true);
+    expect(log).toHaveBeenCalled();
+    log.mockRestore();
+    off();
+  });
+
+  it('drops the update banner and reloads once the waiting update is done', async () => {
+    await connect();
+    m.onState!({ phase: 'connected', target: local, server: { running: '1.0.0', installed: '1.1.0', terms: 0, turns: 1, waiting: true, reason: '' } } as ConnState);
+    const before = m.hits(/GET \/v1\/lines$/).length;
+    m.emit('daemon.upgraded', { from: '1.0.0', to: '1.1.0', epoch: 1 });
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/lines$/).length).toBeGreaterThan(before));
+    expect(app.conn.server).toBeUndefined();
+    expect(app.conn.version).toBe('1.1.0');
+  });
+
+  it('drops the update banner when the update was done before the app listened', async () => {
+    m.override['GET /v1/version'] = () => ({ version: '1.1.0', upgrading: false });
+    await connect();
+    m.onState!({ phase: 'reconnecting', target: local, attempt: 1 });
+    m.onState!({ phase: 'connected', target: local, server: { running: '1.0.0', installed: '1.1.0', terms: 0, turns: 1, waiting: true, reason: '' } } as ConnState);
+    await vi.waitFor(() => expect(app.conn.server).toBeUndefined());
+    expect(app.conn.version).toBe('1.1.0');
+  });
+
+  it('offers a restart once a waiting update was given up', async () => {
+    await connect();
+    m.onState!({ phase: 'connected', target: local, server: { running: '1.0.0', installed: '1.1.0', terms: 0, turns: 1, waiting: true, reason: '' } } as ConnState);
+    const waits = serverBanner(app.conn)!;
+    m.emit('daemon.upgrade_failed', { error: 'the new server is gone' });
+    await vi.waitFor(() => expect(app.conn.server).toMatchObject({ waiting: false, turns: 0, terms: app.data.terms.filter((x) => !x.exited).length, reason: 'the new server is gone' }));
+    expect(serverBanner(app.conn, waits.id)?.restart).toBe(true);
+  });
+
   it('ignores how an earlier connection ended once another server was chosen, or none', async () => {
     const box: HostTarget = { kind: 'direct', host: 'a', label: 'a' };
     let fail!: (e: Error) => void;
@@ -491,6 +557,60 @@ describe('refresh', () => {
     expect(app.data.lines.length).toBe(before.length);
   });
 
+  it.each(['tasks', 'workspaces'] as const)('does not bring back a refused change when the %s part of a refresh fails', async (part) => {
+    await connect();
+    const task = app.data.tasks[0];
+    const ws = app.ws.workspaces[0];
+    let release!: () => void;
+    let refuse!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const refused = new Promise<never>((_, r) => (refuse = () => r(new DaemonError(500, 'disk full'))));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    m.override[`GET /v1/${part}`] = fail(500);
+    m.override[part === 'tasks' ? `PATCH /v1/tasks/${task.id}` : `PATCH /v1/workspaces/${ws.id}`] = () => refused;
+    const edit = part === 'tasks' ? patchOptimistic(task, { title: 'refused' }) : app.patchWorkspace(ws.id, { name: 'refused' });
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(new RegExp(`GET /v1/${part}$`)).length).toBe(1));
+    refuse();
+    await edit;
+    release();
+    await pending;
+    expect(app.data.tasks[0].title).toBe(task.title);
+    expect(app.ws.workspaces[0].name).toBe(ws.name);
+  });
+
+  it('keeps workspace events that arrive while the rest of a refresh is under way', async () => {
+    await connect();
+    const [a, b] = app.ws.workspaces;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/groups$/).length).toBe(1));
+    await new Promise((r) => setTimeout(r));
+    m.emit('workspace.updated', { workspace: { ...a, name: 'renamed' } });
+    m.emit('workspace.deleted', { id: b.id });
+    release();
+    await pending;
+    expect(app.ws.workspaces.find((w) => w.id === a.id)?.name).toBe('renamed');
+    expect(app.ws.workspaces.some((w) => w.id === b.id)).toBe(false);
+  });
+
+  it('keeps a project added while the rest of a refresh is under way', async () => {
+    await connect();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    m.override['GET /v1/lines'] = () => gate.then(() => []);
+    const before = m.hits(/GET \/v1\/projects$/).length;
+    const pending = app.refresh();
+    await vi.waitFor(() => expect(m.hits(/GET \/v1\/projects$/).length).toBe(before + 1));
+    await new Promise((r) => setTimeout(r));
+    m.emit('project.added', { project: { path: '/srv/new', name: 'new' } });
+    release();
+    await pending;
+    expect(app.projects.map((p) => p.path)).toContain('/srv/new');
+  });
+
   it('drops a refresh that resolves after the app disconnected', async () => {
     await connect();
     const before = await m.request<unknown[]>('GET', '/v1/lines');
@@ -627,19 +747,21 @@ describe('refresh', () => {
     expect(app.selectedKey).toBe(app.groups.find((g) => g.items.length)?.items[0].key);
   });
 
-  it('uploads projects saved by older versions and keeps their colours', async () => {
+  it('uploads projects saved by older versions with their colours, dropping those refused and keeping those that failed for later', async () => {
     settings.extraProjects = [
       { path: '/srv/legacy', name: 'legacy', color: '#ff0000' } as Project,
       { path: '/srv/broken', name: 'broken' } as Project,
+      { path: '/srv/later', name: 'later' } as Project,
     ];
     m.override['POST /v1/projects'] = (body) => {
       const path = (body as { path: string }).path;
       if (path === '/srv/broken') throw new DaemonError(400, 'bad');
+      if (path === '/srv/later') throw new DaemonError(0, 'gone');
       return { path, name: 'legacy' };
     };
     await app.connect(local);
-    await vi.waitFor(() => expect(settings.extraProjects).toEqual([]));
-    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }]);
+    await vi.waitFor(() => expect(settings.extraProjects).toEqual([{ path: '/srv/later', name: 'later' }]));
+    expect(m.bodies['POST /v1/projects']).toEqual([{ path: '/srv/legacy' }, { path: '/srv/broken' }, { path: '/srv/later' }]);
     expect(app.projects.filter((p) => p.path === '/srv/legacy')).toHaveLength(1);
     expect(settings.projectColors['/srv/legacy']).toBe('#ff0000');
     expect(app.allProjects.find((p) => p.path === '/srv/legacy')?.color).toBe('#ff0000');

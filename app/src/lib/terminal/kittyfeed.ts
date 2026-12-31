@@ -18,11 +18,14 @@ export interface FeedHost {
   reply(data: string): unknown;
   slot?(): (data?: string) => void;
   replaying(): boolean;
+  more?(): boolean | undefined;
   changed?(): void;
 }
 
 export interface KittyTap {
   reset(): void;
+  /** Writes what a replay cut short still held back. */
+  flush(): void;
   off(): void;
   dispose(): void;
 }
@@ -39,7 +42,10 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   if (select) tm.getSelection = () => blankMarkers(select.call(tm));
   let gfx: KittyGraphics | null = null;
   tm.write = (data) => {
-    if (typeof data === 'string') return orig(data);
+    if (typeof data === 'string') {
+      gfx?.release();
+      return orig(data);
+    }
     if (!settings.kittyGraphics) {
       if (gfx) {
         const shown = gfx.images.size > 0;
@@ -49,8 +55,8 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
       return orig(data);
     }
     if (!gfx) {
-      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, slot: h.slot, replaying: h.replaying, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
-      bindImages(tm.renderer, gfx);
+      gfx = new KittyGraphics({ cell: () => tm.renderer?.metrics ?? null, cols: () => tm.cols, cursorX: () => tm.wasmTerm?.getCursor().x ?? 0, write: orig, reply: h.reply, slot: h.slot, replaying: h.replaying, more: h.more, changed }, isPhone() ? PHONE_LIMITS : DESKTOP_LIMITS);
+      bindImages(tm.renderer, gfx, () => tm.wasmTerm);
     }
     gfx.feed(data, orig);
   };
@@ -64,7 +70,11 @@ export async function attachKitty(tm: FeedTerm, h: FeedHost): Promise<KittyTap> 
   };
   return {
     reset: () => gfx?.reset(),
-    off,
+    flush: () => gfx?.release(),
+    off() {
+      gfx?.release();
+      off();
+    },
     dispose() {
       off();
       tm.write = orig;

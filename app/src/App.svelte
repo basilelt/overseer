@@ -115,7 +115,7 @@
         stopLayout = startLayout(true);
       }
       openReviewFromHash();
-      void import('./lib/boot-lazy').then((m) => m.bootLazy(!ui.mobileOs, !!settings.voiceAutostart && isMainWindow()));
+      void import('./lib/boot-lazy').then((m) => m.bootLazy(!ui.mobileOs, !!settings.voiceAutostart && isMainWindow(), isMainWindow()));
       if (app.mobile && __SELF_UPDATE__) void import('./lib/mobile/apk-update.svelte').then((m) => stops.push(m.startApkUpdater(app.os, onResume)));
     });
     const stops = [startPresence(), startTextDefaults(), stopDiag, startCenter(app), startNotifications(app), startPorts(app), onResume(() => app.wake()), () => stopLayout()];
@@ -166,7 +166,7 @@
     const mode = nativeMenu({ tauri: isTauri(), phone: phoneOrMobile() }, target, selection);
     if (mode === 'native') return;
     e.preventDefault();
-    if (mode === 'copy') app.openMenu(e, '', [{ label: t('chat.copy'), icon: Copy, run: () => void app.client?.copyText(selection).catch(() => {}) }]);
+    if (mode === 'copy') app.openMenu(e, '', [{ label: t('chat.copy'), icon: Copy, run: () => void app.copyText(selection) }]);
   }
 
   function onKey(e: KeyboardEvent) {

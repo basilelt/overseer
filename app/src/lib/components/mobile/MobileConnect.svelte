@@ -27,7 +27,7 @@
   import { isBusy, steps } from '../../conn';
   import { exitDemo, isDemo, startDemo } from '../../daemon/demo';
   import { connectHint, describeHost, emptyForm, formFromHost, hostFromForm, type FormError, type HostForm } from '../../mobile/hosts';
-  import type { ConnPhase, HostTarget, SavedHost } from '../../types';
+  import type { ConnPhase, HostTarget, KeystoreState, SavedHost } from '../../types';
   import { errorText } from '../../error-text';
 
   let { onclose, initial = null }: { onclose: () => void; initial?: string | null } = $props();
@@ -38,6 +38,7 @@
   let screen = $state<Screen>(initial === 'devicekey' ? 'key' : resuming ? 'progress' : 'list');
   let back = $state<Screen>('list');
   let hosts = $state<SavedHost[]>([]);
+  let keystore = $state<KeystoreState | null>(null);
   let form = $state<HostForm>(emptyForm());
   let formError = $state<FormError | null>(null);
   let saveError = $state<string | null>(null);
@@ -50,7 +51,12 @@
     load();
   });
 
+  async function checkKeystore() {
+    keystore = (await app.client?.keystoreState?.().catch(() => null)) ?? null;
+  }
+
   async function load() {
+    void checkKeystore();
     try {
       hosts = (await app.client?.savedHosts()) ?? [];
     } catch (e) {
@@ -78,6 +84,11 @@
   const web = $derived(isWebClient(app.client));
   const demo = isDemo();
   const canDemo = $derived(!demo && !!app.client && !isMockClient(app.client));
+
+  function leave() {
+    if (screen === 'key') void checkKeystore();
+    screen = screen === 'key' ? back : 'list';
+  }
 
   function go(next: Screen) {
     back = screen === 'form' ? 'list' : screen;
@@ -119,11 +130,13 @@
       const all = (await app.client?.saveHost(r.host)) ?? [];
       const known = new Set(hosts.map((h) => h.id));
       hosts = all;
+      void checkKeystore();
       const saved = r.host.id ? all.find((h) => h.id === r.host.id) : all.find((h) => !known.has(h.id));
       if (andConnect && saved) connect(saved, true);
       else screen = 'list';
     } catch (e) {
       saveError = errorText(e);
+      await load();
     } finally {
       saving = false;
     }
@@ -138,10 +151,12 @@
     try {
       if (app.conn.phase !== 'idle' && app.conn.target.host === h.id) await app.disconnect();
       hosts = (await app.client?.deleteHost(h.id)) ?? [];
-      screen = 'list';
+      void checkKeystore();
     } catch (e) {
       app.notify(errorText(e), 'error');
+      await load();
     }
+    if (!hosts.some((x) => x.id === h.id)) screen = 'list';
   }
 
   async function forget(id: string | undefined) {
@@ -170,7 +185,7 @@
 <div class="screen" role="dialog" aria-modal="true" aria-label={title}>
   <header>
     {#if screen !== 'list'}
-      <button class="icon" aria-label={t('common.back')} onclick={() => (screen = screen === 'key' ? back : 'list')}><ArrowLeft size={20} /></button>
+      <button class="icon" aria-label={t('common.back')} onclick={leave}><ArrowLeft size={20} /></button>
     {:else}
       <span class="icon spacer"></span>
     {/if}
@@ -185,6 +200,11 @@
   <div class="body">
     {#if screen === 'list'}
       <p class="intro">{t(web ? 'webssh.connect.intro' : 'mobile.connect.intro')}</p>
+      {#if keystore}
+        {#each keystore.passwords as who (who)}<p class="error kept" role="status">{t('mobile.keystore.password', { who })}</p>{/each}
+        {#if keystore.oldKey}<p class="error kept" role="status">{t('mobile.keystore.oldKey')}</p>{/if}
+        {#if keystore.previousError}<p class="error kept" role="status">{t('app.previousKeyUnreadable')}</p>{/if}
+      {/if}
       {#if !hosts.length}
         <p class="empty">{t(web ? 'webssh.connect.empty' : 'mobile.connect.empty')}</p>
       {/if}
@@ -335,7 +355,7 @@
     display: flex;
     flex-direction: column;
     background: var(--bg);
-    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    padding: var(--safe-top, env(safe-area-inset-top, 0px)) var(--safe-right, env(safe-area-inset-right, 0px)) 0 var(--safe-left, env(safe-area-inset-left, 0px));
   }
   header {
     display: flex;
@@ -374,7 +394,7 @@
     flex: 1;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+    padding: 16px 16px calc(24px + var(--safe-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .intro,
   .empty {
@@ -627,6 +647,10 @@
   .error {
     color: var(--st-failed);
     margin: 0;
+  }
+  .kept {
+    margin-bottom: 14px;
+    line-height: 1.5;
   }
   .spin {
     display: inline-grid;

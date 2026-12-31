@@ -1,3 +1,4 @@
+import { commitField } from './focus';
 import { tick } from 'svelte';
 import { activityDelay, plainSnippet } from './activity';
 import { busy } from './diag/busy';
@@ -6,7 +7,9 @@ import { parentOverlay } from './overlay-route';
 import { onPresence, presence } from './presence';
 import { api, type Api } from './daemon/api';
 import { DaemonError, getClient, isMockClient, type DaemonClient } from './daemon/client';
+import { withAcp, withAcpWs } from './session/acp-rows';
 import { groupItems, sidebarItems, stableItems, type SidebarItem } from './session/grouping';
+import { connAfter, connNow } from './daemon/server';
 import { applyEvent, EMPTY_SNAPSHOT, deepEqual, mergeFetched, touchedKey, type Snapshot, type Touched } from './reduce';
 import { connectOptions, rememberHost, rememberWorkspace, saveSettings, settings, workspaceFor } from './settings/settings.svelte';
 import { hostKey, isMainWindow } from './window';
@@ -18,13 +21,13 @@ import type { EntryKind } from './notify/notifications';
 import type { Proposal } from './workspace/organize';
 import { dispatch, type NoticeInput } from './notify/os-notify';
 import { center } from './notify/notifications.svelte';
-import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Term, TaskMessage } from './types';
+import type { Activity, AgentInfo, ConnState, DaemonEvent, Effort, Folder, HostTarget, LocalLine, LocalNetworkReport, ProfilesStore, Project, Task, TaskMessage, Term } from './types';
 import { isNoRoute } from './localnet';
 import { startupTarget } from './conn';
 import { rememberShell } from './tabs/closed-tabs';
 import { activeKey, allTabs, EMPTY_LAYOUT, forgetLayouts, onTabClosed, openInFocused, update, workspace } from './workspace/workspace.svelte';
 import { newTabKey } from './tabs/tabs';
-import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
+import { aggregate, applyWsEvent, EMPTY_WS, isGhost, itemWorkspaces, keepWs, mergeFetchedWs, resolveTab, sameMap, synthesize, upsert, within, type Aggregate, type WsData, fetchWs } from './workspace/workspaces';
 import type { Workspace } from './types';
 import type { MenuItem, OpenMenu } from './commands/menu';
 import { isWebLink, resolveLink, type LinkFrom, type LinkGesture, type LinkRoute } from './links';
@@ -35,6 +38,7 @@ import { feedback } from './feedback/feedback.svelte';
 import { tap } from './record/record-state.svelte';
 import { extensions, reloadExtensions } from './extensions/extensions.svelte';
 import { errorText } from './error-text';
+import { Optimistic } from './optimistic';
 import { termKey, groupKey, isGroupKey, groupIdOf } from './session/keys';
 
 export type View = 'agents' | 'kanban' | 'browser';
@@ -57,6 +61,7 @@ export interface ToastAction {
 const LOCAL: HostTarget = { kind: 'local', label: 'Local' };
 // Bounded backoff after a failed workspaces load (e.g. SQLite locked during an upgrade), then stop.
 const WS_RETRY_MS = [1000, 2000, 5000, 10000];
+const REFRESH_RETRY_MS = [...WS_RETRY_MS, 30_000, 60_000, 300_000];
 
 function withAdded(terms: Term[], added: Map<string, Term>): Term[] {
   const missing = [...added.values()].filter((t) => !terms.some((x) => x.id === t.id));
@@ -110,6 +115,9 @@ class AppState {
 
   private lastItems: SidebarItem[] = [];
   items = $derived.by(() => (this.lastItems = stableItems(this.lastItems, sidebarItems(this.data.lines, this.data.terms, this.data.tasks, briefs(this.data.activity)))));
+  private lastListed: SidebarItem[] = [];
+  /** The sessions the sidebar lists: the items plus the ACP sessions that wait for the user. */
+  listed = $derived.by(() => (this.lastListed = stableItems(this.lastListed, withAcp(this.items, this.data.acp))));
   groups = $derived(groupItems(this.items));
   selected = $derived(this.items.find((i) => i.key === this.selectedKey) ?? null);
   allProjects = $derived(withColors(this.projects, settings.projectColors));
@@ -135,6 +143,7 @@ class AppState {
     if (!sameMap(this.lastItemWs, next)) this.lastItemWs = next;
     return this.lastItemWs;
   });
+  listedWs = $derived(withAcpWs(this.itemWs, this.data.acp, this.ws.workspaces));
   currentWorkspace = $derived<Workspace | null>(this.ws.workspaces.find((w) => w.id === this.workspaceId) ?? null);
   aggregates = $derived(aggregatesOf(this.items, this.itemWs));
 
@@ -154,6 +163,16 @@ class AppState {
   private eventSeq = 0;
   /** @internal */
   touched: Touched = new Map();
+
+  private refreshAttempt = 0;
+  private refreshRetry: ReturnType<typeof setTimeout> | undefined;
+  private refreshWait: (() => void) | null = null;
+
+  /** Call it before a request: it then tells whether the answer is still about the open host. */
+  here(): () => boolean {
+    const epoch = this.epoch;
+    return () => epoch === this.epoch;
+  }
 
   requireClient(): DaemonClient {
     if (!this.client) throw new Error('not connected');
@@ -235,6 +254,7 @@ class AppState {
     this.unsubscribe?.();
     this.cancelWsRetry();
     this.epoch++;
+    this.refreshAttempt = 0;
     this.connected = false;
     this.synced = false;
     this.localNet = null;
@@ -305,6 +325,7 @@ class AppState {
   /** @internal */
   resetHost() {
     this.epoch++;
+    this.refreshAttempt = 0;
     this.data = EMPTY_SNAPSHOT;
     this.agents = [];
     this.installing.clear();
@@ -354,43 +375,59 @@ class AppState {
       if (extensions.list.some((e) => e.needsApproval)) void import('./extensions/approval').then((m) => m.askApproval(this, hostKey(this.conn.target)));
     });
     this.refreshing++;
-    const epoch = this.epoch;
+    const here = this.here();
     const since = this.eventSeq;
     let complete = true;
-    const stale = <T>(v: T) => ((complete = false), v);
-    const [lines, terms, tasks, projects, agents, ws] = await Promise.all([
-      a.lines().catch(() => stale(this.data.lines)),
-      a.terms().catch(() => stale(this.data.terms)),
-      a.tasks().catch(() => this.data.tasks),
-      a.projects().catch(() => this.projects),
-      a.agents().catch((e) => (e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
+    let failed = false;
+    const keep = <T>(e: unknown, v: T) => ((failed ||= !(e instanceof DaemonError && e.status === 404)), v);
+    const stale = <T>(e: unknown, v: T) => ((complete = false), keep(e, v));
+    const [lines, terms, tasks, fetchedProjects, agents, fetchedWs, acp] = await Promise.all([
+      a.lines().catch((e) => stale(e, null)),
+      a.terms().catch((e) => stale(e, null)),
+      a.tasks().catch((e) => keep(e, null)),
+      a.projects().catch((e) => keep(e, null)),
+      a.agents().catch((e) => keep(e, e instanceof DaemonError && e.status === 404 ? FALLBACK_AGENTS : this.agents.length ? this.agents : FALLBACK_AGENTS)),
       this.loadWs(a),
+      a.acpLive().catch((e) => keep(e, null)),
     ]);
-    const fresh = epoch === this.epoch;
+    const fresh = here();
     if (fresh) {
       const cur = this.data;
       this.data = {
         ...cur,
-        lines: mergeFetched(lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
-        terms: withAdded(mergeFetched(terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
-        tasks: mergeFetched(tasks, cur.tasks, 'task', (t) => t.id, this.touched, since),
+        host: lines ? hostKey(this.conn.target) : cur.host,
+        lines: mergeFetched(lines ?? cur.lines, cur.lines, 'line', (l) => l.line.id, this.touched, since),
+        terms: withAdded(mergeFetched(terms ?? cur.terms, cur.terms, 'term', (t) => t.id, this.touched, since), this.added),
+        tasks: this.edits.tasks.over(mergeFetched(tasks ?? cur.tasks, cur.tasks, 'task', (t) => t.id, this.touched, since)),
+        ...(acp ? { acp: mergeFetched(acp, cur.acp ?? [], 'acp', (r) => r.id, this.touched, since) } : {}),
       };
+      const next = this.data;
+      const sync: DaemonEvent = { id: '', type: 'sync', at: new Date().toISOString(), data: null };
+      for (const l of this.listeners) {
+        try {
+          l({ ...next, acp: cur.acp }, next, sync);
+        } catch (err) {
+          console.error(err);
+        }
+      }
     }
-    if (--this.refreshing === 0) {
-      this.touched.clear();
-      this.added.clear();
-    }
+    const ws = fetchedWs && mergeFetchedWs(fetchedWs, this.ws, this.touched, since);
+    const projects = fetchedProjects && mergeFetched(fetchedProjects, this.projects, 'project', (p) => p.path, this.touched, since);
+    this.fetched();
     if (!fresh) return;
+    void this.settleUpdate(a);
+    if (failed) this.retryRefresh();
+    else this.refreshAttempt = 0;
     this.settleFollow();
     if (complete) {
       this.synced = true;
       pages.useHost(hostKey(this.conn.target));
       pages.prune(new Set(this.items.map((i) => i.key)));
     }
-    this.projects = projects;
+    if (projects) this.projects = projects;
     this.agents = agents;
-    if (this.client && complete) feedback.resume(this.client, terms, (text, kind, action) => this.notify(text, kind, action));
-    this.setWs(ws, projects);
+    if (this.client && complete) feedback.resume(this.client, terms ?? this.data.terms, (text, kind, action) => this.notify(text, kind, action));
+    this.setWs(ws === undefined ? (this.wsPersistent ? this.ws : null) : ws, this.projects);
     if (!this.selectedKey && this.items.length && !this.currentWorkspace?.tabs.length) this.selectedKey = groupItems(this.scopeItems()).find((g) => g.items.length)?.items[0].key ?? null;
     if (this.pendingTab) {
       const kind = this.pendingTab;
@@ -398,27 +435,68 @@ class AppState {
       setTimeout(() => this.openProjectTab(kind), 0);
     }
     this.uploadLegacyProjects();
-    const live = lines.filter((l) => l.line.state === 'active' && !this.data.activity[l.line.id] && sessionsAvailable(agents, l.line.agent)).slice(0, 24);
+    const live = this.data.lines.filter((l) => l.line.state === 'active' && !this.data.activity[l.line.id] && sessionsAvailable(agents, l.line.agent)).slice(0, 24);
     await Promise.all(live.map((l) => this.loadActivity(l.line.id)));
   }
 
+  private retryRefresh() {
+    this.cancelRefreshRetry();
+    const here = this.here();
+    const run = () => {
+      if (here() && this.connected && this.conn.phase === 'connected') void this.refresh();
+    };
+    this.refreshRetry = setTimeout(() => {
+      if (presence().visible) return run();
+      this.refreshWait = onPresence((p) => {
+        if (!p.visible) return;
+        this.cancelRefreshRetry();
+        run();
+      });
+    }, REFRESH_RETRY_MS[Math.min(this.refreshAttempt++, REFRESH_RETRY_MS.length - 1)]);
+  }
+
+  private cancelRefreshRetry() {
+    clearTimeout(this.refreshRetry);
+    this.refreshWait?.();
+    this.refreshWait = null;
+  }
+
+  private uploading = false;
+
   private async uploadLegacyProjects() {
     const legacy = settings.extraProjects;
-    if (!legacy?.length) return;
-    const colors = { ...settings.projectColors };
+    if (!legacy?.length || this.uploading) return;
+    const a = this.api;
+    this.uploading = true;
+    const colors: Record<string, string> = {};
     const added: Project[] = [];
+    const done = new Set<string>();
+    const here = this.here();
     for (const p of legacy) {
-      const created = await this.api.createProject(p.path).catch(() => null);
+      const created = await a.createProject(p.path).catch((e) => {
+        if (e instanceof DaemonError && e.status === 400) done.add(p.path);
+        return null;
+      });
       if (!created) continue;
       added.push(created);
+      done.add(p.path);
       if (p.color) colors[created.path] = p.color;
     }
-    saveSettings({ extraProjects: [], projectColors: colors });
+    this.uploading = false;
+    if (!done.size) return;
+    saveSettings({ extraProjects: settings.extraProjects.filter((p) => !done.has(p.path)), projectColors: { ...settings.projectColors, ...colors } });
+    if (!here()) return;
     for (const p of added) this.addProject(p);
   }
 
+  private fetched() {
+    if (--this.refreshing) return;
+    this.touched.clear();
+    this.added.clear();
+  }
+
   private setWs(ws: WsData | null, projects: Project[]) {
-    this.ws = keepWs(this.ws, ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) });
+    this.ws = keepWs(this.ws, this.withEdits(ws ?? { ...EMPTY_WS, workspaces: synthesize(projects) }));
     this.wsPersistent = !!ws;
     if (!this.workspaceStillExists()) {
       this.workspaceId = this.initialWorkspace();
@@ -426,14 +504,15 @@ class AppState {
     }
   }
 
-  private async loadWs(a: Api): Promise<WsData | null> {
+  private async loadWs(a: Api): Promise<WsData | null | undefined> {
+    const here = this.here();
     this.cancelWsRetry();
     this.wsAttempt = 0;
     try {
       return await fetchWs(a);
     } catch {
-      this.retryWs();
-      return this.wsPersistent ? this.ws : null;
+      if (here()) this.retryWs();
+      return undefined;
     }
   }
 
@@ -448,18 +527,24 @@ class AppState {
   async reloadWs() {
     if (!this.connected) return;
     const attempt = this.wsAttempt;
+    const here = this.here();
+    const since = this.eventSeq;
+    this.refreshing++;
     try {
       const ws = await fetchWs(this.api);
       // A disconnect or a full refresh since this attempt owns the state now.
-      if (this.connected && attempt === this.wsAttempt) this.setWs(ws, this.projects);
+      if (this.connected && here() && attempt === this.wsAttempt) this.setWs(ws && mergeFetchedWs(ws, this.ws, this.touched, since), this.projects);
     } catch {
-      if (this.connected && attempt === this.wsAttempt) this.retryWs();
+      if (this.connected && here() && attempt === this.wsAttempt) this.retryWs();
+    } finally {
+      this.fetched();
     }
   }
 
   /** @internal */
   cancelWsRetry() {
     clearTimeout(this.wsRetry);
+    this.cancelRefreshRetry();
     this.wsRetry = undefined;
   }
 
@@ -532,18 +617,46 @@ class AppState {
   }
 
   upsertWorkspace(w: Workspace) {
-    this.ws = { ...this.ws, workspaces: upsert(this.ws.workspaces, w) };
+    this.ws = { ...this.ws, workspaces: this.edits.workspaces.over(upsert(this.ws.workspaces, w)) };
+  }
+
+  async copyText(text: string, done?: string) {
+    try {
+      await this.client?.copyText(text);
+      if (done) this.notify(done);
+    } catch (e) {
+      this.notify(errorText(e), 'error');
+    }
+  }
+
+  readonly edits = {
+    tasks: new Optimistic<Task>(
+      () => this.data.tasks,
+      (tasks) => (this.data = { ...this.data, tasks }),
+    ),
+    workspaces: new Optimistic<Workspace>(
+      () => this.ws.workspaces,
+      (workspaces) => (this.ws = { ...this.ws, workspaces }),
+    ),
+    folders: new Optimistic<Folder>(
+      () => this.ws.folders,
+      (folders) => (this.ws = { ...this.ws, folders }),
+    ),
+  };
+
+  private withEdits(ws: WsData): WsData {
+    const workspaces = this.edits.workspaces.over(ws.workspaces);
+    const folders = this.edits.folders.over(ws.folders);
+    return workspaces === ws.workspaces && folders === ws.folders ? ws : { ...ws, workspaces, folders };
   }
 
   async patchWorkspace(id: string, patch: Parameters<Api['patchWorkspace']>[1]) {
     const prev = this.ws.workspaces.find((w) => w.id === id);
     if (!prev) return;
-    this.upsertWorkspace({ ...prev, ...patch });
-    if (!this.wsPersistent) return;
+    if (!this.wsPersistent) return this.upsertWorkspace({ ...prev, ...patch });
     try {
-      this.upsertWorkspace(await this.api.patchWorkspace(id, patch));
+      await this.edits.workspaces.save(id, patch as Partial<Workspace>, () => this.api.patchWorkspace(id, patch));
     } catch (e) {
-      this.upsertWorkspace(prev);
       this.notify(errorText(e), 'error');
     }
   }
@@ -571,10 +684,11 @@ class AppState {
   private probeProject(path: unknown) {
     if (typeof path !== 'string' || !path.startsWith('/') || this.projects.some((p) => p.path === path) || this.probedProjects.has(path)) return;
     this.probedProjects.add(path);
+    const here = this.here();
     void this.api
       .projects()
       .then((list) => {
-        if (this.connected && list.some((p) => !this.projects.some((x) => x.path === p.path))) this.projects = list;
+        if (this.connected && here() && list.some((p) => !this.projects.some((x) => x.path === p.path))) this.projects = list;
       })
       .catch(() => this.probedProjects.delete(path));
   }
@@ -585,15 +699,15 @@ class AppState {
 
   async loadProfiles() {
     if (!this.connected) return;
-    try {
-      this.profiles = await this.api.profiles();
-    } catch {
-      this.profiles = null;
-    }
+    const here = this.here();
+    const profiles = await this.api.profiles().catch(() => null);
+    if (here()) this.profiles = profiles;
   }
 
   async saveProfiles(patch: Parameters<Api['saveProfiles']>[0]) {
-    this.profiles = await this.api.saveProfiles(patch);
+    const here = this.here();
+    const profiles = await this.api.saveProfiles(patch);
+    if (here()) this.profiles = profiles;
   }
 
   onEvent(e: DaemonEvent) {
@@ -627,7 +741,10 @@ class AppState {
         console.error(err);
       }
     }
-    if (data !== this.data) this.data = data;
+    if (data !== this.data) {
+      const tasks = this.edits.tasks.over(data.tasks);
+      this.data = tasks === data.tasks ? data : { ...data, tasks };
+    }
     if (changed) this.settleFollow();
     for (const run of after) {
       try {
@@ -639,9 +756,28 @@ class AppState {
     done();
   }
 
+  private async settleUpdate(a: Api) {
+    const conn = this.conn;
+    const now = await connNow(conn, a.version, this.data.terms);
+    if (now === conn || this.conn !== conn) return;
+    this.conn = now;
+    if (this.link) this.link.conn = now;
+  }
+
+  private touch(e: DaemonEvent) {
+    const k = this.refreshing ? touchedKey(e) : null;
+    if (k) this.touched.set(k, ++this.eventSeq);
+  }
+
   private reduceEvent(prev: Snapshot, e: DaemonEvent, after: (() => void)[]): Snapshot | null {
     if (e.type === 'profiles.changed') {
       this.loadProfiles();
+      return null;
+    }
+    if (e.type === 'daemon.upgraded' || e.type === 'daemon.upgrade_failed') {
+      this.conn = connAfter(this.conn, e, prev.terms);
+      if (this.link) this.link.conn = this.conn;
+      if (e.type === 'daemon.upgraded') after.push(() => void this.refresh().catch(() => {}));
       return null;
     }
     if (e.type === 'extensions.changed') {
@@ -654,8 +790,9 @@ class AppState {
       return null;
     }
     if (/^(workspace|folder|group|project)\./.test(e.type)) {
+      this.touch(e);
       if (e.data?.project) this.addProject(e.data.project);
-      else this.ws = applyWsEvent(this.ws, e);
+      else this.ws = this.withEdits(applyWsEvent(this.ws, e));
       return null;
     }
     if (e.type === 'broadcast.delivered') {
@@ -701,10 +838,7 @@ class AppState {
     if (e.type === 'task.created') this.probeProject(e.data?.task?.project ?? e.data?.project);
     else if (e.type === 'line.created') this.probeProject(String(e.data?.line?.repo ?? '').replace(/^local:/, ''));
     const next = applyEvent(prev, e);
-    if (this.refreshing) {
-      const k = touchedKey(e);
-      if (k) this.touched.set(k, ++this.eventSeq);
-    }
+    this.touch(e);
     if (next === prev && e.type !== 'line.activity' && !/^(review|worktree)\./.test(e.type) && e.type !== 'git.changed' && e.type !== 'usage.updated') return null;
     return next;
   }
@@ -757,9 +891,9 @@ class AppState {
     if (!this.connected) return null;
     const line = this.data.lines.find((l) => l.line.id === lineId);
     if (line && !sessionsAvailable(this.agents, line.line.agent)) return null;
-    const epoch = this.epoch;
+    const here = this.here();
     const act = await this.api.activity(lineId).catch(() => null);
-    if (!act || epoch !== this.epoch || act.transcript === false) return null;
+    if (!act || !here() || act.transcript === false) return null;
     const stale = (l: LocalLine) => l.line.id === lineId && (l.local?.needsInput !== act.needsInput || (act.busy !== undefined && l.local?.busy !== act.busy));
     const lines = this.data.lines.some(stale) ? this.data.lines.map((l) => (stale(l) ? { ...l, local: { ...l.local, needsInput: act.needsInput, busy: act.busy ?? l.local?.busy } } : l)) : this.data.lines;
     const prev = this.data.activity[lineId];
@@ -771,7 +905,9 @@ class AppState {
   async openTerm(item: SidebarItem): Promise<string | null> {
     if (item.termId) return item.termId;
     if (!item.lineId) return null;
+    const here = this.here();
     const term = await this.api.attach(item.lineId);
+    if (!here()) return null;
     this.upsertTerm(term);
     return term.id;
   }
@@ -780,7 +916,9 @@ class AppState {
     const held = item.lineId && this.data.lines.find((l) => l.line.id === item.lineId)?.line.state === 'held';
     if (item.termId && !held) return item.termId;
     if (!item.lineId) return null;
+    const here = this.here();
     const term = await this.api.resume(item.lineId);
+    if (!here()) return null;
     this.upsertTerm(term);
     return term.id;
   }
@@ -797,8 +935,11 @@ class AppState {
     const ended = terms.filter((x) => x.exited && this.installing.has(x.id)).map((x) => ({ id: this.installing.get(x.id)!, ok: x.exitCode === 0 }));
     if (!ended.length) return;
     for (const x of terms) if (x.exited) this.installing.delete(x.id);
+    const here = this.here();
     try {
-      this.agents = await this.api.rescanAgents();
+      const agents = await this.api.rescanAgents();
+      if (!here()) return;
+      this.agents = agents;
     } catch (e) {
       this.notify(errorText(e), 'error');
       return;
@@ -819,7 +960,9 @@ class AppState {
     const size = { ...DEFAULT_PTY, ...(worktree ? { worktree: true } : {}) };
     const profile = isShellId(agent) ? undefined : (opts.profile ?? this.nextProfile ?? undefined);
     const from = `${this.sidebarMode}|${this.workspaceId}`;
+    const here = this.here();
     const term = await this.api.createTerm(isShellId(agent) ? { cwd, ...(opts.install ? { install: opts.install } : {}), ...(subject ? { workspaceId: subject } : {}), ...size } : { agent, cwd, ...(subject ? { workspaceId: subject } : {}), model: opts.model || undefined, effort: opts.effort, ...(profile ? { profile } : {}), ...size });
+    if (!here()) return term;
     if (profile && !opts.profile) this.nextProfile = null;
     if (from === `${this.sidebarMode}|${this.workspaceId}`) this.followSession(term, false);
     else this.upsertTerm(term);
@@ -894,6 +1037,7 @@ class AppState {
   }
 
   open(overlay: Overlay, arg: string | FileArg | null = null) {
+    if (this.overlay) commitField();
     this.overlay = overlay;
     this.overlayArg = typeof arg === 'string' ? arg : null;
     this.fileArg = arg && typeof arg === 'object' ? arg : null;

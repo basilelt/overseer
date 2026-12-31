@@ -198,9 +198,7 @@ fn confirm(id: &str) -> bool {
         complain!("overseer: not a terminal; pass --yes to resume {id}");
         return false;
     }
-    eprint!("resume line {id}? [y/N] ");
-    let mut s = String::new();
-    std::io::stdin().read_line(&mut s).is_ok() && s.trim().eq_ignore_ascii_case("y")
+    overseer::util::answers_yes(&format!("resume line {id}?"))
 }
 
 fn resume(ctx: &Ctx, q: &str, print: bool, launch: Launch) -> ExitCode {

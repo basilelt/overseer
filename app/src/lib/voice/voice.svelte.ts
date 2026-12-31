@@ -2,14 +2,20 @@ import { mount, unmount, untrack } from 'svelte';
 import { app } from '../state.svelte';
 import '../i18n/parts/settings.use';
 import { t } from '../i18n.svelte';
+import { appendDraft } from '../chat/chat-drafts';
+import { chatCapable } from '../chat/viewmode';
+import { isWebBuild } from '../daemon/client';
 import { onPresence, presence } from '../presence';
 import { settings } from '../settings/settings.svelte';
 import { awaitReply, sendTo, type AgentPort } from './agent';
 import { VoiceSession, type VoiceConfig } from './core';
+import { keptStore } from './kept-store';
 import { openMic, type MicHandlers } from './mic';
 import { pickStt } from './stt';
 import { pickSpeaker } from './tts';
 import type { TurnState } from './turn';
+import type { HeardBack } from './vad';
+import { KEY_VOICE_ECHO, readJson, writeJson } from '../storage';
 import { vstate } from './voice-state.svelte';
 
 export const port: AgentPort = {
@@ -59,8 +65,10 @@ async function openAfterPill(h: MicHandlers) {
   return openMic(h);
 }
 
+const shown = () => vstate.phase !== 'off' || !!vstate.error || vstate.kept > 0;
+
 function syncPill() {
-  const want = vstate.phase !== 'off' || !!vstate.error;
+  const want = shown();
   if (!want && pill) {
     void unmount(pill);
     pill = null;
@@ -68,7 +76,7 @@ function syncPill() {
     mounting = true;
     pillReady = import('../components/voice/VoicePill.svelte')
       .then(({ default: VoicePill }) => {
-        if (vstate.phase !== 'off' || vstate.error) pill = mount(VoicePill, { target: document.body });
+        if (shown()) pill = mount(VoicePill, { target: document.body });
       })
       .catch(() => app.notify(t('settings.voice.pillFailed'), 'error', { label: t('settings.voice.retry'), run: syncPill }))
       .finally(() => (mounting = false));
@@ -80,17 +88,42 @@ function publish(s: TurnState) {
   vstate.muted = s.muted;
   vstate.suspended = s.suspended;
   vstate.error = s.error;
+  vstate.kept = s.kept;
+  vstate.ignored = s.ignored?.text ?? '';
   if (s.phase === 'off') voice.release();
+  voice.awaitClick(s.error === 'mic-blocked');
   syncPill();
 }
+
+const saved = keptStore();
+
+const CLICKS = ['pointerup', 'keydown'];
 
 class Voice {
   private session = new VoiceSession({
     open: openAfterPill,
     speaker: pickSpeaker(),
-    stt: () => pickStt({ mode: settings.voiceStt ?? 'auto', url: settings.voiceSttUrl ?? '', key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
-    send: (text) => sendTo(port, text),
-    reply: (ticket, signal) => awaitReply(port, ticket, signal),
+    stt: () => pickStt({ mode: isWebBuild() ? 'browser' : (settings.voiceStt ?? 'auto'), url: isWebBuild() ? '' : (settings.voiceSttUrl ?? ''), key: settings.voiceSttKey ?? '', model: settings.voiceSttModel ?? 'whisper-1', lang: settings.locale }),
+    target: () => port.selectedLine(),
+    send: (text, to, signal) => sendTo(port, text, to, signal),
+    reply: (ticket, signal, more) => awaitReply(port, ticket, signal, more),
+    draft: (text, to, tell) => {
+      const line = app.data.lines.find((l) => l.line.id === to)?.line;
+      if (!line || !chatCapable({ kind: line.agent, lineId: to })) return false;
+      appendDraft(to, text);
+      if (tell) app.notify(t('settings.voice.drafted'), 'info');
+      return true;
+    },
+    host: () => app.data.host,
+    takes: (id) => app.data.lines.some((l) => l.line.id === id && l.line.state !== 'held' && l.line.state !== 'hung-up'),
+    saved,
+    heardBack: {
+      load: () => {
+        const h = readJson(KEY_VOICE_ECHO) as Partial<HeardBack> | null;
+        return typeof h?.silent === 'boolean' && typeof h.known === 'number' ? { silent: h.silent, known: h.known } : null;
+      },
+      save: (h) => void writeJson(KEY_VOICE_ECHO, h),
+    },
     config,
     words: () => ({ code: t('settings.voice.codeOnScreen'), more: t('settings.voice.moreOnScreen') }),
     onState: publish,
@@ -100,6 +133,7 @@ class Voice {
   });
   private off: (() => void) | null = null;
   private watch: (() => void) | null = null;
+  private click: ((e: Event) => void) | null = null;
 
   get on() {
     return this.session.state.phase !== 'off';
@@ -107,7 +141,6 @@ class Voice {
 
   start() {
     if (this.on) return;
-    this.session.dispatch({ type: 'dismissError' });
     this.bind();
     this.session.dispatch({ type: 'enable' });
     this.sync();
@@ -115,7 +148,7 @@ class Voice {
 
   stop() {
     this.session.dispatch({ type: 'disable' });
-    this.session.dispatch({ type: 'dismissError' });
+    if (!this.session.state.kept) this.session.dispatch({ type: 'dismissError' });
     this.unbind();
   }
 
@@ -126,6 +159,32 @@ class Voice {
 
   toggleMute() {
     this.session.dispatch({ type: this.session.state.muted ? 'unmute' : 'mute' });
+  }
+
+  async restoreKept() {
+    this.session.restore(await saved.load());
+  }
+
+  retry() {
+    this.session.retry();
+  }
+
+  sendIgnored() {
+    this.session.dispatch({ type: 'sendIgnored' });
+  }
+
+  /** The browser refuses to run audio until the page is clicked: start on that click. */
+  awaitClick(blocked: boolean) {
+    if (blocked === !!this.click || typeof window === 'undefined') return;
+    if (this.click) {
+      for (const ev of CLICKS) window.removeEventListener(ev, this.click, true);
+      this.click = null;
+      return;
+    }
+    this.click = (e) => {
+      if (!(e.target instanceof Element && e.target.closest('[data-voice-pill]'))) this.start();
+    };
+    for (const ev of CLICKS) window.addEventListener(ev, this.click, true);
   }
 
   dismissError() {

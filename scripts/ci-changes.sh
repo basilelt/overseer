@@ -29,18 +29,19 @@ else
       scripts/windows-state-access.ps1) windows=true ;;
     esac
     case $f in
+      app/src-tauri/gen/android/*/MainActivity.kt) app=true ;;
       app/src-tauri/gen/* | app/fastlane/*) ;;
       app/* | scripts/perf-cpu.sh) app=true ;;
       contract/*) app=true rust=true ;;
     esac
     case $f in
-      app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
+      src/peer.rs | app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
     esac
     case $f in
       app/src-tauri/*) windows=true ;;
     esac
     case $f in
-      src/procs.rs | src/ports.rs | src/review/watch.rs | Cargo.toml) macos_procs=true ;;
+      src/procs.rs | src/ports.rs | src/review/watch.rs | app/src-tauri/src/backup.rs | Cargo.toml) macos_procs=true ;;
     esac
     case $f in
       .github/workflows/release.yml | scripts/macos-sign.sh | app/src-tauri/tauri*.conf.json | app/src-tauri/Info.plist) macos_signing=true ;;

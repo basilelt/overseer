@@ -2,7 +2,7 @@ import { DaemonError, type DaemonClient } from './client';
 import type { StatuslineStatus } from '../usage/types';
 import type { LogTail } from '../diag/diag';
 import type { DirListing } from '../dirs';
-import type { Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
+import type { AcpRow, Activity, LidPower, AgentInfo, BroadcastRequest, ChatPage, CustomCommand, ScreenText, BroadcastResponse, DaemonEnv, Diff, DiscoverResult, FileEdit, Folder, Group, HooksRun, HooksStatus, SwitchboardResult, SwitchboardStatus, LocalLine, NewTask, NewTerm, Profile, ProfilesStore, Project, Status, SubagentDef, Task, TaskMessage, Term, Version, Workspace, Lifecycle, LifecyclePatch, UninstallReport } from '../types';
 
 const enc = encodeURIComponent;
 
@@ -35,6 +35,7 @@ export function api(c: DaemonClient) {
     keys: (id: string, keys: string[], text?: string) => c.request<{ sent: number }>('POST', `/v1/lines/${enc(id)}/keys`, text ? { keys, text } : { keys }),
     commands: (id: string) => c.request<{ commands: CustomCommand[] }>('GET', `/v1/lines/${enc(id)}/commands`),
     terms: () => c.request<Term[]>('GET', '/v1/terms'),
+    acpLive: () => c.request<AcpRow[]>('GET', '/v1/acp/sessions?live=1'),
     createTerm: (t: NewTerm) => c.request<Term>('POST', '/v1/terms', t),
     killTerm: (id: string) => c.request('POST', `/v1/terms/${enc(id)}/kill`, { confirm: true }),
     deleteTerm: (id: string) => c.request('DELETE', `/v1/terms/${enc(id)}`),

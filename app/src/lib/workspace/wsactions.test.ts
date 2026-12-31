@@ -78,8 +78,10 @@ function freshApp() {
     nameDialog: null as any,
     broadcastTarget: null as any,
     api: api(),
+    here: () => () => true,
     open: vi.fn(),
     notify: vi.fn(),
+    edits: { folders: { over: (rows: unknown[]) => rows } },
     progress: vi.fn(),
     refresh: vi.fn(async () => {}),
     select: vi.fn(),
@@ -606,6 +608,14 @@ describe('itemMenu', () => {
     expect(app.select).toHaveBeenCalledWith('line:a');
   });
 
+  it('selects nothing when another host was opened before the answer', async () => {
+    app.items = [{ key: 'line:a', lineId: 'a' }];
+    app.data.lines = [liveLine('a')];
+    app.openTerm.mockResolvedValueOnce(null);
+    await pick(itemMenu('line:a'), t('line.attach')).run!();
+    expect(app.select).not.toHaveBeenCalled();
+  });
+
   it('reports a failed line action without selecting', async () => {
     app.items = [{ key: 'line:a', lineId: 'a' }];
     app.data.lines = [liveLine('a')];
@@ -824,6 +834,8 @@ describe('nested workspaces', () => {
   it('keeps the native context menu away when it opens the session menu', () => {
     app.items = [{ key: 'line:l1', title: 'Accueil', state: 'running' }];
     const preventDefault = vi.fn();
+    itemMenuAt('acp:s1', 'Goose', { clientX: 1, clientY: 2, preventDefault() {} } as unknown as MouseEvent);
+    expect(app.openMenu).not.toHaveBeenCalled();
     itemMenuAt('line:l1', 'Accueil', { clientX: 1, clientY: 2, preventDefault } as unknown as MouseEvent);
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(app.openMenu).toHaveBeenCalledWith({ clientX: 1, clientY: 2, preventDefault }, 'Accueil', expect.any(Array));

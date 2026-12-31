@@ -200,7 +200,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           free-disk: all
-          apt: libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxdo-dev libssl-dev pkg-config patchelf tmux
+          apt: libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxdo-dev libssl-dev pkg-config patchelf tmux openssh-server
           rust: "true"
           rust-components: clippy
           rust-workspaces: |
@@ -212,6 +212,8 @@ jobs:
       - run: cargo fetch --locked
 
       - run: make app-test
+        env:
+          OVERSEER_TEST_SSHD: "1"
 
 
   perf:
@@ -359,6 +361,14 @@ jobs:
 
       - if: needs.changes.outputs.macos_procs == 'true'
         run: "cargo test --lib -- procs:: ports:: review::watch::"
+
+      - name: Folder kept out of Apple backups
+        if: needs.changes.outputs.macos_procs == 'true'
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --edition 2021 --test --emit=metadata --target aarch64-apple-ios -o "$RUNNER_TEMP/ios.rmeta" app/src-tauri/src/backup.rs
+          rustc --edition 2021 --test -o "$RUNNER_TEMP/backup" app/src-tauri/src/backup.rs
+          "$RUNNER_TEMP/backup"
 
   release-version:
     needs: changes

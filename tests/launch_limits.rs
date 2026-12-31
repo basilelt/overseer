@@ -387,7 +387,7 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
             .unwrap()
             .iter()
             .find(|l| l["line"]["id"] == line.as_str())
-            .and_then(|l| l["line"]["resumeCommand"].as_str().map(String::from))
+            .and_then(|l| l["local"]["resumeCommand"].as_str().map(String::from))
     });
     assert_eq!(shown, format!("overseer resume {line}"));
     let term = resume_here(&app, &codex);
@@ -400,6 +400,31 @@ fn a_session_resumed_by_hand_keeps_its_limits_after_a_restart() {
     app.crash_and_restart();
     let c = resumed(&app, &term);
     assert!(has(&c, ["--ask-for-approval", "on-request"]), "{c:?}");
+}
+
+#[test]
+fn a_new_session_in_a_terminal_resumed_by_hand_keeps_the_limits_of_the_task() {
+    let app = App::new("ll-clear", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let t = started(&app, &id(&root), "claude");
+    let first = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    let term = resume_here(&app, &t);
+    let shown = || {
+        app.ok("GET", "/v1/lines", Value::Null)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["local"]["termId"] == term.as_str())
+            .map(|l| {
+                let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                (id(&l["line"]), text(&l["local"]["resumeCommand"]))
+            })
+    };
+    wait_for(|| shown().filter(|(line, _)| *line == first));
+    let mut ws = app.ws(&term);
+    send(&mut ws, "newsession\r");
+    let (line, cmd) = wait_for(|| shown().filter(|(line, _)| *line != first));
+    assert_eq!(cmd, format!("overseer resume {line}"));
 }
 
 #[test]
@@ -459,4 +484,79 @@ fn a_quorum_with_an_agent_that_cannot_ask_is_refused_when_it_starts() {
     let why = votes["votes"][0]["reason"].as_str().unwrap();
     assert!(why.starts_with("could not start: "), "{why}");
     assert_eq!(votes["outcome"], "rejected");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(app.req("POST", &format!("/v1/tasks/{root}/cancel"), json!({})));
+    });
+    let (code, v) = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("tasks still answer after the failed start");
+    assert_eq!(code, 200, "{v}");
+}
+
+#[test]
+fn a_task_without_a_session_yet_starts_again_with_its_prompt_and_limits() {
+    let mut app = App::new("ll-fresh", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let tasks: Vec<(Value, String)> = ["codex", "vibe"]
+        .iter()
+        .map(|a| {
+            let t = started(&app, &id(&root), a);
+            let term = t["termId"].as_str().unwrap().to_string();
+            (t, term)
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    write_home(&app, ".codex/config.toml", "approval_policy = \"never\"\n");
+    app.crash_and_restart();
+    for (t, term) in &tasks {
+        let ready = wait_for(|| {
+            let now = app.task(&id(t));
+            let (code, x) = app.req("GET", &format!("/v1/terms/{term}"), Value::Null);
+            (now["status"] == "in_progress" && code == 200 && x["exited"] == false).then_some(now)
+        });
+        assert_eq!(ready["termId"], term.as_str(), "it keeps its terminal");
+    }
+    let c = cmd(&app, &tasks[0].1);
+    assert!(has(&c, ["--ask-for-approval", "on-request"]), "{c:?}");
+    let log = wait_for(|| {
+        let l = std::fs::read_to_string(app.fx.base.join("stub.log")).unwrap();
+        (l.matches("vibe ").count() >= 2).then_some(l)
+    });
+    assert!(!log.contains("<prompt>"), "{log}");
+}
+
+#[test]
+fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
+    let app = App::new("ll-many", json!({"autoConcurrency": 0}));
+    let root = id(&app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "root", "project": wt(&app), "agent": "claude",
+               "quorum": {"workers": ["claude"], "reviewers": ["claude"]}}),
+    ));
+    let child = |n: usize| {
+        let body = json!({"title": format!("part {n}"), "project": wt(&app), "parentId": root,
+                          "origin": "agent"});
+        app.req("POST", "/v1/tasks", body)
+    };
+    let mut last = Value::Null;
+    for n in 0..32 {
+        let (code, v) = child(n);
+        assert_eq!(code, 201, "{v}");
+        last = v;
+    }
+    let set = |status: &str| {
+        let path = format!("/v1/tasks/{}", id(&last));
+        app.req("PATCH", &path, json!({"status": status}))
+    };
+    assert_eq!(child(32).0, 429);
+    assert_eq!(set("completed").0, 200);
+    assert_eq!(set("auto").0, 200);
+    assert_eq!(set("auto").0, 200, "already queued");
+    assert_eq!(set("completed").0, 200);
+    assert_eq!(child(32).0, 201);
+    let (code, v) = set("auto");
+    assert_eq!(code, 429, "{v}");
+    assert_eq!(child(33).0, 429);
 }

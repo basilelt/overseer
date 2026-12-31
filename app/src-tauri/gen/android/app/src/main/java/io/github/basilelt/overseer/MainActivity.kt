@@ -135,7 +135,8 @@ class MainActivity : TauriActivity() {
         safe = next
         webView?.evaluateJavascript("window.dispatchEvent(new CustomEvent('overseer:insets',{detail:$next}))", null)
       }
-      insets
+      // WebView 139 and later also shrinks its visual viewport by the keyboard inset it receives.
+      WindowInsetsCompat.Builder(insets).setInsets(WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.NONE).build()
     }
   }
 

@@ -3,7 +3,7 @@ import { DaemonError } from '../daemon/client';
 import { indexBy } from '../index-by';
 import { isOff, newestFirst, type GroupId, type SidebarItem } from '../session/grouping';
 import { isKnown } from '../tabs/known-tabs';
-import type { Snapshot } from '../reduce';
+import { mergeFetched, type Snapshot, type Touched } from '../reduce';
 import type { DaemonEvent, Folder, Group, LocalLine, Project, Task, Term, Workspace } from '../types';
 import { isAgentItem } from '../agents';
 import { isLineKey, isTermKey, termIdOf } from '../session/keys';
@@ -77,6 +77,8 @@ function longestPrefix(path: string | undefined, workspaces: Workspace[]): Works
   ix.hits.set(path, best);
   return best;
 }
+
+export const workspaceAt = (path: string, workspaces: Workspace[]): Workspace | undefined => longestPrefix(path, workspaces);
 
 export interface MemberIndex {
   byId: Map<string, Workspace>;
@@ -353,6 +355,15 @@ function keepList<T extends { id: string }>(prev: T[], next: T[]): T[] {
     return kept;
   });
   return same ? prev : out;
+}
+
+export function mergeFetchedWs(fetched: WsData, current: WsData, touched: Touched, since: number): WsData {
+  const list = <T extends { id: string }>(next: T[], now: T[], kind: string) => mergeFetched(next, now, kind, (x) => x.id, touched, since);
+  return {
+    workspaces: list(fetched.workspaces, current.workspaces, 'workspace'),
+    folders: list(fetched.folders, current.folders, 'folder'),
+    groups: list(fetched.groups, current.groups, 'group'),
+  };
 }
 
 export function keepWs(prev: WsData, next: WsData): WsData {

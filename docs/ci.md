@@ -88,7 +88,7 @@ base) and sets one output per job. Each job `needs: changes` and runs only when 
 | `windows` | `src/`, `api/` (path dependency), `tests/`, `board/`, `app/src-tauri/`, `Cargo.toml`, `Cargo.lock`, `build.rs` |
 | `android` | `app/src-tauri/` (including `gen/android/`), `app/package.json`, `app/pnpm-lock.yaml`, `scripts/android-*.sh` |
 | `macos` (signing steps) | `.github/workflows/release.yml`, `scripts/macos-sign.sh`, `app/src-tauri/tauri*.conf.json`, `app/src-tauri/Info.plist` |
-| `macos` (`procs`/`ports`/`review::watch` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `Cargo.toml` |
+| `macos` (`procs`/`ports`/`review::watch` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `app/src-tauri/src/backup.rs`, `Cargo.toml` |
 | `actionlint` | `.github/` |
 | `store-guard` | `.github/`, `scripts/`, `Makefile` (what `scripts/store-guard.sh` scans), `app/fastlane/` and the iOS app icons |
 | `tap` | `scripts/update-tap.sh`, `scripts/update-tap.test.sh` |
@@ -146,11 +146,11 @@ its `changes` job runs, a few seconds on `ubuntu-slim`. Pushes by `github-action
 | ci | `release-version` | `ubuntu-slim` | pull requests to `main` only, skipped when docs-only: `mathieudutour/github-tag-action@v7` with the settings of the `tag` job of `release.yml` and `dry_run: true` computes the version the merge will tag, then `scripts/check-version.sh` fails naming each stamped file that differs. Required on `main` once `.github/rulesets/main.json` is applied (a skipped job counts as passed). Copy the settings by hand when you change them in `release.yml` |
 | ci | `gitleaks` | `ubuntu-slim` | `gitleaks git` (pinned release, checksum verified) over the PR's commits (`base..head`); every PR, no path filter. Known false positives are fingerprinted in `.gitleaksignore` |
 | ci | `rust` | `ubuntu-24.04` | `cargo fmt --check` (root and `api/`), `make lint`, `timeout 1500 make test`; installs a pinned, checksummed `wasmtime` (cached) and the `wasm32-wasip1` target so the real-wasmtime extension test runs instead of skipping |
-| ci | `app` | `ubuntu-24.04` | `make app-test` (vitest with coverage, svelte-check, Tauri crate tests and clippy) |
+| ci | `app` | `ubuntu-24.04` | `make app-test` (vitest with coverage, svelte-check, which also refuses unused imports and variables, Tauri crate tests and clippy), with `OVERSEER_TEST_SSHD=1` and `openssh-server` installed so the web SSH client is tested against a real sshd (throwaway keys, loopback only) |
 | ci | `perf` | `ubuntu-24.04` | release build of the app against the mock backend, `scripts/perf-cpu.sh` CPU budget (30 s idle, 30 s streaming) under Xvfb |
 | ci | `windows` | `windows-latest` | native `cargo clippy --target x86_64-pc-windows-msvc --lib --bins -- -D warnings`, the same for `app/src-tauri`, and its `peer` tests |
 | ci | `android` | `ubuntu-24.04` | debug APK for arm64 (`pnpm tauri android build --debug --apk --target aarch64`), 16 KB page alignment (`scripts/android-16k.sh` and its test), artifact `android-debug-apk` |
-| ci | `macos` | `macos-26` | throwaway self-signed identity on two builds must give one designated requirement; `cargo test --lib -- procs:: ports:: review::watch::`; pull requests and manual runs only |
+| ci | `macos` | `macos-26` | throwaway self-signed identity on two builds must give one designated requirement; `cargo test --lib -- procs:: ports:: review::watch::`; the folder of secrets leaves Apple backups (`backup.rs`, run on macOS and type-checked for iOS); pull requests and manual runs only |
 | ci | `store-guard` | `ubuntu-slim` | `scripts/store-guard.sh`: App Store / Play Store submission only in `store.yml`, `store.yml` only runs on `workflow_dispatch`, opaque iOS icons; then `scripts/store-guard.test.sh` |
 | ci | `tap` | `ubuntu-24.04` | `scripts/update-tap.test.sh`: runs `scripts/update-tap.sh` on a fake release and requires `brew style` and `brew audit --strict` to pass on the generated formula and cask |
 | release | `gate` | `ubuntu-slim` | `scripts/release-gate.sh` and the tagged-`HEAD` check ([Release gate](#release-gate)); skipped for `github-actions[bot]` and `[skip ci]` |

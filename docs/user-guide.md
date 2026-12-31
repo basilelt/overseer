@@ -507,7 +507,9 @@ whose daemon is older than the server it ships, it installs the new server and a
 daemon to hot-upgrade (`POST /v1/upgrade`, ADR 0034): the daemon checks the new binary, then
 re-executes it in place with the same pid, so terminals, their scrollback and the programs in
 them keep running; the app only sees its connections drop and come back. `GET /v1/version` then
-reports `epoch` 1 and `upgradedFrom`. By hand:
+reports `epoch` 1 and `upgradedFrom` (`upgrading` is true while an upgrade is under way or waits). ACP agents (14.12) cannot be carried over, so while one works
+or waits for you the upgrade waits too: the daemon answers 202 with the number of agents it waits
+for, and the app says so in a banner. By hand:
 
 ```
 curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9.0"}' http://unix/v1/upgrade
@@ -516,7 +518,7 @@ curl --unix-socket "$OVERSEER_STATE_DIR/daemon.sock" -X POST -d '{"version":"0.9
 Daemons from before this feature, Windows, or a new binary that fails the check fall back to a
 restart: `overseer daemon --detach --replace` stops a running daemon of another version (pid
 from `daemon.pid`) and starts this one, which closes its terminals. The app does that by itself
-when no terminal is open and otherwise shows a banner with a Restart button. A failed hot upgrade
+when no terminal is open and no ACP agent works, and otherwise shows a banner with a Restart button. A failed hot upgrade
 is logged in `<state>/daemon.log` and leaves the old daemon serving.
 
 ### `hooks install|uninstall`
@@ -1082,7 +1084,8 @@ that window (a very large image, or several images followed by a lot of text) is
 back blank; images already on screen are not affected. Only images sent in the output are accepted; files and shared memory
 are refused, and each terminal keeps a capped amount of image memory (less on a phone), dropping the
 least recently drawn images first. Output that draws an unreasonable number of images at once gets the
-first ones, and the program is told the others did not fit. Copying a selection turns image cells into blanks.
+first ones, and the program is told the others did not fit. After a reconnect the newest images are
+always kept, then the first ones; those left out are in between. Copying a selection turns image cells into blanks.
 
 **Import from Switchboard.** Overseer was called Switchboard before. When the daemon finds the old
 Switchboard data on its machine and it is not imported yet, a dialog appears once after the app
@@ -1121,6 +1124,10 @@ servers still not done. Only one set of previous keys is kept: generating again 
 When the phone cannot read its key, the screen says why and offers **Retry**. The app never replaces
 the key by itself: **Create a new key**, tapped twice, does, and servers that only know the
 unreadable key must then accept the new one.
+
+When it is the previous key that cannot be read, the app says so at its first connection, on the
+connect screen and here, without waiting for a server to refuse the phone. Add the current key to
+the servers that only know the previous one, then tap **Forget old key on this phone**.
 
 ### 14.0a Demo mode
 
@@ -1631,8 +1638,9 @@ prompt), work log (edits, commands, reads, searches with running/done/failed), t
 list, edited files and the last assistant text. A line with no transcript (a stub agent, a
 session being closed) answers 200 with empty lists and `"transcript": false`. `GET /v1/lines/<id>/diff` gives the worktree diff.
 The SSE stream `GET /v1/events` adds `term.created|updated|exited`, `task.created|updated|deleted`
-`line.activity` (the transcript grew; at most one per line every 500 ms), `git.changed` and
-`worktree.created|updated|removed` (14.9, 14.10).
+`line.activity` (the transcript grew; at most one per line every 500 ms), `acp.updated|removed` (the
+state of an ACP session changed, 14.12), `daemon.upgraded|upgrade_failed`, `git.changed` and `worktree.created|updated|removed` (14.9,
+14.10).
 
 ### 14.4 Server mode
 
@@ -1673,7 +1681,8 @@ request, the event stream, every terminal and every forwarded port over that one
 - **Saved passwords and keys on the phone** live in the phone's keystore. When it refuses to keep a
   password, the app says so and asks again after a restart. A saved password is erased when you
   delete its host, change its address or jump host, or untick the box, unless another saved host
-  uses the same login.
+  uses the same login. When the keystore refuses to erase one, the connect screen names it until it
+  is gone: the app tries again at every start and whenever you open or change your servers.
 - **Several hosts at once** (desktop): **New Window** (File menu on macOS, palette, Cmd+Option+N
   or Ctrl+Alt+N) opens another window on the host picker; each window has its own connection
   (local or any SSH host), terminals, port forwards and browser, and its title shows the host.
@@ -1840,7 +1849,8 @@ uploads, errors):
   lock screen does not show session names or questions), **Only when Overseer is not focused**
   (while you use the app, events stay in the center), **Don't notify for the session I'm looking
   at**, and **Minimum gap per session** (0 to 120 s, 20 s by default) between two system
-  notifications of the same session.
+  notifications of the same session. When an ACP agent asks a new question within that gap, its system
+  notification comes when the gap ends, if the question still waits for you.
 - **Quiet hours**: a start, an end (it can span midnight) and days; during them system
   notifications become in-app only.
 - **Workspaces and groups**: turn one off to mute it, and mute a single session from its context
@@ -2242,6 +2252,7 @@ shortcuts.
 | Split right | Cmd+D | Ctrl+Shift+E |
 | Split down | Cmd+Shift+D | Ctrl+Shift+D |
 | Focus the pane left / right / up / down | Cmd+Option+arrows | Ctrl+Alt+arrows |
+| Close a dialog | Esc | Esc |
 | Find in terminal (Enter: older match, Shift+Enter: newer, Esc closes) | Cmd+F | Ctrl+Shift+F (Ctrl+F outside a terminal) |
 | Copy the selection / paste | Cmd+C / Cmd+V | Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+Insert / Shift+Insert |
 | Terminal font larger / smaller / default | Cmd+= / Cmd+- / Cmd+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
@@ -2495,7 +2506,9 @@ the daemon on the machine you are connected to, and cost nothing until used. The
   (on the connected machine) and **Install**: the extension is copied to `~/.overseer/extensions/`
   and stays off. **Enable** shows what it asks to do (show notifications, read your sessions, follow
   what happens in Overseer, with the events it receives, use the network when it is sandboxed) and only then turns it on. **Disable** stops its program,
-  **Remove** deletes it and its data. **Log** shows what it wrote to its error output.
+  **Remove** deletes it and its data. Installing over an extension that is already there asks first
+  and says what replaces what, and whether its data is kept: yes when it comes from the same folder as
+  before (or has the same name, when it was installed by a version that did not record the folder), no otherwise, and you can change that before confirming. **Log** shows what it wrote to its error output.
 - An enabled extension adds its commands to the palette as "Name: command", and its panels as
   "Name: panel" under Views. A panel is drawn by Overseer from a description the extension sends
   (text, tables, lists, buttons, inputs), never as web content. Its agent tools appear next to the
@@ -2512,10 +2525,15 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - A `native` extension runs as a program with your user rights, like any program you install: only
   install extensions you trust. A `wasi` extension runs under `wasmtime` (it must be on the
   daemon's `PATH`) with no file access beyond its own data folder and no network unless it was
-  granted.
+  granted. It may keep up to 1 GiB and 100,000 files there; past that it is stopped with a message that names the folder
+  (raise `extensionDataMib` in `config.json` for more).
+- A link in a panel shows the site it leads to. When the extension has no network access, Overseer
+  shows the full address and asks before opening it.
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
-  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog.
-- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path}`,
+  `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog. In a script,
+  `install --replace` replaces without asking; `--keep-data` or `--clear-data` decides on the data.
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, keepData?}` (409 with
+  `replaces` when the id is taken and `replace` is not `true`, or when `id` is not the one in the folder),
   `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
   409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,
@@ -2635,17 +2653,37 @@ choice is remembered per tab. Other agents always show the terminal.
   **Transcribing**, **Agent is working**, **Speaking**) with **Mute** and **Stop**. When you pause
   (900 ms by default, adjustable), what you said is sent to the session like a typed message
   (queued when the agent is busy), and when the agent finishes, a short summary of its last
-  message is read aloud; code, tables and links stay on screen and are only mentioned. Start
+  message is read aloud; code, tables and links stay on screen and are only mentioned. When the
+  agent asks for something on the way (a permission, a choice), that is read too, and so is the
+  reply that follows your answer. A reply that arrives while you talk, while voice is muted or
+  while the app is hidden is read as soon as that ends. What you say goes to the session that was
+  open when you started the sentence, even if you open another one before the end. Start
   talking while it speaks to interrupt it; the reply playing through your speakers does not count
-  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once
-  and drops what it was hearing. Voice is off until you start it; while it waits for you it only
+  as you, but a clearly louder voice does. Mute (pill or palette) closes the microphone at once;
+  the sentence it was hearing goes to the message box of the session's chat instead of being sent, and
+  so do the last words when you stop voice.
+  Nothing you say is lost: you can talk for minutes, and what could not be sent stays. If the
+  transcription server does not answer, the pill keeps the recording and shows **Retry** (your
+  next sentence sends it too); if the agent refuses a message, it is in the message box of the
+  session's chat; with no session open, or an agent without a chat view, press **Retry**: it goes to
+  the session it was for, or to the one on screen if that one was closed. Words said to a session on another computer wait
+  until you switch back to that computer. The browser's own recognition keeps no recording, so when that service
+  fails only the words it already gave are saved. What is kept stays
+  on this device when you close or reload Overseer, and **Retry** is there again when it opens. It is
+  deleted as soon as it is sent or you discard it, and after a day at the latest once Overseer opens
+  again; when it takes more than 32 MB (about a quarter of an hour of speech) the oldest goes first. Voice is off until you start it; while it waits for you it only
   measures the sound level (no recognition, no network), and it pauses when the window is hidden
   or the phone is locked unless **Keep listening while the app is hidden** is on. Speech
   recognition uses the browser's own when it has one (Chrome, Edge, Safari) and otherwise a
   transcription server you set in Settings (any OpenAI-compatible `/v1/audio/transcriptions`
-  endpoint, such as a local whisper.cpp server); phones and the Linux desktop app need that
-  server. With speakers, echo cancellation keeps the assistant from hearing itself; where the engine has none (the Linux desktop app),
-  Overseer compares what it hears with the text it is speaking and drops the part that is its own voice, so a reply is never sent back to the session, while your own words spoken over it still go through. Headphones remain the most reliable setup, and the reply can still be cut short when its echo is loud. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
+  endpoint, such as a local whisper.cpp server); the phone apps and the Linux desktop app need
+  that server. The web version (section 15) can only use the browser's recognition, since browsers
+  do not let a web page reach such a server; Firefox has none, so voice does not work there. On
+  macOS the first start asks for the microphone and, without a server, for speech recognition;
+  if you refused, allow Overseer in System Settings > Privacy & Security > **Microphone** and
+  **Speech Recognition**. When **Start voice when Overseer opens** is on and the browser wants a
+  click before it listens, the pill says so and voice starts on your first click. With speakers, echo cancellation keeps the assistant from hearing itself. The Linux desktop engine has none, so there Overseer asks PipeWire, the sound system of current distributions, for a microphone without what the speakers play: it shows as **Overseer echo-free microphone** in the system's sound settings while voice listens and is gone when it stops or is muted. Without PipeWire (or its `pw-cli` tool, in the `pipewire-bin` package on Debian and Ubuntu) voice uses the plain microphone. What still gets through,
+  Overseer compares with the text it is speaking. It only holds back a sound that ends within about half a second of cutting the reply and that sounds like it: some of its words, or anything but an answer in its first second and a half. A longer sentence is always sent, so you can answer with the reply's own words, and so is a short answer ("yes", "okay", "go ahead") said over it, unless the reply itself starts with that word. An order as short as "merge it" is sent right after some of the reply's words, but alone in its first second and a half it waits in the pill. Any other new word said that fast right after the reply's ("use staging") can't be told from the reply misheard. Three words or more just as the reply said them wait too. What is held back is shown in the pill with **Send**, in case it was you, and goes to the message box when you go on talking or stop voice (unless it is a stock phrase recognizers make up, such as "Thank you"); the cross discards it. Now and then a scrap of the reply is still sent, mostly a badly misheard one. With a transcription server the second before Overseer noticed you is sent along, so your first words are not cut; the browser's own recognition can miss the first word you say over a reply. Headphones remain the most reliable setup: over loud speakers without echo cancellation, speak up to be told from the reply, and its echo can still cut it short. The desktop and Android apps call the transcription server themselves, so it needs no special CORS setup, and Android speaks replies with the phone's own speech engine. In Settings > Agents > Voice, **Detect** finds a local whisper server
   (ports 8000, 8080, 8178, 9000) and fills in its URL. The first start asks the system for the microphone.
 - **Questions**: when the agent waits for you (permission, menu), a card shows the question read
   from the terminal screen with quick buttons (for example `1 Yes`, `2 Yes, don't ask again`,
@@ -2686,17 +2724,38 @@ chat tab.
   runs (Esc in the box does the same), and a permission card above the box whenever the agent
   asks: what the agent says it wants to do, then the full command, its folder, every file with its
   change and the other arguments (they scroll inside the card), and one button per option it offers
-  plus **Cancel**. A request also lands in the notification
-  center while the window is in the background.
+  plus **Cancel**.
+- **When the agent needs you** (a permission or a sign-in), it is treated like an agent waiting in a
+  terminal: a row under **Needs input** in the sidebar, the count on its workspace, a dot on its tab and
+  a notification, whatever you are looking at. They go away as soon as the request is answered, on any
+  device. Finished and failed turns notify like those of the terminal agents, except for sessions that
+  another agent started: that agent gets the result.
+- **Messages are not lost**: when the agent cannot start or asks for a sign-in, your message is kept
+  (**not sent** above the box) and goes out once, as soon as the agent is ready. **Edit message** takes
+  it back into the box instead. When the agent refuses it and offers no way to sign in from Overseer,
+  the tab says why: sign in with the agent's own command, then edit and send the message.
+- **Restarts and updates**: an update of the server waits until no ACP agent is working or waiting for
+  you, and the banner says so; idle agents are stopped and come back with your next message, and an agent
+  that waited for a sign-in asks for it again after the update. When a turn
+  is cut anyway (the computer or the daemon stopped), the tab says that it was cut short and offers
+  **Resume**; Overseer never sends your message again by itself.
 - **States**: starting, ready, working, stopped (Resume; the next message resumes it too), failed
   (the error and the last lines of the agent's output, then Resume) and sign-in required (one button
   per method the agent offers; some agents, such as Junie and Amp, only ask once you send a message, then the tab switches to sign-in and returns to ready after you sign in). Pi runs through the `pi-acp` adapter and needs the `pi` command on the PATH too; VT Code is started with its ACP switch on.
 - **Cost**: the tab asks the daemon for events only while it is shown in a visible window (a long
-  poll answered when something happens); a stopped, failed or hidden session makes no request.
+  poll answered when something happens); a stopped, failed or hidden session makes no request. An agent
+  that has done nothing for 15 minutes is stopped, unless a command it started is still running. When the
+  16 agents that may run at once are all taken, one that only waits for a sign-in makes room.
+- **History**: a session keeps its last 4000 events, up to 4 MiB; when the log on disk is shortened, the
+  previous one stays next to it as `events.old.jsonl` (without that copy it is not shortened). Damaged lines are skipped and left in the file. The
+  folders of sessions started by a task that no longer exists are removed after 7 days.
 - **Silent agents**: when an agent says nothing for 30 s in the middle of a turn, a quiet note under the conversation reads "No response from the agent for 30 s" (then 60, 120 and 300 s). It goes away as soon as the agent speaks, is hidden with the window, and does not appear while the agent waits for your permission. Reloading a saved session (`session/load`, `session/resume`) waits as long as the agent keeps sending messages; only a silence of `OVERSEER_ACP_LOAD_TIMEOUT_MS` (120 s) gives up. A stopped session shows the plan and title it had when it stopped, even after a crash.
-- **API**: `GET/POST /v1/acp/sessions`, `GET/DELETE /v1/acp/sessions/{id}`,
+- **API**: `GET/POST /v1/acp/sessions` (`?live=1` for the short rows that the SSE events `acp.updated`
+  and `acp.removed` keep up to date), `GET/DELETE /v1/acp/sessions/{id}`,
   `GET /v1/acp/sessions/{id}/events?after=SEQ&wait=MS`, `POST .../prompt`, `cancel`, `stop`,
-  `resume`, `authenticate`, `config` and `permissions/{reqId}`.
+  `resume`, `authenticate`, `config` and `permissions/{reqId}`. `cancel` answers with `unsent` when it takes
+  back a message that had not reached the agent. `POST /v1/upgrade` answers `202` with `waiting` (the number
+  of working agents) when it waits for them.
 
 ## 15. Web app and `overseer relay`
 

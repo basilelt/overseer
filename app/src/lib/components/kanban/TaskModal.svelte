@@ -133,6 +133,7 @@
     }
     busy = true;
     try {
+      const here = app.here();
       const task = await app.api.createTask({
         title: title.trim(),
         description: description.trim(),
@@ -148,7 +149,7 @@
         ...quorumBody(quorumOn, agent, quorum),
         ...(attachments.length ? { attachments: attachments.map(({ path, name }) => ({ path, name })) } : {}),
       });
-      if (!app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks, task] };
+      if (here() && !app.data.tasks.some((x) => x.id === task.id)) app.data = { ...app.data, tasks: [...app.data.tasks, task] };
       taskDrafts.delete(draftKey);
       onclose();
     } catch (e) {

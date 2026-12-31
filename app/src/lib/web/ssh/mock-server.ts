@@ -128,7 +128,6 @@ export class MockServer {
   readonly channels = new Map<number, MockChannel>();
   sessionId: Uint8Array | null = null;
   clientDisconnected: string | null = null;
-  private onClientData: ((d: Uint8Array) => void) | null = null;
   private clientOnData: ((d: Uint8Array) => void) | null = null;
   private clientOnClose: ((r?: string) => void) | null = null;
   private readonly queue = new ByteQueue();

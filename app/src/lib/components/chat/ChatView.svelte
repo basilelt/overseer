@@ -16,6 +16,7 @@
   import { hostKey } from '../../window';
   import { setMode } from '../../chat/viewmode.svelte';
   import { acpApi } from '../../acp/api';
+  import { openDelegated } from '../../acp/open';
   import { acpKids, refreshAcpKids } from '../../acp/children.svelte';
   import { delegations } from '../../panel/delegations';
   import { deriveProgress, visible as progressVisible } from '../../chat/progress';
@@ -81,6 +82,7 @@
   setContext('chat-line', () => lineId);
 
   async function reveal(id: string) {
+    if (openDelegated(id)) return;
     const find = () => scroller?.querySelector<HTMLElement>(`#agent-${CSS.escape(id)}`);
     if (!find()) {
       shown = chat.entries.length;
@@ -347,10 +349,11 @@
     closeArm.reset();
     acting = kind;
     try {
+      const here = app.here();
       const r = await runSessionAction(app.api, lineId, kind);
       if (r.dropChat) chats.drop(cacheKey(lineId));
       const term = r.term as Term | undefined;
-      if (term?.id) app.upsertTerm(term);
+      if (term?.id && here()) app.upsertTerm(term);
       if (r.notice) app.notify(t(r.notice));
       if (r.gone) app.dropLine(lineId);
     } catch (e) {
@@ -473,7 +476,7 @@
   .list {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    overflow: hidden auto;
     overscroll-behavior: contain;
     user-select: text;
     -webkit-user-select: text;

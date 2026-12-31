@@ -35,6 +35,9 @@ pub struct DeviceKey {
     pub weak: bool,
     pub keys: Vec<KeyInfo>,
     pub previous: Vec<KeyInfo>,
+    /// Why the previous key is missing, when there is one that cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_error: Option<String>,
     pub hosts: Vec<HostKeyState>,
 }
 
@@ -122,14 +125,22 @@ pub fn from_pem(pem: &str) -> Result<PrivateKey, String> {
     PrivateKey::from_openssh(pem).map_err(|e| format!("cannot read the device key: {e}"))
 }
 
-/// Every key of `pems`, the concatenation of what `to_pem` gives.
-pub fn from_pems(pems: &str) -> Result<Vec<PrivateKey>, String> {
-    let keys: Vec<_> = pems
-        .split_inclusive("-----END OPENSSH PRIVATE KEY-----")
+const BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+
+fn each_pem(pems: &str) -> impl Iterator<Item = Result<PrivateKey, String>> + '_ {
+    pems.split(BEGIN)
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(from_pem)
-        .collect::<Result<_, _>>()?;
+        .map(|p| from_pem(&format!("{BEGIN}\n{p}\n")))
+}
+
+pub fn readable(pems: &str) -> Vec<PrivateKey> {
+    each_pem(pems).flatten().collect()
+}
+
+/// Every key of `pems`, the concatenation of what `to_pem` gives.
+pub fn from_pems(pems: &str) -> Result<Vec<PrivateKey>, String> {
+    let keys: Vec<_> = each_pem(pems).collect::<Result<_, _>>()?;
     if keys.is_empty() {
         return Err("cannot read the device key: it is empty".into());
     }
@@ -183,6 +194,7 @@ pub fn describe(
         weak: first.weak,
         keys,
         previous: previous.iter().map(info).collect(),
+        previous_error: None,
         hosts,
     })
 }

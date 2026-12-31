@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount, type Component } from 'svelte';
-import { app } from '../../state.svelte';
 import { feedback } from '../../feedback/feedback.svelte';
 import { settings } from '../../settings/settings.svelte';
 import FeedbackSheet from './FeedbackSheet.svelte';

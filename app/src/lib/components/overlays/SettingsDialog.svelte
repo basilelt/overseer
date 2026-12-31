@@ -9,6 +9,7 @@
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { isMac } from '../../platform';
+  import { isWebBuild } from '../../daemon/client';
   import Modal from '../ui/Modal.svelte';
   import AgentPicker from '../ui/AgentPicker.svelte';
   import ModelField from '../ui/ModelField.svelte';
@@ -34,7 +35,7 @@
   import { BUNDLED_FONT, clampLineHeight, FONT_SUGGESTIONS } from '../../theme/fonts';
   import type { AgentInfo, Effort, HookAgentStatus } from '../../types';
   import type { StatuslineStatus } from '../../usage/types';
-  import { hookable } from '../../hooks';
+  import { hookable, hostId } from '../../hooks';
   import { hooks, loadHooks, setHooks } from '../../hooks.svelte';
   import { installTargets, SKILLS, startInstall, type SkillId } from '../../skills';
   import { loadSwitchboard, switchboard } from '../../switchboard.svelte';
@@ -43,7 +44,6 @@
   import { replayTour } from '../../tour/replay';
   import { clampScrollback, MAX_SCROLLBACK_LINES, MIN_SCROLLBACK_LINES } from '../../terminal/scroll';
   import { browsers } from '../../browsers.svelte';
-  import { toHex6 } from '../../theme/color-hex';
   import { updater } from '../../updater.svelte';
   import { apk } from '../../mobile/apk-update.svelte';
   import { en } from '../../i18n/en';
@@ -135,7 +135,9 @@
     if (skillBusy) return;
     skillBusy = true;
     try {
-      app.followSession(await startInstall(app.api.createTerm, skill, agent, t('skills.done')));
+      const here = app.here();
+      const term = await startInstall(app.api.createTerm, skill, agent, t('skills.done'));
+      if (here()) app.followSession(term);
       onclose();
     } catch (e) {
       app.notify(errorText(e), 'error');
@@ -147,7 +149,9 @@
     const state = h.installed && !h.current ? t('hooks.outdated') : !h.configured && !h.installed ? t('hooks.unavailable') : '';
     return [t(`hooks.mech.${h.mechanism}`), state, h.note].filter(Boolean).join(' · ');
   }
+  const openHost = $derived(app.connected && app.conn.phase === 'connected' ? hostId(app.conn) : null);
   $effect(() => {
+    void openHost;
     untrack(() => {
       loadHooks(true);
       loadSwitchboard(true);
@@ -165,17 +169,22 @@
   }
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') return;
-    untrack(() =>
+    untrack(() => {
+      const here = app.here();
+      statusline = null;
       app.api
         .statusline()
-        .then((s) => (statusline = s))
-        .catch(() => (statusline = null)),
-    );
+        .catch(() => null)
+        .then((s) => here() && (statusline = s));
+    });
   });
   async function setStatusline(on: boolean) {
     statuslineBusy = true;
     try {
-      statusline = await app.api.setStatusline(on);
+      const here = app.here();
+      const next = await app.api.setStatusline(on);
+      if (!here()) return;
+      statusline = next;
       if (statusline.changed && statusline.backup) app.notify(t('settings.statuslineBackup', { path: statusline.backup }), 'info');
     } catch (e) {
       app.notify(errorText(e), 'error');
@@ -187,59 +196,45 @@
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') return;
     untrack(() => {
+      const here = app.here();
       app.api
         .autoOrganize()
-        .then((r) => saveSettings({ autoOrganize: r.enabled }))
+        .then((r) => here() && saveSettings({ autoOrganize: r.enabled }))
         .catch(() => {});
       app.api
         .agentTasks()
-        .then((r) => saveSettings({ agentTasks: r.enabled }))
+        .then((r) => here() && saveSettings({ agentTasks: r.enabled }))
         .catch(() => {});
       app.api
         .proofImagesInPr()
-        .then((r) => saveSettings({ proofImagesInPr: r.value }))
+        .then((r) => here() && saveSettings({ proofImagesInPr: r.value }))
         .catch(() => {});
-      pullAutoConcurrency(app.api).catch(() => {});
+      pullAutoConcurrency(app.api, here).catch(() => {});
     });
   });
   async function setAutoConcurrency(el: HTMLInputElement, v: number) {
+    const here = app.here();
     try {
-      await pushAutoConcurrency(app.api, v);
+      await pushAutoConcurrency(app.api, v, here);
     } catch (e) {
-      el.value = String(settings.autoConcurrency);
+      if (here()) el.value = String(settings.autoConcurrency);
       app.notify(errorText(e), 'error');
     }
   }
-  async function setProofImages(el: HTMLInputElement) {
-    const on = el.checked;
+  async function setOnHost(key: 'autoOrganize' | 'agentTasks' | 'proofImagesInPr', on: boolean, ask: () => Promise<boolean>) {
+    const here = app.here();
+    saveSettings({ [key]: on });
     try {
-      const r = await app.api.setProofImagesInPr(on);
-      saveSettings({ proofImagesInPr: r.value });
+      const now = await ask();
+      if (here()) saveSettings({ [key]: now });
     } catch (e) {
-      el.checked = !on;
+      if (here()) saveSettings({ [key]: !on });
       app.notify(errorText(e), 'error');
     }
   }
-  async function setAgentTasks(el: HTMLInputElement) {
-    const on = el.checked;
-    try {
-      const r = await app.api.setAgentTasks(on);
-      saveSettings({ agentTasks: r.enabled });
-    } catch (e) {
-      el.checked = !on;
-      app.notify(errorText(e), 'error');
-    }
-  }
-  async function setAutoOrganize(el: HTMLInputElement) {
-    const on = el.checked;
-    try {
-      const r = await app.api.setAutoOrganize(on);
-      saveSettings({ autoOrganize: r.enabled });
-    } catch (e) {
-      el.checked = !on;
-      app.notify(errorText(e), 'error');
-    }
-  }
+  const setProofImages = (on: boolean) => setOnHost('proofImagesInPr', on, async () => (await app.api.setProofImagesInPr(on)).value);
+  const setAgentTasks = (on: boolean) => setOnHost('agentTasks', on, async () => (await app.api.setAgentTasks(on)).enabled);
+  const setAutoOrganize = (on: boolean) => setOnHost('autoOrganize', on, async () => (await app.api.setAutoOrganize(on)).enabled);
 
   $effect(() => {
     if (!app.connected || app.conn.phase !== 'connected') {
@@ -249,30 +244,37 @@
     }
     autoApprove = {};
     autoApproveLoaded = false;
-    untrack(() =>
+    untrack(() => {
+      const here = app.here();
       app.api
         .agentSettings()
         .then((r) => {
+          if (!here()) return;
           autoApprove = r.autoApprove;
           autoApproveLoaded = true;
         })
         .catch((e) => {
+          if (!here()) return;
           autoApprove = {};
           autoApproveLoaded = false;
           app.notify(errorText(e), 'error');
-        }),
-    );
+        });
+    });
   });
   async function setAgentAutoApprove(agent: string, el: HTMLInputElement) {
     if (!autoApproveLoaded || autoApproveBusy) return;
     const previous = autoApprove[agent] ?? true;
+    const here = app.here();
     autoApprove[agent] = el.checked;
     autoApproveBusy = agent;
     try {
-      autoApprove = (await app.api.setAgentAutoApprove(agent, el.checked)).autoApprove;
+      const r = await app.api.setAgentAutoApprove(agent, el.checked);
+      if (here()) autoApprove = r.autoApprove;
     } catch (e) {
-      autoApprove[agent] = previous;
-      el.checked = previous;
+      if (here()) {
+        autoApprove[agent] = previous;
+        el.checked = previous;
+      }
       app.notify(errorText(e), 'error');
     } finally {
       autoApproveBusy = null;
@@ -282,10 +284,12 @@
   async function setAllAutoApprove(el: HTMLInputElement) {
     if (!autoApproveLoaded || autoApproveBusy) return;
     autoApproveBusy = '*';
+    const here = app.here();
     try {
-      autoApprove = await setAll(app.api, autoApprove, autoApproveAgents.map((agent) => agent.id), el.checked);
+      const next = await setAll(app.api, autoApprove, autoApproveAgents.map((agent) => agent.id), el.checked);
+      if (here()) autoApprove = next;
     } catch (e) {
-      autoApprove = (e as { autoApprove?: Record<string, boolean> }).autoApprove ?? autoApprove;
+      if (here()) autoApprove = (e as { autoApprove?: Record<string, boolean> }).autoApprove ?? autoApprove;
       app.notify(errorText(e), 'error');
     } finally {
       autoApproveBusy = null;
@@ -612,19 +616,19 @@
           {#if row('defaults', 'autoOrganize')}
             <label class="row" class:hit={hit('defaults', 'autoOrganize')}>
               <span>{t('settings.autoOrganize')}<small>{t('settings.autoOrganizeHint')}</small></span>
-              <input type="checkbox" class="switch" checked={settings.autoOrganize} onchange={(e) => setAutoOrganize(e.currentTarget)} />
+              <input type="checkbox" class="switch" checked={settings.autoOrganize} onchange={(e) => setAutoOrganize(e.currentTarget.checked)} />
             </label>
           {/if}
           {#if row('defaults', 'agentTasks')}
             <label class="row" class:hit={hit('defaults', 'agentTasks')}>
               <span>{t('settings.agentTasks')}<small>{t('settings.agentTasksHint')}</small></span>
-              <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget)} />
+              <input type="checkbox" class="switch" data-tour="agent-tasks" checked={settings.agentTasks} onchange={(e) => setAgentTasks(e.currentTarget.checked)} />
             </label>
           {/if}
           {#if row('defaults', 'proofImages')}
             <label class="row" class:hit={hit('defaults', 'proofImages')}>
               <span>{t('settings.proofImages')}<small>{t('settings.proofImagesHint')}</small></span>
-              <input type="checkbox" class="switch" data-tour="proof-images" checked={settings.proofImagesInPr} onchange={(e) => setProofImages(e.currentTarget)} />
+              <input type="checkbox" class="switch" data-tour="proof-images" checked={settings.proofImagesInPr} onchange={(e) => setProofImages(e.currentTarget.checked)} />
             </label>
           {/if}
         </section>
@@ -658,7 +662,9 @@
               <input type="number" min="400" max="3000" step="100" value={settings.voiceSilenceMs ?? 900} onchange={(e) => commitNumber(e.currentTarget, (v) => clampFinite(v, 400, 3000), (voiceSilenceMs) => saveSettings({ voiceSilenceMs }))} />
             </label>
           {/if}
-          {#if row('voice', 'voiceStt')}
+          {#if row('voice', 'voiceStt') && isWebBuild()}
+            <p class="faint hint" class:hit={hit('voice', 'voiceStt')}>{t('settings.voiceSttWeb')}</p>
+          {:else if row('voice', 'voiceStt')}
             <label class="row" class:hit={hit('voice', 'voiceStt')}>
               <span>{t('settings.voiceStt')}</span>
               <select class="ctl" value={settings.voiceStt ?? 'auto'} onchange={(e) => saveSettings({ voiceStt: e.currentTarget.value as 'auto' | 'browser' | 'endpoint' })}>
