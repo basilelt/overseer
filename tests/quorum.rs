@@ -784,3 +784,87 @@ fn an_orchestrator_stays_in_its_project_and_has_a_limit_of_open_subtasks() {
     );
     assert_eq!(part(&wt).0, 201);
 }
+
+#[test]
+fn a_reviewer_that_could_not_be_added_does_not_count_as_a_voter() {
+    let (app, wt) = quorum_app("quorum-noreviewer");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Big job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["gemini", "codex"]}}),
+    );
+    let rid = id(&root);
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Parser", "project": wt, "parentId": rid, "origin": "agent"}),
+    );
+    let wid = id(&w);
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER no_reviewer BEFORE INSERT ON tasks WHEN NEW.origin = 'reviewer' AND NEW.agent = 'gemini' \
+         BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    .unwrap();
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{wid}"),
+        json!({"status": "in_testing"}),
+    );
+    let reviewers = children(&app, &wid);
+    assert_eq!(reviewers.len(), 1);
+    let votes = app.ok("GET", &format!("/v1/tasks/{wid}"), Value::Null)["votes"].clone();
+    assert_eq!(votes["voters"], 2, "{votes}");
+    assert_eq!(votes["needed"], 2, "{votes}");
+    assert_eq!(votes["reviewers"], json!([id(&reviewers[0])]), "{votes}");
+}
+
+#[test]
+fn a_reviewer_that_is_done_keeps_its_terminal_until_that_is_saved() {
+    let (app, wt) = quorum_app("quorum-unsaved");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Big job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["claude"]}}),
+    );
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Parser", "project": wt, "parentId": id(&root), "origin": "agent"}),
+    );
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{}", id(&w)),
+        json!({"status": "in_testing"}),
+    );
+    let rid = id(&children(&app, &id(&w))[0]);
+    let r = app.ok("POST", &format!("/v1/tasks/{rid}/start"), json!({}));
+    let term = r["termId"].as_str().unwrap().to_string();
+    let exited = || {
+        app.ok("GET", "/v1/terms", Value::Null)
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == term.as_str())
+            .is_none_or(|t| t["exited"] == true)
+    };
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "got:");
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER stuck BEFORE UPDATE OF status ON tasks BEGIN SELECT RAISE(ABORT, 'blocked'); END",
+    )
+    .unwrap();
+    send(&mut ws, "done\r");
+    read_until(&mut ws, "❯");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!exited());
+    assert_eq!(app.task(&rid)["status"], "in_progress");
+    db.execute_batch("DROP TRIGGER stuck").unwrap();
+    wait_for(|| (app.task(&rid)["status"] == "completed").then_some(()));
+    wait_for(|| exited().then_some(()));
+}

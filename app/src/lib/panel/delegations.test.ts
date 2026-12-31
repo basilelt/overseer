@@ -78,7 +78,17 @@ describe('delegations', () => {
 
     it('maps the ACP state to the task status language', () => {
       const st = (state: AcpSession['state'], needsInput = false) => acpDelegationState({ state, needsInput });
-      expect([st('starting'), st('busy'), st('ready'), st('ready', true), st('stopped'), st('failed'), st('auth_required')]).toEqual(['running', 'running', 'done', 'input', 'stopped', 'failed', 'failed']);
+      expect([st('starting'), st('busy'), st('ready'), st('ready', true), st('stopped'), st('failed'), st('auth_required')]).toEqual(['running', 'running', 'done', 'input', 'stopped', 'failed', 'input']);
+    });
+
+    it('shows how the last turn went once the agent is stopped', () => {
+      const st = (o: Partial<AcpSession>) => acpDelegationState({ state: 'stopped', ...o });
+      expect(st({ stopReason: 'end_turn' })).toBe('done');
+      expect(st({ stopReason: 'cancelled' })).toBe('stopped');
+      expect(st({ stopReason: 'interrupted' })).toBe('failed');
+      expect(st({ stopReason: 'error', turnError: 'overloaded' })).toBe('failed');
+      expect(st({ state: 'ready', stopReason: 'error', turnError: 'overloaded' })).toBe('failed');
+      expect(st({ state: 'busy', turnError: null })).toBe('running');
     });
   });
 });

@@ -90,8 +90,11 @@ export function startCenter(app: typeof App): () => void {
 }
 
 export function selectOn(app: typeof App, key: string, host?: string) {
-  if (host && app.others?.some((l) => l.key === host)) void app.switchHost(host).then(() => app.select(key));
-  else app.select(key);
+  if (host && app.others?.some((l) => l.key === host)) {
+    // Its entry is in the list of the host shown until now.
+    center.markSubjectRead(key);
+    void app.switchHost(host).then(() => app.select(key));
+  } else app.select(key);
 }
 
 export function runEntry(app: typeof App, e: Entry) {
@@ -99,9 +102,7 @@ export function runEntry(app: typeof App, e: Entry) {
   const a = e.action;
   if (!a) return;
   app.open(null);
-  if (a.kind === 'line') {
-    selectOn(app, a.key, a.host);
-  }
+  if (a.kind === 'line') selectOn(app, a.key, a.host);
   else if (a.kind === 'url') app.openUrl(a.url);
   else updater.dialog = true;
 }

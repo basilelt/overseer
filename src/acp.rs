@@ -763,6 +763,16 @@ fn cut(s: &mut String, n: usize) {
     }
 }
 
+fn add_reply(reply: &mut String, t: &str) -> bool {
+    let over = reply.len() + t.len() > REPLY_CAP;
+    let mut n = t.len().min(REPLY_CAP.saturating_sub(reply.len()));
+    while !t.is_char_boundary(n) {
+        n -= 1;
+    }
+    reply.push_str(&t[..n]);
+    over
+}
+
 fn shape(v: &mut Value) -> &mut Value {
     if !v.is_object() {
         *v = json!({});
@@ -797,6 +807,8 @@ struct Inner {
     next_term: u64,
     stderr: VecDeque<String>,
     reply: String,
+    reply_cut: bool,
+    stop: Option<String>,
     turn: u64,
     gen: u64,
     stopping: bool,
@@ -826,6 +838,9 @@ struct Inner {
     asleep: Option<bool>,
     announced: Option<Value>,
     removed: bool,
+    /// The start whose first message `send_when_ready` still has to send: no other one goes first.
+    preparing: Option<u64>,
+    awaiting: bool,
 }
 
 impl Inner {
@@ -834,7 +849,10 @@ impl Inner {
     }
 
     fn active(&self) -> bool {
-        self.busy || !self.perms.is_empty() || self.proc == Proc::Starting
+        self.busy
+            || self.preparing.is_some()
+            || !self.perms.is_empty()
+            || self.proc == Proc::Starting
     }
 
     fn has_auth_methods(&self) -> bool {
@@ -1285,6 +1303,7 @@ impl Session {
             "ask": (!g.perms.is_empty() || g.proc == Proc::Auth).then_some(g.asked_ms),
             "error": g.error,
             "turnError": g.turn_error,
+            "stopReason": g.stop,
             "title": g.meta.title,
             "createdAt": self.created_ms,
             "updatedAt": g.updated_ms,
@@ -1296,9 +1315,12 @@ impl Session {
             return;
         }
         g.busy = false;
-        let mut text = g.reply.clone();
-        cut(&mut text, REPLY_CAP);
+        let text = g.reply.clone();
         let mut ev = json!({"t": "turn_end", "turn": g.turn, "stopReason": stop, "text": text});
+        if g.reply_cut {
+            ev["cut"] = json!(true);
+        }
+        g.stop = Some(stop.to_string());
         g.refused = !g.pending.is_empty() && error.is_some() && g.proc == Proc::Ready;
         if g.pending.is_empty() || g.refused {
             g.turn_error = error.clone();
@@ -1319,6 +1341,9 @@ impl Session {
 
     fn set_proc(&self, g: &mut Inner, p: Proc, error: Option<String>) {
         g.proc = p;
+        if !matches!(p, Proc::Starting | Proc::Ready) {
+            g.preparing = None;
+        }
         if p == Proc::Auth && !g.again {
             g.new_question();
         }
@@ -1357,6 +1382,8 @@ impl Session {
     fn state_name(g: &Inner) -> &'static str {
         if g.busy && g.proc == Proc::Ready {
             "busy"
+        } else if g.preparing.is_some() {
+            Proc::Starting.name()
         } else {
             g.proc.name()
         }
@@ -1375,7 +1402,9 @@ impl Session {
             "needsInput": !g.perms.is_empty(),
             "error": g.error,
             "turnError": g.turn_error,
+            "stopReason": g.stop,
             "unsent": unsent(&g.pending),
+            "awaiting": g.awaiting.then_some(true),
             "acpSessionId": g.acp_id,
             "title": g.meta.title,
             "capabilities": g.meta.caps,
@@ -1388,6 +1417,7 @@ impl Session {
             "plan": g.meta.plan,
             "turn": g.turn,
             "lastReply": g.reply,
+            "replyCut": g.reply_cut.then_some(true),
             "next": next,
             "stderr": g.stderr.iter().rev().take(20).rev().cloned().collect::<Vec<_>>(),
             "createdAt": self.created_ms,
@@ -1434,12 +1464,15 @@ impl Session {
             "commands": g.meta.commands,
             "plan": g.meta.plan,
             "seed": g.seed,
+            "awaiting": g.awaiting,
             "pending": g.pending,
             "pendingFrom": g.pending_from,
             "capabilities": g.meta.caps,
             "agentInfo": g.meta.agent_info,
             "authMethods": g.meta.auth_methods,
             "error": g.error,
+            "turnError": g.turn_error,
+            "stopReason": g.stop,
             "lastState": match g.proc {
                 Proc::Failed => "failed",
                 _ if g.asleep.is_some() || g.proc == Proc::Auth => "auth",
@@ -1487,10 +1520,9 @@ impl Session {
                     g.meta.config = u["configOptions"].clone();
                 }
             }
-            Some("agent_message_chunk") if g.busy && !g.replay && g.reply.len() < REPLY_CAP => {
+            Some("agent_message_chunk") if g.busy && !g.replay && !g.reply_cut => {
                 if let Some(t) = u["content"]["text"].as_str() {
-                    g.reply.push_str(t);
-                    cut(&mut g.reply, REPLY_CAP);
+                    g.reply_cut = add_reply(&mut g.reply, t);
                 }
             }
             _ => {}
@@ -2206,7 +2238,7 @@ impl Session {
                 if !r.timed_out() || g.busy || !g.perms.is_empty() {
                     return;
                 }
-                if g.terms.values().any(Term::running) {
+                if g.preparing.is_some() || g.terms.values().any(Term::running) {
                     drop(g);
                     std::thread::sleep(BACKGROUND_CHECK.min(after));
                     continue;
@@ -2541,10 +2573,20 @@ impl Session {
         if self.is_stopped() {
             make_room();
         }
+        self.prompt_with(blocks, None)
+    }
+
+    fn prompt_with(self: &Arc<Self>, blocks: Vec<Value>, first_of: Option<u64>) -> Res<Value> {
         let (turn, claimed) = {
             let mut g = self.inner();
             if g.removed {
                 return Err((404, format!("no ACP session {}", self.id)));
+            }
+            if first_of.is_some() && g.preparing != first_of {
+                return Err((409, "the agent was stopped".into()));
+            }
+            if first_of.is_none() && g.preparing.is_some() {
+                return Err((409, "the agent is still starting".into()));
             }
             if g.busy {
                 return Err((409, "the agent is already working on a prompt".into()));
@@ -2556,6 +2598,7 @@ impl Session {
             }
             held()?;
             let claimed = self.claim_locked(&mut g)?;
+            g.preparing = None;
             self.accept(&mut g, blocks);
             (g.turn, claimed)
         };
@@ -2565,8 +2608,11 @@ impl Session {
 
     fn accept(&self, g: &mut Inner, blocks: Vec<Value>) {
         g.busy = true;
+        g.awaiting = false;
         g.turn += 1;
         g.reply.clear();
+        g.reply_cut = false;
+        g.stop = None;
         g.turn_error = None;
         g.refused = false;
         if g.pending.is_empty() {
@@ -2606,11 +2652,18 @@ impl Session {
     fn flush(self: &Arc<Self>) {
         let turn = {
             let mut g = self.inner();
-            if g.busy || g.pending.is_empty() || g.proc != Proc::Ready || held().is_err() {
+            if g.busy
+                || g.preparing.is_some()
+                || g.pending.is_empty()
+                || g.proc != Proc::Ready
+                || held().is_err()
+            {
                 return;
             }
             g.busy = true;
             g.reply.clear();
+            g.reply_cut = false;
+            g.stop = None;
             g.turn_error = None;
             self.sent_turn.store(0, Ordering::SeqCst);
             self.cancel_turn.store(0, Ordering::SeqCst);
@@ -2789,37 +2842,164 @@ impl Session {
         self.save();
     }
 
-    pub fn cancel(&self) -> Res<Value> {
-        let (busy, turn, id, back) = {
-            let mut g = self.inner();
-            self.cancel_perms(&mut g);
-            let back = unsent(&g.pending);
-            if back.is_some() {
-                let blocks = std::mem::take(&mut g.pending);
-                let stored = !self.save_locked(&g) && self.pending_saved.load(Ordering::SeqCst);
-                let turn = g.turn;
-                let from = g.pending_from;
-                let seq = self.push(
-                    &mut g,
-                    json!({"t": "taken_back", "turn": turn, "from": from}),
-                );
-                // With neither file written the message would be back, and go out, after a restart.
-                if stored && g.unlogged.is_some() {
-                    self.unpush(&mut g, seq);
-                    g.pending = blocks;
-                    self.announce(&mut g);
-                    return Err((
-                        507,
-                        "Overseer cannot write to its disk, so the message cannot be taken back yet"
-                            .into(),
-                    ));
+    /// Drops what the agent has not read yet, so the turn in progress ends as cancelled.
+    fn take_back(&self) -> Res<(bool, u64, Option<String>, Option<String>)> {
+        let mut g = self.inner();
+        self.cancel_perms(&mut g);
+        let back = unsent(&g.pending);
+        if back.is_some() {
+            let blocks = std::mem::take(&mut g.pending);
+            let stored = !self.save_locked(&g) && self.pending_saved.load(Ordering::SeqCst);
+            let turn = g.turn;
+            let from = g.pending_from;
+            let seq = self.push(
+                &mut g,
+                json!({"t": "taken_back", "turn": turn, "from": from}),
+            );
+            // With neither file written the message would be back, and go out, after a restart.
+            if stored && g.unlogged.is_some() {
+                self.unpush(&mut g, seq);
+                g.pending = blocks;
+                self.announce(&mut g);
+                return Err((
+                    507,
+                    "Overseer cannot write to its disk, so the message cannot be taken back yet"
+                        .into(),
+                ));
+            }
+        }
+        if g.busy {
+            self.cancel_turn.store(g.turn, Ordering::SeqCst);
+        }
+        Ok((g.busy, g.turn, g.acp_id.clone(), back))
+    }
+
+    /// For an agent that is to be stopped anyway: unlike `cancel`, it does not wait for one that no longer reads.
+    pub fn discard(&self) {
+        let _ = self.take_back();
+        self.stop();
+    }
+
+    /// Reserves a session that is starting for the message of `send_when_ready`, and returns the start it belongs to.
+    pub fn prepare(&self) -> u64 {
+        let mut g = self.inner();
+        self.await_message(&mut g);
+        g.boot
+    }
+
+    /// The title of a delegated session until its agent gives one.
+    pub fn set_title(&self, title: &str) {
+        let mut g = self.inner();
+        if g.meta.title.is_none() && !title.is_empty() {
+            g.meta.title = Some(title.chars().take(200).collect());
+            self.save_locked(&g);
+            self.announce(&mut g);
+        }
+    }
+
+    fn await_message(&self, g: &mut Inner) {
+        // What the agent said before does not answer the message that is on its way.
+        g.awaiting = true;
+        g.stop = None;
+        g.turn_error = None;
+        g.reply.clear();
+        g.reply_cut = false;
+        if matches!(g.proc, Proc::Starting | Proc::Ready) && !g.busy {
+            g.preparing = Some(g.boot);
+        }
+        self.save_locked(g);
+    }
+
+    /// Runs `ready` once the agent has started, then sends it the message. The session counts as starting until then.
+    /// False when that takes longer than `within`: it goes on by itself.
+    pub fn send_when_ready(
+        self: &Arc<Self>,
+        boot: u64,
+        within: Duration,
+        text: String,
+        ready: impl FnOnce(&Arc<Session>) -> Res<()> + Send + 'static,
+    ) -> Res<bool> {
+        if self.started(boot, Some(within)) {
+            return self.sent_when_ready(boot, &text, ready).map(|_| true);
+        }
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("acp-delegate".into())
+            .spawn(move || {
+                me.started(boot, None);
+                if let Err((_, e)) = me.sent_when_ready(boot, &text, ready) {
+                    me.abandon(boot, e);
                 }
+            })
+            .map_err(|e| {
+                self.abandon(boot, e.to_string());
+                (500, e.to_string())
+            })?;
+        Ok(false)
+    }
+
+    fn sent_when_ready(
+        self: &Arc<Self>,
+        boot: u64,
+        text: &str,
+        ready: impl FnOnce(&Arc<Session>) -> Res<()>,
+    ) -> Res<()> {
+        {
+            let g = self.inner();
+            if g.preparing != Some(boot) || g.proc != Proc::Ready {
+                let why = match g.proc {
+                    Proc::Auth => "it needs the user to sign in",
+                    Proc::Failed => "it did not become ready",
+                    _ => "it was stopped",
+                };
+                let why = g.error.as_deref().unwrap_or(why);
+                return Err((502, format!("{} did not start: {why}", self.entry.name)));
             }
-            if g.busy {
-                self.cancel_turn.store(g.turn, Ordering::SeqCst);
+        }
+        ready(self)
+            .and_then(|_| self.send_reserved(boot, text))
+            .inspect_err(|(_, e)| self.abandon(boot, e.clone()))
+    }
+
+    /// Ends the start `boot` without its message, unless the session was stopped or started again since.
+    fn abandon(&self, boot: u64, why: String) {
+        let conn = {
+            let mut g = self.inner();
+            if g.boot != boot
+                || g.busy
+                || matches!(g.proc, Proc::Stopped | Proc::Failed | Proc::Auth)
+            {
+                return;
             }
-            (g.busy, g.turn, g.acp_id.clone(), back)
+            let conn = self.halt(&mut g);
+            self.set_proc(&mut g, Proc::Failed, Some(why));
+            conn
         };
+        self.end(conn);
+    }
+
+    /// False when the agent is still starting after `within`. A start always ends, by its own limits.
+    fn started(&self, boot: u64, within: Option<Duration>) -> bool {
+        let until = within.map(|w| std::time::Instant::now() + w);
+        let mut g = self.inner();
+        while g.proc == Proc::Starting && g.preparing == Some(boot) {
+            let left = until.map_or(BACKGROUND_CHECK, |u| {
+                u.saturating_duration_since(std::time::Instant::now())
+            });
+            if left.is_zero() {
+                return false;
+            }
+            g = self
+                .cv
+                .wait_timeout(g, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
+    }
+
+    pub fn cancel(&self) -> Res<Value> {
+        let (busy, turn, id, back) = self.take_back()?;
         if busy && self.sent_turn.load(Ordering::SeqCst) == turn {
             if let (Some(c), Some(id)) = (self.conn(), id) {
                 // An agent that stopped reading would hold this request for as long as it lives.
@@ -2969,8 +3149,57 @@ impl Session {
         Ok(())
     }
 
-    pub fn revive(self: &Arc<Self>) -> Res<()> {
-        self.boot(self.claim()?)
+    /// Starts a stopped agent for the message of `send_when_ready`, and returns that start.
+    pub fn revive(self: &Arc<Self>) -> Res<u64> {
+        make_room();
+        let boot = {
+            let mut g = self.inner();
+            let Some(boot) = self.claim_locked(&mut g)? else {
+                return Err((409, "the agent is already starting or working".into()));
+            };
+            self.await_message(&mut g);
+            boot
+        };
+        self.boot(Some(boot))?;
+        Ok(boot)
+    }
+
+    /// Keeps an idle agent free for one message; None when it has to be started first.
+    pub fn reserve(&self) -> Res<Option<u64>> {
+        let mut g = self.inner();
+        if g.preparing.is_some() || g.proc == Proc::Starting {
+            return Err((
+                409,
+                format!(
+                    "{} is still starting: wait for it with await_task, then send this again",
+                    self.entry.name
+                ),
+            ));
+        }
+        if g.busy {
+            return Err((409, "the agent is already working on a prompt".into()));
+        }
+        match g.proc {
+            Proc::Ready => {
+                g.preparing = Some(g.boot);
+                Ok(g.preparing)
+            }
+            Proc::Auth => Err((409, "the agent needs authentication".into())),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn release(&self, boot: u64) {
+        let mut g = self.inner();
+        if g.preparing == Some(boot) {
+            g.preparing = None;
+            self.announce(&mut g);
+        }
+    }
+
+    pub fn send_reserved(self: &Arc<Self>, boot: u64, text: &str) -> Res<()> {
+        self.prompt_with(vec![json!({"type": "text", "text": text})], Some(boot))
+            .map(|_| ())
     }
 
     fn boot(self: &Arc<Self>, claimed: Option<u64>) -> Res<()> {
@@ -3010,7 +3239,7 @@ impl Session {
 
     pub fn working(&self) -> bool {
         let g = self.inner();
-        g.busy || g.proc == Proc::Starting
+        g.busy || g.preparing.is_some() || g.proc == Proc::Starting
     }
 
     pub fn in_read_only_mode(&self) -> bool {
@@ -3122,6 +3351,8 @@ fn new_inner(
         next_term: 0,
         stderr: VecDeque::new(),
         reply: String::new(),
+        reply_cut: false,
+        stop: None,
         turn: 0,
         gen: 0,
         stopping: false,
@@ -3154,6 +3385,8 @@ fn new_inner(
         asleep: None,
         announced: None,
         removed: false,
+        preparing: None,
+        awaiting: false,
     }
 }
 
@@ -3358,6 +3591,8 @@ fn listed(dir: &Path) -> Option<Value> {
         "parent": m["parent"],
         "state": if m["lastState"] == "failed" { "failed" } else { "stopped" },
         "error": m["error"],
+        "turnError": m["turnError"],
+        "stopReason": m["stopReason"],
         "title": m["title"],
         "createdAt": m["createdAt"],
         "updatedAt": m["updatedAt"],
@@ -3544,6 +3779,13 @@ pub fn get(state: &Path, id: &str) -> Res<Arc<Session>> {
     inner.asked_ms = meta["askedAt"].as_i64().unwrap_or(0);
     let stored = !inner.pending.is_empty();
     let cut_turn = restore_turn(&mut inner);
+    if meta["awaiting"] == true {
+        inner.awaiting = true;
+        inner.stop = None;
+        inner.turn_error = None;
+        inner.reply.clear();
+        inner.reply_cut = false;
+    }
     inner.error = meta["error"].as_str().map(String::from);
     if meta["lastState"] == "failed" {
         inner.proc = Proc::Failed;
@@ -3605,6 +3847,8 @@ fn restore_turn(g: &mut Inner) -> bool {
         Some(i) if g.events[i]["t"] == "turn_end" => {
             let e = &g.events[i];
             g.reply = e["text"].as_str().unwrap_or("").to_string();
+            g.reply_cut = e["cut"] == true;
+            g.stop = e["stopReason"].as_str().map(String::from);
             if e["unsent"] != true {
                 g.turn_error = e["error"].as_str().map(String::from);
                 if e["seq"].as_u64() >= Some(g.pending_from) {
@@ -3624,13 +3868,17 @@ fn restore_turn(g: &mut Inner) -> bool {
         None => return false,
     };
     let mut reply = String::new();
+    let mut cut = false;
     for e in g.events.iter().skip(from) {
-        if e["update"]["sessionUpdate"] == "agent_message_chunk" && reply.len() < REPLY_CAP {
-            reply.push_str(e["update"]["content"]["text"].as_str().unwrap_or(""));
+        if e["update"]["sessionUpdate"] == "agent_message_chunk" && !cut {
+            cut = add_reply(
+                &mut reply,
+                e["update"]["content"]["text"].as_str().unwrap_or(""),
+            );
         }
     }
-    cut(&mut reply, REPLY_CAP);
     g.reply = reply;
+    g.reply_cut = cut;
     true
 }
 
@@ -3643,6 +3891,17 @@ fn ended_cleanly(s: &Session) -> bool {
 }
 
 static STATE: OnceLock<PathBuf> = OnceLock::new();
+
+/// What a message sent by a session is signed with.
+pub fn sender_name(id: &str) -> Option<String> {
+    let live = lock(sessions()).get(id).map(|s| s.entry.name);
+    let name = live.or_else(|| {
+        let dir = acp_dir(STATE.get()?).join(id);
+        let meta = valid_id(id).then(|| load_meta(&dir))??;
+        Some(crate::acp_catalog::get(meta["agent"].as_str()?)?.name)
+    })?;
+    Some(format!("{name} session"))
+}
 
 pub fn live_parent_of(id: &str) -> Option<Option<String>> {
     if let Some(s) = lock(sessions()).get(id) {
@@ -4648,6 +4907,40 @@ mod tests {
         s.cancel().unwrap();
         assert_eq!(s.cancel_turn.load(Ordering::SeqCst), 7);
         assert_eq!(s.sent_turn.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_unsent_message_waits_for_the_one_that_starts_the_agent_again() {
+        let (s, _c) = fake("preparing", "sleep 5");
+        {
+            let mut g = s.inner();
+            g.proc = Proc::Ready;
+            g.pending = vec![json!({"type": "text", "text": "old"})];
+            g.preparing = Some(g.boot);
+        }
+        s.flush();
+        assert!(!s.inner().busy);
+        assert!(s.working());
+        let prompt = |t: &str| vec![json!({"type": "text", "text": t})];
+        let boot = s.inner().boot;
+        assert_eq!(
+            s.prompt(prompt("typed meanwhile")).unwrap_err().1,
+            "the agent is still starting"
+        );
+        s.prompt_with(prompt("new"), Some(boot)).unwrap();
+        let sent: Vec<Value> = {
+            let g = s.inner();
+            g.events
+                .iter()
+                .filter(|e| e["t"] == "prompt")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(sent.len(), 1);
+        assert_eq!(s.inner().preparing, None);
+        s.stop();
+        let e = s.prompt_with(vec![], Some(boot)).unwrap_err();
+        assert_eq!(e.0, 409, "a stopped agent is not started again");
     }
 
     #[test]

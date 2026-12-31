@@ -1,6 +1,6 @@
 mod common;
 
-use common::{bin, wait, App};
+use common::{bin, wait, wait_for, App};
 use serde_json::{json, Value};
 
 fn app(tag: &str, flags: &str, config: Value) -> App {
@@ -52,6 +52,7 @@ fn an_acp_only_agent_runs_a_delegation_and_returns_its_reply() {
     let s = status(&app, &parent, &sid);
     assert_eq!(s["lastMessage"], "echo: say hi", "{s}");
     assert_eq!(session(&app, &sid)["parent"], parent.as_str());
+    assert_eq!(session(&app, &sid)["title"], "say hi");
     let m = app.ok(
         "POST",
         &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
@@ -633,4 +634,408 @@ fn a_message_keeps_the_plan_mode_the_user_chose_for_a_delegated_session() {
     assert_eq!(code, 201, "{v}");
     let sid = v["id"].as_str().unwrap();
     assert_eq!(session(&app, sid)["modes"]["currentModeId"], "default");
+}
+
+fn finished(app: &App, parent: &str, sid: &str) -> Value {
+    wait_for(|| Some(status(app, parent, sid)).filter(|s| s["done"] == true))
+}
+
+#[test]
+fn a_child_whose_turn_failed_is_reported_as_failed_with_its_reason() {
+    let app = app(
+        "acpd-failed",
+        "--busy-on-prompt",
+        json!({"autoConcurrency": 0}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let first = finished(&app, &parent, &sid);
+    assert_eq!(first["status"], "failed", "{first}");
+    let why = first["error"].as_str().unwrap_or_default();
+    assert!(why.contains("Server overloaded"), "{first}");
+    let again = finished(&app, &parent, &sid);
+    assert_eq!(
+        (&again["status"], &again["error"]),
+        (&first["status"], &first["error"])
+    );
+}
+
+#[test]
+fn a_child_that_crashed_is_reported_as_failed_with_its_reason() {
+    let app = app("acpd-crashed", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "crash");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["status"], "failed", "{s}");
+    assert!(s["error"].as_str().is_some_and(|e| !e.is_empty()), "{s}");
+    assert_eq!(s["lastMessage"], "about to crash");
+}
+
+#[test]
+fn a_result_and_an_interruption_are_still_reported_after_a_daemon_crash() {
+    let mut app = app("acpd-crash", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let done = v["id"].as_str().unwrap().to_string();
+    finished(&app, &parent, &done);
+    let (_, v) = delegate(&app, &parent, "slow work");
+    let cut = v["id"].as_str().unwrap().to_string();
+    wait(|| {
+        let s = session(&app, &cut);
+        s["state"] == "busy" && s["unsent"].is_null()
+    });
+    app.crash_and_restart();
+    let s = finished(&app, &parent, &done);
+    assert_eq!(s["lastMessage"], "echo: say hi", "{s}");
+    assert_eq!(s["stopReason"], "end_turn", "{s}");
+    assert_ne!(s["status"], "failed", "{s}");
+    assert_eq!(s["error"], Value::Null, "{s}");
+    let s = finished(&app, &parent, &cut);
+    assert_eq!(s["status"], "failed", "{s}");
+    let why = s["error"].as_str().unwrap_or_default();
+    assert!(why.contains("restarted"), "{s}");
+}
+
+#[test]
+fn a_long_answer_comes_back_whole_and_a_longer_one_says_that_it_is_cut() {
+    let app = app("acpd-long", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, &"a".repeat(3000));
+    let sid = v["id"].as_str().unwrap().to_string();
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"].as_str().unwrap().len(), 3006);
+    assert!(s["truncated"].is_null(), "{}", s["truncated"]);
+    let (_, v) = delegate(&app, &parent, "bigout");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"].as_str().unwrap().len(), 64 << 10);
+    assert_eq!(s["truncated"], true);
+    assert!(s["note"].as_str().unwrap().contains("send_session_message"));
+}
+
+#[test]
+fn an_agent_that_stopped_reading_is_cancelled_at_once_with_its_parent() {
+    let app = app("acpd-deaf", "--deaf", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    for _ in 0..6 {
+        let (code, v) = app.req(
+            "POST",
+            &format!("/v1/tasks/{parent}/acp-delegations"),
+            json!({"agent": "goose", "title": "t", "description": "x".repeat(200 << 10)}),
+        );
+        assert_eq!(code, 201, "{v}");
+    }
+    let at = std::time::Instant::now();
+    let v = app.ok("POST", &format!("/v1/tasks/{parent}/cancel"), json!({}));
+    assert!(at.elapsed().as_secs() < 4, "{:?}", at.elapsed());
+    assert_eq!(v["stopped"], 7, "{v}");
+}
+
+fn slow(tag: &str, flags: &str, config: Value) -> App {
+    let cmd = format!("{} acp-stub {flags}", bin());
+    App::with_env(
+        tag,
+        config,
+        &[
+            ("OVERSEER_ACP_GOOSE", cmd.as_str()),
+            ("OVERSEER_ACP_DELEGATE_WAIT_MS", "300"),
+        ],
+    )
+}
+
+fn message(app: &App, parent: &str, sid: &str, body: &str) -> (u16, Value) {
+    app.req(
+        "POST",
+        &format!("/v1/tasks/{parent}/acp-delegations/{sid}/message"),
+        json!({ "body": body }),
+    )
+}
+
+fn allow_start(app: &App, sid: &str) {
+    wait(|| session(app, sid)["needsInput"] == true);
+    let events = app.ok(
+        "GET",
+        &format!("/v1/acp/sessions/{sid}/events?after=0"),
+        Value::Null,
+    );
+    let req = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|e| (e["t"] == "permission").then(|| e["reqId"].clone()))
+        .unwrap();
+    app.ok(
+        "POST",
+        &format!(
+            "/v1/acp/sessions/{sid}/permissions/{}",
+            req.as_str().unwrap()
+        ),
+        json!({"optionId": "yes"}),
+    );
+}
+
+fn kill_agent(app: &App) {
+    let pid = common::output(
+        std::process::Command::new("pgrep").args([
+            "-P",
+            &app.daemon_pid().to_string(),
+            "-f",
+            "acp-stub",
+        ]),
+        None,
+    );
+    let pid = String::from_utf8_lossy(&pid.stdout).trim().to_string();
+    assert!(pid.parse::<u32>().is_ok(), "{pid}");
+    std::process::Command::new("kill")
+        .args(["-9", &pid])
+        .status()
+        .unwrap();
+}
+
+#[test]
+fn an_agent_that_starts_slowly_gets_its_task_once_it_has_started() {
+    let app = slow("acpd-slow", "--ask-first", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (code, v) = delegate(&app, &parent, "say hi");
+    assert_eq!((code, &v["state"]), (201, &json!("starting")), "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    assert_eq!(status(&app, &parent, &sid)["done"], false);
+    allow_start(&app, &sid);
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"], "echo: say hi", "{s}");
+}
+
+#[test]
+fn a_message_to_a_read_only_child_that_is_still_starting_does_not_stop_it() {
+    let app = slow(
+        "acpd-slowro",
+        "--ask-first",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let (code, v) = message(&app, &parent, &sid, "and more");
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("still starting"));
+    allow_start(&app, &sid);
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"], "echo: say hi", "{s}");
+    assert_eq!(session(&app, &sid)["modes"]["currentModeId"], "plan");
+}
+
+#[test]
+fn a_message_that_was_lost_is_not_answered_with_the_result_before_it() {
+    let mut app = slow("acpd-lost", "--slow-load", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (code, v) = delegate(&app, &parent, "first");
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"], "echo: first", "{s}");
+    let lost = |app: &App| {
+        let s = finished(app, &parent, &sid);
+        assert_eq!(s["status"], "failed", "{s}");
+        let why = s["error"].as_str().unwrap_or_default();
+        assert!(why.contains("send it again"), "{s}");
+        assert_eq!(s["lastMessage"], "", "{s}");
+    };
+    let (code, v) = message(&app, &parent, &sid, "second");
+    assert_eq!((code, &v["delivered"]), (200, &json!(false)), "{v}");
+    app.ok("POST", &format!("/v1/acp/sessions/{sid}/stop"), json!({}));
+    lost(&app);
+    let (_, v) = message(&app, &parent, &sid, "third");
+    assert_eq!(v["delivered"], false, "{v}");
+    app.crash_and_restart();
+    lost(&app);
+    std::fs::write(app.fx.wt.join("stub-go"), "").unwrap();
+    let (code, v) = message(&app, &parent, &sid, "fourth");
+    assert_eq!(code, 200, "{v}");
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["lastMessage"], "echo: fourth", "{s}");
+}
+
+#[test]
+fn a_message_lost_to_a_sign_in_is_not_reported_as_an_empty_answer() {
+    let app = app("acpd-signin", "--auth-if", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (code, v) = delegate(&app, &parent, "first");
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    finished(&app, &parent, &sid);
+    wait(|| session(&app, &sid)["state"] == "stopped");
+    std::fs::write(app.fx.wt.join("stub-auth"), "").unwrap();
+    let (code, v) = message(&app, &parent, &sid, "second");
+    assert_eq!(code, 502, "{v}");
+    assert_eq!(status(&app, &parent, &sid)["status"], "auth_required");
+    let s = session(&app, &sid);
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/authenticate"),
+        json!({"methodId": s["authMethods"][0]["id"]}),
+    );
+    wait(|| session(&app, &sid)["state"] == "ready");
+    let s = status(&app, &parent, &sid);
+    assert_eq!(
+        (&s["status"], &s["done"]),
+        (&json!("failed"), &json!(true)),
+        "{s}"
+    );
+    assert!(s["error"].as_str().unwrap().contains("send it again"));
+}
+
+#[test]
+fn a_slow_start_that_ends_in_a_sign_in_can_still_be_signed_in() {
+    let app = slow(
+        "acpd-slowsign",
+        "--slow-load --auth-if",
+        json!({"autoConcurrency": 0}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (code, v) = delegate(&app, &parent, "first");
+    assert_eq!(code, 201, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    finished(&app, &parent, &sid);
+    wait(|| session(&app, &sid)["state"] == "stopped");
+    std::fs::write(app.fx.wt.join("stub-auth"), "").unwrap();
+    let (code, v) = message(&app, &parent, &sid, "second");
+    assert_eq!((code, &v["delivered"]), (200, &json!(false)), "{v}");
+    std::fs::write(app.fx.wt.join("stub-go"), "").unwrap();
+    wait(|| status(&app, &parent, &sid)["done"] == true);
+    assert_eq!(status(&app, &parent, &sid)["status"], "auth_required");
+    let methods = session(&app, &sid)["authMethods"].clone();
+    app.ok(
+        "POST",
+        &format!("/v1/acp/sessions/{sid}/authenticate"),
+        json!({"methodId": methods[0]["id"]}),
+    );
+    wait(|| session(&app, &sid)["state"] == "ready");
+    assert_eq!(status(&app, &parent, &sid)["status"], "failed");
+}
+
+#[test]
+fn a_message_to_a_read_only_child_that_is_working_leaves_its_turn_alone() {
+    let app = app(
+        "acpd-ro-busy",
+        "",
+        json!({"autoConcurrency": 0, "startArgs": ["--permission-mode", "plan"]}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "slow one");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["state"] == "busy");
+    let at = std::time::Instant::now();
+    let (code, v) = message(&app, &parent, &sid, "more");
+    assert!(at.elapsed().as_secs() < 5, "{:?}", at.elapsed());
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("already working"));
+    assert_eq!(session(&app, &sid)["state"], "busy");
+}
+
+#[test]
+fn a_delegation_that_failed_to_start_does_not_hold_back_an_update() {
+    let app = slow("acpd-upgrade", "--ask-first", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let v = app.ok("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
+    assert_eq!(v["waiting"], 1, "{v}");
+    kill_agent(&app);
+    wait(|| session(&app, &sid)["state"] == "failed");
+    wait_for(|| common::version(&app.fx.sock).filter(|v| v["epoch"] == 1));
+}
+
+#[test]
+fn a_child_whose_agent_exits_after_its_answer_has_not_failed() {
+    let app = app("acpd-exited", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["stopReason"] == "end_turn");
+    kill_agent(&app);
+    wait(|| session(&app, &sid)["state"] == "stopped");
+    let s = status(&app, &parent, &sid);
+    assert_eq!(
+        (&s["status"], &s["error"], &s["lastMessage"]),
+        (&json!("stopped"), &Value::Null, &json!("echo: say hi"))
+    );
+}
+
+#[test]
+fn two_messages_at_once_to_a_stopped_child_never_stop_each_other() {
+    let app = app("acpd-twice", "", json!({"autoConcurrency": 0}));
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    for _ in 0..6 {
+        finished(&app, &parent, &sid);
+        wait(|| session(&app, &sid)["state"] == "stopped");
+        let sent = std::thread::scope(|s| {
+            let both = [(); 2].map(|_| s.spawn(|| message(&app, &parent, &sid, "again").0));
+            both.map(|t| t.join().unwrap())
+        });
+        assert!(sent.contains(&200), "{sent:?}");
+        assert!(sent.iter().all(|c| matches!(c, 200 | 409)), "{sent:?}");
+        let s = finished(&app, &parent, &sid);
+        assert_eq!(s["stopReason"], "end_turn", "{s}");
+        assert_eq!(s["lastMessage"], "echo: again", "{s}");
+    }
+}
+
+#[test]
+fn an_agent_that_has_to_ask_cannot_prompt_a_session_that_does_not() {
+    let app = app("acpd-level", "", json!({"autoConcurrency": 0}));
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": false}),
+    );
+    let from = root(&app, "claude", "asks");
+    let s = app.ok(
+        "POST",
+        "/v1/acp/sessions",
+        json!({"agent": "goose", "cwd": app.fx.wt.to_string_lossy()}),
+    );
+    let sid = s["id"].as_str().unwrap().to_string();
+    wait(|| session(&app, &sid)["state"] == "ready");
+    let mode = |m: &str| {
+        app.ok(
+            "POST",
+            &format!("/v1/acp/sessions/{sid}/config"),
+            json!({ "modeId": m }),
+        );
+        wait(|| session(&app, &sid)["modes"]["currentModeId"] == m);
+    };
+    let send = || {
+        app.req(
+            "POST",
+            &format!("/v1/tasks/{sid}/messages"),
+            json!({"from": from, "body": "do it"}),
+        )
+    };
+    mode("bypassPermissions");
+    let (code, v) = send();
+    assert_eq!(code, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("fewer approvals"));
+    mode("default");
+    let (code, v) = send();
+    assert_eq!(code, 201, "{v}");
+}
+
+#[test]
+fn a_slow_start_that_fails_is_reported_when_the_parent_asks() {
+    let app = slow(
+        "acpd-slowfail",
+        "--ask-first --no-modes",
+        json!({"autoConcurrency": 0}),
+    );
+    let parent = root(&app, "claude", "boss");
+    let (_, v) = delegate(&app, &parent, "say hi");
+    let sid = v["id"].as_str().unwrap().to_string();
+    kill_agent(&app);
+    let s = finished(&app, &parent, &sid);
+    assert_eq!(s["status"], "failed", "{s}");
+    assert!(s["error"].as_str().is_some_and(|e| !e.is_empty()), "{s}");
 }

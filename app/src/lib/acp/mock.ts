@@ -40,6 +40,7 @@ interface Live {
   cancelled: boolean;
   pending: string[];
   turnError: string | null;
+  stopReason: string | null;
   announced: string;
   authDone?: boolean;
   gen: number;
@@ -124,7 +125,7 @@ export class MockAcp {
   }
 
   private row(s: Live): AcpRow {
-    return { id: s.id, agent: s.agent.id, name: s.agent.name, cwd: s.cwd, parent: s.parent, state: this.stateOf(s), needsInput: s.asks.size > 0, ask: s.asks.size || s.proc === 'auth_required' ? s.askedAt : null, error: s.error, turnError: s.turnError, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt };
+    return { id: s.id, agent: s.agent.id, name: s.agent.name, cwd: s.cwd, parent: s.parent, state: this.stateOf(s), needsInput: s.asks.size > 0, ask: s.asks.size || s.proc === 'auth_required' ? s.askedAt : null, error: s.error, turnError: s.turnError, stopReason: s.stopReason, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt };
   }
 
   private announce(s: Live) {
@@ -156,6 +157,7 @@ export class MockAcp {
       needsInput: s.asks.size > 0,
       error: s.error,
       turnError: s.turnError,
+      stopReason: s.stopReason,
       unsent: s.pending.length ? s.pending.join('\n') : null,
       title: s.title,
       agentInfo: { name: 'stub', version: '0' },
@@ -211,6 +213,7 @@ export class MockAcp {
   private end(s: Live, turn: number, stop: string, error?: string) {
     if (!s.busy) return;
     s.busy = false;
+    s.stopReason = stop;
     const unsent = s.pending.length ? { unsent: true } : {};
     if (!s.pending.length) s.turnError = error ?? null;
     this.push(s, { t: 'turn_end', turn, stopReason: stop, text: s.reply, ...unsent, ...(error ? { error } : {}) });
@@ -346,6 +349,7 @@ export class MockAcp {
       cancelled: false,
       pending: [],
       turnError: null,
+      stopReason: null,
       announced: '',
       gen: 0,
     };
@@ -374,6 +378,7 @@ export class MockAcp {
     s.turn++;
     s.reply = '';
     s.turnError = null;
+    s.stopReason = null;
     s.pending.push(text);
     this.push(s, { t: 'prompt', turn: s.turn, content: [{ type: 'text', text }] });
   }
@@ -392,6 +397,7 @@ export class MockAcp {
     s.cancelled = false;
     s.reply = '';
     s.turnError = null;
+    s.stopReason = null;
     this.push(s, { t: 'sent', turn: s.turn });
     this.deliver(s);
   }

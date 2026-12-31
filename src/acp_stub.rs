@@ -476,6 +476,14 @@ pub fn run(args: &[String]) -> i32 {
                 if flag("--hang-load") && m["method"] == "session/load" {
                     continue;
                 }
+                if flag("--slow-load") {
+                    for _ in 0..200 {
+                        if std::path::Path::new("stub-go").exists() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
                 if !authed {
                     s.fail(id, -32000, "Authentication required");
                     continue;

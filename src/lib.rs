@@ -933,6 +933,8 @@ fn gemini_found(ctx: &Ctx, hooks: &HashMap<String, HookState>) -> Vec<Found> {
             if let Some(h) = hooks.get(&s.id) {
                 f.busy = h.busy;
                 f.busy_known = f.alive.is_some();
+            } else {
+                busy_from_term(ctx, &mut f);
             }
             f.cwd = s.cwd.unwrap_or_default();
             f.activity_ms = s
@@ -942,6 +944,18 @@ fn gemini_found(ctx: &Ctx, hooks: &HashMap<String, HookState>) -> Vec<Found> {
             f
         })
         .collect()
+}
+
+fn busy_from_term(ctx: &Ctx, f: &mut Found) {
+    let busy = f
+        .alive
+        .as_ref()
+        .and_then(|(pid, _)| term::of_pid(*pid, ctx.probe))
+        .and_then(|t| t.turn_busy(ctx.now_ms));
+    if let Some(b) = busy.filter(|_| !install::hooked(f.agent)) {
+        f.busy = b;
+        f.busy_known = true;
+    }
 }
 
 fn vibe_found(
