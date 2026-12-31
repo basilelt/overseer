@@ -1,11 +1,12 @@
 mod common;
 
-use common::{bin, config, err, out, recv, sb_stdin, wait_for, Api, Reap, SID, T};
-use overseer::sync::{Transport, Ws};
+use common::{bin, config, err, out, recv, remote_line, sb_stdin, wait_for, Api, Reap, SID, T};
+use overseer::sync::{Client, Transport, Ws};
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 const REMOTE_ID: &str = "vm2-01JREMOTE00000000000000AB";
 
@@ -312,6 +313,80 @@ fn plain_http_to_another_machine_needs_the_insecure_flag() {
     assert_eq!(saved["insecure"], true);
     let o = sb_stdin(&t, &["enroll", "--api", "http://127.0.0.1:9"], "token\n");
     assert!(o.status.success(), "{}", err(&o));
+}
+
+#[test]
+fn every_line_reaches_the_api_after_the_state_folder_went_back_to_a_copy() {
+    let t = T::new();
+    let api = Api::start(&t.base);
+    let (token, user) = (api.enrol("st1"), api.user("dev@example.com"));
+    let state = t.base.join("state");
+    let line = |i| remote_line("st1", i, "active", 1_700_000_000_000)["line"].take();
+    let sync = |lines: &[Value]| {
+        let mut c = Client::open(&state, "st1").unwrap();
+        c.push(lines).unwrap();
+        let ws = Ws::connect(&api.url(), "st1", &token).unwrap();
+        c.connect(Box::new(ws), "t", 0).unwrap();
+        wait_for(|| {
+            c.pump(Duration::from_millis(50), None, 0).unwrap();
+            (c.unacked() == 0).then_some(())
+        });
+    };
+    let listed = || {
+        let (_, v) = api.http("GET", "/v1/lines?stationId=st1", &user, None);
+        v.as_array().unwrap().len()
+    };
+    sync(&[line(0)]);
+    let (db, copy) = (state.join("sync.db"), t.base.join("copy.db"));
+    std::fs::copy(&db, &copy).unwrap();
+    sync(&[line(0), line(1)]);
+    assert_eq!(listed(), 2);
+    std::fs::copy(&copy, &db).unwrap();
+    let c = Client::open(&state, "st1").unwrap();
+    for n in 3..6 {
+        let lines: Vec<Value> = [0].into_iter().chain(2..n).map(line).collect();
+        c.stage(&lines).unwrap();
+    }
+    drop(c);
+    sync(&[line(0), line(2), line(3), line(4), line(5)]);
+    assert_eq!(listed(), 6, "all lines, and the one of before as history");
+}
+
+#[test]
+fn a_single_pass_waits_for_what_its_updates_take_on_a_slow_link() {
+    let t = T::new();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", l.local_addr().unwrap());
+    config(&t, json!({"stationId": "st1", "owner": "dev@example.com"}));
+    let state = t.base.join("state");
+    std::fs::write(
+        state.join("sync.json"),
+        json!({"api": api, "token": "t"}).to_string(),
+    )
+    .unwrap();
+    let mut line = remote_line("st1", 0, "active", 1_700_000_000_000)["line"].take();
+    line["title"] = json!("x".repeat(48 << 10));
+    let c = Client::open(&state, "st1").unwrap();
+    c.stage(&[line]).unwrap();
+    drop(c);
+    std::thread::spawn(move || {
+        let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+        while let Ok(m) = ws.read() {
+            let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+            let seq = match v["kind"].as_str() {
+                Some("hello") => 0,
+                Some("snapshot") => {
+                    std::thread::sleep(Duration::from_secs(12));
+                    v["seq"].as_i64().unwrap()
+                }
+                _ => continue,
+            };
+            let ack = json!({"kind": "ack", "seq": seq, "resync": seq == 0});
+            let _ = ws.send(tungstenite::Message::text(ack.to_string()));
+        }
+    });
+    let o = t.sb(&["sync", "--once"]);
+    assert!(o.status.success(), "{} {}", out(&o), err(&o));
 }
 
 #[test]

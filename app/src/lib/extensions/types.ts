@@ -30,6 +30,7 @@ export interface ExtReplace {
   installed: { name: string; version: string; path: string | null } | null;
   data: boolean;
   keepData: boolean;
+  shown?: string;
 }
 
 export interface UiNode {

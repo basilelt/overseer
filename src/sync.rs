@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +17,17 @@ use tungstenite::{HandshakeError, Message, WebSocket};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 const SILENCE: Duration = Duration::from_secs(45);
+const HANDSHAKE: Duration = Duration::from_secs(15);
 const SEND_LIMIT: Duration = Duration::from_secs(30);
+/// Bytes a second that a link is expected to carry: a large frame gets more time. A connection that
+/// ends with one unanswered halves it for the next, so that it gets through a slower link in the end.
+const SEND_RATE: usize = 64 << 10;
+const SLOWEST_RATE: usize = 4 << 10;
+/// What a frame takes to go out from which it counts as large.
+const LARGE: Duration = Duration::from_secs(1);
+const PIECE: usize = 16 << 10;
+/// Bytes of an unfinished message that show that the peer is still answering.
+const PROGRESS: usize = 64 << 10;
 const OUTBOX_FRAMES: i64 = 500;
 const OUTBOX_BYTES: i64 = 16 << 20;
 const CREDS_CHECK: Duration = Duration::from_secs(5);
@@ -26,9 +36,107 @@ use crate::wire::*;
 pub trait Transport {
     fn send(&mut self, v: &Value) -> Result<(), String>;
     fn recv(&mut self, wait: Duration) -> Result<Option<Value>, String>;
+    /// Sends frames that wait for each other: together they get the time that all of them take.
+    fn send_all(&mut self, frames: &[Value]) -> Result<(), String> {
+        frames.iter().try_for_each(|f| self.send(f))
+    }
+
+    /// Whether a good part of a message that is not complete yet came in.
+    fn progress(&mut self) -> bool {
+        false
+    }
+
+    /// How long the peer may need, more than usual, to get what it has not answered yet: `send`
+    /// returns while much of a large frame still waits in the buffers of the system.
+    fn owed(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn expect_rate(&mut self, _bytes_a_second: usize) {}
 }
 
-pub struct Ws(WebSocket<TcpStream>);
+/// Limits a whole exchange: a timeout of the socket only limits each read or write, and starts
+/// again with every byte.
+struct Paced {
+    sock: TcpStream,
+    until: Instant,
+    got: usize,
+}
+
+impl Paced {
+    fn left(&self) -> std::io::Result<Duration> {
+        match self.until.saturating_duration_since(Instant::now()) {
+            Duration::ZERO => Err(ErrorKind::TimedOut.into()),
+            left => Ok(left),
+        }
+    }
+}
+
+/// Writes in pieces: macOS starts the timeout of a socket again each time some room comes free, so
+/// one long write could go on far past its limit.
+fn in_pieces(
+    b: &[u8],
+    until: Instant,
+    mut write: impl FnMut(&[u8], Duration) -> std::io::Result<usize>,
+) -> std::io::Result<usize> {
+    let mut done = 0;
+    while done < b.len() {
+        let left = until.saturating_duration_since(Instant::now());
+        let piece = &b[done..b.len().min(done + PIECE)];
+        let r = match left {
+            Duration::ZERO => Err(ErrorKind::TimedOut.into()),
+            // On Windows a socket is of no use after a timeout, so there it has to be the last one.
+            _ if cfg!(windows) => write(piece, left),
+            _ => write(piece, left.min(Duration::from_secs(1))),
+        };
+        match r {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(e) if cfg!(unix) && e.kind() == ErrorKind::WouldBlock => {}
+            Err(e) if done == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(done)
+}
+
+impl Read for Paced {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        // It fails on a closed socket, which the read then reports.
+        let _ = self.sock.set_read_timeout(Some(self.left()?));
+        let n = self.sock.read(b)?;
+        self.got += n;
+        Ok(n)
+    }
+}
+
+impl Write for Paced {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        in_pieces(b, self.until, |piece, wait| {
+            let _ = self.sock.set_write_timeout(Some(wait));
+            self.sock.write(piece)
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sock.flush()
+    }
+}
+
+pub struct Ws {
+    ws: WebSocket<Paced>,
+    limit: Duration,
+    rate: usize,
+    sent_by: Instant,
+    owed: Duration,
+}
+
+impl Ws {
+    fn answered(&mut self) {
+        self.ws.get_mut().got = 0;
+        self.owed = self.sent_by.saturating_duration_since(Instant::now());
+    }
+}
 
 pub(crate) fn endpoint(api: &str) -> Result<(String, SocketAddr), String> {
     let base = api
@@ -111,23 +219,25 @@ fn print_notice(frame: &Value) {
 
 impl Ws {
     pub fn connect(api: &str, station: &str, token: &str) -> Result<Ws, String> {
-        Ws::connect_within(api, station, token, SEND_LIMIT)
+        Ws::connect_within(api, station, token, SEND_LIMIT, SEND_RATE)
     }
 
     fn connect_within(
         api: &str,
         station: &str,
         token: &str,
-        send_limit: Duration,
+        limit: Duration,
+        rate: usize,
     ) -> Result<Ws, String> {
         let (base, sa) = endpoint(api)?;
         let addr = sa.to_string();
         let sock = TcpStream::connect_timeout(&sa, Duration::from_secs(5))
             .map_err(|e| format!("{addr}: {e}"))?;
-        sock.set_read_timeout(Some(Duration::from_secs(10)))
-            .map_err(|e| e.to_string())?;
-        sock.set_write_timeout(Some(send_limit))
-            .map_err(|e| e.to_string())?;
+        let sock = Paced {
+            sock,
+            until: Instant::now() + limit.min(HANDSHAKE),
+            got: 0,
+        };
         let mut req = format!("ws://{base}/v1/stations/{station}/sync")
             .into_client_request()
             .map_err(|e| e.to_string())?;
@@ -138,9 +248,21 @@ impl Ws {
                 .map_err(|_| "invalid token")?,
         );
         match tungstenite::client(req, sock) {
-            Ok((ws, _)) => Ok(Ws(ws)),
+            Ok((ws, _)) => Ok(Ws {
+                ws,
+                limit,
+                rate,
+                sent_by: Instant::now(),
+                owed: Duration::ZERO,
+            }),
             Err(HandshakeError::Failure(tungstenite::Error::Http(r))) => {
                 Err(format!("api refused the station: HTTP {}", r.status()))
+            }
+            Err(HandshakeError::Interrupted(_)) => Err(format!("{addr}: timed out")),
+            Err(HandshakeError::Failure(tungstenite::Error::Io(e)))
+                if e.kind() == ErrorKind::TimedOut =>
+            {
+                Err(format!("{addr}: timed out"))
             }
             Err(e) => Err(e.to_string()),
         }
@@ -149,26 +271,38 @@ impl Ws {
 
 impl Transport for Ws {
     fn send(&mut self, v: &Value) -> Result<(), String> {
-        self.0
-            .send(Message::text(v.to_string()))
-            .map_err(|e| e.to_string())
+        self.send_all(std::slice::from_ref(v))
+    }
+
+    fn send_all(&mut self, frames: &[Value]) -> Result<(), String> {
+        let mut by = self.sent_by.max(Instant::now());
+        for v in frames {
+            let text = v.to_string();
+            let takes = Duration::from_secs_f64(text.len() as f64 / self.rate as f64);
+            by += takes;
+            self.sent_by = by;
+            self.owed += takes;
+            self.ws.get_mut().until = by + self.limit;
+            self.ws
+                .send(Message::text(text))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     fn recv(&mut self, wait: Duration) -> Result<Option<Value>, String> {
-        let _ = self
-            .0
-            .get_mut()
-            .set_read_timeout(Some(wait.max(Duration::from_millis(10))));
-        match self.0.read() {
-            Ok(Message::Text(t)) => Ok(serde_json::from_str(t.as_str()).ok()),
+        self.ws.get_mut().until = Instant::now() + wait.max(Duration::from_millis(10));
+        match self.ws.read() {
+            Ok(Message::Text(t)) => {
+                self.answered();
+                Ok(serde_json::from_str(t.as_str()).ok())
+            }
             Ok(Message::Close(_)) => Err("api closed the connection".into()),
             Ok(_) => Ok(None),
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock
-                        | std::io::ErrorKind::TimedOut
-                        | std::io::ErrorKind::Interrupted
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
                 ) =>
             {
                 Ok(None)
@@ -176,11 +310,28 @@ impl Transport for Ws {
             Err(e) => Err(e.to_string()),
         }
     }
+
+    fn progress(&mut self) -> bool {
+        let yes = self.ws.get_ref().got >= PROGRESS;
+        if yes {
+            self.answered();
+        }
+        yes
+    }
+
+    fn owed(&self) -> Duration {
+        self.owed
+    }
+
+    fn expect_rate(&mut self, bytes_a_second: usize) {
+        self.rate = bytes_a_second;
+    }
 }
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sync_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_outbox (seq INTEGER PRIMARY KEY, frame TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sync_marks (seq INTEGER PRIMARY KEY, mark INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_pushed (id TEXT PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sync_commands (
   id TEXT PRIMARY KEY,
@@ -199,6 +350,7 @@ pub struct Client {
     result_acks: bool,
     answers: bool,
     heard: Instant,
+    rate: usize,
     policy: Value,
     /// The API and station of this connection, saved once they have this station's lines.
     to: Cell<Option<i64>>,
@@ -305,6 +457,7 @@ impl Client {
             result_acks: false,
             answers: false,
             heard: Instant::now(),
+            rate: SEND_RATE,
             policy: json!({}),
             to: Cell::new(None),
         };
@@ -355,6 +508,40 @@ impl Client {
         self.conn.is_some()
     }
 
+    /// A random number for an update. The API gives back the one of the last update it applied: when
+    /// it is not ours, this folder went back to an older copy and used that seq again.
+    fn mark(&self, seq: i64) -> Result<i64, String> {
+        let mut b = [0u8; 8];
+        crate::sys::random(&mut b).map_err(|e| e.to_string())?;
+        let mark = (u64::from_ne_bytes(b) >> 11) as i64;
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO sync_marks (seq, mark) VALUES (?1, ?2)",
+                params![seq, mark],
+            )
+            .and_then(|_| {
+                self.db.execute(
+                    "DELETE FROM sync_marks WHERE seq <= ?1 AND seq != ?2",
+                    params![seq - OUTBOX_FRAMES, self.acked()],
+                )
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(mark)
+    }
+
+    fn is_ours(&self, seq: i64, mark: &Value) -> bool {
+        let Some(mark) = mark.as_i64() else {
+            return true;
+        };
+        self.db
+            .query_row(
+                "SELECT 1 FROM sync_marks WHERE seq = ?1 AND mark = ?2",
+                [seq, mark],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+
     pub fn stage(&self, lines: &[Value]) -> Result<Option<i64>, String> {
         let pushed: BTreeMap<String, String> = self
             .db
@@ -374,8 +561,9 @@ impl Client {
             return Ok(None);
         }
         let seq = self.meta("next_seq", 1);
-        let frame = json!({ "kind": FRAME_DELTA, "seq": seq, "upsert": upsert });
         let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mark = self.mark(seq)?;
+        let frame = json!({ "kind": FRAME_DELTA, "seq": seq, MARK: mark, "upsert": upsert });
         let run = || -> rusqlite::Result<()> {
             tx.execute(
                 "INSERT INTO sync_outbox (seq, frame) VALUES (?1, ?2)",
@@ -439,10 +627,11 @@ impl Client {
         self.db
             .execute("DELETE FROM sync_outbox", [])
             .map_err(|e| e.to_string())?;
+        let mark = self.mark(next)?;
         self.set_meta("next_seq", next + 1)?;
         self.snapshot_unacked.set(Some(next));
         Ok(vec![
-            json!({ "kind": FRAME_SNAPSHOT, "seq": next, "lines": lines }),
+            json!({ "kind": FRAME_SNAPSHOT, "seq": next, MARK: mark, "lines": lines }),
         ])
     }
 
@@ -456,6 +645,10 @@ impl Client {
         self.set_meta("acked", seq)?;
         self.db
             .execute("DELETE FROM sync_outbox WHERE seq <= ?1", [seq])
+            .and_then(|_| {
+                self.db
+                    .execute("DELETE FROM sync_marks WHERE seq < ?1", [seq])
+            })
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
@@ -576,14 +769,29 @@ impl Client {
     fn io<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let r = f(self);
         if r.is_err() {
+            if let Some(owed) = self.conn.as_ref().map(|t| t.owed()) {
+                self.gave_up(owed);
+            }
             self.disconnect();
         }
         r
     }
 
+    /// A connection ended with this much owed: whether the link was too slow for it.
+    fn gave_up(&mut self, owed: Duration) {
+        if owed >= LARGE && self.heard.elapsed() >= owed {
+            self.rate = (self.rate / 2).max(SLOWEST_RATE);
+        }
+    }
+
+    fn dial(&mut self, api: &str, token: &str, version: &str, now_ms: i64) -> Result<(), String> {
+        let ws = Ws::connect_within(api, &self.station, token, SEND_LIMIT, self.rate)?;
+        self.connect_to(api, Box::new(ws), version, now_ms)
+    }
+
     fn send_all(&mut self, frames: &[Value]) -> Result<(), String> {
         let t = self.conn.as_mut().ok_or("not connected")?;
-        frames.iter().try_for_each(|f| t.send(f))
+        t.send_all(frames)
     }
 
     fn holds_link(&self) -> bool {
@@ -613,6 +821,7 @@ impl Client {
 
     fn leave(&mut self, station: &str) {
         self.disconnect();
+        self.rate = SEND_RATE;
         self.station = station.into();
     }
 
@@ -655,14 +864,18 @@ impl Client {
         };
         print_notice(&ack);
         let other = self.to.get().is_some_and(|to| self.meta(PEER, 0) != to);
-        let resync = other || ack[FRAME_RESYNC] == true;
         let seq = ack["seq"].as_i64().unwrap_or(0);
+        let resync = other || ack[FRAME_RESYNC] == true || !self.is_ours(seq, &ack[MARK]);
         // The acks of the last connection may have been lost with it.
         if !resync && seq > self.acked() && seq < self.meta("next_seq", 1) {
             self.on_ack(seq)?;
         }
         let frames = self.frames_after(seq, resync)?;
-        frames.iter().try_for_each(|f| t.send(f))?;
+        self.heard = Instant::now();
+        if let Err(e) = t.send_all(&frames) {
+            self.gave_up(t.owed());
+            return Err(e);
+        }
         self.result_acks = ack[RESULT_ACKS] == true;
         self.answers = self.result_acks;
         self.heard = Instant::now();
@@ -740,13 +953,18 @@ impl Client {
                         c.heard = Instant::now();
                         c.answers |= v["kind"] == FRAME_STATIONS;
                         let replies = c.handle(&v, now_ms)?;
+                        if c.rate != SEND_RATE && c.unacked() == 0 {
+                            c.rate = SEND_RATE;
+                            c.conn.iter_mut().for_each(|t| t.expect_rate(SEND_RATE));
+                        }
                         c.send_all(&replies)?;
                         if v["kind"] == FRAME_COMMAND || Instant::now() >= deadline + HEARTBEAT {
                             return Ok(());
                         }
                     }
+                    None if t.progress() => c.heard = Instant::now(),
                     // Every heartbeat gets an answer, except from an api that never sent one.
-                    None if asked && c.answers && c.heard.elapsed() >= SILENCE => {
+                    None if asked && c.answers && c.heard.elapsed() >= SILENCE + t.owed() => {
                         return Err("the api stopped answering".into())
                     }
                     None if Instant::now() >= deadline => return Ok(()),
@@ -980,6 +1198,10 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
     };
     let version = env!("CARGO_PKG_VERSION");
     let mut backoff = Duration::from_secs(1);
+    if once {
+        // It has no second try.
+        client.rate = SLOWEST_RATE;
+    }
     loop {
         match creds(&state) {
             Some(new) if new != link => {
@@ -1016,9 +1238,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
         }
         let lines = scanned.as_deref().unwrap_or_default();
         if !client.connected() {
-            let r = Ws::connect(&link.api, &station, &link.token)
-                .and_then(|ws| client.connect_to(&link.api, Box::new(ws), version, ctx.now_ms));
-            if let Err(e) = r {
+            if let Err(e) = client.dial(&link.api, &link.token, version, ctx.now_ms) {
                 client.unreachable();
                 complain!("overseer: sync: {e}");
             }
@@ -1039,7 +1259,8 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             if !crate::inbox::process(&Ctx::from_env(&System)).is_empty() {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
             }
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let owed = client.conn.as_ref().map_or(Duration::ZERO, |t| t.owed());
+            let deadline = Instant::now() + owed + Duration::from_secs(10);
             let behind = |c: &Client| c.unacked() > 0 || !c.results().is_empty();
             while client.connected() && behind(&client) && Instant::now() < deadline {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
@@ -1582,11 +1803,368 @@ mod tests {
             let _ = wait.recv();
             drop(ws);
         });
-        let mut ws = Ws::connect_within(&api, "vm", "t", Duration::from_millis(100)).unwrap();
+        let mut ws = Ws::connect_within(&api, "vm", "t", HANDSHAKE, usize::MAX).unwrap();
+        ws.limit = Duration::from_millis(100);
         let big = json!("x".repeat(1 << 20));
         assert!((0..64).any(|_| ws.send(&big).is_err()));
         drop(stop);
         peer.join().unwrap();
+    }
+
+    fn stays(mut s: TcpStream) {
+        let _ = s.read(&mut [0u8; 1]);
+        std::thread::sleep(Duration::from_secs(5));
+    }
+
+    fn ws_with(peer: impl FnOnce(TcpStream) + Send + 'static, limit: Duration) -> Ws {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            peer(ws.get_ref().try_clone().unwrap());
+        });
+        let mut ws = Ws::connect_within(&api, "vm", "t", HANDSHAKE, usize::MAX).unwrap();
+        ws.limit = limit;
+        ws
+    }
+
+    #[test]
+    fn a_peer_that_reads_very_slowly_does_not_hold_up_the_station() {
+        let reads = |mut s: TcpStream| {
+            let mut b = vec![0u8; 256 << 10];
+            while s.read(&mut b).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let mut ws = ws_with(reads, Duration::from_millis(300));
+        assert!(ws.send(&json!("x".repeat(24 << 20))).is_err());
+        let frames = vec![json!("x".repeat(1 << 20)); 24];
+        let mut ws = ws_with(reads, Duration::from_millis(300));
+        let started = Instant::now();
+        assert!(ws.send_all(&frames).is_err(), "many frames");
+        let until = ws.ws.get_ref().until;
+        assert!(until < started + Duration::from_millis(350), "one limit");
+    }
+
+    #[test]
+    fn a_handshake_that_comes_byte_by_byte_does_not_hold_up_the_station() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            let _ = s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nX: ");
+            while s.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let limit = Duration::from_millis(200);
+        let e = Ws::connect_within(&api, "vm", "t", limit, usize::MAX).err();
+        assert!(e.as_ref().is_some_and(|e| e.contains("timed out")), "{e:?}");
+    }
+
+    #[test]
+    fn a_large_frame_gets_more_time_than_a_small_one() {
+        let reads = |mut s: TcpStream| {
+            let mut b = vec![0u8; 1 << 20];
+            while s.read(&mut b).is_ok_and(|n| n > 0) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut ws = ws_with(reads, Duration::from_millis(1));
+        ws.rate = 1 << 20;
+        ws.send(&json!("x".repeat(24 << 20))).unwrap();
+    }
+
+    #[test]
+    fn a_write_checks_its_time_limit_between_short_pieces() {
+        let b = vec![0u8; 100 << 10];
+        let later = Instant::now() + SEND_LIMIT;
+        let mut sizes = vec![];
+        let all = in_pieces(&b, later, |p, wait| {
+            assert!(cfg!(windows) || wait <= Duration::from_secs(1));
+            sizes.push(p.len());
+            Ok(p.len())
+        });
+        assert_eq!(all.unwrap(), b.len());
+        assert!(sizes.iter().all(|n| *n <= PIECE));
+
+        let soon = Instant::now() + Duration::from_millis(50);
+        let some = in_pieces(&b, soon, |_, _| {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(1)
+        });
+        assert!((1..100).contains(&some.unwrap()));
+        let none = in_pieces(&b, soon, |p, _| Ok(p.len()));
+        assert_eq!(none.unwrap_err().kind(), ErrorKind::TimedOut);
+        let broken = in_pieces(&b, later, |_, _| Err(ErrorKind::BrokenPipe.into()));
+        assert_eq!(broken.unwrap_err().kind(), ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn an_api_gets_the_time_that_a_large_frame_takes_before_it_counts_as_silent() {
+        let d = dir("drains");
+        for (size, ok) in [(60 << 10, true), (10, false)] {
+            let mut ws = ws_with(stays, SEND_LIMIT);
+            ws.rate = 1 << 10;
+            ws.send(&json!("x".repeat(size))).unwrap();
+            let mut c = Client::open(&d, "vm").unwrap();
+            c.conn = Some(Box::new(ws));
+            c.answers = true;
+            c.heard = Instant::now().checked_sub(SILENCE).unwrap();
+            c.heard -= Duration::from_secs(5);
+            let beat = Some(c.heartbeat(&[]));
+            assert_eq!(c.pump(Duration::ZERO, beat, 0).is_ok(), ok, "{size}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_answer_leaves_only_what_is_still_on_its_way() {
+        let says_hi = |mut s: TcpStream| {
+            let _ = s.write_all(&[0x81, 2, b'1', b'2']);
+            stays(s);
+        };
+        let mut ws = ws_with(says_hi, SEND_LIMIT);
+        ws.owed = Duration::from_secs(500);
+        ws.sent_by = Instant::now() + Duration::from_secs(60);
+        assert_eq!(ws.recv(Duration::from_secs(5)), Ok(Some(json!(12))));
+        let left = ws.owed().as_secs();
+        assert!((50..=60).contains(&left), "{left}");
+    }
+
+    #[test]
+    fn frames_that_wait_for_each_other_get_the_time_of_all() {
+        let mut ws = ws_with(stays, SEND_LIMIT);
+        ws.rate = 1 << 10;
+        let start = Instant::now();
+        for _ in 0..3 {
+            ws.send(&json!("x".repeat(10 << 10))).unwrap();
+        }
+        assert!(ws.sent_by >= start + Duration::from_secs(30));
+        assert!(ws.ws.get_ref().until >= ws.sent_by + SEND_LIMIT);
+    }
+
+    fn api_that_acks() -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            while let Ok(m) = ws.read() {
+                let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
+                let seq = v["seq"].as_i64().unwrap_or(0);
+                let ack = json!({ "kind": "ack", "seq": seq, "resync": seq == 0 });
+                let _ = ws.send(Message::text(ack.to_string()));
+            }
+        });
+        api
+    }
+
+    #[test]
+    fn a_link_that_is_too_slow_for_a_frame_gets_more_time_until_all_went_through() {
+        struct Stuck(Duration);
+        impl Transport for Stuck {
+            fn send(&mut self, _: &Value) -> Result<(), String> {
+                Err("timed out".into())
+            }
+            fn recv(&mut self, _: Duration) -> Result<Option<Value>, String> {
+                Ok(None)
+            }
+            fn owed(&self) -> Duration {
+                self.0
+            }
+        }
+        let d = dir("slower");
+        let mut c = Client::open(&d, "vm").unwrap();
+        let fail = |c: &mut Client, owed: u64, after: u64| {
+            c.heard = Instant::now()
+                .checked_sub(Duration::from_secs(after))
+                .unwrap();
+            c.conn = Some(Box::new(Stuck(Duration::from_secs(owed))));
+            c.pump(Duration::ZERO, Some(json!({})), 0).unwrap_err();
+            c.rate
+        };
+        assert_eq!(fail(&mut c, 0, 60), SEND_RATE, "nothing large was sent");
+        assert_eq!(fail(&mut c, 20, 5), SEND_RATE, "it had time left");
+        assert!(c.dial("http://127.0.0.1:1", "t", "v", 0).is_err());
+        assert_eq!(c.rate, SEND_RATE, "nothing was sent at all");
+        assert_eq!(fail(&mut c, 20, 60), SEND_RATE / 2);
+        for _ in 0..20 {
+            fail(&mut c, 20, 60);
+        }
+        assert_eq!(c.rate, SLOWEST_RATE);
+        let f = Fake::default();
+        f.incoming.borrow_mut().push_back(json!({ "kind": "x" }));
+        c.stage(&[line("a", "idle")]).unwrap();
+        c.conn = Some(Box::new(f));
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        assert_eq!(c.rate, SLOWEST_RATE, "an answer, but not all is acked");
+        c.conn = None;
+
+        let mut big = line("a", "active");
+        big["title"] = json!("x".repeat(40 << 10));
+        c.stage(&[big]).unwrap();
+        c.dial(&api_that_acks(), "t", "v", 0).unwrap();
+        let owed = |c: &Client| c.conn.as_ref().unwrap().owed().as_secs();
+        assert!(owed(&c) >= 10, "{}", owed(&c));
+        while c.unacked() > 0 {
+            c.pump(Duration::from_millis(20), None, 0).unwrap();
+        }
+        assert_eq!(c.rate, SEND_RATE);
+        c.conn.as_mut().unwrap().recv(Duration::ZERO).unwrap();
+        let before = c.conn.as_ref().unwrap().owed();
+        c.send_all(&[json!({ "kind": "x", "x": "x".repeat(64 << 10) })])
+            .unwrap();
+        let more = c.conn.as_ref().unwrap().owed() - before;
+        assert!(more < Duration::from_secs(2), "{more:?}");
+        c.rate = SLOWEST_RATE;
+        c.leave("vm");
+        assert_eq!(c.rate, SEND_RATE, "another api");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_frame_that_does_not_go_out_while_connecting_slows_the_next_connection() {
+        struct Half(Fake, Duration, Duration);
+        impl Transport for Half {
+            fn send(&mut self, v: &Value) -> Result<(), String> {
+                match v["kind"] == FRAME_HELLO {
+                    true => self.0.send(v),
+                    false => {
+                        std::thread::sleep(self.1);
+                        Err("timed out".into())
+                    }
+                }
+            }
+            fn recv(&mut self, wait: Duration) -> Result<Option<Value>, String> {
+                self.0.recv(wait)
+            }
+            fn owed(&self) -> Duration {
+                self.2
+            }
+        }
+        let d = dir("half");
+        let mut c = Client::open(&d, "vm").unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        let f = Fake::default();
+        let ack = json!({ "kind": "ack", "seq": 0, "resync": true });
+        f.incoming.borrow_mut().push_back(ack.clone());
+        let t = Box::new(Half(f.clone(), LARGE, LARGE));
+        assert!(c.connect(t, "t", 0).is_err());
+        assert_eq!(c.rate, SEND_RATE / 2);
+        c.heard = Instant::now().checked_sub(SILENCE).unwrap();
+        f.incoming.borrow_mut().push_back(ack);
+        let t = Box::new(Half(f, Duration::ZERO, LARGE * 20));
+        assert!(c.connect(t, "t", 0).is_err());
+        assert_eq!(c.rate, SEND_RATE / 2, "it failed at once");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_large_message_that_is_still_coming_counts_as_an_answer() {
+        let sends = |bytes: usize| {
+            move |mut s: TcpStream| {
+                let head = [&[0x81, 0x7f][..], &(1u64 << 20).to_be_bytes()].concat();
+                let _ = s.write_all(&head);
+                let _ = s.write_all(&vec![b'x'; bytes]);
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        };
+        let d = dir("comes");
+        for (bytes, ok) in [(2 * PROGRESS, true), (10, false)] {
+            let mut c = Client::open(&d, "vm").unwrap();
+            c.conn = Some(Box::new(ws_with(sends(bytes), SEND_LIMIT)));
+            c.answers = true;
+            c.heard = Instant::now().checked_sub(SILENCE).unwrap();
+            let beat = Some(c.heartbeat(&[]));
+            let r = c.pump(Duration::from_millis(300), beat, 0);
+            assert_eq!(r.is_ok(), ok, "{bytes}: {r:?}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_message_that_comes_byte_by_byte_does_not_hold_up_the_station() {
+        let drips = |mut s: TcpStream| {
+            let _ = s.write_all(&[0x81, 0x7e, 0x10, 0x00]);
+            while s.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut ws = ws_with(drips, SEND_LIMIT);
+        let started = Instant::now();
+        assert_eq!(ws.recv(Duration::from_millis(200)), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!ws.progress(), "a few bytes are not an answer");
+    }
+
+    #[test]
+    fn every_update_has_a_mark_and_only_those_the_api_may_name_are_kept() {
+        let d = dir("marks");
+        let c = Client::open(&d, "vm").unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        let snap = c.frames_after(0, true).unwrap().remove(0);
+        let seq = snap["seq"].as_i64().unwrap();
+        assert!(snap["mark"].is_i64() && c.is_ours(seq, &snap["mark"]));
+        assert!(!c.is_ours(seq, &json!(snap["mark"].as_i64().unwrap() ^ 1)));
+        c.on_ack(seq).unwrap();
+        for i in 0..OUTBOX_FRAMES + 20 {
+            c.stage(&[line("a", &i.to_string())]).unwrap();
+        }
+        assert!(c.is_ours(seq, &snap["mark"]), "the last one acked");
+        let kept = || -> i64 {
+            let n = "SELECT count(*) FROM sync_marks";
+            c.db.query_row(n, [], |r| r.get(0)).unwrap()
+        };
+        assert!(kept() <= OUTBOX_FRAMES + 1, "{}", kept());
+        c.on_ack(c.meta("next_seq", 1) - 1).unwrap();
+        assert_eq!(kept(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_folder_that_went_back_to_an_older_copy_sends_everything() {
+        let d = dir("rollback");
+        let c = Client::open(&d, "vm").unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        c.on_ack(1).unwrap();
+        let (db, old) = (d.join(crate::paths::SYNC_DB), d.join("old.db"));
+        c.db.execute("VACUUM INTO ?1", [old.to_str().unwrap()])
+            .unwrap();
+        let last = |c: &Client| -> Value {
+            let f = "SELECT frame FROM sync_outbox ORDER BY seq DESC LIMIT 1";
+            let f: String = c.db.query_row(f, [], |r| r.get(0)).unwrap();
+            serde_json::from_str(&f).unwrap()
+        };
+        c.stage(&[line("b", "active")]).unwrap();
+        let applied = last(&c);
+        c.on_ack(2).unwrap();
+        drop(c);
+        let ack = |mark: &Value| {
+            let f = Fake::default();
+            let ack = json!({ "kind": "ack", "seq": 2, "resync": false, "mark": mark });
+            f.incoming.borrow_mut().push_back(ack);
+            f
+        };
+        let mut c = Client::open(&d, "vm").unwrap();
+        let f = ack(&applied["mark"]);
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        assert_eq!(snapshots(&f), 0, "the same folder");
+        drop(c);
+        let _ = std::fs::remove_file(d.join("sync.db-wal"));
+        std::fs::rename(&old, &db).unwrap();
+        let mut c = Client::open(&d, "vm").unwrap();
+        for id in ["c", "d", "e"] {
+            c.stage(&[line(id, "active")]).unwrap();
+        }
+        let f = ack(&Value::Null);
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        assert_eq!(snapshots(&f), 0, "an api without marks");
+        c.on_ack(1).unwrap();
+        c.stage(&[line("f", "active")]).unwrap();
+        let f = ack(&applied["mark"]);
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        assert_eq!(snapshots(&f), 1);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

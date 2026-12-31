@@ -156,6 +156,14 @@ impl App {
                     "kind": FRAME_ACK, "seq": last, FRAME_RESYNC: last == 0 || theirs > last,
                     RESULT_ACKS: true,
                 });
+                let mark = db.query_row(
+                    "SELECT mark FROM station_marks WHERE station_id = ?1 AND seq = ?2",
+                    params![station, last],
+                    |r| r.get::<_, i64>(0),
+                );
+                if let Ok(mark) = mark {
+                    hello_ack[MARK] = json!(mark);
+                }
                 if let Some(n) = owner_notice(db, station, &v) {
                     hello_ack["notice"] = json!(n);
                 }
@@ -170,7 +178,9 @@ impl App {
             }
             Some(FRAME_SNAPSHOT) => match v["seq"].as_i64().filter(|s| *s >= 1) {
                 Some(seq) => {
-                    if let Some(notice) = self.apply(db, station, seq, &v["lines"], &Value::Null) {
+                    if let Some(notice) =
+                        self.apply(db, station, (seq, &v[MARK]), &v["lines"], &Value::Null)
+                    {
                         vec![ack_noting(seq, false, notice)]
                     } else {
                         let out = vec![ack(last, true)];
@@ -183,7 +193,9 @@ impl App {
             Some(FRAME_DELTA) => match v["seq"].as_i64() {
                 Some(seq) if seq <= last => vec![ack(last, false)],
                 Some(seq) if seq == last + 1 => {
-                    if let Some(notice) = self.apply(db, station, seq, &v["upsert"], &v["remove"]) {
+                    if let Some(notice) =
+                        self.apply(db, station, (seq, &v[MARK]), &v["upsert"], &v["remove"])
+                    {
                         vec![ack_noting(seq, false, notice)]
                     } else {
                         vec![ack(last, true)]
@@ -267,7 +279,7 @@ impl App {
         &self,
         db: &Connection,
         station: &str,
-        seq: i64,
+        (seq, mark): (i64, &Value),
         upsert: &Value,
         remove: &Value,
     ) -> Option<Option<String>> {
@@ -295,6 +307,13 @@ impl App {
                 "UPDATE stations SET last_seq = ?2 WHERE id = ?1",
                 params![station, seq],
             )?;
+            match mark.as_i64() {
+                Some(mark) => tx.execute(
+                    "INSERT OR REPLACE INTO station_marks (station_id, seq, mark) VALUES (?1, ?2, ?3)",
+                    params![station, seq, mark],
+                )?,
+                None => tx.execute("DELETE FROM station_marks WHERE station_id = ?1", [station])?,
+            };
             tx.commit()?;
             Ok(skipped)
         };
