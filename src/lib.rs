@@ -1193,6 +1193,40 @@ pub fn session_at_exit(t: &term::Info) -> Option<(String, String)> {
     Some((pick.session_id.clone(), pick.resume_command.clone()))
 }
 
+/// What the daemon saw one agent process show: the line it was started with (empty when it already
+/// ran before the daemon did), the last one, and since when.
+#[derive(Clone, Debug, PartialEq)]
+struct Shown {
+    first: String,
+    last: String,
+    since_ms: i64,
+}
+
+static SHOWN: std::sync::Mutex<Option<HashMap<u32, Shown>>> = std::sync::Mutex::new(None);
+
+impl Shown {
+    fn next(before: Option<&Shown>, watched: bool, line: &str, now_ms: i64) -> Shown {
+        match before {
+            Some(b) if b.last == line => b.clone(),
+            Some(b) => Shown {
+                first: b.first.clone(),
+                last: line.into(),
+                since_ms: now_ms,
+            },
+            None => Shown {
+                first: if watched { line.into() } else { String::new() },
+                last: line.into(),
+                since_ms: now_ms,
+            },
+        }
+    }
+}
+
+fn started_before(first_seen_ms: Option<i64>, ms: i64) -> bool {
+    const SCAN_MS: i64 = 5000;
+    first_seen_ms.is_some_and(|at| at + SCAN_MS < ms)
+}
+
 type UpsertKey = (PathBuf, u64, &'static str, String);
 type Upsert = (u64, String, Vec<String>);
 type Upserted = HashMap<UpsertKey, Upsert>;
@@ -1500,6 +1534,12 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
     let limited = tasks::limited_places(&reg).map_err(|(_, e)| e)?;
+    let (watched, shown) = SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map_or((false, HashMap::new()), |m| (true, m.clone()));
+    let mut showing = HashMap::new();
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
@@ -1587,12 +1627,49 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .then(|| snap.get(&l.session_id))
             .flatten();
         let term = l.term_id.as_deref().and_then(term::get);
-        // A session opened in the terminal of another one keeps the arguments it was started with.
-        let opened = term.as_ref().is_some_and(|t| {
-            let new = |id: &String| t.goes_on(id, marks.first_seen_ms);
-            t.info().agent.is_some() && !marks.id.as_ref().is_none_or(new)
+        let place = term.as_ref().map(|t| t.info()).unwrap_or_default();
+        let here = |l: &String| marks.id.as_ref() == Some(l);
+        let process = pid.filter(|_| alive).and_then(|p| shown.get(&p));
+        // The agent can move to another session in its terminal: a new one (/clear) goes on with
+        // the task, one that was there before was only opened.
+        let before = match process {
+            Some(p) => Some(p.last.clone()),
+            None => place.line_id.clone().filter(|_| place.agent.is_some()),
+        }
+        .filter(|b| !here(b));
+        let task = match &place.task_id {
+            Some(t) => Some(t.clone()),
+            None => before
+                .as_ref()
+                .and_then(|b| tasks::of_line(&reg, b).ok()?)
+                .filter(|t| !t.from_session())
+                .map(|t| t.id),
+        };
+        let opened = task
+            .as_ref()
+            .is_some_and(|t| match (&marks.id, &marks.task_id) {
+                (None, _) => false,
+                (_, Some(own)) if own == t => false,
+                (Some(l), own) => {
+                    let old = || match process {
+                        Some(p) => p.last != *l && started_before(marks.first_seen_ms, p.since_ms),
+                        None => {
+                            watched
+                                && place.agent.is_none()
+                                && started_before(marks.first_seen_ms, ctx.now_ms)
+                        }
+                    };
+                    (own.is_some() || old())
+                        && tasks::get(&reg, t)
+                            .map_or(own.is_some(), |t| t.line_id.as_ref() != Some(l))
+                }
+            });
+        // The arguments of a process are those of the session it was started with.
+        let own_args = marks.launch_args.as_ref().filter(|_| {
+            opened && place.agent.is_some()
+                || process.is_some_and(|p| !here(&p.first))
+                || process.is_none() && !watched && scanner::shared()
         });
-        let own_args = marks.launch_args.as_ref().filter(|_| opened);
         let alive_args = f.alive.as_ref().map(|a| own_args.unwrap_or(&a.1));
         let (id, args) = upsert_once(ctx, &reg, &l, alive_args, fallback, db, &mut upserted)?;
         if alive && (marks.held_pid != 0 || marks.closed) && pid != Some(marks.held_pid as u32) {
@@ -1630,17 +1707,17 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
-        // The agent can move to a new session in its terminal (/clear): the task goes with it.
-        let task = term.filter(|_| !opened).and_then(|t| {
-            let i = t.info();
-            let before = i.line_id.filter(|p| i.agent.is_some() && *p != l.id);
-            i.task_id.or_else(|| {
-                let t = tasks::of_line(&reg, &before?).ok()??;
-                (!t.from_session()).then_some(t.id)
-            })
-        });
-        if task.is_some() && task != marks.task_id {
-            reg.set_mark(&l.id, "task_id", task.as_deref())?;
+        let task = task.filter(|_| !opened);
+        let home = match &task {
+            Some(t) => Some(t.as_str()),
+            None => (alive && marks.task_id.is_none() && scanner::shared()).then_some(""),
+        };
+        if home.is_some() && home != marks.task_id.as_deref() {
+            reg.set_mark(&l.id, "task_id", home)?;
+        }
+        if let Some(p) = pid.filter(|_| alive && scanner::shared()) {
+            let now = Shown::next(process, watched, &l.id, ctx.now_ms);
+            showing.insert(p, now);
         }
         let in_limits = [Some(&l.id), l.term_id.as_ref(), task.as_ref()]
             .into_iter()
@@ -1682,6 +1759,14 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         .map_err(|e| e.to_string())?;
     remember_upserts(upserted);
     remember_trees(wrote);
+    if scanner::shared() {
+        for (pid, was) in shown {
+            if ctx.probe.ppid(pid).is_some() {
+                showing.entry(pid).or_insert(was);
+            }
+        }
+        *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(showing);
+    }
     lines.sort_by_key(|l| -l.last_activity_ms);
     Ok(lines)
 }
@@ -1832,6 +1917,27 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_remembers_the_line_it_started_with_and_since_when_it_shows_the_last() {
+        let shown = |first: &str, last: &str, since_ms| Shown {
+            first: first.into(),
+            last: last.into(),
+            since_ms,
+        };
+        let a = Shown::next(None, true, "a", 10);
+        assert_eq!(a, shown("a", "a", 10));
+        assert_eq!(Shown::next(Some(&a), true, "a", 20), a);
+        assert_eq!(Shown::next(Some(&a), true, "b", 30), shown("a", "b", 30));
+        assert_eq!(
+            Shown::next(None, false, "c", 40),
+            shown("", "c", 40),
+            "it ran before the daemon: its first line is not known"
+        );
+        assert!(started_before(Some(1_000), 10_000));
+        assert!(!started_before(Some(9_000), 10_000), "one scan late");
+        assert!(!started_before(None, 10_000));
+    }
 
     #[cfg(unix)]
     #[test]

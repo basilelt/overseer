@@ -806,7 +806,17 @@ fn a_task_moved_while_its_images_are_published_is_not_approved() {
 
 #[test]
 fn changes_requested_during_an_approval_are_refused_and_stay_pending() {
-    let (app, id, d) = publishing_slowly("proof-changes");
+    changes_requested_during_an_approval("proof-changes", "in_testing");
+}
+
+#[test]
+fn changes_requested_during_the_approval_of_a_working_task_are_refused_too() {
+    changes_requested_during_an_approval("proof-changes-busy", "in_progress");
+}
+
+fn changes_requested_during_an_approval(name: &str, status: &str) {
+    let (app, id, d) = publishing_slowly(name);
+    set_status(&app, &id, status);
     let wt = app.fx.base.join("proj").canonicalize().unwrap();
     let changes = json!({"worktree": wt, "kind": "request_changes", "body": "fix this first"});
     std::thread::scope(|s| {

@@ -324,15 +324,19 @@ fn known_session(
     t: &crate::tasks::Task,
     line: &str,
 ) -> Option<Saved> {
-    let (agent, session, flags) = reg.session_of(line)?;
-    let written = crate::activity::find_transcript(
-        &ctx.claude_dir,
-        &ctx.codex_dir,
-        &ctx.gemini_dir,
-        &agent,
-        &session,
-    );
-    (agent == t.agent && written.is_some()).then(|| Saved {
+    let (agent, sessions, flags) = reg.sessions_of(line)?;
+    let written = |session: &String| {
+        crate::activity::find_transcript(
+            &ctx.claude_dir,
+            &ctx.codex_dir,
+            &ctx.gemini_dir,
+            &agent,
+            session,
+        )
+        .is_some()
+    };
+    let session = sessions.into_iter().find(written)?;
+    (agent == t.agent).then(|| Saved {
         line_id: Some(line.to_string()),
         agent: Some(agent),
         session: Some(session),

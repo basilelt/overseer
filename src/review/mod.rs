@@ -1330,12 +1330,15 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let text = deliver::format(kind, &fmt, body);
     let ids: Vec<String> = items.iter().map(|(t, _)| t.id.clone()).collect();
     let task = task_of(ctx, &tg.worktree);
-    if kind == "request_changes" {
-        if let Some(t) = task
-            .as_ref()
-            .filter(|t| t.status == crate::status::IN_TESTING)
-        {
-            let back = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
+    let busy = match &task {
+        Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
+        _ => None,
+    };
+    if let (Some(t), Some(busy)) = (&task, &busy) {
+        let testing =
+            crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
+        if testing {
+            let back = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
             if let Err((409, e)) = back {
                 return Err((409, e));
             }

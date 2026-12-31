@@ -1575,7 +1575,20 @@ fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
     Ok(key)
 }
 
+/// The agent already has the text by then, so a status changed meanwhile is kept, not refused.
+fn moved_while_told(reg: &Registry, before: &Task) -> Option<Task> {
+    let now = get(reg, &before.id).ok()?;
+    let moved = moved_during_review(before, &now) && now.status != status::IN_PROGRESS;
+    moved.then_some(now)
+}
+
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
+    let busy = crate::proof::approving(id)?;
+    review_with(ctx, id, b, &busy)
+}
+
+/// The review itself, for a caller that already holds the task's review.
+pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approving) -> Res<Value> {
     let action = pick(b, "action", &["approve", "reject", "commit"], "")?;
     if action.is_empty() {
         return Err(bad("action required"));
@@ -1584,7 +1597,6 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let _busy = crate::proof::approving(id)?;
     let _active = crate::deliver::active()?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
@@ -1632,7 +1644,13 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 before = t.clone();
                 let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
-                told = Some(tell_once(term, id, &text)?);
+                let key = tell_once(term, id, &text)?;
+                if let Some(now) = moved_while_told(&reg, &before) {
+                    crate::typed::remove(&key);
+                    out["task"] = now.to_json(&ctx.config.station_id);
+                    return Ok(out);
+                }
+                told = Some(key);
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1641,7 +1659,13 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
                 if let Some(m) = m {
-                    told = Some(tell_once(term, id, m)?);
+                    let key = tell_once(term, id, m)?;
+                    if let Some(now) = moved_while_told(&reg, &before) {
+                        crate::typed::remove(&key);
+                        out["task"] = now.to_json(&ctx.config.station_id);
+                        return Ok(out);
+                    }
+                    told = Some(key);
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -2049,6 +2073,38 @@ mod tests {
             .0,
             404
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_changed_while_the_agent_is_told_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-told-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        let mut t = Task {
+            id: "K".into(),
+            title: "Job".into(),
+            project: dir.to_string_lossy().into_owned(),
+            status: status::IN_TESTING.into(),
+            agent: "claude".into(),
+            ..Default::default()
+        };
+        insert(&reg, &mut t, "st").unwrap();
+        let before = t.clone();
+        let mut to = |s: &str| {
+            t.status = s.into();
+            store(&reg, &mut t, "st").unwrap();
+            moved_while_told(&reg, &before).map(|t| t.status)
+        };
+        assert_eq!(to(status::IN_TESTING), None);
+        assert_eq!(to(status::IN_PROGRESS), None, "the agent took the text");
+        assert_eq!(to(PENDING).as_deref(), Some(PENDING));
+        assert_eq!(to(COMPLETED).as_deref(), Some(COMPLETED));
+        drop(reg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
