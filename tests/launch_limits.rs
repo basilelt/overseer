@@ -572,10 +572,9 @@ fn a_change_of_the_settings_does_not_widen_the_children_of_an_agent_already_runn
     );
     let c = cmd(
         &app,
-        &started(&app, &id(&root), "claude")["termId"]
+        started(&app, &id(&root), "claude")["termId"]
             .as_str()
-            .unwrap()
-            .to_string(),
+            .unwrap(),
     );
     assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
 }
