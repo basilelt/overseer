@@ -131,9 +131,29 @@ pub fn no_tool_running(
 struct Cell {
     c: char,
     dim: bool,
+    inverse: bool,
 }
 
-pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
+/// What tells a hint from typed text on a drawn screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Look {
+    pub dim: bool,
+    pub inverse: bool,
+}
+
+impl Look {
+    pub const PLAIN: Look = Look {
+        dim: false,
+        inverse: false,
+    };
+
+    pub fn sgr(&mut self, params: &str) {
+        sgr_dim(params, &mut self.dim);
+        sgr_inverse(params, &mut self.inverse);
+    }
+}
+
+fn sgr_dim(params: &str, dim: &mut bool) {
     let ps: Vec<u32> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
     let mut i = 0;
     while i < ps.len() {
@@ -143,7 +163,7 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
             30..=37 | 91..=97 => *dim = false,
             38 if ps.get(i + 1) == Some(&5) => {
                 let n = ps.get(i + 2).copied().unwrap_or(0);
-                *dim = n == 8 || (232..=250).contains(&n);
+                *dim = n == 8 || (237..=250).contains(&n);
                 i += 2;
             }
             38 if ps.get(i + 1) == Some(&2) => {
@@ -152,7 +172,7 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
                     ps.get(i + 3).copied().unwrap_or(0),
                     ps.get(i + 4).copied().unwrap_or(0),
                 );
-                *dim = r == g && g == b && r < 170;
+                *dim = r == g && g == b && (60..170).contains(&r);
                 i += 4;
             }
             _ => {}
@@ -161,10 +181,25 @@ pub(crate) fn sgr_dim(params: &str, dim: &mut bool) {
     }
 }
 
+fn sgr_inverse(params: &str, on: &mut bool) {
+    let mut ps = params.split(';');
+    while let Some(p) = ps.next() {
+        match p {
+            "" | "0" | "27" => *on = false,
+            "7" => *on = true,
+            "38" | "48" | "58" => {
+                let skip = if ps.next() == Some("5") { 1 } else { 3 };
+                ps.by_ref().take(skip).for_each(drop);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn cells(screen: &str) -> Vec<Vec<Cell>> {
     let mut lines = vec![];
     let mut cur = vec![];
-    let mut dim = false;
+    let mut look = Look::PLAIN;
     let mut it = screen.chars().peekable();
     while let Some(c) = it.next() {
         match c {
@@ -174,7 +209,7 @@ fn cells(screen: &str) -> Vec<Vec<Cell>> {
                     for d in it.by_ref() {
                         if ('\x40'..='\x7e').contains(&d) {
                             if d == 'm' {
-                                sgr_dim(&params, &mut dim);
+                                look.sgr(&params);
                             }
                             break;
                         }
@@ -192,7 +227,11 @@ fn cells(screen: &str) -> Vec<Vec<Cell>> {
             },
             '\n' => lines.push(std::mem::take(&mut cur)),
             '\r' => {}
-            c => cur.push(Cell { c, dim }),
+            c => cur.push(Cell {
+                c,
+                dim: look.dim,
+                inverse: look.inverse,
+            }),
         }
     }
     lines.push(cur);
@@ -220,12 +259,24 @@ fn is_rule(l: &[Cell]) -> bool {
 }
 
 fn prompt_input(screen: &str) -> Result<String, &'static str> {
+    typed_text(screen, false, MARKERS, 15, &|_| false)
+}
+
+// Codex draws no line under its input box: with `skip_footer`, the lines after the last blank
+// one are its footer and not typed text.
+fn typed_text(
+    screen: &str,
+    skip_footer: bool,
+    markers: &[char],
+    height: usize,
+    quoted: &dyn Fn(&str) -> bool,
+) -> Result<String, &'static str> {
     let lines = cells(screen);
     let last = lines.iter().rposition(|l| !trim_box(l).is_empty());
     let Some(last) = last else {
         return Err("prompt not found on screen");
     };
-    let from = last.saturating_sub(15);
+    let from = last.saturating_sub(height);
     let prompt = (from..=last).rev().find(|&i| {
         let t = trim_box(&lines[i]);
         let dim_codex_composer = t.first().is_some_and(|c| c.c == '›')
@@ -234,26 +285,44 @@ fn prompt_input(screen: &str) -> Result<String, &'static str> {
                 .collect::<String>()
                 .contains("Ask Codex to do anything");
         !t.is_empty()
-            && MARKERS.contains(&t[0].c)
+            && markers.contains(&t[0].c)
+            // Claude's footer says "! for bash mode": the input is the line between the rules.
+            && (t[0].c != '!'
+                || i > 0
+                    && is_rule(&lines[i - 1])
+                    && lines[i + 1..].iter().any(|l| is_rule(l)))
             // Codex renders its idle composer marker in dim gray. Accept that style
             // only with Codex's empty-composer placeholder; typed text remains guarded below.
             && (!t[0].dim || dim_codex_composer)
             && t.get(1)
                 .is_none_or(|c| c.c.is_whitespace() || c.c == '\u{a0}')
+            && !quoted(&t.iter().map(|c| c.c).collect::<String>())
     });
     let Some(p) = prompt else {
         return Err("prompt not found on screen");
     };
     let mut rest: Vec<Cell> = trim_box(&lines[p])[1..].to_vec();
-    for l in &lines[p + 1..=last] {
+    let end = match skip_footer && trim_box(&lines[p])[0].c == '›' {
+        true => (p + 1..=last)
+            .rev()
+            .find(|&i| trim_box(&lines[i]).is_empty())
+            .map_or(last, |i| i - 1),
+        false => last,
+    };
+    for l in &lines[p + 1..=end] {
         if is_rule(l) {
             break;
         }
         rest.extend_from_slice(trim_box(l));
     }
-    Ok(rest
-        .iter()
-        .filter(|c| !c.dim)
+    // The cursor stands on the first letter of a hint: one inverse cell with dim text behind it.
+    let on_hint = |i: usize| {
+        let before = i.checked_sub(1).is_some_and(|b| rest[b].inverse);
+        rest[i].inverse && !before && rest.get(i + 1).is_some_and(|n| n.dim && !n.inverse)
+    };
+    Ok((0..rest.len())
+        .filter(|&i| !rest[i].dim && !on_hint(i))
+        .map(|i| rest[i])
         .map(|c| if c.c == '\u{a0}' { ' ' } else { c.c })
         .collect::<String>()
         .trim()
@@ -261,7 +330,113 @@ fn prompt_input(screen: &str) -> Result<String, &'static str> {
 }
 
 pub fn input_text(screen: &str) -> Option<String> {
-    prompt_input(screen).ok()
+    typed_text(screen, true, MARKERS, 15, &|_| false).ok()
+}
+
+// Like `input_text`, for a box as tall as the screen that holds a text with quoted lines:
+// a line of that text that starts with a marker ("> code") is not the prompt.
+pub fn box_text(screen: &str, tall: bool, quoted: &dyn Fn(&str) -> bool) -> Option<String> {
+    let height = if tall { usize::MAX } else { 15 };
+    typed_text(screen, true, MARKERS, height, quoted).ok()
+}
+
+pub fn shell_text(screen: &str) -> Option<String> {
+    typed_text(screen, true, &['!'], 15, &|_| false).ok()
+}
+
+pub fn above_footer(screen: &str) -> Vec<String> {
+    let lines = cells(screen);
+    let Some(last) = lines.iter().rposition(|l| !trim_box(l).is_empty()) else {
+        return vec![];
+    };
+    let text = |end: usize| {
+        lines[..end]
+            .iter()
+            .flat_map(|l| trim_box(l).iter().map(|c| c.c))
+            .collect::<String>()
+    };
+    let rule = lines[..=last].iter().rposition(|l| is_rule(l));
+    let gap = lines[..=last].iter().rposition(|l| trim_box(l).is_empty());
+    [rule, gap.filter(|_| rule.is_none()), Some(last + 1)]
+        .into_iter()
+        .flatten()
+        .map(text)
+        .collect()
+}
+
+pub fn is_marker(c: char) -> bool {
+    MARKERS.contains(&c)
+}
+
+// For each marker line: the text up to the next one, and all the text from it.
+pub fn echoes(screen: &str) -> Vec<(String, String)> {
+    let lines = cells(screen);
+    let starts: Vec<usize> = (0..lines.len())
+        .filter(|&i| {
+            let t = trim_box(&lines[i]);
+            t.first().is_some_and(|c| MARKERS.contains(&c.c))
+                && t.get(1).is_some_and(|c| c.c.is_whitespace())
+        })
+        .collect();
+    let text = |from: usize, to: usize| {
+        lines[from..to]
+            .iter()
+            .flat_map(|l| trim_box(l).iter().map(|c| c.c).chain([' ']))
+            .skip(1)
+            .collect::<String>()
+    };
+    starts
+        .iter()
+        .enumerate()
+        .map(|(n, &i)| {
+            let next = starts.get(n + 1).copied().unwrap_or(lines.len());
+            (text(i, next), text(i, lines.len()))
+        })
+        .collect()
+}
+
+pub fn plain_text(screen: &str) -> String {
+    cells(screen)
+        .iter()
+        .flat_map(|l| trim_box(l).iter().map(|c| c.c))
+        .collect()
+}
+
+pub fn numbered(text: &str) -> bool {
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    (1..3).contains(&digits) && text[digits..].starts_with(['.', ')'])
+}
+
+/// A numbered list of choices the agent waits on. A numbered line above the input box is an
+/// earlier message, so only the last line with a marker counts.
+pub fn menu_open(screen: &str) -> bool {
+    let lines = cells(screen);
+    let Some(last) = lines.iter().rposition(|l| !trim_box(l).is_empty()) else {
+        return false;
+    };
+    let near = &lines[last.saturating_sub(20)..=last];
+    let text = |l: &[Cell]| trim_box(l).iter().map(|c| c.c).collect::<String>();
+    let chosen = |l: &Vec<Cell>, marks: &[char]| {
+        text(l)
+            .strip_prefix(marks)
+            .is_some_and(|rest| numbered(rest.trim_start()))
+    };
+    let framed = |l: &Vec<Cell>| {
+        l.iter()
+            .find(|c| !c.c.is_whitespace())
+            .is_some_and(|c| BOX.contains(&c.c))
+    };
+    let marked = near.iter().rev().find(|l| {
+        let t = trim_box(l);
+        t.first().is_some_and(|c| MARKERS.contains(&c.c))
+            && t.get(1).is_none_or(|c| c.c.is_whitespace())
+    });
+    marked.is_some_and(|l| chosen(l, &['❯', '›']))
+        || near.iter().any(|l| framed(l) && chosen(l, &['●']))
+        || near.iter().rev().take(12).any(|l| {
+            let t = text(l).to_lowercase();
+            t.contains("allow once") && (t.contains("reject") || t.contains("deny"))
+        })
 }
 
 pub fn input_empty(screen: Option<&str>) -> Check {
@@ -323,6 +498,61 @@ mod tests {
     }
 
     const RULE: &str = "────────────────────────────────────";
+
+    #[test]
+    fn a_hint_with_the_cursor_on_its_first_letter_is_not_typed_text() {
+        let rule = "─".repeat(40);
+        let screen = |t: &str| format!("{rule}\n❯ {t}\n{rule}\n  ? for shortcuts");
+        for (shown, typed) in [
+            ("\x1b[7mT\x1b[27m\x1b[2mry \"fix lint errors\"\x1b[22m", ""),
+            ("\x1b[7mT\x1b[0m\x1b[2mry \"fix lint errors\"\x1b[0m", ""),
+            ("\x1b[7m \x1b[27m", ""),
+            ("fix\x1b[7m \x1b[27m", "fix"),
+            ("fi\x1b[7mx\x1b[27m the login", "fix the login"),
+            ("fix\x1b[7m \x1b[27m\x1b[2mthe login\x1b[22m", "fix"),
+            ("fix t\x1b[7mh\x1b[27m\x1b[2me login\x1b[22m", "fix t"),
+            ("\x1b[7mpicked\x1b[27m\x1b[2m rest\x1b[22m", "picked"),
+        ] {
+            let got = input_text(&screen(shown));
+            assert_eq!(got.as_deref(), Some(typed), "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn near_black_text_is_a_draft_and_grey_text_is_a_hint() {
+        let typed = |sgr: &str| input_text(&format!("❯ \x1b[{sgr}mdelete it\x1b[39m")).unwrap();
+        for sgr in ["38;2;0;0;0", "38;5;232", "38;2;255;255;255", "30"] {
+            assert_eq!(typed(sgr), "delete it", "{sgr}");
+        }
+        for sgr in ["38;2;153;153;153", "38;5;244", "2", "90"] {
+            assert_eq!(typed(sgr), "", "{sgr}");
+        }
+    }
+
+    #[test]
+    fn a_numbered_message_above_the_input_box_is_not_a_menu() {
+        assert!(!menu_open(
+            "❯ 1. fix the login\n  2. add a test\n\n● Done\n\n❯ \n"
+        ));
+        assert!(!menu_open("❯ 1. fix the login\n\n > Type your message"));
+        assert!(menu_open("❯ earlier\n● ok\nProceed?\n❯ 1. Yes\n  2. No\n"));
+        assert!(menu_open(" Allow once   Allow always   Reject\n"));
+        assert!(!menu_open("we allow once per day\n❯ "));
+    }
+
+    #[test]
+    fn a_numbered_choice_under_the_cursor_is_an_open_menu() {
+        assert!(menu_open("Allow this?\n│ ● 1. Allow once │\n│   2. No │"));
+        assert!(menu_open("Do you want to proceed?\n❯ 1. Yes\n  2. No\n\n"));
+        assert!(!menu_open("> 1. quoted item\n> "));
+        assert!(!menu_open("● Done\n❯ fix 1. first\n"));
+        assert!(!menu_open(
+            "● 1. The first point of an answer\n  2. The second\n"
+        ));
+        assert!(!menu_open(""));
+        let old = format!("❯ 1. Yes\n{}", "line\n".repeat(30));
+        assert!(!menu_open(&old));
+    }
 
     #[test]
     fn empty_prompt_passes() {
@@ -420,6 +650,21 @@ mod tests {
                 "output\n{footer}\n\x1b[38;5;244m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m typed"
             )))
             .ok
+        );
+    }
+
+    #[test]
+    fn the_codex_footer_is_not_typed_text() {
+        let read = |s: &str| input_text(s).unwrap();
+        assert_eq!(read("output\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[35mgpt-5\x1b[0m · 97% left"), "");
+        assert_eq!(
+            read("output\n› fix\n  it\n\n  now\n\n  gpt-5 · 97% left"),
+            "fixitnow"
+        );
+        assert_eq!(read("output\n› typed"), "typed");
+        assert_eq!(
+            read(&format!("❯ typed\n\nmore\n{RULE}\n  footer")),
+            "typedmore"
         );
     }
 

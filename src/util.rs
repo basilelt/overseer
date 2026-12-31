@@ -2,6 +2,14 @@ use std::path::Path;
 
 pub const SHELL_FALLBACK: &str = r#"exec "${SHELL:-/bin/sh}""#;
 
+pub struct Running(pub &'static std::sync::atomic::AtomicBool);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub fn safe_session_id(id: &str) -> bool {
     !(id.is_empty() || id.contains('/') || id.contains(".."))
 }

@@ -1,5 +1,5 @@
 use crate::board::publish;
-use crate::deliver::{send, Channel};
+use crate::deliver::{Channel, Claim};
 use crate::git::git_out;
 use crate::http::{bad, Res};
 use crate::registry::Registry;
@@ -8,7 +8,7 @@ use crate::status;
 use crate::tasks::{self, Task};
 use crate::util::{format_rfc3339, ulid};
 use crate::Ctx;
-use rusqlite::{params, Row};
+use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -43,6 +43,7 @@ pub struct Message {
     pub body: String,
     pub created_ms: i64,
     pub delivered: bool,
+    pub held: Option<String>,
 }
 
 impl Message {
@@ -56,6 +57,9 @@ impl Message {
         }
         if let Some(t) = &self.from_title {
             v["fromTitle"] = json!(t);
+        }
+        if let Some(why) = &self.held {
+            v["held"] = json!(why);
         }
         v
     }
@@ -75,6 +79,7 @@ fn msg_row(r: &Row) -> rusqlite::Result<Message> {
         body: r.get(5)?,
         created_ms: r.get(6)?,
         delivered: r.get::<_, i64>(7)? != 0,
+        held: None,
     })
 }
 
@@ -87,7 +92,17 @@ pub fn messages(reg: &Registry, id: &str) -> Res<Vec<Message>> {
         "{MSG_SELECT} WHERE m.task_id = ?1 OR m.from_id = ?1 ORDER BY m.created_ms, m.rowid"
     )))?;
     let rows = sql(st.query_map([id], msg_row))?;
-    sql(rows.collect())
+    let mut out: Vec<Message> = sql(rows.collect())?;
+    if out.iter().any(|m| m.task_id == id && !m.delivered) {
+        let why = tasks::get(reg, id)?
+            .live_term()
+            .and_then(|t| crate::deliver::held(&Channel::Term(t), None))
+            .map(|e| e.to_string());
+        for m in out.iter_mut().filter(|m| m.task_id == id && !m.delivered) {
+            m.held = why.clone();
+        }
+    }
+    Ok(out)
 }
 
 pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
@@ -98,12 +113,45 @@ pub fn undelivered(reg: &Registry, id: &str) -> Res<Vec<Message>> {
     sql(rows.collect())
 }
 
+// A message that was typed but could not be marked is remembered, so it is not typed again.
 pub fn mark_delivered(reg: &Registry, ms: &[Message]) {
     for m in ms {
-        let _ = reg.conn.execute(
+        let r = reg.conn.execute(
             "UPDATE task_messages SET delivered = 1 WHERE id = ?1",
             [&m.id],
         );
+        match r {
+            Ok(_) => crate::typed::remove(&m.id),
+            Err(e) => {
+                crate::dlog::line("warn", &format!("message {} not marked: {e}", m.id));
+                crate::typed::add(std::slice::from_ref(&m.id));
+            }
+        };
+        crate::pasted::done(&m.id);
+    }
+}
+
+/// The agent got these texts, though the daemon that typed them did not write it down.
+pub fn typed(dir: &Path, ids: &[String]) {
+    crate::typed::add(ids);
+    let Ok(reg) = Registry::open(dir) else {
+        return;
+    };
+    for id in ids {
+        let m = reg
+            .conn
+            .query_row(&format!("{MSG_SELECT} WHERE m.id = ?1"), [id], msg_row)
+            .optional();
+        match m {
+            Ok(Some(mut m)) => {
+                mark_delivered(&reg, std::slice::from_ref(&m));
+                m.delivered = true;
+                publish("task.message", json!({"message": m.to_json()}));
+            }
+            Ok(None) if id.starts_with("review:") || crate::review::is_queued(&reg, id) => {}
+            Ok(None) => crate::typed::remove(id),
+            Err(_) => {}
+        }
     }
 }
 
@@ -159,7 +207,9 @@ pub fn send_message(ctx: &Ctx, id: &str, b: &Value) -> Res<Message> {
     let reg = db(ctx)?;
     if let Some(f) = &from {
         let sender = tasks::get(&reg, f).map_err(|_| bad(format!("from {f} is not a task")))?;
-        allow_agent_message(&sender, &tasks::get(&reg, id)?)?;
+        let target = tasks::get(&reg, id)?;
+        allow_agent_message(&sender, &target)?;
+        crate::delegation::allow_task_message(ctx, &reg, &sender, &target)?;
     }
     post(&reg, id, from, body)
 }
@@ -358,8 +408,16 @@ impl Scope {
     }
 
     pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        let ours = |id: &str| self.family().any(|x| x.id == id);
+        // A new session of the agent can have a line of its own. What the line shows now does not
+        // count: the agent's session can be opened where the user's was.
+        let begun = |line: &str| {
+            let first = reg.shown_by(line).ok().flatten();
+            let task = first.map(|(agent, first, _)| tasks::of_session(reg, &agent, &first));
+            matches!(task, Some(Ok(Some(t))) if ours(&t.id))
+        };
         crate::review::delivered_to(reg, |line, task| {
-            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+            self.own_line(line) || task.is_some_and(ours) || line.is_some_and(begun)
         })
     }
 
@@ -406,7 +464,7 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     if from.is_none() || r.method != "GET" {
         return Ok(());
     }
-    let scoped = || {
+    let scoped = || -> Res<_> {
         let reg = db(ctx)?;
         Ok((scope(ctx, &reg, from.as_deref())?, reg))
     };
@@ -435,6 +493,7 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         body: body.into(),
         created_ms: now,
         delivered: false,
+        held: None,
     };
     store_message(reg, &m)?;
     if let Some(f) = &m.from {
@@ -444,13 +503,70 @@ fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Messa
         }
     }
     if let Some(term) = target.live_term() {
-        if send(&Channel::Term(term), &delivery_text(&m), None, "").is_ok() {
-            mark_delivered(reg, std::slice::from_ref(&m));
-            m.delivered = true;
+        m.held = hand_over(reg, id, &term, Some(&m.id)).err();
+        // Another sender can have handed this one over before a later one was held.
+        m.delivered = m.held.is_none() || !undelivered(reg, id)?.iter().any(|w| w.id == m.id);
+        if m.delivered {
+            m.held = None;
         }
     }
     publish("task.message", json!({"message": m.to_json()}));
     Ok(m)
+}
+
+fn hand_over(
+    reg: &Registry,
+    id: &str,
+    term: &std::sync::Arc<crate::term::Term>,
+    posting: Option<&str>,
+) -> Result<(), String> {
+    if posting.is_none() {
+        if let Some(why) = crate::deliver::still_held(&Channel::Term(term.clone()), None) {
+            return Err(why.to_string());
+        }
+    }
+    let to = Claim::take(&Channel::Term(term.clone())).map_err(|e| e.to_string())?;
+    for mut m in undelivered(reg, id).map_err(|(_, e)| e)? {
+        let _active = crate::deliver::active().map_err(|e| e.to_string())?;
+        if !crate::typed::has(&m.id) {
+            to.send(&delivery_text(&m), None, "", Some(&m.id))
+                .map_err(|e| e.to_string())?;
+        }
+        mark_delivered(reg, std::slice::from_ref(&m));
+        if posting != Some(m.id.as_str()) {
+            m.delivered = true;
+            publish("task.message", json!({"message": m.to_json()}));
+        }
+    }
+    Ok(())
+}
+
+static FLUSHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn deliver_waiting(state_dir: &Path, reg: &Registry, tasks: &[Task]) {
+    use std::sync::atomic::Ordering;
+    let waiting: Vec<String> = reg
+        .conn
+        .prepare_cached("SELECT DISTINCT task_id FROM task_messages WHERE delivered = 0")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    let todo: Vec<_> = tasks
+        .iter()
+        .filter(|t| waiting.contains(&t.id))
+        .filter_map(|t| Some((t.id.clone(), t.live_term()?)))
+        .collect();
+    if todo.is_empty() || FLUSHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dir = state_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&FLUSHING);
+        if let Ok(reg) = Registry::open(&dir) {
+            for (id, term) in todo {
+                let _ = hand_over(&reg, &id, &term, None);
+            }
+        }
+    });
 }
 
 pub fn intersect(a: &BTreeSet<String>, b: &BTreeSet<String>) -> Vec<String> {
@@ -814,6 +930,7 @@ mod tests {
             body: format!("body {id}"),
             created_ms: ms,
             delivered: false,
+            held: None,
         }
     }
 
