@@ -2,6 +2,7 @@ use crate::http::{err, res, Request};
 use crate::{extlog, Ctx};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -45,13 +46,13 @@ const UI_TYPES: [&str; 12] = [
     "progress", "link",
 ];
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Item {
     pub id: String,
     pub title: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ToolDef {
     pub name: String,
     #[serde(default)]
@@ -60,7 +61,7 @@ pub struct ToolDef {
     pub input_schema: Option<Value>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Manifest {
     pub id: String,
     pub name: String,
@@ -1732,10 +1733,12 @@ fn copy_rel(from: &Path, to: &Path, rel: &str) -> Result<(), String> {
     }
     if real.is_dir() {
         copy_tree(&real, &dest, 0)
-    } else {
+    } else if real.is_file() {
         std::fs::copy(&real, &dest)
             .map(|_| ())
             .map_err(|e| e.to_string())
+    } else {
+        Err(format!("{rel} is not a file or a folder"))
     }
 }
 
@@ -1833,13 +1836,29 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
         Ok(_) => return err(409, format!("{p} changed meanwhile, try again")),
         Err(e) => return err(400, e),
     };
+    let tmp = match staged(&extensions_dir(), &src, &m) {
+        Ok(tmp) => tmp,
+        Err((code, e)) => return err(code, e),
+    };
     let id = &m.id;
     let agreed = body["replace"] == true && body["id"].as_str().is_none_or(|shown| shown == id);
-    if !agreed {
-        let installed = extensions_dir().join(id).canonicalize().ok();
-        let old = replaced(state, &m, &src).filter(|_| installed.as_ref() != Some(&src));
-        if let Some(old) = old {
-            let what = if old["installed"].is_null() && old["data"] == true {
+    let seen = body["shown"].as_str().filter(|_| agreed);
+    let there = replaced(state, &m, &src);
+    if let Some(other) = body["id"].as_str().filter(|o| there.is_none() && o != id) {
+        let _ = remove_all(&tmp);
+        return err(
+            409,
+            format!("{p} now holds the extension {id}, not {other}; install it again"),
+        );
+    }
+    if let Some(mut old) = there.filter(|_| !agreed || seen.is_some()) {
+        let now = shown(&old, &m, &tmp);
+        if seen != Some(now.as_str()) {
+            let _ = remove_all(&tmp);
+            old["shown"] = json!(now);
+            let what = if seen.is_some() {
+                format!("the extension {id} or its folder changed since it was shown")
+            } else if old["installed"].is_null() && old["data"] == true {
                 format!("the data of an earlier extension {id} is still there")
             } else {
                 format!("an extension with the id {id} is already installed")
@@ -1852,14 +1871,104 @@ pub fn install_route(state: &Path, body: &Value) -> (u16, Value) {
             return (code, v);
         }
     }
-    res(201, install(state, &src, &m, body["keepData"].as_bool()))
+    res(
+        201,
+        install(state, &src, &m, &tmp, body["keepData"].as_bool()),
+    )
 }
 
-/// The caller holds the lock of `exclusive_for`.
+/// Copies what an install takes. The caller holds the lock of `exclusive_for`.
+fn staged(root: &Path, src: &Path, m: &Manifest) -> Result<PathBuf, (u16, String)> {
+    let dest = root.join(&m.id);
+    if src == dest.canonicalize().unwrap_or(dest) {
+        return Err((409, format!("{} is already installed", m.id)));
+    }
+    std::fs::create_dir_all(root).map_err(|e| (500, e.to_string()))?;
+    let tmp = root.join(format!(".installing-{}", m.id));
+    remove_all(&tmp).map_err(|e| (500, e))?;
+    let copied = std::fs::create_dir_all(&tmp)
+        .map_err(|e| e.to_string())
+        .and_then(|_| {
+            // Not a copy: its time is the time of the install, see `shown`.
+            std::fs::read(src.join(MANIFEST))
+                .and_then(|text| std::fs::write(tmp.join(MANIFEST), text))
+                .map_err(|e| e.to_string())?;
+            files_of(src, m)
+                .iter()
+                .try_for_each(|f| copy_rel(src, &tmp, f))
+        });
+    let failed = match copied {
+        Err(e) => (500, e),
+        Ok(()) if read_manifest(&tmp).as_ref() == Ok(m) => return Ok(tmp),
+        Ok(()) => {
+            let src = src.display();
+            (409, format!("{src} changed meanwhile, try again"))
+        }
+    };
+    let _ = remove_all(&tmp);
+    Err(failed)
+}
+
+fn files_of(dir: &Path, m: &Manifest) -> Vec<String> {
+    let mut all = vec![entry_name(dir, &m.entry, cfg!(windows))];
+    all.extend(m.include.iter().cloned());
+    all
+}
+
+/// Stands for all that a question to replace an extension is about: what it says, the files of the
+/// new version and the install it replaces. Not the files of that one: it may write in its folder.
+fn shown(question: &Value, new: &Manifest, tmp: &Path) -> String {
+    let mut h = Sha256::new();
+    h.update(question.to_string());
+    digest(&mut h, &tmp.join(MANIFEST), 0);
+    for f in files_of(tmp, new) {
+        digest(&mut h, &tmp.join(f), 0);
+    }
+    let old = extensions_dir().join(&new.id).join(MANIFEST);
+    digest(&mut h, &old, 0);
+    let at = std::fs::metadata(&old).and_then(|m| m.modified()).ok();
+    h.update(format!("{at:?}"));
+    crate::upgrade::hex(&h.finalize())
+}
+
+fn digest(h: &mut Sha256, path: &Path, depth: usize) {
+    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+    h.update(name.len().to_be_bytes());
+    h.update(name);
+    if let Ok(dir) = std::fs::read_dir(path) {
+        let mut all: Vec<PathBuf> = dir
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink()))
+            .map(|e| e.path())
+            .collect();
+        all.sort();
+        h.update(b"d");
+        h.update(all.len().to_be_bytes());
+        for p in all.iter().filter(|_| depth <= 16) {
+            digest(h, p, depth + 1);
+        }
+        return;
+    }
+    let mut content = Sha256::new();
+    let mut b = vec![0u8; 64 << 10];
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file());
+    h.update(format!("{:?}", meta.as_ref().map(|m| m.permissions())));
+    let mut file = meta
+        .ok_or(())
+        .and_then(|_| std::fs::File::open(path).map_err(|_| ()));
+    while let Ok(n @ 1..) = file.as_mut().map_or(Ok(0), |f| f.read(&mut b)) {
+        content.update(&b[..n]);
+    }
+    h.update([if file.is_ok() { b'f' } else { b'-' }]);
+    h.update(content.finalize());
+}
+
+/// Puts what `staged` copied in place. The caller holds the lock of `exclusive_for`.
 fn install(
     state: &Path,
     src: &Path,
     m: &Manifest,
+    tmp: &Path,
     keep_data: Option<bool>,
 ) -> Result<Value, (u16, String)> {
     let before = replaced(state, m, src);
@@ -1868,26 +1977,6 @@ fn install(
     let keep = before.as_ref().is_none_or(same);
     let root = extensions_dir();
     let dest = root.join(&m.id);
-    if src == dest.canonicalize().unwrap_or_else(|_| dest.clone()) {
-        return Err((409, format!("{} is already installed", m.id)));
-    }
-    std::fs::create_dir_all(&root).map_err(|e| (500, e.to_string()))?;
-    let tmp = root.join(format!(".installing-{}", m.id));
-    remove_all(&tmp).map_err(|e| (500, e))?;
-    let copied = std::fs::create_dir_all(&tmp)
-        .map_err(|e| e.to_string())
-        .and_then(|_| {
-            std::fs::copy(src.join(MANIFEST), tmp.join(MANIFEST)).map_err(|e| e.to_string())?;
-            let entry = entry_name(src, &m.entry, cfg!(windows));
-            for rel in std::iter::once(&entry).chain(m.include.iter()) {
-                copy_rel(src, &tmp, rel)?;
-            }
-            Ok(())
-        });
-    if let Err(e) = copied {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err((500, e));
-    }
     let (old, old_data) = aside(state, &m.id);
     let mut on = read_enabled(state);
     let data = data_dir(state, &m.id);
@@ -1907,13 +1996,13 @@ fn install(
                 move_over(&data, &old_data)
             }
         })
-        .and_then(|_| std::fs::rename(&tmp, &dest).map_err(|e| e.to_string()))
+        .and_then(|_| std::fs::rename(tmp, &dest).map_err(|e| e.to_string()))
         .and_then(|_| set_origin(state, &m.id, Some(src)))
         // Without this name nothing is undone any more: the install is final.
-        .and_then(|_| std::fs::rename(&old, &tmp).map_err(|e| e.to_string()));
+        .and_then(|_| std::fs::rename(&old, tmp).map_err(|e| e.to_string()));
     if let Err(e) = swapped {
         let undone = undo(state, &m.id);
-        let _ = remove_all(&tmp);
+        let _ = remove_all(tmp);
         if undone.is_ok() {
             if let Ok((before, _)) = find_enabled(state, &m.id) {
                 ensure_worker(state, &before);
@@ -1923,7 +2012,7 @@ fn install(
         let more = undone.err().map_or(String::new(), |u| format!("; {u}"));
         return Err((500, format!("{} was not replaced: {e}{more}", m.id)));
     }
-    let _ = remove_all(&tmp);
+    let _ = remove_all(tmp);
     if !keep {
         let _ = remove_all(&old_data);
     }
@@ -2510,6 +2599,25 @@ mod tests {
             v[k] = val;
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_folder_that_changes_while_it_is_copied_is_not_installed() {
+        let d = dir();
+        let (src, root) = (d.join("src"), d.join("root"));
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("bin/run"), "x").unwrap();
+        let text =
+            r#"{"id": "hello", "name": "Hello", "version": "0.1.0", "api": 1, "entry": "bin/run"}"#;
+        std::fs::write(src.join(MANIFEST), text).unwrap();
+        let read = read_manifest(&src).unwrap();
+        let tmp = staged(&root, &src, &read).unwrap();
+        assert!(tmp.join("bin/run").is_file());
+        std::fs::write(src.join(MANIFEST), text.replace("0.1.0", "0.2.0")).unwrap();
+        let (code, e) = staged(&root, &src, &read).unwrap_err();
+        assert!(code == 409 && e.contains("changed meanwhile"), "{code} {e}");
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

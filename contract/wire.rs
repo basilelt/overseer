@@ -34,6 +34,7 @@ pub const FRAME_HEARTBEAT: &str = "heartbeat";
 pub const FRAME_COMMAND: &str = "command";
 pub const FRAME_COMMAND_RESULT: &str = "command_result";
 pub const FRAME_COMMAND_SAVED: &str = "command_saved";
+pub const MARK: &str = "mark";
 pub const RESULT_ACKS: &str = "resultAcks";
 pub const FRAME_STATIONS: &str = "stations";
 pub const FRAME_RESYNC: &str = "resync";

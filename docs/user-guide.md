@@ -219,8 +219,11 @@ The station id comes from `config.json`, and so does `owner`: set it to your API
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
 deltas, last pushed lines): an outage is replayed from the outbox, which
-keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost, the current state is
-sent as one snapshot. While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
+keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost
+or the state folder went back to an older copy (a restored backup or machine snapshot), the current state is
+sent as one snapshot. A send that takes too long for its size ends the connection; the next one allows
+twice as much, down to a link of 4 KiB a second. `--once` allows that much from the start, so with a lot
+to send it can wait long for an API that does not answer (about 5 minutes for 1 MiB). While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
 station is not synced, since when if it was connected before, and how many updates wait.
 
 ### 3.5 Login (user token)
@@ -2587,8 +2590,10 @@ the daemon on the machine you are connected to, and cost nothing until used. The
 - From a terminal: `overseer ext new <name>` creates a project, `overseer ext check`,
   `install`, `enable`, `disable`, `remove`, `list` and `log` do the same as the dialog. In a script,
   `install --replace` replaces without asking; `--keep-data` or `--clear-data` decides on the data.
-- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, keepData?}` (409 with
-  `replaces` when the id is taken and `replace` is not `true`, or when `id` is not the one in the folder),
+- Daemon API: `GET /v1/extensions`, `POST /v1/extensions/install {path, replace?, id?, shown?, keepData?}` (409 with
+  `replaces` when the id is taken and `replace` is not `true`, when `id` is not the one in the folder, or when
+  `shown`, taken from an earlier `replaces`, no longer matches the files of the folder and the installed
+  version; without `replaces` when nothing is installed under the id that is now in the folder),
   `POST /v1/extensions/{id}/enable|disable` (`enable` may send the `{capabilities}` the user was shown:
   409 when the extension now asks for others), `DELETE /v1/extensions/{id}`,
   `POST /v1/extensions/{id}/commands/{command}`,
