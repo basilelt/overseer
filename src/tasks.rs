@@ -1392,7 +1392,7 @@ fn launch(
         reuse.filter(|u| agent.session.is_some() && u.line_id.is_some() && u.line_id == t.line_id);
     let session = match reused {
         Some(u) => u.session.clone(),
-        None => crate::sys::uuid().map_err(|e| (500, e))?,
+        None => agent.new_session().map_err(|e| (500, e))?,
     };
     t.line_id = match (agent.session, reused) {
         (Some(_), Some(_)) => t.line_id.clone(),
@@ -1424,10 +1424,8 @@ fn launch(
     if agent.mcp == crate::agents::Mcp::Codex && !capped && open {
         injected.extend(["-c".into(), crate::codex::APPROVE_ALL.into()]);
     }
-    if agent.mcp == crate::agents::Mcp::Vibe
-        && crate::vibe::trusts(&crate::vibe::home(), Path::new(&t.project))
-    {
-        injected.push("--trust".into());
+    if let Some(flag) = agent.trust_arg(Path::new(&t.project), Path::new(&wt)) {
+        injected.push(flag.into());
     }
     let mut launch = p.clone();
     launch.extra.extend(injected.iter().cloned());
@@ -2030,6 +2028,8 @@ mod tests {
             codex_dir: dir.join("codex"),
             gemini_dir: dir.join("gemini"),
             vibe_dir: dir.join("vibe"),
+            pi_dir: dir.join("pi"),
+            maki_dir: dir.join("maki"),
             snapshot: dir.join("snapshot.json"),
             config: crate::load_config(&dir),
             state_dir: dir.clone(),

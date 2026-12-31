@@ -6,6 +6,7 @@ pub mod activity;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;
+pub mod bind;
 pub mod board;
 pub mod broadcast;
 pub mod chat;
@@ -25,6 +26,7 @@ pub mod extensions;
 mod extlog;
 pub mod feedback;
 pub mod files;
+pub mod follow;
 pub mod forge;
 pub mod fsdirs;
 mod gate;
@@ -44,12 +46,14 @@ pub mod install;
 pub mod layout;
 pub mod legacy;
 pub mod lifecycle;
+pub mod maki;
 pub mod mcp;
 pub mod naming;
 pub mod notes;
 pub mod organize;
 pub mod paths;
 pub mod peer;
+pub mod pi;
 pub mod plan;
 pub mod ports;
 pub mod power;
@@ -128,6 +132,8 @@ pub struct Ctx<'a> {
     pub codex_dir: PathBuf,
     pub gemini_dir: PathBuf,
     pub vibe_dir: PathBuf,
+    pub pi_dir: PathBuf,
+    pub maki_dir: PathBuf,
     pub state_dir: PathBuf,
     pub snapshot: PathBuf,
     pub now_ms: i64,
@@ -428,6 +434,8 @@ impl<'a> Ctx<'a> {
             codex_dir: agents::config_dir(agents::CODEX),
             gemini_dir: agents::config_dir(agents::GEMINI),
             vibe_dir: agents::config_dir(agents::VIBE),
+            pi_dir: pi::home(),
+            maki_dir: maki::state_dir(),
             snapshot: std::env::var_os("OVERSEER_TMUX_SNAPSHOT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
@@ -1425,6 +1433,8 @@ fn hide_headless(
         // Which runs are alive is unknown, so nothing is dropped for good.
         scanner::partial(agents::CLAUDE);
         scanner::partial(agents::CODEX);
+        scanner::partial(agents::PI);
+        scanner::partial(agents::MAKI);
         return Ok(shown);
     }
     for (task, agent, session) in reg.session_tasks()? {
@@ -1535,6 +1545,16 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             )),
             Some(agents::Transcript::Gemini) => found.extend(gemini_found(ctx, hooks)),
             Some(agents::Transcript::Vibe) => found.extend(vibe_found(ctx, hooks, &vibe_sessions)),
+            Some(agents::Transcript::Pi) => found.extend(bind::found(
+                ctx,
+                &bind::PI,
+                hooks,
+                pi::sessions(&ctx.pi_dir),
+            )),
+            Some(agents::Transcript::Maki) => {
+                let sessions = maki::sessions(&ctx.maki_dir);
+                found.extend(bind::found(ctx, &bind::MAKI, hooks, sessions))
+            }
             None => {}
         }
     }
@@ -1690,7 +1710,12 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
         let begun = match pid.filter(|_| alive && process.is_none()) {
             Some(p) => {
                 let argvs = argvs.get_or_init(|| ctx.probe.list().into_iter().collect());
-                started_with(&reg, &l, argvs.get(&p).map_or(&[][..], |a| a))?
+                let argv = match l.agent {
+                    // Pi leaves only its name there.
+                    agents::PI => place.agent.is_some().then_some(&place.cmd),
+                    _ => argvs.get(&p),
+                };
+                started_with(&reg, &l, argv.map_or(&[][..], |a| a))?
             }
             None => Started::Unknown,
         };

@@ -243,6 +243,8 @@ impl Fx {
             codex_dir: self.codex(),
             gemini_dir: self.base.join(".gemini"),
             vibe_dir: self.base.join(".vibe"),
+            pi_dir: self.base.join(".pi"),
+            maki_dir: self.base.join("maki"),
             state_dir: self.state(),
             snapshot: self.base.join("snapshot.json"),
             tmux: None,

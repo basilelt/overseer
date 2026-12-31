@@ -37,7 +37,7 @@
 
 Overseer is a desktop app (Linux, macOS, Windows), a phone and tablet app (Android, iOS) and a small
 daemon. It works with Claude Code, Codex, Gemini CLI, Antigravity, opencode, Amp, Copilot CLI, Cursor
-Agent and Mistral Vibe. Each agent session is a **line**: one agent, in one worktree, on one machine, for
+Agent, Mistral Vibe, Pi and Maki. Each agent session is a **line**: one agent, in one worktree, on one machine, for
 one owner. The daemon owns the terminals, so closing the app, losing Wi-Fi or putting the laptop
 to sleep stops nothing; open the app again and every session is where you left it.
 
@@ -84,7 +84,7 @@ for. An agent that waits for you shows in the sidebar and notifies you wherever 
 first, the others show how to install them) and a folder; **Open ACP session** brings back any
 past session, history included, even after the daemon restarted. Goose, Qwen Code, Kimi, Kiro,
 Cline, Auggie, Junie, Droid, Gemini CLI, Codex, Claude, Copilot, OpenCode, Cursor, Amp, Mistral
-Vibe and every other agent in the official ACP registry are in the picker, which is the full list.
+Vibe, Pi, Maki and every other agent in the official ACP registry are in the picker, which is the full list.
 
 ### A task board that starts agents for you
 
@@ -231,7 +231,7 @@ review work as in the apps; port forwarding does not. Details and the threat mod
   apply to new sessions.
 - **Skills and plugins in one click**: install RTK (trims shell output before the agent reads it),
   Caveman (terse replies) or Ponytail (simplest code that works) for Claude Code, Codex, Gemini CLI,
-  opencode, Copilot CLI, Cursor Agent, Amp, Antigravity or Mistral Vibe, from Settings → Agents or the command
+  opencode, Copilot CLI, Cursor Agent, Amp, Antigravity, Mistral Vibe or Pi (RTK also for Maki), from Settings → Agents or the command
   palette. The install runs in a terminal you can watch.
 - **Agents call other agents**: any agent can hand work to an agent of another CLI or provider (Claude
   Code to Codex, Gemini to Claude, or an ACP-only agent such as goose), wait for its result, cancel it, or message another

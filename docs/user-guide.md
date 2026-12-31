@@ -113,6 +113,8 @@ per file with its diff and backup.
 | Copilot CLI | hooks | `$COPILOT_HOME/hooks/overseer.json` (`~/.copilot`) | sessionStart, userPromptSubmitted, agentStop, notification, sessionEnd |
 | Cursor Agent | hooks | `~/.cursor/hooks.json` | sessionStart, beforeSubmitPrompt, stop, sessionEnd |
 | Mistral Vibe (3.0+) | hooks | `$VIBE_HOME/hooks.toml` (`~/.vibe`) | session_start, pre_agent and post_agent (main agent only), post_tool, notification (approval_requested, question_asked, turn_completed, turn_failed), session_end |
+| Pi | extension | `$PI_CODING_AGENT_DIR/extensions/overseer.js` (`~/.pi/agent`) | session_start, agent_start, agent_settled, ui_prompt_start, ui_prompt_end, session_shutdown |
+| Maki | block in the user's Lua file | `$XDG_CONFIG_HOME/maki/init.lua` and `plugin.toml` (`~/.config/maki`) | SessionFocusChanged, SessionStatusChanged, TurnEnd, SessionEnd |
 | opencode | plugin | `$XDG_CONFIG_HOME/opencode/plugins/overseer.js` | session.status, session.idle, permission.asked/replied, session.error |
 | Amp | plugin | `$XDG_CONFIG_HOME/amp/plugins/overseer.js` | session.start, agent.start, agent.end |
 | Antigravity (`agy`) | terminal activity | none | none |
@@ -131,8 +133,9 @@ A Codex whose hooks are not trusted yet falls back the same way in a daemon term
 A headless run that a program started (`claude -p` or an Agent SDK run, `codex exec` and
 `codex review`) is not a session you opened: it gets no row, no notification and no count, though its
 tokens still show in Usage. It is listed once you resume it in a terminal, and always when Overseer
-started a terminal for it. Gemini CLI and Mistral Vibe do not record how a session was started, so
-their headless runs are listed.
+started a terminal for it. Runs of Pi and Maki that nobody can type in (`pi -p`, `maki -p`, the ones
+that a sub-agent extension of Pi starts) follow the same rule. Gemini CLI and Mistral Vibe do not
+record how a session was started, so their headless runs are listed.
 
 Hooks call `~/.overseer/bin/overseer`, a symlink the daemon points at its own binary on
 every start and hot upgrade, so a server upgrade never breaks them. When the daemon starts and
@@ -144,7 +147,11 @@ Codex runs new or edited hooks only after you trust them: start `codex` and choo
 "Trust all and continue" at its "Hooks need review" prompt, or run `/hooks` inside it (`codex exec` cannot
 review hooks). Overseer never edits `config.toml`; `overseer doctor` shows which events still lack a trust entry. Gemini CLI before 0.26 needs hooks enabled in its settings.
 Files that Overseer owns (the Copilot hook file, the Mistral Vibe `hooks.toml`, the opencode and
-Amp plugins) are refused if a file of the same name was not written by Overseer. Mistral Vibe
+Amp plugins, the Pi extension) are refused if a file of the same name was not written by Overseer.
+Maki has a single `init.lua`, which may be yours: Overseer adds a marked block at its top, keeps a
+backup, and takes only that block out again. Maki lets `init.lua` start a program only when
+`plugin.toml` grants `run`: Overseer writes that file when there is none, and changes nothing when
+yours refuses it or when either file is a symbolic link. Mistral Vibe
 before 3.0 used other hook names behind an experimental flag and is not supported by the hooks.
 
 The hook program only appends `{agent, event, at, sessionId, cwd, pid, tmuxPane, termId}` to
@@ -1038,7 +1045,7 @@ On first launch, once the app is connected (immediately in local mode, after the
 connection on a phone), a welcome card offers **Take the tour** or **Skip**. The tour dims the
 window and highlights the real controls one at a time: host chip, workspaces sidebar, tabs and the
 new-session menu, the Terminal/Chat toggle, the side panel, Tasks, Review, the usage, system and ports
-chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 agents calling other agents (on the side panel's **Delegated** list, else on the side panel), and the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette), and images in terminals (on Settings, Terminal, else on the Settings button). Steps whose control is not on
+chips, notifications and hooks, the command palette and Feedback, in 0.25 the Cmd/Ctrl+P palette shortcut (not shown on a phone), and in 0.27 the demo mode (on the **Demo mode** pill while in the demo, else on the host chip), and in 0.28 the GPU rendering option for terminals, and in 0.29 the clean up of unused worktrees and the import from Switchboard (on its button in Settings, Help, or on the Settings button), and in 0.30 click to move the cursor in a terminal (on the tabs), and in 0.31 the Light and Dark palettes (on Settings, or More on a phone), and in 0.33 the one-click install of skills and plugins (on Settings), and in 0.34 the auto-approval defaults (on Settings, Agents), the Review, Merged and Closed columns (on the Merged column when the board is open, else on the Tasks tab) and the clean removal of everything Overseer added (on Settings, Connection, **Remove**), and in 0.35 one-click in-app updates for every install (on Settings, Updates, else on the Settings button), and in 0.36 subjects inside a workspace (on **+ New subject** in the open workspace, else on the sidebar), and the live review behind the git button (on the git button of a session's tab bar, else on the command palette), and the review map (on List | Map in a review, else on the Review tab), and keeping agents running with the lid closed (on its switch in Settings, Connection, else on the Settings button), and Record a bug (centred, on the command palette), and the Quorum option of a new task (on the Quorum control in the New task dialog, else on the Tasks tab), and installing a missing agent from the app (on the title bar **+**, else on the palette), and agents kept inside their project (on **Agents message each other** in Settings, Defaults, else on the Settings button), and Mistral Vibe as a new agent (on the title bar **+**, else on the palette), and the real cost of each session and task (on the cost line of the side panel, else on the side panel), and profiles by task type (on the **Type** field of the New task dialog, else on the Tasks tab), and the choice between agents filing what they find as tasks or fixing it themselves (on **Agents file what they find as tasks** in Settings, Defaults, else on the Settings button), and several hosts in one window (on the host sections of the sidebar when a window shows several hosts, else on the host chip), and sticky notes on sessions (on the note icon of a session that has notes, else on the sidebar), and in 0.37 source control in the side panel (on its **Git** tab, else on the side panel), and the keyboard controls of the review map (on List | Map in a review, else on the Review tab; not shown on a phone), and in 0.38 quorum with any agent CLI (on the Quorum control in the New task dialog, else on the Tasks tab), and every supported CLI listed in the Usage view with an **Agents** dropdown to show or hide each (on the Agents dropdown of the Usage view, else on the usage chip), and the choice of the CLI that files feedback (on **Send with…** in the feedback sheet, else on the title-bar feedback button), and editing a task in its details (on the **Edit** button of an open task, else on the Tasks tab), and the plan limits with their pace tick in the side panel (on the limit rows of the side panel, else on the side panel), and in 0.39 the choice between a worktree and the current checkout for each workspace (on the tab bar; not shown on a phone), and in 0.40 the choice of the phone's SSH key type (on the host chip; shown on a phone only), and in 0.41 agents calling other agents (on the side panel's **Delegated** list, else on the side panel), and the run progress strip (on the strip above the message box while an agent runs, else on the Chat | Terminal toggle), and GPU and VRAM in the system monitor with a **Metrics** dropdown (on the dropdown of the System view, else on the system chip), and extensions (centred, on the command palette), and images in terminals (on Settings, Terminal, else on the Settings button), and Pi and Maki as new agents (on the title bar **+**, else on the palette). Steps whose control is not on
 screen (no session selected, a feature the server lacks, phone layout) are skipped. On a phone the
 card is a sheet at the bottom (or top, when the control sits low) and points at the bottom
 navigation, the session strip and the menu.
@@ -1257,18 +1264,18 @@ In the app:
 
 `GET /v1/agents` lists the agent CLIs the daemon knows — Claude Code, Codex, Gemini CLI,
 Antigravity (`agy`), opencode, Amp, Copilot CLI, Cursor Agent (`cursor-agent`), Mistral Vibe
-(`vibe`) and the login shell — with `installed` and `version` (from `<bin> --version`, cached a minute), the models and
+(`vibe`), Pi (`pi`), Maki (`maki`) and the login shell — with `installed` and `version` (from `<bin> --version`, cached a minute), the models and
 efforts it maps, and whether it can resume. Start one in a term without writing its argv:
 
 ```
 curl --unix-socket "$S" -X POST -d '{"cwd":"/home/me/src/app","agent":"gemini","model":"gemini-2.5-pro"}' http://unix/v1/terms
 ```
 
-The flags per agent are in `contract/app-daemon.md` §2a. Claude, Codex, Gemini and Mistral Vibe
+The flags per agent are in `contract/app-daemon.md` §2a. Claude, Codex, Gemini, Mistral Vibe, Pi and Maki
 sessions are found in their own files (with the activity panel and the chat view); a term running another agent is a line of
 its own while the term exists, and resuming it continues the agent's latest session in that
 directory (Copilot resumes the exact session: the daemon gives it a session id at start). Only
-Claude, Codex and Mistral Vibe report the end of a turn (hooks): a task on another agent moves to
+Claude, Codex, Mistral Vibe, Pi and Maki report the end of a turn (hooks): a task on another agent moves to
 `in_testing` when the agent exits or calls the MCP tool `set_task_status`.
 
 Mistral Vibe 2 sessions are not read: a Vibe 2 started from Overseer runs in its terminal but gets
@@ -1279,6 +1286,23 @@ Vibe has no launch flag for the model: a profile sets it with `VIBE_ACTIVE_MODEL
 on Vibe gets `--trust` for its new worktree when you already trust the project's folder in Vibe
 (`trusted_folders.toml`). Otherwise Vibe asks in the task's terminal, and the task goes on once you
 answer; to skip the question next time, start `vibe` once in the project and trust it.
+
+**Pi** sessions are read from `~/.pi/agent/sessions` (`$PI_CODING_AGENT_DIR`,
+`$PI_CODING_AGENT_SESSION_DIR` and `sessionDir` of Pi's settings are followed). The chat shows the
+branch of the session tree that Pi is on. Pi has no approval mode: it runs commands and edits files
+without asking, so Overseer has no auto-approve switch for it, starts it with its reading tools only
+(`--tools read,grep,find,ls`) when a task has to be read-only, and refuses it where an agent has to
+ask. Pi hides the options it was started with, so for a Pi started by hand in another terminal
+Overseer knows them only when the Pi extension is installed (Settings → Agents → Agent hooks).
+
+**Maki** sessions are read from `~/.local/state/maki/sessions` (`$XDG_STATE_HOME`; `%APPDATA%\maki` on
+Windows). Overseer starts it with `--yolo` when auto-approve is on. Without it Maki asks before
+commands, but still edits files of the project by itself, and its own settings can allow more, so
+Overseer also refuses it where an agent has to ask; a read-only task starts it with
+`--allowed-tools` limited to reading. Maki takes no reasoning effort at launch.
+
+A task on Pi or Maki trusts its new worktree (`--approve`, `--trust`) only when you already trusted
+the project's folder in that tool; otherwise the tool asks in the task's terminal.
 
 Detection uses the daemon's `PATH`. A daemon started over SSH by the app gets a minimal
 environment, so at start it asks the login shell for the real one (`$SHELL -l -i -c`, 5 s
@@ -1308,10 +1332,11 @@ then Overseer rescans, so the agent is ready to start. On a phone the palette li
 
 **Auto-approve** in Settings → Agents chooses which supported CLIs Overseer starts with their
 native automatic permission mode. It is on by default for Claude Code, Codex, Gemini CLI,
-Antigravity, opencode, Copilot CLI, Cursor Agent and Mistral Vibe (`--auto-approve`). The settings are stored on the connected
+Antigravity, opencode, Copilot CLI, Cursor Agent, Mistral Vibe (`--auto-approve`) and Maki (`--yolo`). The settings are stored on the connected
 daemon host and apply to new sessions, task agents and feedback agents; changing a setting does
 not change sessions that are already running. Amp currently auto-approves by default unless its
-own permission configuration enables a policy, so it has no Overseer toggle. The switch on the
+own permission configuration enables a policy, so it has no Overseer toggle; Pi never asks, so it
+has none either. The switch on the
 **Auto approve agent requests** row turns it on or off for every agent at once; it shows a mixed
 state when only some agents auto-approve.
 
@@ -1321,9 +1346,9 @@ install runs in a new terminal titled `<tool> · <agent>` that stays open on `Do
 close.`, so the output and any prompt are visible. The picker lists only installed agents the tool
 supports.
 
-| Tool | What it is | Claude Code | Gemini CLI | Codex, opencode, Copilot, Cursor, Amp, Antigravity, Mistral Vibe |
+| Tool | What it is | Claude Code | Gemini CLI | Codex, opencode, Copilot, Cursor, Amp, Antigravity, Mistral Vibe, Pi |
 |---|---|---|---|---|
-| RTK | a CLI proxy (binary + hook), not a skill | `rtk init -g --auto-patch` | `rtk init -g --gemini --auto-patch` | `rtk init -g` with `--codex`, `--opencode --auto-patch`, `--copilot`, `--agent cursor`, `--agent antigravity`, `--agent vibe`; no Amp |
+| RTK | a CLI proxy (binary + hook), not a skill | `rtk init -g --auto-patch` | `rtk init -g --gemini --auto-patch` | `rtk init -g` with `--codex`, `--opencode --auto-patch`, `--copilot`, `--agent cursor`, `--agent antigravity`, `--agent vibe`, `--agent pi`; Maki uses `rtk` by itself once it is installed; no Amp |
 | Caveman | a plugin with skills | `claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman` | `gemini extensions install https://github.com/JuliusBrussee/caveman` | `npx -y skills add JuliusBrussee/caveman --skill '*' -g -a <agent> -y` |
 | Ponytail | a plugin with skills | same with `DietrichGebert/ponytail`, `ponytail@ponytail` | same with `DietrichGebert/ponytail` | same with `DietrichGebert/ponytail` |
 
@@ -1394,6 +1419,8 @@ How each CLI gets the values (agent files change only when you explicitly apply 
 | Cursor Agent | `--model` | — | — | — | — |
 | Amp | — | `--mode` (max → `ultra`) | — | — | — |
 | Mistral Vibe | `VIBE_ACTIVE_MODEL` (env) | — | — | — | — |
+| Pi | `--model` | `--thinking` | — | — | — |
+| Maki | `-m` (`provider/model`) | — (the CLI has no launch effort flag) | — | — | — |
 
 To change a named subagent, set it under **Named subagents**, save, then choose **Apply to agent
 files…**. Gemini CLI definitions come from `~/.gemini/agents` and `<project>/.gemini/agents`;
@@ -1535,7 +1562,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   permissive approval mode than the agent that delegated to it (the stricter of the two, down the
   whole chain): when the delegating agent does not auto-approve (Settings, Agents, auto-approve
   off, or an agent with no auto-approve mode), the delegated agent starts without its auto-approve
-  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. When the delegating agent has to ask, the delegated one is made to ask too (Claude, Codex, Gemini, opencode, Vibe); the CLIs Overseer cannot make ask (Antigravity, Copilot, Cursor, Amp) are refused with a 409 that says which to pick. The same limits are applied again when the session is resumed or restored after a restart. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
+  flags and any approval flag of its profile or of Settings' start arguments is dropped; an agent started with a non-permissive approval flag counts as not auto-approving, and a delegation whose delegating task no longer exists is capped too. Equivalent switches (Codex `-c approval_policy=...`, `--sandbox`, `--yolo`; Claude `--permission-mode`, `--allowedTools`; Gemini `--approval-mode`; Antigravity `--mode`) are recognised and dropped from the delegated agent, except a flag that is itself as strict as the cap. When the delegating agent runs read-only (Claude plan mode, Codex read-only sandbox, Gemini plan, Antigravity plan, Pi and Maki with their reading tools only), the delegated agent gets the closest read-only mode of its own CLI; agents with none (opencode, Copilot, Cursor, Vibe, Amp) are refused with a 409 instead of running more permissively. When the delegating agent has to ask, the delegated one is made to ask too (Claude, Codex, Gemini, opencode, Vibe); the CLIs Overseer cannot make ask (Antigravity, Copilot, Cursor, Amp, Pi, Maki) are refused with a 409 that says which to pick. The same limits are applied again when the session is resumed or restored after a restart. A delegation counts against the limits while its terminal is alive, including in Review. Cancelling a task does not release the
   tasks that depend on it: they stay blocked, with the card reading "Blocked: #n was cancelled",
   until you remove the dependency or reopen the cancelled task. The side panel's
   **Delegated** section lists the delegations of the selected session (agent, status, cost), ACP sessions included (titled by the session or its agent, Running, Needs input, Done, Stopped or Failed; a click opens its ACP tab).
@@ -1566,7 +1593,7 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
 
 Tick **Quorum** in the New task dialog to have several agent CLIs share one task and check each
 other. Any agent CLI can be the orchestrator — Claude Code, Codex, Gemini CLI, Antigravity,
-opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot run a quorum.
+opencode, Amp, Copilot CLI, Cursor Agent, Mistral Vibe, Pi or Maki; only the shell cannot run a quorum.
 
 - **Workers** (one or more installed agents) get the subtasks the orchestrator cuts the task into.
   **Reviewers** (one or two installed agents) review each worker's result. Neither list can hold
@@ -1961,7 +1988,7 @@ after the transcripts are gone. At the bottom of the Usage panel, **Cost per tas
 tasks by profile (and agent), by ticket or lists each task, with the average cost per finished
 task (in testing, merged or completed) for each profile: run the same kind of work under two
 profiles and compare. The numbers are real token counts from the transcripts (Claude Code,
-Codex, Gemini CLI, Antigravity, opencode, Copilot CLI, Mistral Vibe) priced at API list prices dated in the hint; a model without a known price
+Codex, Gemini CLI, Antigravity, opencode, Copilot CLI, Mistral Vibe, Pi, Maki) priced at API list prices dated in the hint; a model without a known price
 keeps its tokens but adds nothing to the cost (marked "+"), and agents whose logs have no token
 counts show no cost at all rather than an estimate. Subscriptions are not billed per token, so
 read it as what the same work would cost on the API.
@@ -1978,6 +2005,8 @@ incrementally by the daemon:
 | opencode | `$XDG_DATA_HOME/opencode/opencode.db` (`~/.local/share/opencode`), table `session` | the session's running totals, by delta since the last look (reasoning counts as output) |
 | Copilot CLI | `$COPILOT_HOME/session-state/<id>/events.jsonl` (`~/.copilot`) | `session.usage_record` lines (the cached input is split from the fresh input) |
 | Mistral Vibe | `$VIBE_HOME/logs/session/unified/<id>/` (`~/.vibe`) | the session's running totals, by delta since the last look |
+| Pi | `~/.pi/agent/sessions/**/*.jsonl` | `usage` of each reply and summary, with the cost Pi worked out; the part a fork copied is counted once |
+| Maki | `~/.local/state/maki/sessions/usage/<id>.jsonl` | one line per model call, sub-agents included, with the cost Maki worked out |
 | Amp, Cursor Agent | none | Amp keeps its threads on ampcode.com and Cursor Agent keeps no token counts on disk, so their cards stay at zero |
 
 Because opencode and Mistral Vibe store only running totals per session, the tokens of a session

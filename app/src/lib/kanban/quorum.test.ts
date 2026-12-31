@@ -16,7 +16,7 @@ const votes = (approve: boolean[], outcome: TaskVotes['outcome'] = null): TaskVo
 
 describe('quorum orchestrator', () => {
   it('lets every CLI Overseer supports orchestrate, but not the shell', () => {
-    const clis = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe'];
+    const clis = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe', 'pi', 'maki'];
     expect(clis.map(canOrchestrate)).toEqual(clis.map(() => true));
     expect(canOrchestrate('shell')).toBe(false);
   });

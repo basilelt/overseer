@@ -116,6 +116,13 @@ pub fn spool_record(
     if let Some(p) = pid {
         rec["pid"] = json!(p);
     }
+    if let Some(argv) = v["argv"].as_array().filter(|_| agent == crate::agents::PI) {
+        let argv: Vec<String> = argv
+            .iter()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect();
+        rec["args"] = json!(crate::pi::launch_flags(&argv));
+    }
     rec
 }
 
@@ -136,10 +143,26 @@ pub fn append_spool(state_dir: &Path, rec: &Value) -> std::io::Result<()> {
         .write_all(&line)
 }
 
+/// Stands for the pid of an agent that cannot tell its own.
+pub const PARENT: &str = "parent";
+
+fn parent_pid() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    None
+}
+
+/// The event of a session no one can type in: a program started it.
+pub const HEADLESS: &str = "Headless";
+
 pub fn run_hook(state_dir: &Path, agent: &str, event: &str, pid_arg: Option<&str>) {
     let mut buf = vec![];
     let _ = std::io::stdin().take(MAX_STDIN).read_to_end(&mut buf);
-    let pid = pid_arg.and_then(|p| p.parse().ok());
+    let pid = match pid_arg {
+        Some(PARENT) => parent_pid(),
+        p => p.and_then(|p| p.parse().ok()),
+    };
     let rec = spool_record(agent, event, &buf, pid, |k| std::env::var(k).ok(), now_ms());
     let _ = append_spool(state_dir, &rec);
 }
@@ -153,6 +176,10 @@ pub fn apply(h: &mut HookState, ev: &Value) {
     }
     if let Some(p) = ev["tmuxPane"].as_str() {
         h.pane = Some(p.to_string());
+    }
+    if let Some(a) = ev["args"].as_array() {
+        let args = a.iter().filter_map(|a| a.as_str().map(str::to_string));
+        h.args = Some(args.collect());
     }
     match event {
         "SessionStart" => {
@@ -170,7 +197,7 @@ pub fn apply(h: &mut HookState, ev: &Value) {
             h.needs_input = false;
         }
         // The session is gone: a lost SubagentStop must not outlive it.
-        "SessionEnd" => {
+        "SessionEnd" | HEADLESS => {
             h.busy = false;
             h.needs_input = false;
             h.subagents = 0;
@@ -585,6 +612,27 @@ mod tests {
             ev("session_end", r#","reason":"exit""#)["event"],
             "SessionEnd"
         );
+    }
+
+    #[test]
+    fn the_options_of_pi_are_kept_without_its_prompt_or_its_key() {
+        let stdin = br#"{"session_id":"p1","cwd":"/w","argv":["--tools","read","--api-key","SECRET","SECRET"]}"#;
+        let rec = |agent: &str| spool_record(agent, "SessionStart", stdin, Some(9), |_| None, 1);
+        assert!(!rec("pi").to_string().contains("SECRET"));
+        assert!(rec("claude").get("args").is_none());
+        let mut h = HookState::default();
+        apply(&mut h, &rec("pi"));
+        assert_eq!(h.args, Some(vec!["--tools".into(), "read".into()]));
+        let (d, reg) = spooled("args");
+        reg.put_hook_state("pi", "p1", &h).unwrap();
+        assert_eq!(reg.hook_state("pi", "p1").unwrap().unwrap().args, h.args);
+        apply(
+            &mut h,
+            &json!({"agent": "pi", "event": HEADLESS, "sessionId": "p1", "at": 2}),
+        );
+        assert!(h.event == HEADLESS && !h.busy);
+        assert_eq!(session_key("pi", &rec("pi")).as_deref(), Some("p1"));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

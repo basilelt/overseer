@@ -45,6 +45,8 @@ pub struct HookState {
     pub tasks: i64,
     pub pid: Option<u32>,
     pub pane: Option<String>,
+    /// The options the agent was started with, from one whose command line cannot be read.
+    pub args: Option<Vec<String>>,
 }
 
 const SCHEMA: &str = "
@@ -227,6 +229,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("tasks", "task_type", "TEXT"),
     ("tasks", "cap", "TEXT"),
     ("workspaces", "worktrees", "INTEGER"),
+    ("hook_state", "args", "TEXT"),
 ];
 
 pub const fn col(cols: &[&str], name: &str) -> usize {
@@ -328,7 +331,7 @@ impl Registry {
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
         conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-        for table in ["lines", "tasks", "workspaces"] {
+        for table in ["lines", "tasks", "workspaces", "hook_state"] {
             let have: Vec<String> = conn
                 .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
                 .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
@@ -719,7 +722,7 @@ impl Registry {
     pub fn hook_state(&self, agent: &str, session_id: &str) -> Result<Option<HookState>, String> {
         self.conn
             .query_row(
-                "SELECT event, at_ms, busy, needs_input, subagents, tasks, pid, pane FROM hook_state
+                "SELECT event, at_ms, busy, needs_input, subagents, tasks, pid, pane, args FROM hook_state
                  WHERE agent = ?1 AND session_id = ?2",
                 params![agent, session_id],
                 |r| {
@@ -732,6 +735,9 @@ impl Registry {
                         tasks: r.get(5)?,
                         pid: r.get(6)?,
                         pane: r.get(7)?,
+                        args: r
+                            .get::<_, Option<String>>(8)?
+                            .and_then(|a| serde_json::from_str(&a).ok()),
                     })
                 },
             )
@@ -765,9 +771,9 @@ impl Registry {
     ) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT OR REPLACE INTO hook_state (agent, session_id, event, at_ms, busy, needs_input, subagents, tasks, pid, pane)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![agent, session_id, h.event, h.at_ms, h.busy, h.needs_input, h.subagents, h.tasks, h.pid, h.pane],
+                "INSERT OR REPLACE INTO hook_state (agent, session_id, event, at_ms, busy, needs_input, subagents, tasks, pid, pane, args)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![agent, session_id, h.event, h.at_ms, h.busy, h.needs_input, h.subagents, h.tasks, h.pid, h.pane, h.args.as_ref().map(|a| serde_json::json!(a).to_string())],
             )
             .map(|_| ())
             .map_err(|e| e.to_string())

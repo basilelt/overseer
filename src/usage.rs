@@ -101,6 +101,9 @@ pub struct Tokens {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cache_write_1h: u64,
+    /// What the agent itself says it cost, in dollars.
+    #[serde(default)]
+    pub usd: f64,
 }
 
 impl Tokens {
@@ -114,6 +117,7 @@ impl Tokens {
         self.cache_read += o.cache_read;
         self.cache_write += o.cache_write;
         self.cache_write_1h += o.cache_write_1h;
+        self.usd += o.usd;
     }
 
     fn minus(&self, o: &Tokens) -> Tokens {
@@ -123,6 +127,7 @@ impl Tokens {
             cache_read: self.cache_read.saturating_sub(o.cache_read),
             cache_write: self.cache_write.saturating_sub(o.cache_write),
             cache_write_1h: self.cache_write_1h.saturating_sub(o.cache_write_1h),
+            usd: (self.usd - o.usd).max(0.0),
         }
     }
 
@@ -132,6 +137,9 @@ impl Tokens {
 }
 
 pub fn cost(model: &str, t: &Tokens) -> Option<f64> {
+    if t.usd > 0.0 {
+        return Some(t.usd);
+    }
     let p = price(model)?;
     let w1h = t.cache_write_1h.min(t.cache_write);
     let w5m = t.cache_write - w1h;
@@ -194,6 +202,8 @@ struct Cursor {
     model: String,
     prev_total: Tokens,
     last_ts: i64,
+    #[serde(default)]
+    started: i64,
 }
 
 struct Tracked {
@@ -327,6 +337,7 @@ fn claude_line(c: &mut Cursor, sub: bool, line: &[u8], b: &mut Batch) {
         cache_read: u.cache_read_input_tokens,
         cache_write: u.cache_creation_input_tokens,
         cache_write_1h: u.cache_creation.map_or(0, |c| c.ephemeral_1h_input_tokens),
+        ..Tokens::default()
     };
     let id = m.id.or(l.request_id).unwrap_or_default();
     let same = !id.is_empty() && id == c.last_id;
@@ -338,6 +349,7 @@ fn claude_line(c: &mut Cursor, sub: bool, line: &[u8], b: &mut Batch) {
             cache_read: c.last.cache_read.max(t.cache_read),
             cache_write: c.last.cache_write.max(t.cache_write),
             cache_write_1h: c.last.cache_write_1h.max(t.cache_write_1h),
+            ..Tokens::default()
         };
     } else {
         c.last_id = id;
@@ -486,6 +498,88 @@ fn vibe_session(c: &mut Cursor, dir: &Path, fallback_ts: i64, b: &mut Batch) {
     let ts = if u.at > 0 { u.at } else { fallback_ts };
     let model = u.model.unwrap_or_else(|| "mistral".to_string());
     b.add(ts, &model, &delta, false, 0);
+}
+
+/// What Pi records with a request, wherever the entry keeps it.
+fn pi_tokens(u: &Value) -> Tokens {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Tokens {
+        input: n("input"),
+        output: n("output"),
+        cache_read: n("cacheRead"),
+        cache_write: n("cacheWrite"),
+        usd: u["cost"]["total"].as_f64().unwrap_or(0.0),
+        ..Tokens::default()
+    }
+}
+
+fn pi_line(c: &mut Cursor, line: &[u8], b: &mut Batch) {
+    let head = c.started == 0 && contains(line, "\"session\"");
+    if !(head || contains(line, "\"usage\"")) {
+        return;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    DECODED.fetch_add(1, Ordering::Relaxed);
+    let Some(ts) = ts_of(&v) else { return };
+    let m = &v["message"];
+    let (used, reply) = match v["type"].as_str() {
+        Some("session") => {
+            c.started = ts;
+            if let Some(cwd) = v["cwd"].as_str().filter(|c| !c.is_empty()) {
+                b.cwd.get_or_insert_with(|| cwd.to_string());
+            }
+            return;
+        }
+        Some("message") => (&m["usage"], m["role"] == "assistant"),
+        _ => (&v["usage"], false),
+    };
+    if let Some(model) = m["model"].as_str().or(v["model"].as_str()) {
+        c.model = model.to_string();
+    }
+    let t = pi_tokens(used);
+    // A fork starts with a copy of the entries of its parent, which already count there.
+    if t.is_zero() || ts < c.started {
+        return;
+    }
+    let model = match c.model.as_str() {
+        "" => "pi",
+        m => m,
+    };
+    let model = model.to_string();
+    let a = active(c, ts, false);
+    b.add(ts, &model, &t, reply, a);
+}
+
+fn maki_line(c: &mut Cursor, line: &[u8], b: &mut Batch) {
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    DECODED.fetch_add(1, Ordering::Relaxed);
+    if let Some(cwd) = v["cwd"].as_str().filter(|c| !c.is_empty()) {
+        b.cwd.get_or_insert_with(|| cwd.to_string());
+    }
+    let (u, Some(at)) = (&v["usage"], v["at"].as_i64()) else {
+        return;
+    };
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    let t = Tokens {
+        input: n("input"),
+        output: n("output"),
+        cache_read: n("cache_read"),
+        cache_write: n("cache_creation"),
+        usd: u["cost"].as_f64().unwrap_or(0.0),
+        ..Tokens::default()
+    };
+    if t.is_zero() {
+        return;
+    }
+    let ts = at * 1000;
+    let model = v["model"].as_str().unwrap_or(crate::agents::MAKI);
+    let model = model.rsplit('/').next().unwrap_or(model);
+    let a = active(c, ts, false);
+    b.add(ts, model, &t, true, a);
 }
 
 fn copilot_line(c: &mut Cursor, line: &[u8], b: &mut Batch) {
@@ -768,6 +862,8 @@ impl Meter {
                     gemini_msg(&mut self.c, &v, &mut b);
                 }
             }
+            Some(Transcript::Pi) => pi_line(&mut self.c, line, &mut b),
+            Some(Transcript::Maki) => maki_line(&mut self.c, line, &mut b),
             Some(Transcript::Claude) | Some(Transcript::Vibe) | None => {
                 if !contains(line, "\"usage\"") {
                     return vec![];
@@ -822,6 +918,8 @@ pub struct Dirs {
     pub codex: PathBuf,
     pub gemini: PathBuf,
     pub vibe: PathBuf,
+    pub pi: PathBuf,
+    pub maki: PathBuf,
     pub copilot: PathBuf,
     pub opencode: PathBuf,
     pub agy: PathBuf,
@@ -838,6 +936,8 @@ impl Dirs {
             codex,
             gemini,
             vibe: crate::vibe::home(),
+            pi: crate::pi::home(),
+            maki: crate::maki::state_dir(),
             copilot: crate::agents::config_dir(crate::agents::COPILOT),
             opencode: data.join("opencode"),
             agy: crate::home().join(".gemini/antigravity-cli"),
@@ -950,6 +1050,30 @@ fn discover(d: &Dirs, cutoff: i64) -> Vec<Found> {
             });
         }
     }
+    for s in crate::pi::sessions(&d.pi) {
+        if s.activity_ms >= cutoff {
+            out.push(Found {
+                path: s.path,
+                agent: crate::agents::PI,
+                session: s.id,
+                cwd: s.cwd.unwrap_or_default(),
+                sub: false,
+            });
+        }
+    }
+    for p in crate::maki::ledgers(&d.maki)
+        .into_iter()
+        .filter(|p| fresh(p))
+    {
+        let session = p.file_stem().unwrap_or_default().to_string_lossy();
+        out.push(Found {
+            session: session.to_string(),
+            path: p,
+            agent: crate::agents::MAKI,
+            cwd: String::new(),
+            sub: false,
+        });
+    }
     if let Ok(rd) = std::fs::read_dir(d.copilot.join("session-state")) {
         for e in rd.flatten() {
             let p = e.path().join("events.jsonl");
@@ -1020,6 +1144,7 @@ CREATE TABLE IF NOT EXISTS buckets (
   cache_write_1h INTEGER NOT NULL,
   messages INTEGER NOT NULL,
   active_ms INTEGER NOT NULL,
+  usd REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (path, bucket, model)
 );
 CREATE INDEX IF NOT EXISTS buckets_by_time ON buckets (bucket);
@@ -1044,6 +1169,10 @@ fn open_db(path: &Path) -> Result<Connection, String> {
     c.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| e.to_string())?;
     c.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    match c.execute_batch("ALTER TABLE buckets ADD COLUMN usd REAL NOT NULL DEFAULT 0") {
+        Err(e) if !e.to_string().contains("duplicate column name") => return Err(e.to_string()),
+        _ => {}
+    }
     Ok(c)
 }
 
@@ -1320,6 +1449,8 @@ impl Index {
                         gemini_msg(&mut c, &v, &mut b);
                     }
                 }
+                Some(Transcript::Pi) => pi_line(&mut c, line, &mut b),
+                Some(Transcript::Maki) => maki_line(&mut c, line, &mut b),
                 Some(Transcript::Claude) | Some(Transcript::Vibe) | None => {
                     claude_line(&mut c, sub, line, &mut b)
                 }
@@ -1356,13 +1487,14 @@ impl Index {
         let changed = !b.buckets.is_empty() || reset;
         for ((bucket, model), a) in &b.buckets {
             tx.execute(
-                "INSERT INTO buckets (path, bucket, model, input, output, cache_read, cache_write, cache_write_1h, messages, active_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO buckets (path, bucket, model, input, output, cache_read, cache_write, cache_write_1h, messages, active_ms, usd)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (path, bucket, model) DO UPDATE SET
                    input = input + excluded.input, output = output + excluded.output,
                    cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write,
                    cache_write_1h = cache_write_1h + excluded.cache_write_1h,
-                   messages = messages + excluded.messages, active_ms = active_ms + excluded.active_ms",
+                   messages = messages + excluded.messages, active_ms = active_ms + excluded.active_ms,
+                   usd = usd + excluded.usd",
                 params![
                     ps,
                     bucket,
@@ -1373,7 +1505,8 @@ impl Index {
                     a.tokens.cache_write as i64,
                     a.tokens.cache_write_1h as i64,
                     a.messages as i64,
-                    a.active_ms
+                    a.active_ms,
+                    a.tokens.usd
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1537,7 +1670,7 @@ pub fn query(
     let mut sql = String::from(
         "SELECT f.agent, f.session, f.cwd, b.model, (b.bucket * ?2 + ?3) / ?4 - ?5 AS d,
                 SUM(b.input), SUM(b.output), SUM(b.cache_read), SUM(b.cache_write), SUM(b.cache_write_1h),
-                SUM(b.messages), SUM(b.active_ms), MAX(b.bucket)
+                SUM(b.messages), SUM(b.active_ms), MAX(b.bucket), SUM(b.usd)
          FROM buckets b JOIN files f ON f.path = b.path
          WHERE b.bucket >= ?1",
     );
@@ -1563,6 +1696,7 @@ pub fn query(
                     cache_read: n(7)?,
                     cache_write: n(8)?,
                     cache_write_1h: n(9)?,
+                    usd: r.get(13)?,
                 },
                 messages: n(10)?,
                 active_ms: r.get(11)?,
@@ -2105,6 +2239,8 @@ mod tests {
             codex: d.join("codex"),
             gemini: d.join("gemini"),
             vibe: d.join("vibe"),
+            pi: d.join("pi"),
+            maki: d.join("maki"),
             copilot: d.join("copilot"),
             opencode: d.join("opencode"),
             agy: d.join("agy"),
@@ -2214,6 +2350,7 @@ mod tests {
             cache_read: 1_000_000,
             cache_write: 2_000_000,
             cache_write_1h: 1_000_000,
+            ..Tokens::default()
         };
         assert!(
             (cost("claude-opus-5-5", &t).unwrap() - (4.0 + 20.0 + 0.2 + 5.0 + 8.0)).abs() < 1e-9
@@ -2351,6 +2488,70 @@ mod tests {
         assert!(!idx.sweep(now(), true, None).unwrap());
         let v = get(&idx, Range::Today, "agent", 0);
         assert_eq!(v["totals"]["output"], 80);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn what_pi_and_maki_say_they_cost_is_counted_once() {
+        let (d, mut idx) = home("pi-maki");
+        let now_s = now() / 1000;
+        let at = |s: i64| format_rfc3339(s * 1000);
+        let used = |cost: f64| json!({"input": 600, "output": 50, "cacheRead": 400, "cacheWrite": 0, "cost": {"total": cost}});
+        let head = |id: &str, s: i64| json!({"type": "session", "version": 3, "id": id, "timestamp": at(s), "cwd": "/w/app"});
+        let reply = json!({"type": "message", "id": "a", "parentId": null, "timestamp": at(now_s - 50),
+            "message": {"role": "assistant", "model": "local-1", "usage": used(0.5)}});
+        let summary = json!({"type": "compaction", "id": "b", "parentId": "a", "timestamp": at(now_s - 40), "usage": used(0.25)});
+        let dir = d.join("pi/sessions/--w-app--");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, lines: &[Value]| {
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(dir.join(name), text).unwrap();
+        };
+        write(
+            "t_s1.jsonl",
+            &[head("s1", now_s - 60), reply.clone(), summary],
+        );
+        write("t_s2.jsonl", &[head("s2", now_s - 10), reply]);
+        let ledger = d.join("maki/sessions/usage");
+        std::fs::create_dir_all(&ledger).unwrap();
+        let line = json!({"at": now_s, "cwd": "/w/app", "model": "a/local-2",
+            "usage": {"input": 100, "output": 10, "cache_creation": 5, "cache_read": 20, "cost": 0.125}});
+        std::fs::write(ledger.join("8Ym1.jsonl"), format!("{line}\n{line}\n")).unwrap();
+        idx.sweep(now(), true, None).unwrap();
+        let v = get(&idx, Range::Days(7), "agent", 0);
+        let cost = |v: &Value, id: &str| {
+            v["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|g| g["agent"] == id)
+                .unwrap_or_else(|| panic!("{v}"))["cost"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!((cost(&v, "pi") - 0.75).abs() < 1e-9, "{v}");
+        assert!((cost(&v, "maki") - 0.25).abs() < 1e-9, "{v}");
+        assert_eq!(v["totals"]["input"], 1400);
+        assert!(!idx.sweep(now(), true, None).unwrap());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_database_from_before_costs_were_kept_gets_the_column() {
+        let d = tmp("no-usd");
+        let db = d.join("usage.db");
+        let old = SCHEMA.replace("  usd REAL NOT NULL DEFAULT 0,\n", "");
+        assert_ne!(old, SCHEMA);
+        Connection::open(&db).unwrap().execute_batch(&old).unwrap();
+        for _ in 0..2 {
+            let c = open_db(&db).unwrap();
+            c.prepare("SELECT usd FROM buckets").unwrap();
+        }
+        let before: Tokens = serde_json::from_str(
+            r#"{"input":1,"output":2,"cache_read":3,"cache_write":4,"cache_write_1h":5}"#,
+        )
+        .unwrap();
+        assert_eq!((before.input, before.usd), (1, 0.0));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2634,6 +2835,8 @@ mod tests {
             codex: d.join("codex"),
             gemini: d.join("gemini"),
             vibe: d.join("vibe"),
+            pi: d.join("pi"),
+            maki: d.join("maki"),
             copilot: d.join("copilot"),
             opencode: d.join("opencode"),
             agy: d.join("agy"),
@@ -2707,6 +2910,8 @@ mod tests {
                 codex: d.join("codex"),
                 gemini: d.join("gemini"),
                 vibe: d.join("vibe"),
+                pi: d.join("pi"),
+                maki: d.join("maki"),
                 copilot: d.join("copilot"),
                 opencode: d.join("opencode"),
                 agy: d.join("agy"),
@@ -3141,6 +3346,8 @@ mod tests {
                 codex: d.join("codex"),
                 gemini: d.join("gemini"),
                 vibe: d.join("vibe"),
+                pi: d.join("pi"),
+                maki: d.join("maki"),
                 copilot: d.join("copilot"),
                 opencode: d.join("opencode"),
                 agy: d.join("agy"),

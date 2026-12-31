@@ -305,7 +305,7 @@ fn term_spec(b: &Value, state_dir: &std::path::Path) -> Result<crate::term::Spec
             &effort,
         )
         .map_err(|(_, e)| e)?;
-        let session = a.session.and_then(|_| crate::sys::uuid().ok());
+        let session = a.session.and_then(|_| a.new_session().ok());
         spec.flags = a.flags(&applied.model, &applied.effort);
         if auto_approve {
             spec.flags
@@ -2157,6 +2157,8 @@ mod tests {
             codex_dir: dir.join("codex"),
             gemini_dir: dir.join("gemini"),
             vibe_dir: dir.join("vibe"),
+            pi_dir: dir.join("pi"),
+            maki_dir: dir.join("maki"),
             snapshot: dir.join("snapshot.json"),
             config: crate::load_config(&dir),
             state_dir: dir.clone(),

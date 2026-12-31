@@ -630,6 +630,34 @@ pub fn launch_session(flags: &[String]) -> Option<String> {
     None
 }
 
+/// The options of a command that are in one of the first two lists. A word that belongs to no
+/// option, such as a prompt, is left out, and so is everything after `--`.
+pub fn kept_options(
+    args: &[String],
+    alone: &[&str],
+    with_value: &[&str],
+    dropped_with_value: &[&str],
+) -> Vec<String> {
+    let mut out = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        let inline = name.len() < a.len();
+        if a == "--" {
+            break;
+        } else if alone.contains(&name) || inline && with_value.contains(&name) {
+            out.push(a.clone());
+        } else if with_value.contains(&name) {
+            if let Some(v) = it.next() {
+                out.extend([a.clone(), v.clone()]);
+            }
+        } else if dropped_with_value.contains(&name) && !inline {
+            it.next();
+        }
+    }
+    out
+}
+
 pub fn strip_resume(flags: &[String]) -> Vec<String> {
     let mut out = vec![];
     let mut it = flags.iter().peekable();

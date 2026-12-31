@@ -614,6 +614,8 @@ mod tests {
             codex_dir: dir.join("codex"),
             gemini_dir: dir.join("gemini"),
             vibe_dir: dir.join("vibe"),
+            pi_dir: dir.join("pi"),
+            maki_dir: dir.join("maki"),
             snapshot: dir.join("snapshot.json"),
             config: crate::load_config(dir),
             state_dir: dir.to_path_buf(),

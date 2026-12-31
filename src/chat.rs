@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
+pub(crate) mod pi;
+
 const KEEP: usize = 2000;
 const MAX_SLOTS: usize = if cfg!(test) { 64 } else { 8 };
 const IDLE_MS: i64 = 15 * 60_000;
@@ -151,6 +153,10 @@ struct Chat {
     line_at: Option<u64>,
     whole: bool,
     store: Option<crate::vibe::Store>,
+    leaf: Option<String>,
+    forked: bool,
+    branch: Option<HashSet<String>>,
+    file: u64,
 }
 
 impl Chat {
@@ -164,7 +170,7 @@ impl Chat {
         let dir = match (kind, side) {
             (Some(Transcript::Claude), true) => path.parent().map(Path::to_path_buf),
             (Some(Transcript::Claude), false) => Some(crate::claude::subagents_dir(path)),
-            (Some(Transcript::Codex | Transcript::Gemini | Transcript::Vibe) | None, _) => None,
+            (_, _) => None,
         };
         Chat {
             agent: agent.to_string(),
@@ -194,6 +200,10 @@ impl Chat {
             line_at: None,
             whole: false,
             store: None,
+            leaf: None,
+            forked: false,
+            branch: None,
+            file: 0,
         }
     }
 
@@ -250,6 +260,8 @@ impl Chat {
             Some(Transcript::Codex) => self.codex(v, at),
             Some(Transcript::Gemini) => self.gemini(v, at),
             Some(Transcript::Vibe) => self.vibe(v),
+            Some(Transcript::Pi) => self.pi(v, at),
+            Some(Transcript::Maki) => self.maki(v, self.line_at.unwrap_or(0)),
             Some(Transcript::Claude) | None => self.claude(v, at),
         }
     }
@@ -1810,25 +1822,48 @@ fn refresh(chat: &mut Chat, path: &Path) -> Option<bool> {
         }
         return Some(false);
     }
+    // Maki writes its file again when the user goes back or compacts, which can leave it longer.
+    let file = match chat.kind {
+        Some(Transcript::Maki) => crate::follow::file_id(&std::fs::metadata(path).ok()?),
+        _ => 0,
+    };
     let mut reset = false;
-    if st.0 < chat.offset {
-        let live = chat.live;
-        *chat = Chat::new(&chat.agent, path);
-        chat.live = live;
+    if st.0 < chat.offset || chat.offset > 0 && file != chat.file {
+        start_over(chat, path);
         reset = true;
     }
-    if st.0 > chat.offset {
-        let mut off = chat.offset;
-        let r = read_jsonl(path, &mut off, st.0, |v, at| {
-            chat.line_at = Some(at);
-            chat.ingest(&v)
-        });
-        chat.offset = off;
-        r?;
+    chat.file = file;
+    read_on(chat, path, st.0)?;
+    if chat.forked {
+        reset |= chat.stamp.0 > 0;
+        start_over(chat, path);
+        chat.branch = Some(crate::pi::Branch::of(path)?.ids());
+        read_on(chat, path, st.0)?;
+        chat.branch = None;
+        chat.forked = false;
     }
     chat.stamp = st;
     chat.track(now_ms());
     Some(reset)
+}
+
+fn start_over(chat: &mut Chat, path: &Path) {
+    let live = chat.live;
+    *chat = Chat::new(&chat.agent, path);
+    chat.live = live;
+}
+
+fn read_on(chat: &mut Chat, path: &Path, end: u64) -> Option<()> {
+    if end <= chat.offset {
+        return Some(());
+    }
+    let mut off = chat.offset;
+    let r = read_jsonl(path, &mut off, end, |v, at| {
+        chat.line_at = Some(at);
+        chat.ingest(&v)
+    });
+    chat.offset = off;
+    r
 }
 
 fn read_jsonl(
@@ -1873,7 +1908,9 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
     let v: Value = serde_json::from_slice(&line).map_err(|_| gone())?;
     let p = &v["payload"];
     let typed = queued_prompt(&v).or((v["type"] == "user").then(|| &v["message"]["content"]));
-    let found: Option<(String, &str)> = if let Some(content) = typed {
+    let found: Option<(String, &str)> = if let Some(all) = pi::images(&v) {
+        all.get(i).map(|(m, d)| (m.to_string(), *d))
+    } else if let Some(content) = typed {
         content
             .as_array()
             .into_iter()
@@ -2166,6 +2203,16 @@ fn scan_skills(dir: &Path, source: &str, out: &mut Vec<Value>) {
     }
 }
 
+fn agent_skills(near: &[&str], cwd: &str, own: &Path, out: &mut Vec<Value>) {
+    if !cwd.is_empty() {
+        for sub in near {
+            scan_skills(&Path::new(cwd).join(sub), "project", out);
+        }
+    }
+    scan_skills(own, "user", out);
+    scan_skills(&crate::home().join(".agents/skills"), "user", out);
+}
+
 pub fn commands(agent: &str, claude_dir: &Path, codex_dir: &Path, cwd: &str) -> Value {
     let mut out = vec![];
     match crate::agents::transcript_of(agent) {
@@ -2192,6 +2239,30 @@ pub fn commands(agent: &str, claude_dir: &Path, codex_dir: &Path, cwd: &str) -> 
             }
             scan_skills(&crate::vibe::home().join("skills"), "user", &mut out);
             scan_skills(&crate::home().join(".agents/skills"), "user", &mut out);
+        }
+        Some(Transcript::Pi) => {
+            let near = [".pi/skills", ".agents/skills"];
+            agent_skills(&near, cwd, &crate::pi::home().join("skills"), &mut out);
+            for c in &mut out {
+                let name = c["name"].as_str().unwrap_or("/").to_string();
+                c["name"] = json!(format!("/skill:{}", &name[1..]));
+            }
+            if !cwd.is_empty() {
+                let dir = Path::new(cwd).join(".pi/prompts");
+                scan_dir(&dir, "", 0, "project", &mut out);
+            }
+            scan_dir(&crate::pi::home().join("prompts"), "", 0, "user", &mut out);
+        }
+        Some(Transcript::Maki) => {
+            if !cwd.is_empty() {
+                for sub in [".maki/commands", ".claude/commands"] {
+                    let dir = Path::new(cwd).join(sub);
+                    scan_dir(&dir, "project:", 0, "project", &mut out);
+                }
+            }
+            for dir in [crate::maki::config_dir(), claude_dir.to_path_buf()] {
+                scan_dir(&dir.join("commands"), "user:", 0, "user", &mut out);
+            }
         }
         Some(Transcript::Gemini) | None => {}
     }

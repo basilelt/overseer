@@ -62,7 +62,7 @@ describe('MockDaemon', () => {
     });
     expect(edited).toMatchObject({ title: 'Edited title', description: 'new body', agent: 'codex', model: 'gpt-5.4', effort: 'max', ticketKey: 'PROJ-42', taskType: 'fix', profile: 'economy' });
     await expect(a.patchTask(t.id, { title: '   ' })).rejects.toMatchObject({ status: 400, message: 'title must not be empty' });
-    await expect(a.patchTask(t.id, { agent: 'shell' })).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe' });
+    await expect(a.patchTask(t.id, { agent: 'shell' })).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki' });
     await expect(a.patchTask(t.id, { agent: 'codex', effort: 'xhigh' })).rejects.toMatchObject({ status: 400, message: 'effort must be one of low, medium, high, max' });
     await expect(a.patchTask(t.id, { ticketKey: 'nope' })).rejects.toMatchObject({ status: 400, message: 'ticketKey must look like PROJ-1234' });
     await expect(a.patchTask(t.id, { profile: 'ghost' })).rejects.toMatchObject({ status: 400, message: 'unknown profile ghost' });
@@ -401,17 +401,17 @@ describe('MockDaemon', () => {
   it('lists every agent with install state and capabilities', async () => {
     const { a } = setup();
     const agents = await a.agents();
-    expect(agents.map((x) => x.id)).toEqual(['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe', 'shell']);
+    expect(agents.map((x) => x.id)).toEqual(['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe', 'pi', 'maki', 'shell']);
     expect(agents.filter((x) => !x.installed).map((x) => x.id)).toEqual(['opencode', 'amp', 'cursor']);
     expect(agents.find((x) => x.id === 'amp')!.install).toContain('npm');
     expect(agents.find((x) => x.id === 'gemini')!.efforts).toEqual([]);
     expect(agents.find((x) => x.id === 'agy')!.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(agents.filter((x) => x.sessions).map((x) => x.id)).toEqual(['claude', 'codex', 'gemini', 'vibe']);
+    expect(agents.filter((x) => x.sessions).map((x) => x.id)).toEqual(['claude', 'codex', 'gemini', 'vibe', 'pi', 'maki']);
   });
 
   it('persists per-agent auto-approval defaults and applies them to newly started terms', async () => {
     const { m, a } = setup();
-    expect((await a.agentSettings()).autoApprove).toEqual({ claude: true, codex: true, gemini: true, agy: true, opencode: true, copilot: true, cursor: true, vibe: true });
+    expect((await a.agentSettings()).autoApprove).toEqual({ claude: true, codex: true, gemini: true, agy: true, opencode: true, copilot: true, cursor: true, vibe: true, maki: true });
     expect((await a.createTerm({ agent: 'codex' })).cmd).toContain('--ask-for-approval');
     expect((await a.setAgentAutoApprove('codex', false)).autoApprove.codex).toBe(false);
     expect((await a.createTerm({ agent: 'codex' })).cmd).not.toContain('--ask-for-approval');
@@ -766,7 +766,7 @@ describe('fault injection', () => {
 
     it('lets every supported CLI orchestrate a quorum, but not the shell', async () => {
       const { a } = setup();
-      const clis = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe'];
+      const clis = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'amp', 'copilot', 'cursor', 'vibe', 'pi', 'maki'];
       for (const agent of clis) {
         const t = await mk(a, ok, { agent });
         expect(t.agent).toBe(agent);
@@ -774,7 +774,7 @@ describe('fault injection', () => {
       }
       await expect(mk(a, ok, { agent: 'shell' })).rejects.toMatchObject({
         status: 400,
-        message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe',
+        message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki',
       });
     });
 
@@ -792,7 +792,7 @@ describe('fault injection', () => {
       const switched = await a.patchTask(t.id, { quorum: ok, agent: 'gemini' });
       expect(switched.agent).toBe('gemini');
       expect(switched.quorum).toEqual(ok);
-      await expect(a.patchTask(t.id, { agent: 'shell' })).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe' });
+      await expect(a.patchTask(t.id, { agent: 'shell' })).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki' });
       await a.startTask(t.id);
       await expect(a.patchTask(t.id, { quorum: ok })).rejects.toMatchObject({ status: 409, message: 'the quorum can only change before the task starts' });
     });

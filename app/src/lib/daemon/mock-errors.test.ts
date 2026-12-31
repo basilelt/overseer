@@ -96,7 +96,7 @@ describe('MockDaemon error strings', () => {
     const { a } = setup();
     const base = { title: 'Q', description: '', project: '/p', model: '' };
     await expect(a.createTask({ ...base, agent: 'claude', quorum: { workers: ['shell'], reviewers: ['codex'] } } as never)).rejects.toMatchObject({ status: 400, message: 'shell cannot join a quorum' });
-    await expect(a.createTask({ ...base, agent: 'shell', quorum: { workers: ['claude'], reviewers: ['codex'] } } as never)).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe' });
+    await expect(a.createTask({ ...base, agent: 'shell', quorum: { workers: ['claude'], reviewers: ['codex'] } } as never)).rejects.toMatchObject({ status: 400, message: 'agent must be one of claude, codex, gemini, agy, opencode, amp, copilot, cursor, vibe, pi, maki' });
     const ok = await a.createTask({ ...base, agent: 'gemini', quorum: { workers: ['claude'], reviewers: ['codex'] } } as never);
     expect(ok.quorum).toEqual({ workers: ['claude'], reviewers: ['codex'] });
   });

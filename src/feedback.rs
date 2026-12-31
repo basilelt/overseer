@@ -166,7 +166,7 @@ pub fn launch(
 ) -> Res<Value> {
     let (model, effort) = (text(b, "model"), text(b, "effort"));
     let (cols, rows) = crate::term::size(b).map_err(bad)?.unwrap_or((120, 32));
-    let session = agent.session.and_then(|_| crate::sys::uuid().ok());
+    let session = agent.session.and_then(|_| agent.new_session().ok());
     let by_flag = agent.prompt.is_some();
     let by_arg = !by_flag && agent.positional_prompt;
     let extra: &[String] = if agent.start_args {

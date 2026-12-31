@@ -15,7 +15,7 @@ describe('agents', () => {
   });
 
   it('lists installed agents first in daemon order, tasks without the shell', () => {
-    expect(ordered(MOCK_AGENTS).map((a) => a.id)).toEqual(['claude', 'codex', 'gemini', 'agy', 'copilot', 'vibe', 'shell', 'opencode', 'amp', 'cursor']);
+    expect(ordered(MOCK_AGENTS).map((a) => a.id)).toEqual(['claude', 'codex', 'gemini', 'agy', 'copilot', 'vibe', 'pi', 'maki', 'shell', 'opencode', 'amp', 'cursor']);
     expect(taskAgents(MOCK_AGENTS).map((a) => a.id)).not.toContain('shell');
   });
 

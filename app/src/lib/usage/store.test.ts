@@ -34,7 +34,7 @@ describe('usage feed', () => {
     await vi.runOnlyPendingTimersAsync();
     expect(s.calls).toEqual(['/v1/usage?range=today&by=agent&tzOffset=60']);
     expect(s.feed.data?.agents.length).toBe(9);
-    expect(s.feed.data?.agents.map((a) => a.agent)).toEqual(['agy', 'amp', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'opencode', 'vibe']);
+    expect(s.feed.data?.agents.map((a) => a.agent)).toEqual(['agy', 'amp', 'claude', 'codex', 'copilot', 'cursor', 'gemini', 'maki', 'opencode', 'pi', 'vibe']);
     s.emit('line.activity');
     s.emit('usage.updated');
     s.emit('usage.updated');

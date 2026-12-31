@@ -294,7 +294,7 @@ fn check_agent(c: Cap, agent: &str) -> Res<()> {
         return Err((
             409,
             format!(
-                "{agent} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini or agy"
+                "{agent} has no read-only mode and the delegating agent runs read-only: pick claude, codex, gemini, agy, pi or maki"
             ),
         ));
     }

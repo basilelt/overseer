@@ -98,6 +98,15 @@ fn toml_get(text: &str, wanted: &str) -> Found {
     out
 }
 
+/// Whether the switch `key` of a TOML text is on, which it is when it is not there.
+pub fn grants(text: &str, key: &str) -> bool {
+    match toml_get(text, key) {
+        Found::Missing => true,
+        Found::Value(v) => v == "true",
+        Found::Unsure => false,
+    }
+}
+
 fn dot_get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(v, |v, k| v.get(k))
 }
