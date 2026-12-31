@@ -562,3 +562,126 @@ fn a_quorum_task_moved_to_auto_counts_against_the_limit_of_open_subtasks() {
     assert_eq!(code, 429, "{v}");
     assert_eq!(child(33).0, 429);
 }
+
+fn session(app: &App, line: &str) -> (String, String) {
+    let all = app.ok("GET", "/v1/lines", Value::Null);
+    let all = all.as_array().unwrap();
+    let l = all.iter().find(|l| l["line"]["id"] == line).unwrap();
+    let text = |v: &Value| v.as_str().unwrap().to_string();
+    (
+        text(&l["line"]["agentSessionId"]),
+        text(&l["local"]["resumeCommand"]),
+    )
+}
+
+fn in_term(app: &App, term: &str, want: impl Fn(&str) -> bool) -> String {
+    let line = wait_for(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let shown = |l: &&Value| l["local"]["termId"] == term;
+        let line = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(shown)
+            .map(|l| id(&l["line"]));
+        line.filter(|l| want(l))
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    line
+}
+
+fn kill(app: &App, term: &str) {
+    app.ok(
+        "POST",
+        &format!("/v1/terms/{term}/kill"),
+        json!({"confirm": true}),
+    );
+}
+
+#[test]
+fn an_own_session_gains_no_limits_from_a_limited_one_opened_in_the_same_terminal() {
+    let app = App::new("ll-own", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let own_term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt(&app), "agent": "codex"}),
+    ));
+    let mut own_ws = app.ws(&own_term);
+    read_until(&mut own_ws, "Ask Codex");
+    send(&mut own_ws, "newsession\r");
+    let own = in_term(&app, &own_term, |_| true);
+    let (own_sid, before) = session(&app, &own);
+    assert!(before.contains("codex resume"), "{before}");
+
+    let t = started(&app, &id(&root), "codex");
+    let task_term = t["termId"].as_str().unwrap().to_string();
+    work(&app, &task_term, "Ask Codex");
+    let limited = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    in_term(&app, &task_term, |l| l == limited);
+    let (limited_sid, _) = session(&app, &limited);
+
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    send(&mut own_ws, &format!("switch {limited_sid}\r"));
+    in_term(&app, &own_term, |l| l == limited);
+    send(&mut own_ws, &format!("switch {own_sid}\r"));
+    in_term(&app, &own_term, |l| l == own);
+    assert_eq!(session(&app, &own).1, before, "back in its own terminal");
+    kill(&app, &own_term);
+
+    let mut ws = app.ws(&task_term);
+    send(&mut ws, &format!("switch {own_sid}\r"));
+    in_term(&app, &task_term, |l| l == own);
+    kill(&app, &task_term);
+    let after = wait_for(|| {
+        let c = session(&app, &own).1;
+        (!c.starts_with("overseer resume")).then_some(c)
+    });
+    assert_eq!(after, before, "opened in the terminal of the task");
+}
+
+#[test]
+fn a_task_whose_terminal_was_not_matched_resumes_with_its_model() {
+    let mut app = App::new("ll-unmatched", json!({"autoConcurrency": 0}));
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "job", "project": wt(&app), "agent": "codex", "model": "gpt-5.4"}),
+    );
+    let start = format!("/v1/tasks/{}/start", id(&t));
+    let term = app.ok("POST", &start, json!({}))["termId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    work(&app, &term, "Ask Codex");
+    in_term(&app, &term, |_| true);
+    app.kill_daemon();
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    let (key, text): (String, String) = db
+        .query_row(
+            "SELECT key, value FROM kv WHERE value LIKE ?1",
+            [format!("[%{term}%")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut saved: Value = serde_json::from_str(&text).unwrap();
+    for s in saved.as_array_mut().unwrap() {
+        let s = s.as_object_mut().unwrap();
+        for k in ["agent", "session", "flags"] {
+            s.remove(k);
+        }
+        s.insert("launch".into(), json!(["codex"]));
+    }
+    db.execute(
+        "UPDATE kv SET value = ?1 WHERE key = ?2",
+        [saved.to_string(), key],
+    )
+    .unwrap();
+    drop(db);
+    app.crash_and_restart();
+    let c = resumed(&app, &term);
+    assert!(
+        has(&c, ["--model", "gpt-5.4"]) || has(&c, ["-m", "gpt-5.4"]),
+        "{c:?}"
+    );
+}

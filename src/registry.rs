@@ -25,6 +25,7 @@ pub struct Marks {
     pub hold_pending: bool,
     pub held_at: Option<String>,
     pub task_id: Option<String>,
+    pub first_seen_ms: Option<i64>,
     pub notes: Vec<serde_json::Value>,
 }
 
@@ -357,7 +358,7 @@ impl Registry {
         self.conn
             .query_row(
                 "SELECT id, ticket_override, pinned, held_by_user, closed_at IS NOT NULL, launch_args,
-                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes, task_id
+                   owner_override, origin, env_ref, title_override, workspace_id, hold_pending, held_at, notes, task_id, first_seen_at
                  FROM lines WHERE agent = ?1 AND session_id = ?2",
                 params![agent, session_id],
                 |r| {
@@ -378,6 +379,7 @@ impl Registry {
                         hold_pending: r.get(11)?,
                         held_at: r.get(12)?,
                         task_id: r.get(14)?,
+                        first_seen_ms: crate::util::parse_rfc3339(&r.get::<_, String>(15)?),
                         notes: crate::notes::parse(r.get::<_, Option<String>>(13)?.as_deref()),
                     })
                 },
@@ -408,12 +410,16 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
-    pub fn session_of(&self, line: &str) -> Option<(String, String)> {
+    pub fn session_of(&self, line: &str) -> Option<(String, String, Vec<String>)> {
         self.conn
             .query_row(
-                "SELECT agent, session_id FROM lines WHERE id = ?1",
+                "SELECT agent, session_id, launch_args FROM lines WHERE id = ?1",
                 [line],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| {
+                    let args: Option<String> = r.get(2)?;
+                    let args = args.and_then(|a| serde_json::from_str(&a).ok());
+                    Ok((r.get(0)?, r.get(1)?, args.unwrap_or_default()))
+                },
             )
             .ok()
     }
