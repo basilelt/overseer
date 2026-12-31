@@ -317,7 +317,7 @@ describe('tour keys', () => {
 
 describe('0.36 tour', () => {
   it('shows the shared-window step, then sticky notes, last of 0.36, to a user coming from 0.35', () => {
-    expect(stepsFor('whatsNew', '0.35').map((s) => s.id).slice(-17, -2)).toEqual(['panelGit', 'reviewKeys', 'quorumAnyAgent', 'usageAgents', 'feedbackCli', 'taskEdit', 'limitPace', 'workspaceCheckout', 'deviceKey', 'crossAgent', 'runProgress', 'systemGpu', 'extensions', 'kittyGraphics', 'visualProof']);
+    expect(stepsFor('whatsNew', '0.35').map((s) => s.id).slice(-18, -3)).toEqual(['panelGit', 'reviewKeys', 'quorumAnyAgent', 'usageAgents', 'feedbackCli', 'taskEdit', 'limitPace', 'workspaceCheckout', 'deviceKey', 'crossAgent', 'runProgress', 'systemGpu', 'extensions', 'kittyGraphics', 'visualProof']);
     const step = STEPS.find((s) => s.id === 'hosts')!;
     expect(targetOf(step, (n) => n === 'host-sections' || n === 'hosts')).toBe('host-sections');
     expect(targetOf(step, (n) => n === 'hosts')).toBe('hosts');
