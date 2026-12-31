@@ -416,8 +416,16 @@ impl Scope {
     }
 
     pub fn delivered(&self, reg: &Registry) -> Res<Vec<String>> {
+        let ours = |id: &str| self.family().any(|x| x.id == id);
+        // A new session of the agent can have a line of its own. What the line shows now does not
+        // count: the agent's session can be opened where the user's was.
+        let begun = |line: &str| {
+            let first = reg.shown_by(line).ok().flatten();
+            let task = first.map(|(agent, first, _)| tasks::of_session(reg, &agent, &first));
+            matches!(task, Some(Ok(Some(t))) if ours(&t.id))
+        };
         crate::review::delivered_to(reg, |line, task| {
-            self.own_line(line) || task.is_some_and(|id| self.family().any(|x| x.id == id))
+            self.own_line(line) || task.is_some_and(ours) || line.is_some_and(begun)
         })
     }
 

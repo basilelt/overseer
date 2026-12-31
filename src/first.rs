@@ -143,13 +143,19 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
     }
     fn holds(v: &Value, want: &str, since_ms: i64, user: bool) -> bool {
         match v {
-            Value::String(s) => user && is(s, want),
+            Value::String(s) => {
+                let all = (usize::MAX, usize::MAX);
+                user && (is(s, want) || is(&crate::chat::unwrap_pastes(s, all).0, want))
+            }
             Value::Array(a) => a.iter().any(|v| holds(v, want, since_ms, user)),
             Value::Object(o) => {
                 let kind = |k: &str| o.get(k).and_then(Value::as_str);
                 let at = kind("timestamp").and_then(crate::util::parse_rfc3339);
                 if at.is_some_and(|at| at + 1000 < since_ms) {
                     return false;
+                }
+                if let Some(typed) = crate::chat::queued_prompt(v) {
+                    return holds(typed, want, since_ms, true);
                 }
                 let user = match kind("role").or(kind("type")) {
                     Some("user") => true,
@@ -209,6 +215,44 @@ mod tests {
             assert!(said(&f, text, 0), "{line}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_in_paste_tags_or_queued_while_the_agent_works_is_found() {
+        use serde_json::json;
+        let f = std::env::temp_dir().join(format!("sb-said-tags-{}", std::process::id()));
+        let text = "Fix the login\n\nThe button does nothing when clicked twice.";
+        let tagged =
+            |s: &str| format!("<pasted_content id=\"7a\">\n{s}\n</pasted_content id=\"7a\">\n");
+        let user = |c: Value| json!({"type": "user", "message": {"role": "user", "content": c}});
+        let queued = |mode: &str, c: Value| {
+            json!({"type": "attachment", "timestamp": "2026-10-29T10:00:00Z",
+                "attachment": {"type": "queued_command", "commandMode": mode, "prompt": c}})
+        };
+        let part = |s: &str| json!([{"type": "text", "text": s}]);
+        let quoting = format!("Why does this show its tags?\n{}", tagged("x"));
+        let outer = tagged("@").replace("7a", "8b").replace('@', &quoting);
+        let long = format!("{text}\n{}", "one more line\n".repeat(400));
+        let at = crate::util::parse_rfc3339("2026-10-29T10:00:00Z").unwrap();
+        for (line, text) in [
+            (user(json!(tagged(text))), text),
+            (user(json!(tagged(&long))), &long),
+            (user(part(&tagged(text))), text),
+            (queued("prompt", json!(text)), text),
+            (queued("prompt", json!(tagged(text))), text),
+            (queued("prompt", part(text)), text),
+            (user(json!(quoting)), &quoting),
+            (user(json!(outer)), &quoting),
+        ] {
+            std::fs::write(&f, line.to_string()).unwrap();
+            assert!(said(&f, text, at), "{line}");
+            assert!(!said(&f, "Fix the logout", at), "{line}");
+        }
+        assert!(!said(&f, text, at + 60_000), "said before it was asked for");
+        let task = queued("task-notification", json!(text));
+        std::fs::write(&f, task.to_string()).unwrap();
+        assert!(!said(&f, text, 0));
+        std::fs::remove_file(f).unwrap();
     }
 
     #[test]

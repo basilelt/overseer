@@ -429,6 +429,7 @@ fn subtasks_and_reviewers_start_on_their_own_and_a_silent_reviewer_rejects() {
         (t["votes"]["outcome"] == "rejected").then_some(t)
     });
     assert_eq!(w["votes"]["votes"][0]["reason"], "ended without voting");
+    assert_eq!(w["votes"]["votes"][0]["voted"], false);
     assert_eq!(
         app.ok("GET", &format!("/v1/tasks/{}", id(&r)), Value::Null)["status"],
         "completed"
@@ -508,13 +509,32 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
     wait_for(|| (children(&app, &wid).len() == 2).then_some(()));
 
     let work = get()["votes"]["work"].clone();
-    turn(&mut ws);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let path = format!("/v1/tasks/{wid}");
+    let ready_again = || {
+        for status in ["pending", "in_testing"] {
+            app.ok("PATCH", &path, json!({"status": status}));
+        }
+    };
+    ready_again();
     let v = get()["votes"].clone();
     assert_eq!(
         (&v["round"], &v["work"]),
         (&json!(2), &work),
         "an open round goes on"
+    );
+    let open = children(&app, &wid);
+    assert_eq!(open.len(), 2, "with the same reviewers");
+    let reviewer = open.iter().find(|t| id(t) != id(&r)).unwrap();
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{}/cancel", id(reviewer)),
+        json!({}),
+    );
+    ready_again();
+    assert_eq!(
+        get()["votes"]["round"],
+        3,
+        "a reviewer that is gone never votes"
     );
 
     let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
@@ -540,6 +560,22 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
     write("six");
     turn_from(&app, &wid, &mut ws);
     wait_for(|| (get()["votes"]["round"] == 6).then_some(()));
+
+    db.execute(
+        "UPDATE tasks SET votes = json_set(votes, '$.limit', json('true')) WHERE id = ?1",
+        [&wid],
+    )
+    .unwrap();
+    let back = app.ok(
+        "POST",
+        &format!("{path}/review"),
+        json!({"action": "reject"}),
+    );
+    assert_eq!(
+        back["task"]["votes"]["limit"], false,
+        "sent back by the user"
+    );
+    assert_eq!(back["task"]["votes"]["allowedFrom"], 6);
 }
 
 type Ws = tungstenite::WebSocket<std::os::unix::net::UnixStream>;
@@ -574,20 +610,12 @@ fn a_vote_on_work_that_got_a_new_commit_starts_a_new_round() {
     app.ok("PATCH", &path, json!({"status": "in_testing"}));
     wait_for(|| (get()["votes"]["round"] == 1).then_some(()));
     let dir = get()["worktreePath"].as_str().unwrap().to_string();
-    common::git(
-        std::path::Path::new(&dir),
-        &[
-            "-c",
-            "user.name=Dev",
-            "-c",
-            "user.email=dev@example.com",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "later",
-        ],
-    );
+    let commit = || {
+        let who = ["-c", "user.name=Dev", "-c", "user.email=dev@example.com"];
+        let what = ["commit", "-q", "--allow-empty", "-m", "later"];
+        common::git(std::path::Path::new(&dir), &[&who[..], &what[..]].concat());
+    };
+    commit();
     let vote = |from: &Value| {
         app.req(
             "POST",
@@ -608,11 +636,35 @@ fn a_vote_on_work_that_got_a_new_commit_starts_a_new_round() {
         .into_iter()
         .find(|t| id(t) != id(&first))
         .unwrap();
-    assert_eq!(vote(&second).0, 200);
+    app.ok("PATCH", &path, json!({"status": "in_progress"}));
+    commit();
+    for voter in [&second, &root] {
+        let (code, e) = vote(voter);
+        assert_eq!(code, 409, "{e}");
+        assert!(
+            e["error"].as_str().unwrap().contains("when its turn ends"),
+            "{e}"
+        );
+    }
+    assert_eq!(get()["votes"]["round"], 2, "the worker is not done yet");
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    assert_eq!(get()["votes"]["round"], 3);
+    let head = common::git(std::path::Path::new(&dir), &["rev-parse", "HEAD"]);
+
+    let third = children(&app, &id(&w))
+        .into_iter()
+        .find(|t| ![id(&first), id(&second)].contains(&id(t)))
+        .unwrap();
+    std::fs::write(format!("{dir}/left.txt"), "x").unwrap();
+    assert_eq!(vote(&third).0, 200);
     assert_eq!(vote(&root).0, 200);
     let said = messages(&app, &id(&root)).join("\n");
     assert!(
         said.contains(&format!("as reviewed at commit {}", &head.trim()[..12])),
+        "{said}"
+    );
+    assert!(
+        said.contains("Its worktree also has uncommitted changes"),
         "{said}"
     );
 }

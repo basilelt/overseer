@@ -389,7 +389,7 @@ fn a_first_prompt_behind_the_trust_dialog_survives_an_upgrade_and_a_crash() {
         send(&mut ws, "trust\r");
         read_until(&mut ws, "got: worker");
         wait(|| delivered(&app) == true);
-        assert!(!app.fx.state.join("prompts.json").exists());
+        wait(|| !app.fx.state.join("prompts.json").exists());
         std::thread::sleep(std::time::Duration::from_secs(3));
         let shown = screen(&app, &text(&app.task(&text(&t["id"]))["lineId"]));
         assert_eq!(shown.matches("got: worker").count(), 1, "{how}: {shown}");
@@ -869,4 +869,60 @@ fn feedback_sent_back_after_the_task_was_moved_by_hand_is_not_dropped() {
     app.ok("PATCH", &path, json!({"status": "in_testing"}));
     app.ok("POST", &format!("{path}/review"), back);
     wait(|| times(&app, &l, "one more thing") == 2);
+}
+
+#[test]
+fn feedback_that_the_user_cleared_is_typed_again_when_it_is_sent_back_again() {
+    let app = App::new("ready-cleared", json!({"autoConcurrency": 0}));
+    let t = started(&app, "worker");
+    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+    let mut ws = app.ws(t["termId"].as_str().unwrap());
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    std::fs::write(app.fx.base.join("stub.log.stuck"), "").unwrap();
+    let back = json!({"action": "reject", "message": "rename the button"});
+    let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+    assert_eq!(code, 409, "{v}");
+    assert!(text(&v["error"]).contains("was not sent"), "{v}");
+    send(&mut ws, "clear\r");
+    wait(|| !app.fx.base.join("stub.log.stuck").exists());
+    pause();
+    app.ok("POST", &format!("{path}/review"), back);
+    wait(|| times(&app, &l, "rename the button") == 1);
+}
+
+#[test]
+fn feedback_left_in_the_box_is_completed_once_and_can_be_sent_again_in_a_later_round() {
+    for (who, by_hand, again) in [
+        ("us", false, true),
+        ("user", true, true),
+        ("moved", true, false),
+    ] {
+        let app = App::new(&format!("ready-left-{who}"), json!({"autoConcurrency": 0}));
+        let t = started(&app, "worker");
+        let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+        let stuck = app.fx.base.join("stub.log.stuck");
+        app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        std::fs::write(&stuck, "").unwrap();
+        let back = json!({"action": "reject", "message": "rename the button"});
+        let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+        assert_eq!(code, 409, "{who}: {v}");
+        std::fs::remove_file(&stuck).unwrap();
+        if by_hand {
+            send(&mut app.ws(t["termId"].as_str().unwrap()), "\r");
+            wait(|| times(&app, &l, "rename the button") == 1);
+            pause();
+        }
+        if !again {
+            app.ok("PATCH", &path, json!({"status": "in_progress"}));
+            app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        }
+        for round in if again { 1..=2 } else { 2..=2 } {
+            app.ok("POST", &format!("{path}/review"), back.clone());
+            wait(|| times(&app, &l, "rename the button") == round);
+            pause();
+            assert_eq!(times(&app, &l, "rename the button"), round, "{who}");
+            assert!(!app.fx.state.join("deliveries.json").exists(), "{who}");
+            app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        }
+    }
 }

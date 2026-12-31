@@ -682,15 +682,6 @@ fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
     hits
 }
 
-/// True when `option` is an approval or sandbox choice that only makes the agent ask more.
-pub fn asks_first(id: &str, option: &[String]) -> bool {
-    let hits = scan(id, option);
-    !hits.is_empty()
-        && hits
-            .iter()
-            .all(|h| matches!(h.level, Some(Level::Ask | Level::ReadOnly)))
-}
-
 pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     let Some(flags) = auto_approve_args(id) else {
         return vec![];
@@ -1036,11 +1027,15 @@ fn program(bin: &str) -> std::path::PathBuf {
 }
 
 pub fn version(bin: &str) -> Option<String> {
+    version_within(bin, Duration::from_secs(5))
+}
+
+pub fn version_within(bin: &str, limit: Duration) -> Option<String> {
     let o = crate::exec::output_within(
         Command::new(program(bin))
             .arg("--version")
             .env("PATH", crate::shellenv::path()),
-        Duration::from_secs(5),
+        limit,
     )
     .ok()?;
     let out = String::from_utf8_lossy(&o.stdout);
@@ -1715,6 +1710,26 @@ mod cap_tests {
             ),
             args(&["-m", "y"])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_version_is_waited_for_up_to_the_limit() {
+        let bin = std::env::temp_dir().join(format!("slow-version-{}", std::process::id()));
+        // Written by another process: a child forked meanwhile by another test would hold the file open and fail its start.
+        let made = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\nsleep 0.3\\necho 1.2\\n' > \"$1\" && chmod 755 \"$1\"",
+                "sh",
+            ])
+            .arg(&bin)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let ask = |ms| version_within(bin.to_str().unwrap(), Duration::from_millis(ms));
+        assert_eq!((ask(100), ask(15_000)), (None, Some("1.2".to_string())));
+        std::fs::remove_file(&bin).unwrap();
     }
 
     #[test]

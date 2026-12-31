@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 $state = Join-Path $env:SystemDrive "overseer-state-$PID"
 $env:OVERSEER_STATE_DIR = $state
+$sync = $null
 $daemon = Start-Process (Resolve-Path $Exe) -ArgumentList 'daemon' -PassThru -NoNewWindow
 try {
   $endpoint = Join-Path $state 'daemon.json'
@@ -25,7 +26,27 @@ try {
   }
   $version = Invoke-RestMethod "http://$($info.addr)/v1/version" -Headers @{ Authorization = "Bearer $($info.token)" } -TimeoutSec 30
   Write-Output "the daemon answers: $($version.version)"
+  Stop-Process -Id $daemon.Id -Force
+  $daemon.WaitForExit()
+
+  'token' | & (Resolve-Path $Exe) enroll --api http://127.0.0.1:9
+  if ($LASTEXITCODE -ne 0) { throw 'enroll failed' }
+  $inbox = New-Item -ItemType Directory -Force (Join-Path $state 'commands/inbox')
+  Set-Content (Join-Path $inbox 'c1.json') '{"id":"c1","kind":"hold"}' -Encoding ascii
+  $sync = Start-Process (Resolve-Path $Exe) -ArgumentList 'sync' -PassThru -NoNewWindow
+  $started = $sync.StartTime.ToFileTimeUtc()
+  $owner = Join-Path $state "commands/running/$($sync.Id).owner"
+  $until = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path $owner)) {
+    if ($sync.HasExited -or (Get-Date) -gt $until) { throw 'sync did not take the command' }
+    Start-Sleep -Milliseconds 200
+  }
+  $said = (Get-Content $owner -Raw).Trim()
+  if ($said -ne "$started") { throw "sync started at $started, it says $said" }
+  Write-Output "a process is known by its start time: $said"
 } finally {
-  if (-not $daemon.HasExited) { Stop-Process -Id $daemon.Id -Force; $daemon.WaitForExit() }
+  foreach ($p in $daemon, $sync) {
+    if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+  }
   Remove-Item -Recurse -Force $state -ErrorAction SilentlyContinue
 }

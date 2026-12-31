@@ -1,10 +1,12 @@
 use crate::activity::{codex_failed, command_label};
 use crate::agents::Transcript;
+use crate::naming::Next;
 use crate::plan::TaskPlan;
 use crate::util::now_ms;
 use crate::util::{format_rfc3339, parse_rfc3339};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,7 +149,10 @@ struct Chat {
     turns: u64,
     turn_mid: Option<String>,
     shell: Option<String>,
+    codex_prompt: Option<(bool, u64)>,
+    refused: HashSet<String>,
     line_at: Option<u64>,
+    whole: bool,
     store: Option<crate::vibe::Store>,
 }
 
@@ -189,7 +194,10 @@ impl Chat {
             turns: 0,
             turn_mid: None,
             shell: None,
+            codex_prompt: None,
+            refused: HashSet::new(),
             line_at: None,
+            whole: false,
             store: None,
         }
     }
@@ -358,25 +366,102 @@ fn tag<'a>(s: &'a str, name: &str) -> Option<&'a str> {
     Some(s[i..j].trim())
 }
 
-enum UserText {
-    Prompt(String),
+enum UserText<'a> {
+    Prompt(std::borrow::Cow<'a, str>),
     Notice(String),
     Skip,
 }
 
-fn user_text(s: &str) -> UserText {
+/// What Claude Code, Codex and Gemini write themselves where the text of the user goes.
+const MACHINE_TAGS: [&str; 31] = [
+    "system-reminder",
+    "system-note",
+    "task-notification",
+    "agent-message",
+    "cross-session-message",
+    "teammate-message",
+    "local-command-caveat",
+    "local-command-stdout",
+    "local-command-stderr",
+    "command-name",
+    "command-message",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "user-prompt-submit-hook",
+    "user-memory-input",
+    "ide_opened_file",
+    "ide_selection",
+    "new-diagnostics",
+    "mcp-server-note",
+    "previous-conversation",
+    "artifact-content-authored-by-others",
+    "fork-boilerplate",
+    "environment_context",
+    "user_instructions",
+    "user_shell_command",
+    "subagent_notification",
+    "turn_aborted",
+    "permissions",
+    "session_context",
+    "hook_context",
+];
+
+pub(crate) fn machine_tag(s: &str) -> Option<&'static str> {
+    let rest = s.strip_prefix('<')?;
+    MACHINE_TAGS.into_iter().find(|t| {
+        rest.strip_prefix(t)
+            .is_some_and(|r| r.starts_with(['>', '/', ' ', '\n']))
+    })
+}
+
+/// Where the machine tag that `s` starts with ends.
+fn machine_block(s: &str) -> Option<usize> {
+    let close = format!("</{}>", machine_tag(s)?);
+    Some(s.find(&close)? + close.len())
+}
+
+/// Whether `s` is nothing but what Claude Code writes for a command. With more around it, the user quotes one.
+fn only_command(s: &str) -> bool {
+    let mut t = s.trim();
+    while ["<command-", "<local-command-", "<bash-"]
+        .iter()
+        .any(|p| t.starts_with(p))
+    {
+        let name = &t[1..1 + crate::naming::name_len(&t[1..])];
+        let close = format!("</{name}>");
+        let Some(end) = t.find(&close) else {
+            return false;
+        };
+        t = t[end + close.len()..].trim_start();
+        if t.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// `human` is true when the transcript says that the user typed this, whatever it looks like.
+fn user_text(s: &str, human: bool) -> UserText<'_> {
     let t = s.trim();
-    if t.is_empty() || t.starts_with("Caveat:") {
+    let human = human && !only_command(t);
+    if t.is_empty() || !human && t.starts_with("Caveat:") {
         return UserText::Skip;
+    }
+    let whole = t.find(']') == Some(t.len() - 1);
+    if t.starts_with("[Request interrupted") && (!human || whole) {
+        return UserText::Notice("Interrupted".into());
+    }
+    if human {
+        return typed_text(t);
     }
     if let Some(name) = tag(t, "command-name") {
         let args = tag(t, "command-args").unwrap_or("");
-        let cmd = if args.is_empty() {
-            name.to_string()
+        return UserText::Prompt(if args.is_empty() {
+            name.into()
         } else {
-            format!("{name} {args}")
-        };
-        return UserText::Prompt(cmd);
+            format!("{name} {args}").into()
+        });
     }
     if let Some(out) = tag(t, "local-command-stdout") {
         return if out.is_empty() {
@@ -385,13 +470,192 @@ fn user_text(s: &str) -> UserText {
             UserText::Notice(capped(out, OUTPUT_CAP))
         };
     }
-    if t.starts_with('<') {
+    if machine_tag(t).is_some() {
         return UserText::Skip;
     }
-    if t.starts_with("[Request interrupted") {
-        return UserText::Notice("Interrupted".into());
+    typed_text(t)
+}
+
+fn typed_text(t: &str) -> UserText<'_> {
+    const ALL: (usize, usize) = (usize::MAX, usize::MAX);
+    if t.starts_with(PASTE_OPEN) && unwrap_pastes(t, ALL).0.trim().is_empty() {
+        return UserText::Skip;
     }
-    UserText::Prompt(capped(t, USER_CAP))
+    UserText::Prompt(t.into())
+}
+
+/// Lines and bytes of a paste that is still shown in place.
+const SHORT_PASTE: (usize, usize) = (10, 800);
+
+const PASTE_OPEN: &str = "<pasted_content id=\"";
+const PASTE_CLOSE: &str = "</pasted_content id=\"";
+
+/// Where each paste starts and ends, and its text. One pass: a prompt can hold many tags that never close.
+fn pastes(s: &str) -> Vec<(usize, &str, usize)> {
+    let id = |at: usize| {
+        let rest = &s[at..];
+        let id = &rest[..crate::naming::name_len(rest)];
+        rest[id.len()..].starts_with("\">").then_some(id)
+    };
+    let mut closes: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut next = Next::new(s, PASTE_CLOSE);
+    let mut at = 0;
+    while let Some(i) = next.from(at) {
+        at = i + PASTE_CLOSE.len();
+        if let Some(id) = id(at) {
+            closes.entry(id).or_default().push_back(i);
+        }
+    }
+    let mut out = vec![];
+    let mut next = Next::new(s, PASTE_OPEN);
+    at = 0;
+    while let Some(i) = next.from(at) {
+        at = i + PASTE_OPEN.len();
+        let Some(id) = id(at) else {
+            continue;
+        };
+        let body = at + id.len() + 2;
+        let Some(q) = closes.get_mut(id) else {
+            continue;
+        };
+        while q.front().is_some_and(|j| *j < body) {
+            q.pop_front();
+        }
+        if let Some(j) = q.pop_front() {
+            at = j + PASTE_CLOSE.len() + id.len() + 2;
+            out.push((i, s[body..j].trim_matches('\n'), at));
+        }
+    }
+    out
+}
+
+/// A paste shown apart: where its mark is in the text, the mark, and what was pasted.
+pub(crate) struct Paste<'a> {
+    at: usize,
+    lines: usize,
+    mark: String,
+    pub(crate) text: &'a str,
+}
+
+/// Puts pastes up to `short` back where they were pasted, and leaves a mark for each longer one.
+pub(crate) fn unwrap_pastes(s: &str, short: (usize, usize)) -> (String, Vec<Paste<'_>>) {
+    let (mut out, mut long, mut from) = (String::new(), vec![], 0);
+    for (start, text, end) in pastes(s) {
+        let before = &s[from..start];
+        let before = if from > 0 {
+            before.trim_start_matches('\n')
+        } else {
+            before
+        };
+        out.push_str(before.trim_end_matches('\n'));
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let lines = text.lines().count();
+        if lines > short.0 || text.len() > short.1 {
+            let mark = format!("[Pasted text #{} +{lines} lines]", long.len() + 1);
+            let at = out.len();
+            out.push_str(&mark);
+            long.push(Paste {
+                at,
+                lines,
+                mark,
+                text,
+            });
+        } else {
+            out.push_str(text);
+        }
+        from = end;
+        if !s[from..].trim_start_matches('\n').is_empty() {
+            out.push('\n');
+        }
+    }
+    let rest = &s[from..];
+    out.push_str(if from > 0 {
+        rest.trim_start_matches('\n')
+    } else {
+        rest
+    });
+    (out, long)
+}
+
+/// A user entry, whose text ends before the first mark that does not fit.
+fn prompt_entry(at: Option<i64>, text: &str) -> Value {
+    let (text, long) = unwrap_pastes(text, SHORT_PASTE);
+    let (mut shown, cut) = cap(&text, USER_CAP);
+    let fits = |p: &&Paste| p.at + p.mark.len() <= shown.len();
+    let n = long.iter().take_while(fits).count();
+    if let Some(p) = long.get(n) {
+        shown.truncate(p.at.min(shown.len()));
+    }
+    let (mut room, mut from, mut units) = (TEXT_CAP, 0, 0);
+    let mut pastes = vec![];
+    for p in &long[..n] {
+        units += text[from..p.at].encode_utf16().count();
+        from = p.at;
+        let (body, cut) = cap(p.text, room.min(USER_CAP));
+        room -= body.len();
+        pastes.push(json!({"at": units, "lines": p.lines, "text": body, "truncated": cut}));
+    }
+    let mut v = json!({"kind": "user", "at": at_json(at), "text": shown});
+    if cut {
+        v["truncated"] = json!(true);
+    }
+    if !pastes.is_empty() {
+        v["pastes"] = json!(pastes);
+    }
+    v
+}
+
+pub(crate) fn starts_turn(text: &str, images: usize, human: bool) -> bool {
+    match user_text(text, human) {
+        UserText::Prompt(_) => true,
+        UserText::Notice(_) => false,
+        UserText::Skip => images > 0,
+    }
+}
+
+/// Whether a line of a Claude transcript, or its attachment, says that the user typed it.
+pub(crate) fn typed(v: &Value) -> bool {
+    v["origin"]["kind"] == "human"
+}
+
+/// What the user typed while Claude was working; it is written only as an attachment.
+pub(crate) fn queued_prompt(v: &Value) -> Option<&Value> {
+    let a = &v["attachment"];
+    (a["type"] == "queued_command" && a["commandMode"] == "prompt" && a["isMeta"] != true)
+        .then_some(&a["prompt"])
+}
+
+fn only_editor(mut t: &str) -> bool {
+    while let Some(tag) = machine_tag(t) {
+        let editor =
+            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag);
+        let Some(end) = machine_block(t).filter(|_| editor) else {
+            return false;
+        };
+        t = t[end..].trim_start();
+    }
+    t.is_empty()
+}
+
+pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
+    if let Some(s) = content.as_str() {
+        return (s.to_string(), 0);
+    }
+    let parts = || content.as_array().into_iter().flatten();
+    let texts: Vec<&str> = parts()
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    // An editor adds the open file or the selection as a part of its own, next to what the user typed.
+    let added = |t: &str| human && !t.is_empty() && only_editor(t);
+    let images = parts().filter(|c| c["type"] == "image").count();
+    let own: Vec<&str> = texts.iter().copied().filter(|t| !added(t.trim())).collect();
+    match texts.last() {
+        Some(last) if own.is_empty() && images == 0 => (last.to_string(), 0),
+        _ => (own.join("\n"), images),
+    }
 }
 
 pub(crate) fn output_text(v: &Value) -> String {
@@ -509,11 +773,11 @@ fn claude_tool(name: &str, input: &Value) -> Value {
 }
 
 impl Chat {
-    fn push_user(&mut self, id: &str, at: Option<i64>, text: &str, images: usize) {
+    fn push_user(&mut self, id: &str, at: Option<i64>, text: &str, images: usize, human: bool) {
         self.last_msg = None;
-        if let Some(cmd) = text
-            .trim_start()
-            .starts_with("<bash-input>")
+        let shell =
+            |tag: &str| text.trim_start().starts_with(tag) && (!human || only_command(text));
+        if let Some(cmd) = shell("<bash-input>")
             .then(|| tag(text, "bash-input"))
             .flatten()
         {
@@ -523,9 +787,7 @@ impl Chat {
             self.shell = Some(id.to_string());
             return;
         }
-        if let Some(out) = text
-            .trim_start()
-            .starts_with("<bash-stdout>")
+        if let Some(out) = shell("<bash-stdout>")
             .then(|| tag(text, "bash-stdout"))
             .flatten()
         {
@@ -546,9 +808,12 @@ impl Chat {
             }
             return;
         }
-        match user_text(text) {
+        if starts_turn(text, images, human) {
+            self.next_prompt(id);
+        }
+        match user_text(text, human) {
             UserText::Prompt(t) => {
-                let mut v = json!({"kind": "user", "at": at_json(at), "text": t});
+                let mut v = prompt_entry(at, &t);
                 if images > 0 {
                     v["images"] = json!(images);
                     self.images_at(&mut v);
@@ -565,6 +830,17 @@ impl Chat {
                 self.upsert(id, v)
             }
             UserText::Skip => {}
+        }
+    }
+
+    fn next_prompt(&mut self, id: &str) {
+        if !self.whole && self.pos(id).is_some() {
+            return;
+        }
+        self.tasks.next_prompt();
+        let done = |p: &Value| p.as_array().is_some_and(|l| crate::plan::finished(l));
+        if self.plan.as_ref().is_some_and(done) {
+            self.plan = Some(json!([]));
         }
     }
 
@@ -632,6 +908,16 @@ impl Chat {
             t["state"] = json!(if failed { "failed" } else { "done" });
             set_output(t, out);
         });
+    }
+
+    // A command that outlives its call has its output first and its end later.
+    fn refuse(&mut self, call: &str) {
+        let state = |i: usize| self.entries[i].v["tool"]["state"].as_str();
+        if self.pos(call).and_then(state) == Some("done") {
+            self.update(call, |v| v["tool"]["state"] = json!("failed"));
+        } else {
+            self.refused.insert(call.to_string());
+        }
     }
 
     fn sync_sub(&mut self, id: &str) {
@@ -898,6 +1184,11 @@ impl Chat {
             return;
         }
         let uuid = v["uuid"].as_str().unwrap_or("").to_string();
+        let user_id = if uuid.is_empty() {
+            format!("u{}", self.next_seq)
+        } else {
+            uuid.clone()
+        };
         let msg = &v["message"];
         let content = &msg["content"];
         match v["type"].as_str() {
@@ -969,43 +1260,36 @@ impl Chat {
                 }
             }
             Some("attachment") if v["attachment"]["type"] == "queued_command" => {
+                if let Some(p) = queued_prompt(v) {
+                    let human = typed(&v["attachment"]);
+                    let (text, images) = said(p, human);
+                    return self.push_user(&user_id, at, &text, images, human);
+                }
                 self.notify(v["attachment"]["prompt"].as_str().unwrap_or(""), at)
             }
+            Some("user") if v["isCompactSummary"] == true => {}
             Some("user") => {
-                let id = if uuid.is_empty() {
-                    format!("u{}", self.next_seq)
-                } else {
-                    uuid.clone()
-                };
+                let (id, human) = (user_id, typed(v));
                 if let Some(s) = content.as_str() {
-                    if s.starts_with("<task-notification>") || s.starts_with("<agent-message ") {
+                    let sent = ["<task-notification>", "<agent-message "];
+                    if !human && sent.iter().any(|t| s.starts_with(t)) {
                         return self.notify(s, at);
                     }
-                    return self.push_user(&id, at, s, 0);
+                    return self.push_user(&id, at, s, 0, human);
                 }
-                let mut texts = vec![];
-                let mut images = 0;
                 for c in content.as_array().into_iter().flatten() {
-                    match c["type"].as_str() {
-                        Some("tool_result") => {
-                            let tid = c["tool_use_id"].as_str().unwrap_or("");
-                            if self.subs.contains_key(tid) {
-                                self.sub_result(tid, at, c, &v["toolUseResult"]);
-                            } else {
-                                self.finish(
-                                    tid,
-                                    c["is_error"] == true,
-                                    &output_text(&c["content"]),
-                                );
-                            }
+                    if c["type"] == "tool_result" {
+                        let tid = c["tool_use_id"].as_str().unwrap_or("");
+                        if self.subs.contains_key(tid) {
+                            self.sub_result(tid, at, c, &v["toolUseResult"]);
+                        } else {
+                            self.finish(tid, c["is_error"] == true, &output_text(&c["content"]));
                         }
-                        Some("text") => texts.push(c["text"].as_str().unwrap_or("")),
-                        Some("image") => images += 1,
-                        _ => {}
                     }
                 }
-                if !texts.is_empty() || images > 0 {
-                    self.push_user(&id, at, &texts.join("\n"), images);
+                let (text, images) = said(content, human);
+                if !text.is_empty() || images > 0 {
+                    self.push_user(&id, at, &text, images, human);
                 }
             }
             Some("system") if v["subtype"] == "compact_boundary" => {
@@ -1047,10 +1331,32 @@ impl Chat {
                     self.model = Some(m.to_string());
                 }
             }
-            (Some("event_msg"), Some("user_message")) => {
+            (Some("event_msg"), Some("user_message" | "item_completed" | "patch_apply_end")) => {
+                if let Some(call) = codex_refused(p) {
+                    self.refuse(call);
+                }
+                let Some((text, images)) = codex_prompt(p) else {
+                    return;
+                };
+                // A file may hold one prompt in both forms.
+                let form = (
+                    p["type"] == "item_completed",
+                    crate::util::fnv1a(text.as_bytes()),
+                );
+                if self
+                    .codex_prompt
+                    .take()
+                    .is_some_and(|(item, hash)| item != form.0 && hash == form.1)
+                {
+                    return;
+                }
                 let id = format!("u{}", self.next_seq);
-                let images = p["images"].as_array().map_or(0, Vec::len);
-                self.push_user(&id, at, p["message"].as_str().unwrap_or(""), images);
+                self.push_user(&id, at, &text, images.len(), false);
+                self.codex_prompt = Some(form);
+            }
+            (Some("event_msg"), Some("task_started")) => {
+                self.codex_prompt = None;
+                self.refused.clear();
             }
             (Some("event_msg"), Some("turn_aborted")) => {
                 let id = format!("n{}", self.next_seq);
@@ -1116,7 +1422,8 @@ impl Chat {
                     .pos(call)
                     .is_some_and(|i| self.entries[i].v["kind"] == "tool")
                 {
-                    self.finish(call, codex_failed(out), &text);
+                    let refused = self.refused.remove(call);
+                    self.finish(call, refused || codex_failed(out), &text);
                 }
             }
             _ => {}
@@ -1138,7 +1445,7 @@ impl Chat {
                     .collect();
                 let text = text.join("\n");
                 match v["role"].as_str() {
-                    Some("user") => self.push_user(id, at, &text, 0),
+                    Some("user") => self.push_user(id, at, &text, 0, false),
                     Some("assistant") => {
                         self.last_msg = None;
                         self.push_text(id, None, at, &text)
@@ -1277,7 +1584,7 @@ impl Chat {
                         .join("\n"),
                     _ => String::new(),
                 };
-                self.push_user(&id, at, &text, 0);
+                self.push_user(&id, at, &text, 0, false);
             }
             Some("gemini") => {
                 if let Some(m) = v["model"].as_str() {
@@ -1531,6 +1838,9 @@ fn refresh(chat: &mut Chat, path: &Path) -> Option<bool> {
                 .read_to_end(&mut buf)
                 .ok()?;
             let v: Value = serde_json::from_slice(&buf).ok()?;
+            chat.whole = true;
+            chat.plan = None;
+            chat.tasks = TaskPlan::default();
             for m in v["messages"].as_array().into_iter().flatten() {
                 chat.ingest(m);
             }
@@ -1590,6 +1900,42 @@ fn read_jsonl(
     }
 }
 
+/// What the user sent to Codex, with the images as data URLs. Until about 0.160 it is saved as an
+/// event of its own, then as a completed item.
+pub(crate) fn codex_prompt(p: &Value) -> Option<(Cow<'_, str>, Vec<&str>)> {
+    fn list(v: &Value) -> std::slice::Iter<'_, Value> {
+        v.as_array().map_or(&[][..], Vec::as_slice).iter()
+    }
+    if p["type"] == "user_message" {
+        let text = p["message"].as_str().unwrap_or("");
+        let images = list(&p["images"]).map(|u| u.as_str().unwrap_or(""));
+        return Some((text.into(), images.collect()));
+    }
+    let item =
+        Some(&p["item"]).filter(|i| p["type"] == "item_completed" && i["type"] == "UserMessage")?;
+    let text: String = list(&item["content"])
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    let images = list(&item["content"]).filter(|c| c["type"] == "image");
+    Some((
+        text.into(),
+        images.filter_map(|c| c["image_url"].as_str()).collect(),
+    ))
+}
+
+/// The call that failed or that the user refused: its output says so in words only.
+pub(crate) fn codex_refused(p: &Value) -> Option<&str> {
+    let item = &p["item"];
+    match p["type"].as_str()? {
+        "item_completed" if item["status"] == "declined" || item["status"] == "failed" => {
+            item["id"].as_str()
+        }
+        "patch_apply_end" if p["success"] == false => p["call_id"].as_str(),
+        _ => None,
+    }
+}
+
 pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, String)> {
     let gone = || (404, format!("no image {i} at {at}"));
     let mut file = std::fs::File::open(path).map_err(|e| (404, e.to_string()))?;
@@ -1600,8 +1946,9 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
         .map_err(|_| gone())?;
     let v: Value = serde_json::from_slice(&line).map_err(|_| gone())?;
     let p = &v["payload"];
-    let found: Option<(String, &str)> = if v["type"] == "user" {
-        v["message"]["content"]
+    let typed = queued_prompt(&v).or((v["type"] == "user").then(|| &v["message"]["content"]));
+    let found: Option<(String, &str)> = if let Some(content) = typed {
+        content
             .as_array()
             .into_iter()
             .flatten()
@@ -1611,10 +1958,10 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
                 let s = &c["source"];
                 Some((s["media_type"].as_str()?.to_string(), s["data"].as_str()?))
             })
-    } else if v["type"] == "event_msg" && p["type"] == "user_message" {
-        p["images"]
-            .as_array()
-            .and_then(|a| a.get(i)?.as_str()?.strip_prefix("data:"))
+    } else if let Some((_, images)) = codex_prompt(p).filter(|_| v["type"] == "event_msg") {
+        images
+            .get(i)
+            .and_then(|u| u.strip_prefix("data:"))
             .and_then(|d| d.split_once(";base64,"))
             .map(|(m, d)| (m.to_string(), d))
     } else {
@@ -1963,8 +2310,10 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{}", std::process::id(), now_ms()));
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -2082,6 +2431,128 @@ mod tests {
     }
 
     #[test]
+    fn prompts_replies_and_tools_of_a_paginated_codex_file_are_read() {
+        let d = tmp("codex-paginated");
+        let p = copy("chat/codex-paginated.jsonl", &d);
+        let v = page("codex", &p, tail()).unwrap();
+        assert_eq!(
+            kinds(&v),
+            [
+                "user",
+                "tool",
+                "tool",
+                "assistant",
+                "user",
+                "tool",
+                "tool",
+                "assistant"
+            ]
+        );
+        let e = entries(&v);
+        assert_eq!(
+            (&e[0]["text"], &e[4]["text"]),
+            (&json!("tidy the header"), &json!("and the footer"))
+        );
+        let states: Vec<_> = [1, 2, 5, 6]
+            .iter()
+            .map(|i| &e[*i]["tool"]["state"])
+            .collect();
+        assert_eq!(states, ["done", "done", "done", "failed"]);
+        assert_eq!((&e[4]["images"], e[0].get("images")), (&json!(1), None));
+        let at = e[4]["imagesAt"].as_u64().unwrap();
+        assert_eq!(
+            image(&p, at, 0).unwrap(),
+            ("image/png".to_string(), vec![0, 0, 0])
+        );
+        assert!(image(&p, at, 1).is_err());
+    }
+
+    #[test]
+    fn a_codex_prompt_saved_in_several_forms_shows_once() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let event = |s: &str| line("event_msg", json!({"type": "user_message", "message": s}));
+        let item = |s: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": s}]}}),
+            )
+        };
+        let raw = |s: &str| {
+            line(
+                "response_item",
+                json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": s}]}),
+            )
+        };
+        let turn = line("event_msg", json!({"type": "task_started"}));
+        let hook = line(
+            "event_msg",
+            json!({"type": "item_completed", "item": {"type": "HookPrompt", "fragments": [{"text": "x"}]}}),
+        );
+        let context = raw("<environment_context>x</environment_context>") + &hook;
+        let d = tmp("codex-forms");
+        for (n, (file, want)) in [
+            (context + &event("a") + &raw("a") + &item("a"), vec!["a"]),
+            (raw("a") + &item("a") + &event("a"), vec!["a"]),
+            (item("a") + &item("a"), vec!["a", "a"]),
+            (event("a") + &event("a"), vec!["a", "a"]),
+            (event("a") + &item("b"), vec!["a", "b"]),
+            (event("a") + &turn + &raw("a") + &item("a"), vec!["a", "a"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = d.join(format!("{n}.jsonl"));
+            std::fs::write(&p, file).unwrap();
+            let v = page("codex", &p, tail()).unwrap();
+            let shown: Vec<_> = entries(&v)
+                .iter()
+                .map(|e| e["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(shown, want);
+        }
+    }
+
+    #[test]
+    fn a_codex_command_that_fails_after_its_first_output_shows_as_failed() {
+        let line = |t: &str, p: Value| json!({"type": t, "payload": p}).to_string() + "\n";
+        let call = |id: &str| {
+            line(
+                "response_item",
+                json!({"type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{\"cmd\":\"make\"}"}),
+            ) + &line(
+                "response_item",
+                json!({"type": "function_call_output", "call_id": id, "output": "Process running with session ID 7\nOutput:\nstart\n"}),
+            )
+        };
+        let end = |id: &str, status: &str| {
+            line(
+                "event_msg",
+                json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id, "status": status}}),
+            )
+        };
+        let d = tmp("codex-late");
+        let p = d.join("t.jsonl");
+        std::fs::write(&p, call("a") + &call("b")).unwrap();
+        let states = |v: &Value| -> Vec<(String, String)> {
+            let of = |e: &Value, k: &str| e["tool"][k].as_str().unwrap().to_string();
+            entries(v)
+                .iter()
+                .map(|e| (of(e, "state"), of(e, "output")))
+                .collect()
+        };
+        let first = page("codex", &p, tail()).unwrap();
+        assert!(states(&first).iter().all(|(s, _)| s == "done"));
+        let turn = line("event_msg", json!({"type": "task_started"}));
+        let next = end("c", "failed") + &turn + &end("b", "failed") + &call("c");
+        append(&p, &(end("a", "completed") + &next));
+        let v = page("codex", &p, tail()).unwrap();
+        let s = states(&v);
+        assert_eq!((s[0].0.as_str(), s[1].0.as_str()), ("done", "failed"));
+        assert!(s[1].1.contains("start"), "it keeps its output: {s:?}");
+        assert_eq!(s[2].0, "done", "an end in an earlier turn is dropped");
+    }
+
+    #[test]
     fn page_keeps_latest_plan_outside_the_window() {
         let d = tmp("plan");
         let p = copy("chat/claude.jsonl", &d);
@@ -2098,6 +2569,16 @@ mod tests {
         let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
         assert_eq!(v["plan"].as_array().unwrap().len(), 1);
         assert_eq!(v["plan"][0]["text"], "Ship");
+        append(
+            &p,
+            &(json!({"type": "user", "uuid": "u10", "timestamp": "2026-10-29T10:00:10.000Z", "message": {"role": "user", "content": "Next"}}).to_string() + "\n"),
+        );
+        let v = page("claude", &p, Query { limit: 1, ..tail() }).unwrap();
+        assert_eq!(
+            v["plan"],
+            json!([]),
+            "a finished plan stayed after the next prompt"
+        );
     }
 
     #[test]
@@ -3013,5 +3494,292 @@ mod tests {
             json!([])
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_finished_plan_stays_gone_when_a_json_session_is_read_again() {
+        let d = std::env::temp_dir().join(format!("chat-json-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("session-1.json");
+        let plan = |status: &str| json!({"id": "g1", "type": "gemini", "content": "", "toolCalls": [{"id": "t1", "name": "write_todos", "args": {"todos": [{"description": "One", "status": status}]}, "status": "success"}]});
+        let user = |id: &str| json!({"id": id, "type": "user", "content": "Go"});
+        let left = |m: Value| {
+            std::fs::write(&p, json!({"messages": m}).to_string()).unwrap();
+            let q = Query {
+                cursor: Cursor::Tail,
+                limit: 50,
+                live: None,
+            };
+            let v = page("gemini", &p, q).unwrap();
+            v["plan"].as_array().map_or(0, Vec::len)
+        };
+        let reply = |t: &str| json!({"id": "g2", "type": "gemini", "content": t});
+        assert_eq!(left(json!([user("u1"), plan("completed")])), 1);
+        assert_eq!(left(json!([user("u1"), plan("completed"), user("u2")])), 0);
+        for t in ["Working", "Working on it"] {
+            let all = json!([user("u1"), plan("completed"), user("u2"), reply(t)]);
+            assert_eq!(left(all), 0, "{t}");
+        }
+        let open = json!([user("u1"), plan("in_progress"), user("u2"), reply("Hm")]);
+        assert_eq!(left(open), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_typed_while_claude_works_is_shown_and_a_compaction_summary_is_not() {
+        let d = std::env::temp_dir().join(format!("chat-queued-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let done = json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "completed"}]}}]}});
+        let summary = json!({"type": "user", "uuid": "c1", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        let peer = json!({"type": "attachment", "uuid": "q0", "attachment": {"type": "queued_command", "commandMode": "prompt", "isMeta": true, "origin": {"kind": "peer"}, "prompt": "From an agent"}});
+        let picture = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="}});
+        let queued = |id: &str, prompt: Value| json!({"type": "attachment", "uuid": id, "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": prompt}});
+        let read = |p: &Path, lines: &[&Value]| {
+            let all: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(p, all).unwrap();
+            let q = Query {
+                cursor: Cursor::Tail,
+                limit: 50,
+                live: None,
+            };
+            page("claude", p, q).unwrap()
+        };
+        let v = read(&d.join("a.jsonl"), &[&done, &summary, &peer]);
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["plan"].as_array().unwrap().len(), 1);
+        let text = queued("q1", json!("Also fix the docs"));
+        let shot = queued(
+            "q2",
+            json!([{"type": "text", "text": "Like this"}, picture.clone(), picture]),
+        );
+        let p = d.join("b.jsonl");
+        let v = read(&p, &[&done, &text, &shot]);
+        let e = &v["entries"].as_array().unwrap()[1..];
+        assert_eq!(
+            (e[0]["kind"].as_str(), e[0]["text"].as_str()),
+            (Some("user"), Some("Also fix the docs"))
+        );
+        assert_eq!(
+            (e[1]["text"].as_str(), e[1]["images"].as_u64()),
+            (Some("Like this"), Some(2))
+        );
+        assert_eq!(v["plan"], json!([]));
+        let at = e[1]["imagesAt"].as_u64().unwrap();
+        assert_eq!(image(&p, at, 1).unwrap().0, "image/png");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn claude_page(name: &str, lines: &[Value]) -> Value {
+        let d = tmp(name);
+        let p = d.join("s.jsonl");
+        let all: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&p, all).unwrap();
+        let v = page("claude", &p, tail()).unwrap();
+        // The cache is shared with the tests that check what stays in it.
+        lock().drop_chat(&p);
+        std::fs::remove_dir_all(&d).unwrap();
+        v
+    }
+
+    fn pasted(id: &str, lines: usize) -> (String, String) {
+        let body: Vec<String> = (0..lines).map(|i| format!("row {i}")).collect();
+        let body = body.join("\n");
+        let tagged = format!("<pasted_content id=\"{id}\">\n{body}\n</pasted_content id=\"{id}\">");
+        (tagged, body)
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_a_tag_is_shown_when_the_user_typed_it() {
+        let user = |n: usize, text: &str, human: bool| {
+            let mut v =
+                json!({"type": "user", "uuid": format!("u{n}"), "message": {"content": text}});
+            if human {
+                v["origin"] = json!({"kind": "human"});
+            }
+            v
+        };
+        let shown = |name: &str, text: &str, human: bool| {
+            let v = claude_page(name, &[user(1, text, human)]);
+            entries(&v).first().map(|e| {
+                let kind = e["kind"].as_str().unwrap();
+                format!("{kind}: {}", e["text"].as_str().unwrap_or_default())
+            })
+        };
+        let is = |text: &str| Some(text.to_string());
+        for human in [true, false] {
+            assert_eq!(
+                shown("tag-html", "<div> is misaligned", human),
+                is("user: <div> is misaligned")
+            );
+            assert_eq!(
+                shown("tag-own", "<my-card> is too wide", human),
+                is("user: <my-card> is too wide")
+            );
+            let cmd = "<command-message>ship</command-message>\n<command-name>/ship</command-name>\n<command-args>now</command-args>";
+            assert_eq!(shown("tag-cmd", cmd, human), is("user: /ship now"));
+            let out = "<local-command-stdout>done</local-command-stdout>";
+            assert_eq!(shown("tag-out", out, human), is("notice: done"));
+            assert_eq!(
+                shown("tag-stop", "[Request interrupted by user]", human),
+                is("notice: Interrupted")
+            );
+        }
+        for text in [
+            "<bash-input>ls</bash-input> is shown raw",
+            "<bash-stdout>x</bash-stdout> is shown raw",
+            "<permissions>x</permissions> renders wrong",
+            "<command-name>x</command-name> is shown raw",
+            "<local-command-stdout>x</local-command-stdout> is shown raw",
+            "<command-name>never closed",
+            "[Request interrupted by user] shows up twice",
+            "[Request interrupted by user] why [this]",
+            "<ide_selection>x</ide_selection> is not mine",
+        ] {
+            assert_eq!(shown("tag-quote", text, true), is(&format!("user: {text}")));
+        }
+        for human in [true, false] {
+            let v = claude_page("tag-bash", &[user(1, "<bash-input>ls</bash-input>", human)]);
+            assert_eq!(entries(&v)[0]["tool"]["command"], "ls");
+        }
+        let ide = "<ide_opened_file>a.ts</ide_opened_file>";
+        for (human, want) in [(true, is("user: fix the header")), (false, None)] {
+            let mut v = user(1, "", human);
+            let part = |t: &str| json!({"type": "text", "text": t});
+            v["message"]["content"] = json!([part(ide), part("fix the header")]);
+            let v = claude_page("tag-ide", &[v]);
+            let text = entries(&v)
+                .first()
+                .map(|e| format!("user: {}", e["text"].as_str().unwrap()));
+            assert_eq!(text, want);
+        }
+        assert_eq!(
+            shown("tag-caveat", "Caveat: it is slow", true),
+            is("user: Caveat: it is slow")
+        );
+        assert_eq!(shown("tag-caveat-old", "Caveat: it is slow", false), None);
+        let ask = "why does <command-name>x</command-name> show here?";
+        assert_eq!(shown("tag-inside", ask, true), is(&format!("user: {ask}")));
+        for name in MACHINE_TAGS
+            .into_iter()
+            .filter(|n| !n.contains("bash") && !n.contains("command"))
+        {
+            let text = format!("<{name}>x</{name}>");
+            assert_eq!(shown(&format!("tag-{name}"), &text, false), None, "{name}");
+        }
+        let png = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let part = |t: &str| json!({"type": "text", "text": t});
+        let typed = "<permissions>x</permissions>";
+        for (parts, want, images) in [
+            (json!([part(ide), png]), "", 1),
+            (json!([part(typed), png]), typed, 1),
+            (json!([part(&format!("{ide}\n{ide}")), png]), "", 1),
+            (
+                json!([part(&format!("{ide} why?")), png]),
+                &format!("{ide} why?"),
+                1,
+            ),
+            (json!([part(ide), part(typed)]), typed, 0),
+            (json!([part(ide), part(ide)]), ide, 0),
+            (
+                json!([part("<system-reminder>x</system-reminder>"), part("why?")]),
+                "why?",
+                0,
+            ),
+        ] {
+            let mut v = user(1, "", true);
+            v["message"]["content"] = parts;
+            let v = claude_page("tag-parts", &[v]);
+            let e = &entries(&v)[0];
+            let got = (
+                e["text"].as_str().unwrap(),
+                e["images"].as_u64().unwrap_or(0),
+            );
+            assert_eq!(got, (want, images));
+        }
+        let left_by = "<task-notification>quoted by the user</task-notification>";
+        assert_eq!(
+            shown("tag-quoted", left_by, true),
+            is(&format!("user: {left_by}"))
+        );
+    }
+
+    #[test]
+    fn a_paste_is_shown_without_its_tags_and_a_long_one_apart() {
+        let (long, body) = pasted("12", 40);
+        let (short, small) = pasted("ab3", 3);
+        let text = format!("{long}\n\n\nwhy this, and\n\n{short}\n ?");
+        let png = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let done = json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "completed"}]}}]}});
+        let ask = json!({"type": "user", "uuid": "u1", "origin": {"kind": "human"}, "message": {"content": [{"type": "text", "text": text}, png]}});
+        let v = claude_page("paste", &[done, ask]);
+        assert_eq!(v["plan"], json!([]));
+        let e = &entries(&v)[1];
+        let want = format!("[Pasted text #1 +40 lines]\nwhy this, and\n{small}\n ?");
+        assert_eq!(
+            (e["text"].as_str(), e["images"].as_u64()),
+            (Some(want.as_str()), Some(1))
+        );
+        assert_eq!(
+            e["pastes"],
+            json!([{"at": 0, "lines": 40, "text": body, "truncated": false}])
+        );
+        let broken = "<pasted_content id=\"9\">\nno end";
+        assert_eq!(unwrap_pastes(broken, SHORT_PASTE).0, broken);
+        let two = pasted("1", 1).0 + "\n\n" + &pasted("2", 2).0;
+        assert_eq!(unwrap_pastes(&two, SHORT_PASTE).0, "row 0\nrow 0\nrow 1");
+        let (nested, _) = pasted("1", 40);
+        let outer = format!("<pasted_content id=\"2\">\n{nested}\n</pasted_content id=\"2\">");
+        assert_eq!(unwrap_pastes(&outer, SHORT_PASTE).1[0].text, nested);
+        let typed = format!("\u{1f600} [Pasted text #1 +40 lines] is not {long}");
+        let line = json!({"type": "user", "uuid": "u1", "message": {"content": typed}});
+        let v = claude_page("paste-typed", &[line]);
+        let e = &entries(&v)[0];
+        let text: Vec<u16> = e["text"].as_str().unwrap().encode_utf16().collect();
+        let at = e["pastes"][0]["at"].as_u64().unwrap() as usize;
+        assert_eq!(text.len() - at, "[Pasted text #1 +40 lines]".len());
+        assert_eq!(e["pastes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_empty_paste_is_no_message() {
+        let png = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}});
+        let part = json!({"type": "text", "text": pasted("1", 0).0});
+        let user = |n: usize, content: Value| json!({"type": "user", "uuid": format!("u{n}"), "origin": {"kind": "human"}, "message": {"content": content}});
+        let v = claude_page(
+            "paste-empty",
+            &[user(1, json!([part])), user(2, json!([part, png]))],
+        );
+        assert_eq!(entries(&v).len(), 1);
+        assert_eq!(
+            (&entries(&v)[0]["text"], &entries(&v)[0]["images"]),
+            (&json!(""), &json!(1))
+        );
+    }
+
+    #[test]
+    fn pastes_of_any_size_keep_an_entry_small() {
+        let all: String = (0..9).map(|i| pasted(&i.to_string(), 20_000).0).collect();
+        let line = json!({"type": "user", "uuid": "u1", "message": {"content": all}});
+        let v = claude_page("paste-big", &[line]);
+        let e = &entries(&v)[0];
+        let sizes = e["pastes"].as_array().unwrap().iter();
+        let sizes: Vec<usize> = sizes.map(|p| p["text"].as_str().unwrap().len()).collect();
+        assert_eq!((sizes.len(), sizes.iter().sum::<usize>()), (9, TEXT_CAP));
+        assert_eq!(e["pastes"][0]["truncated"], true);
+        assert!(e["truncated"].is_null());
+
+        let all: String = (0..3000).map(|i| pasted(&i.to_string(), 12).0).collect();
+        let line = json!({"type": "user", "uuid": "u1", "message": {"content": all}});
+        let v = claude_page("paste-many", &[line]);
+        let e = &entries(&v)[0];
+        let text = e["text"].as_str().unwrap();
+        let pastes = e["pastes"].as_array().unwrap();
+        assert_eq!(pastes.len(), text.matches("[Pasted text #").count());
+        assert!(
+            pastes.len() < 700 && text.trim_end().ends_with(" lines]"),
+            "{}",
+            pastes.len()
+        );
+        assert_eq!(e["truncated"], true);
     }
 }

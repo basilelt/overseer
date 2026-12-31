@@ -245,3 +245,46 @@ fn a_log_never_grows_past_its_cap() {
     let v = app.ok("GET", "/v1/extensions/hello/log", Value::Null);
     assert!(v["log"].as_str().unwrap().len() <= 200 * 2001);
 }
+
+fn wakeups(pid: u32, thread: &str) -> u64 {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .filter(|t| {
+            std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == thread)
+        })
+        .filter_map(|t| std::fs::read_to_string(t.path().join("status")).ok())
+        .filter_map(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
+                .and_then(|n| n.trim().parse::<u64>().ok())
+        })
+        .sum()
+}
+
+#[test]
+fn an_extension_that_listens_to_events_does_not_keep_an_unwatched_daemon_awake() {
+    let app = App::new("perf-ext-idle", json!({"autoConcurrency": 0}));
+    let pid = app.daemon_pid();
+    install_with(&app, |m| m["events"] = json!(["nothing.*"]));
+    app.ok("POST", "/v1/extensions/hello/enable", Value::Null);
+    wait(|| ext_threads(pid) == 1);
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt, "agent": "claude", "cols": 100, "rows": 30}),
+    );
+    wait(|| {
+        !app.ok("GET", "/v1/lines", Value::Null)
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let before = wakeups(pid, "transcripts");
+    assert!(before > 0);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let n = wakeups(pid, "transcripts") - before;
+    assert!(n <= 8, "{n} wakeups in 4 s with nobody watching");
+}

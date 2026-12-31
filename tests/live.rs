@@ -298,7 +298,13 @@ fn hold_stub_reboot_and_resume() {
 
 #[test]
 fn a_directory_that_looks_like_a_tmux_format_is_used_as_it_is() {
-    let t = T::in_dir("a#{pid}#(true)");
+    for name in ["a#{pid}#(true)", "a#[b]##", "a##[b", "a;"] {
+        used_as_it_is(name);
+    }
+}
+
+fn used_as_it_is(name: &str) {
+    let t = T::in_dir(name);
     let pane = t.start_agent("a", SID, "claude");
     let at = || t.tmux(&["display-message", "-p", "-t", &pane, "#{pane_current_path}"]);
     let wt = t.wt.to_string_lossy().into_owned();
@@ -317,6 +323,27 @@ fn a_directory_that_looks_like_a_tmux_format_is_used_as_it_is() {
     assert_eq!(at().trim(), wt);
     let log = std::fs::read_to_string(t.base.join("stub.log")).unwrap();
     assert!(log.contains(&format!("--resume {SID}")), "{log}");
+
+    t.tmux(&["kill-pane", "-t", &pane]);
+    let opened = || {
+        let all = t.tmux(&["list-panes", "-a", "-F", "#{pane_id} #{pane_current_path}"]);
+        let at = |l: &str| l.split_once(' ').is_some_and(|(_, p)| p == wt);
+        all.lines()
+            .find(|l| at(l))
+            .map(|l| l[..l.len() - wt.len()].trim().to_string())
+    };
+    for (args, env) in [
+        (&["resume", &id][..], "1"),
+        (&["resume", &id, "--attach"], ""),
+    ] {
+        t.wait(|| t.line(SID)["local"]["pid"].is_null());
+        let mut c = std::process::Command::new(common::bin());
+        t.env(&mut c);
+        let o = common::output(c.args(args).env("TMUX", env), None);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        t.wait(|| opened().is_some());
+        t.tmux(&["kill-pane", "-t", &opened().unwrap()]);
+    }
 }
 
 #[test]

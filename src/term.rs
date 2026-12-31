@@ -791,12 +791,13 @@ fn pump(t: &Arc<Term>, reader: Reader, gen: u64, mut handshake: bool) {
                     }
                 }
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.push(chunk))) {
-                    Ok(true) => {
+                    Ok(deferred) => {
                         let grace = Duration::from_millis(crate::termtheme::DA1_GRACE_MS);
-                        let term = t.clone();
-                        t.late.after(grace, move || term.late_da1());
+                        for _ in 0..deferred {
+                            let term = t.clone();
+                            t.late.after(grace, move || term.late_da1());
+                        }
                     }
-                    Ok(false) => {}
                     Err(p) => {
                         crate::dlog::line(
                             "error",
@@ -968,7 +969,7 @@ impl Term {
             .map_or_else(|| crate::screen::render(&[], cols, rows), |s| s.grid())
     }
 
-    fn push(&self, b: &[u8]) -> bool {
+    fn push(&self, b: &[u8]) -> usize {
         let mut o = lock(&self.out);
         o.total += b.len() as u64;
         let now = now_ms();

@@ -625,6 +625,16 @@ fn type_in(
     r
 }
 
+/// The task that a text left in this terminal was for has moved on: the same text sent later is new.
+pub fn forget_left(term: &str) {
+    if let Some(t) = term::get(term) {
+        let ch = Channel::Term(t);
+        if let Some(_busy) = Busy::claim(&ch) {
+            pasted::forget_left(&ch.label());
+        }
+    }
+}
+
 /// A text the agent took just before the last daemon ended, which could not write it down, counts
 /// as delivered.
 pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>) {
@@ -636,7 +646,7 @@ pub fn settle_taken(term: &str, agent: Option<&Agent>, transcript: Option<&Path>
     };
     let got = match agent.and_then(|a| a.transcript) {
         Some(_) => transcript.is_some_and(|t| first::said(t, &p.text, p.at_ms, true)),
-        None => true,
+        None => agent.is_some(),
     };
     if let (true, Some(dir)) = (got, first::dir()) {
         crate::task_agents::typed(&dir, std::slice::from_ref(&job));
@@ -660,6 +670,9 @@ fn put_and_enter(
         Some(a) => first_step(ch, a, text, tmux, job)?,
         None => Step::Paste,
     };
+    if step != Step::Paste {
+        pasted::take_over(&label, job);
+    }
     if step == Step::Done {
         return Ok(());
     }

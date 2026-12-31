@@ -45,6 +45,56 @@ pub fn in_foreground(pid: u32) -> Option<bool> {
         .map(|(own, front)| own == front)
 }
 
+/// Tells a process from a later one with the same pid, whatever the clock does. `None` when the
+/// process is gone, 0 when the system does not say when it started.
+pub fn identity(probe: &dyn Probe, pid: u32) -> Option<i64> {
+    #[cfg(windows)]
+    {
+        let _ = probe;
+        win_start(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let p = probe.info(pid)?;
+        if linux() && matches!(stat_field(pid, 0).as_deref(), Some("Z" | "X")) {
+            return None;
+        }
+        let start = match p.start {
+            Some(ticks) => crate::lifecycle::boot_id().map(|b| format!("{b} {ticks}")),
+            None if cfg!(target_os = "macos") => p.start_ms.map(|ms| ms.to_string()),
+            None => None,
+        };
+        Some(start.map_or(0, |s| crate::util::fnv1a(s.as_bytes()) as i64))
+    }
+}
+
+/// When a process of this user started, as long as it runs.
+#[cfg(windows)]
+fn win_start(pid: u32) -> Option<i64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE,
+    };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut start, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    let ok = unsafe {
+        let h = OpenProcess(access, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let runs = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        let read = GetProcessTimes(h, &mut start, &mut exit, &mut kernel, &mut user) != 0;
+        CloseHandle(h);
+        runs && read
+    };
+    ok.then(|| (i64::from(start.dwHighDateTime) << 32) | i64::from(start.dwLowDateTime))
+}
+
 fn linux() -> bool {
     cfg!(target_os = "linux")
 }

@@ -476,6 +476,72 @@ fn idle_threshold_follows_clock() {
 }
 
 #[test]
+fn a_codex_process_changes_only_the_options_it_may() {
+    let seen = |cmds: &[&str]| {
+        let fx = Fx::new();
+        let mut last = vec![];
+        for (i, c) in cmds.iter().enumerate() {
+            let at = Some(fx.wt_chore.clone());
+            let probe = Fake(vec![(5000 + i as u32, "1", argv(c), at)]);
+            last = find(&fx.scan(&probe), CX).launch_args.clone();
+        }
+        last.join(" ")
+    };
+    assert_eq!(seen(&["codex --yolo -s danger-full-access -m o3"]), "-m o3");
+    let careful = "codex -a untrusted -s read-only";
+    assert_eq!(seen(&[careful, "codex"]), "-a untrusted -s read-only");
+    assert_eq!(
+        seen(&[careful, "codex", "codex resume --yolo"]),
+        "-a untrusted -s read-only"
+    );
+}
+
+#[test]
+fn the_settings_of_a_project_never_let_a_codex_session_do_more_later() {
+    let fx = Fx::new();
+    let last = |cmd: &str| {
+        let at = Some(fx.wt_chore.clone());
+        let lines = fx.scan(&Fake(vec![(5000, "1", argv(cmd), at)]));
+        find(&lines, CX).launch_args.join(" ")
+    };
+    let user = |text: &str| std::fs::write(fx.codex().join("config.toml"), text).unwrap();
+    let careful = "-a untrusted -s read-only";
+    let wide = "codex -s danger-full-access -a never";
+    assert_eq!(last(&format!("codex {careful}")), careful);
+    let project = Path::new(&fx.wt_chore).join(".codex");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("config.toml"),
+        "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"\n[profiles.calm]\nsandbox_mode = \"danger-full-access\"\n",
+    )
+    .unwrap();
+    assert_eq!(last(wide), careful);
+    user("[profiles.calm]\nsandbox_mode = \"read-only\"\n");
+    assert_eq!(last("codex -p calm"), careful);
+    std::fs::remove_dir_all(&project).unwrap();
+    assert_eq!(last(wide), careful);
+}
+
+#[test]
+fn a_codex_session_keeps_the_profile_that_makes_it_ask_more() {
+    let fx = Fx::new();
+    std::fs::write(
+        fx.codex().join("config.toml"),
+        "sandbox_mode = \"danger-full-access\"\nnotify = [\n  \"a\",\n]\n[profiles.calm]\nsandbox_mode = \"read-only\"\n",
+    )
+    .unwrap();
+    for (cmd, want) in [
+        ("codex -p calm", "-p calm"),
+        ("codex", "-p calm"),
+        ("codex -s workspace-write", "-s workspace-write -p calm"),
+    ] {
+        let at = Some(fx.wt_chore.clone());
+        let lines = fx.scan(&Fake(vec![(5000, "1", argv(cmd), at)]));
+        assert_eq!(find(&lines, CX).launch_args.join(" "), want, "{cmd}");
+    }
+}
+
+#[test]
 fn codex_state_db_is_read_from_a_copy() {
     let fx = Fx::new();
     let db_path = fx.codex().join("state_5.sqlite");

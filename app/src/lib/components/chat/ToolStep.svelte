@@ -86,6 +86,9 @@
     text-align: left;
     cursor: pointer;
   }
+  :global(.phone) .head {
+    min-height: var(--touch);
+  }
   .head:disabled {
     cursor: default;
   }

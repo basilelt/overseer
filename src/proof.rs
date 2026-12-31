@@ -14,6 +14,7 @@ pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_COUNT: usize = 20;
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const STALE: Duration = Duration::from_secs(30 * 24 * 3600);
+const SNAP_STALE: Duration = Duration::from_secs(3600);
 const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
 const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 const THUMB_LIMIT: Duration = Duration::from_secs(10);
@@ -285,10 +286,13 @@ fn evict(dir: &Path) {
     }
 }
 
+static META: Mutex<()> = Mutex::new(());
+
 fn remove_proof(dir: &Path, id: &str) {
     if !plain_id(id) {
         return;
     }
+    let _g = META.lock().unwrap_or_else(|e| e.into_inner());
     let meta = dir.join(format!("{id}.json"));
     if let Ok(v) = std::fs::read_to_string(&meta) {
         if let Some(f) = serde_json::from_str::<Value>(&v)
@@ -399,6 +403,67 @@ fn record(ctx: &Ctx, n: New, mut input: File) -> Res<Value> {
     Ok(v)
 }
 
+fn snap_of(bin: &Path) -> Option<String> {
+    let command = |p: &Path| {
+        let name = p.strip_prefix("/snap/bin").ok()?.to_str()?;
+        name.split('.').next().map(str::to_string)
+    };
+    if let Some(s) = command(bin).filter(|s| !s.is_empty()) {
+        return Some(s);
+    }
+    let mut head = Vec::new();
+    std::fs::File::open(bin)
+        .and_then(|f| f.take(4096).read_to_end(&mut head))
+        .ok()?;
+    let head = String::from_utf8(head)
+        .ok()
+        .filter(|h| h.starts_with("#!"))?;
+    let name: String = head
+        .split_once("/snap/bin/")?
+        .1
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn snap_common(snap: &str) -> PathBuf {
+    crate::home().join("snap").join(snap).join("common")
+}
+
+const SNAP_WORK: &str = "overseer-capture-";
+
+// A snap browser can't read hidden folders of the home, so it works in its own folder.
+fn work_dir(root: &Path, bin: &Path) -> PathBuf {
+    let id = ulid(now_ms());
+    match snap_of(bin) {
+        Some(s) => snap_common(&s).join(format!("{SNAP_WORK}{id}")),
+        None => root.join(format!(".capture-{id}")),
+    }
+}
+
+fn no_session_bus(cmd: &mut Command) {
+    let snap = snap_of(Path::new(cmd.get_program())).is_some();
+    if !snap {
+        cmd.env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    }
+}
+
+fn browser_failure(stderr: &str) -> String {
+    if stderr.contains("without --no-sandbox is not supported")
+        || stderr.contains("No usable sandbox")
+        || stderr.contains("SUID sandbox helper binary was found, but is not configured")
+    {
+        return "the browser refuses to start because it can't use its sandbox here (usual as root or in a container): run the daemon as a normal user, or set OVERSEER_PROOF_BROWSER to a script that starts the browser with --no-sandbox".into();
+    }
+    let lines = || stderr.lines().map(str::trim);
+    let line = lines()
+        .rfind(|l| l.contains("Page load failed"))
+        .or_else(|| lines().rfind(|l| !l.is_empty()))
+        .unwrap_or("it produced no screenshot");
+    crate::dlog::redact(&format!("the browser failed: {line}"))
+}
+
 fn file_url(p: &Path) -> String {
     let mut out = String::from("file://");
     for b in p.to_string_lossy().bytes() {
@@ -445,8 +510,8 @@ fn thumb_args(cmd: &mut Command, work: &Path) {
     .arg(format!(
         "--user-data-dir={}",
         work.join("profile").display()
-    ))
-    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    ));
+    no_session_bus(cmd);
 }
 
 pub fn thumb_from_dom(dom: &[u8]) -> Option<Vec<u8>> {
@@ -488,17 +553,23 @@ fn png_thumb(bin: &Path, work: &Path, page: &Path, dest: &Path) -> bool {
         .arg(file_url(page));
     crate::exec::run_within(&mut cmd, THUMB_LIMIT).is_ok_and(|o| o.status.success())
         && std::fs::metadata(&shot).is_ok_and(|m| m.len() > 0 && m.len() <= THUMB_INLINE_MAX * 4)
-        && std::fs::rename(&shot, dest).is_ok()
+        && std::fs::copy(&shot, dest).is_ok()
 }
 
 fn make_thumb(src: &Path, dir: &Path, id: &str) -> bool {
     let Some(bin) = browser() else {
         return false;
     };
-    let work = root_of(dir).join(format!(".capture-{}", ulid(now_ms())));
+    let work = work_dir(&root_of(dir), &bin);
     if crate::mkdir_private(&work).is_err() {
         return false;
     }
+    let copy = work.join("source");
+    let src = if snap_of(&bin).is_some() && std::fs::copy(src, &copy).is_ok() {
+        copy.as_path()
+    } else {
+        src
+    };
     let page = work.join("thumb.html");
     let png_page = work.join("thumb-png.html");
     let ok = std::fs::write(&page, thumb_page(src)).is_ok()
@@ -686,8 +757,8 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
     let height = dim(body, "height", 200, 4000, 800)?;
     let wait = dim(body, "waitMs", 0, 10_000, 1000)?;
     let scheme = match body["theme"].as_str() {
-        None | Some("light") => "0",
-        Some("dark") => "1",
+        None | Some("light") => "1",
+        Some("dark") => "0",
         Some(_) => return Err(bad("theme must be light or dark")),
     };
     let up = (host.as_str(), port)
@@ -707,7 +778,7 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
         )
     })?;
     let _g = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
-    let work = root(&ctx.state_dir).join(format!(".capture-{}", ulid(now_ms())));
+    let work = work_dir(&root(&ctx.state_dir), &bin);
     crate::mkdir_private(&work).map_err(|e| (500, format!("{}: {e}", work.display())))?;
     let shot = work.join("shot.png");
     let mut cmd = Command::new(&bin);
@@ -729,8 +800,8 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
     .arg(format!("--screenshot={}", shot.display()))
     .arg("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1], EXCLUDE *.localhost")
     .arg("--disable-dev-shm-usage")
-    .arg(url)
-    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:");
+    .arg(url);
+    no_session_bus(&mut cmd);
     let limit = std::env::var("OVERSEER_PROOF_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -745,17 +816,7 @@ pub fn capture(ctx: &Ctx, task: &str, body: &Value) -> Res<Value> {
         )),
         Err(crate::exec::RunError::Wait(e)) => Err((500, e.to_string())),
         Ok(o) if !o.status.success() || !shot.is_file() => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            let first = err
-                .lines()
-                .map(str::trim)
-                .rfind(|l| l.contains("Page load failed"))
-                .or_else(|| err.lines().map(str::trim).rfind(|l| !l.is_empty()))
-                .unwrap_or("it produced no screenshot");
-            Err((
-                502,
-                crate::dlog::redact(&format!("the browser failed: {first}")),
-            ))
+            Err((502, browser_failure(&String::from_utf8_lossy(&o.stderr))))
         }
         Ok(_) => File::open(&shot)
             .map_err(|e| (500, e.to_string()))
@@ -959,10 +1020,13 @@ fn git_in(dir: &Path, args: &[&str], until: Instant) -> Result<String, String> {
 
 fn write_meta(dir: &Path, v: &Value) -> bool {
     let id = v["id"].as_str().unwrap_or("");
+    let meta = dir.join(format!("{id}.json"));
     let tmp = dir.join(format!("{id}.json.tmp"));
-    std::fs::write(&tmp, v.to_string())
-        .and_then(|_| std::fs::rename(&tmp, dir.join(format!("{id}.json"))))
-        .is_ok()
+    let _g = META.lock().unwrap_or_else(|e| e.into_inner());
+    meta.is_file()
+        && std::fs::write(&tmp, v.to_string())
+            .and_then(|_| std::fs::rename(&tmp, &meta))
+            .is_ok()
 }
 
 static PUBLISH: Mutex<()> = Mutex::new(());
@@ -1114,6 +1178,11 @@ fn publish_images(ctx: &Ctx, task: &str, until: Instant) -> Res<()> {
         for i in fresh {
             proofs[i]["published"] = json!(true);
         }
+        proofs.retain(|p| {
+            let id = p["id"].as_str().unwrap_or("");
+            let file = p["file"].as_str().unwrap_or("");
+            dir.join(format!("{id}.json")).is_file() && dir.join(file).is_file()
+        });
     }
     for p in proofs.iter_mut().filter(|p| p["published"] == true) {
         if let (Some(f), true) = (p["file"].as_str(), plain_id(task)) {
@@ -1230,6 +1299,7 @@ fn push_images(
     let scratch = Scratch::new(repo, work, until)?;
     let git = |args: &[&str]| scratch.git(args);
     let spec = format!("+refs/heads/{PROOF_BRANCH}:refs/proofs");
+    let deleted = |f: &str| !dir.join(f).exists();
     let push = || {
         let fetch = ["fetch", "-q", "--no-tags", "--depth=1"];
         let from = ["--filter=blob:none", "origin", &spec];
@@ -1243,9 +1313,15 @@ fn push_images(
         for f in &files {
             let path = dir.join(f);
             let path = path.to_string_lossy();
-            let sha = git(&["hash-object", "-w", "--no-filters", "--", &path])?;
+            let sha = match git(&["hash-object", "-w", "--no-filters", "--", &path]) {
+                Err(_) if deleted(f) => continue,
+                r => r?,
+            };
             let entry = format!("100644,{sha},{task}/{f}");
             git(&["update-index", "--add", "--cacheinfo", &entry])?;
+        }
+        if files.iter().all(|f| deleted(f)) {
+            return Ok(());
         }
         let tree = git(&["write-tree", "--missing-ok"])?;
         if let Some(p) = &parent {
@@ -1287,7 +1363,25 @@ pub fn markdown(proofs: &[Value]) -> String {
     out
 }
 
+fn is_stale(e: &std::fs::DirEntry, now: std::time::SystemTime, after: Duration) -> bool {
+    e.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|m| now.duration_since(m).ok())
+        .is_some_and(|age| age > after)
+}
+
+fn sweep_snaps(snaps: &Path, now: std::time::SystemTime) {
+    let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten();
+    for e in list(snaps).flat_map(|s| list(&s.path().join("common"))) {
+        if e.file_name().to_string_lossy().starts_with(SNAP_WORK) && is_stale(&e, now, SNAP_STALE) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 pub fn sweep(state: &Path, now: std::time::SystemTime) {
+    sweep_snaps(&crate::home().join("snap"), now);
     let Ok(rd) = std::fs::read_dir(root(state)) else {
         return;
     };
@@ -1300,12 +1394,7 @@ pub fn sweep(state: &Path, now: std::time::SystemTime) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        let stale = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age > STALE);
+        let stale = is_stale(&e, now, STALE);
         let orphan = !name.starts_with('.')
             && reg
                 .as_ref()
@@ -1549,6 +1638,21 @@ mod tests {
             std::time::SystemTime::now() + STALE + Duration::from_secs(60),
         );
         assert!(!r.join(".capture-old").exists());
+    }
+
+    #[test]
+    fn what_a_killed_daemon_left_in_a_snap_folder_goes_within_hours() {
+        let snaps = tmp("sweep-snaps");
+        let left = snaps.join("chromium/common").join(format!("{SNAP_WORK}x"));
+        let own = snaps.join("chromium/common/chromium");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let now = std::time::SystemTime::now();
+        sweep_snaps(&snaps, now);
+        assert!(left.exists());
+        sweep_snaps(&snaps, now + Duration::from_secs(2 * 3600));
+        assert!(!left.exists());
+        assert!(own.exists());
     }
 
     #[test]

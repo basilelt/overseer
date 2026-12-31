@@ -114,6 +114,40 @@ pub fn done_in(label: &str, job: &str) {
     drop_jobs(|l, j| l == label && j == job);
 }
 
+/// The job is given up while its text can still be in the box: the same text asked for again is a
+/// new wish, not this one.
+pub fn give_up(job: &str) {
+    store(|s| {
+        let mut left = false;
+        for p in s.map.values_mut() {
+            left |= p.job.take_if(|j| j == job).is_some();
+        }
+        if left {
+            s.save();
+        }
+    });
+}
+
+/// The text left here is sent for this job from now on, so it ends with it.
+pub fn take_over(label: &str, job: Option<&str>) {
+    store(|s| {
+        if let Some(p) = s.map.get_mut(label).filter(|p| p.job.as_deref() != job) {
+            p.job = job.map(String::from);
+            s.save();
+        }
+    });
+}
+
+/// Forgets a text here that no job waits for any more.
+pub fn forget_left(label: &str) {
+    store(|s| {
+        if s.map.get(label).is_some_and(|p| p.job.is_none()) {
+            s.map.remove(label);
+            s.save();
+        }
+    });
+}
+
 fn drop_jobs(gone: impl Fn(&str, &str) -> bool) {
     store(|s| {
         let had = s.map.len();

@@ -8,11 +8,16 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const EVERY_MS: u64 = 2000;
 pub const WINDOW: usize = 300;
 const LEASE_MS: i64 = 5_000;
+const LINGER: Duration = Duration::from_secs(20);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const GPU_WAIT: Duration = Duration::from_secs(1);
+/// The first sample waits for a slow GPU, then the second one is taken after a pause.
+const FIRST_WAIT: Duration = Duration::from_secs(3);
 pub const FS_EVERY_MS: i64 = 30_000;
 const TOP: usize = 10;
 
@@ -33,6 +38,15 @@ pub struct Point {
 }
 
 impl Point {
+    fn without_gpu(self) -> Point {
+        Point {
+            gpu: None,
+            vram_used: 0,
+            vram_total: 0,
+            ..self
+        }
+    }
+
     fn to_json(self) -> Value {
         json!({"t": self.t, "cpu": self.cpu.map(r1), "memUsed": self.mem_used, "memTotal": self.mem_total,
                "swapUsed": self.swap_used, "rx": self.rx.round(), "tx": self.tx.round(),
@@ -42,7 +56,7 @@ impl Point {
 }
 
 pub trait Source: Send {
-    fn sample(&mut self, now_ms: i64) -> (Value, Point);
+    fn sample(&mut self, now_ms: i64, gpu: bool) -> (Value, Point);
     fn stop(&mut self) {}
 }
 
@@ -52,30 +66,42 @@ type Make = Box<dyn Fn() -> Box<dyn Source> + Send + Sync>;
 struct State {
     subs: Vec<Sender<Arc<String>>>,
     lease_until: i64,
+    gpu_until: i64,
     running: bool,
     ring: VecDeque<Point>,
     current: Option<Arc<Value>>,
     current_t: i64,
+    current_gpu: bool,
     seq: u64,
 }
 
 pub struct Hub {
     st: Mutex<State>,
     ready: Condvar,
+    asked: Condvar,
     every: Duration,
     prime: Duration,
     lease_ms: i64,
+    linger: Duration,
     make: Make,
 }
 
 impl Hub {
-    pub fn new(every: Duration, prime: Duration, lease_ms: i64, make: Make) -> Arc<Self> {
+    pub fn new(
+        every: Duration,
+        prime: Duration,
+        lease_ms: i64,
+        linger: Duration,
+        make: Make,
+    ) -> Arc<Self> {
         Arc::new(Hub {
             st: Mutex::new(State::default()),
             ready: Condvar::new(),
+            asked: Condvar::new(),
             every,
             prime,
             lease_ms,
+            linger,
             make,
         })
     }
@@ -98,6 +124,7 @@ impl Hub {
 
     fn wake(self: &Arc<Self>, st: &mut State) {
         if st.running {
+            self.asked.notify_all();
             return;
         }
         st.running = true;
@@ -111,9 +138,12 @@ impl Hub {
         }
     }
 
-    pub fn lease(self: &Arc<Self>) {
+    pub fn lease(self: &Arc<Self>, gpu: bool) {
         let mut st = self.lock();
         st.lease_until = st.lease_until.max(now_ms() + self.lease_ms);
+        if gpu {
+            st.gpu_until = st.lease_until;
+        }
         self.wake(&mut st);
     }
 
@@ -124,7 +154,9 @@ impl Hub {
         let first = st
             .current
             .as_ref()
-            .filter(|_| now_ms() - st.current_t < 2 * self.every.as_millis() as i64)
+            .filter(|_| {
+                st.current_gpu && now_ms() - st.current_t < 2 * self.every.as_millis() as i64
+            })
             .map(|v| frame(st.seq, v));
         self.wake(&mut st);
         (rx, first)
@@ -137,14 +169,19 @@ impl Hub {
     }
 
     fn sample_loop(&self, src: &mut dyn Source) {
-        let primed = catch_unwind(AssertUnwindSafe(|| src.sample(now_ms()))).is_ok();
+        let gpu = || {
+            let st = self.lock();
+            !st.subs.is_empty() || now_ms() < st.gpu_until
+        };
+        let primed = catch_unwind(AssertUnwindSafe(|| src.sample(now_ms(), gpu()))).is_ok();
         if primed {
             std::thread::sleep(self.prime);
         }
         loop {
             let now = now_ms();
+            let with_gpu = gpu();
             let out = if primed {
-                catch_unwind(AssertUnwindSafe(|| src.sample(now))).ok()
+                catch_unwind(AssertUnwindSafe(|| src.sample(now, with_gpu))).ok()
             } else {
                 None
             };
@@ -164,35 +201,67 @@ impl Hub {
             st.subs.retain(|s| s.send(f.clone()).is_ok());
             st.current = Some(full);
             st.current_t = now;
+            st.current_gpu = with_gpu;
             self.ready.notify_all();
-            if !Self::wanted(&st, now_ms()) {
-                st.running = false;
-                return;
+            let sampled = Instant::now();
+            let idle = |st: &mut State| !Self::wanted(st, now_ms());
+            if idle(&mut st) {
+                let (mut st, _) = self
+                    .asked
+                    .wait_timeout_while(st, self.linger, idle)
+                    .unwrap_or_else(|e| e.into_inner());
+                if idle(&mut st) {
+                    st.running = false;
+                    return;
+                }
+                drop(st);
+                std::thread::sleep(self.prime.saturating_sub(sampled.elapsed()));
+                continue;
             }
-            drop(st);
-            std::thread::sleep(self.every);
+            // Somebody who shows the GPU does not wait out the pause after a sample taken without it.
+            drop(
+                self.asked
+                    .wait_timeout_while(st, self.every, |st| {
+                        with_gpu || (st.subs.is_empty() && now_ms() >= st.gpu_until)
+                    })
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            std::thread::sleep(self.prime.saturating_sub(sampled.elapsed()));
         }
     }
 
-    pub fn snapshot(self: &Arc<Self>, since: Option<i64>, wait: Duration) -> Value {
-        self.lease();
+    pub fn snapshot(self: &Arc<Self>, since: Option<i64>, gpu: bool, wait: Duration) -> Value {
+        self.lease(gpu);
         let fresh = 2 * self.every.as_millis() as i64;
         let st = self.lock();
         let (st, _) = self
             .ready
-            .wait_timeout_while(st, wait, |s| s.running && now_ms() - s.current_t >= fresh)
+            .wait_timeout_while(st, wait, |s| {
+                s.running && (now_ms() - s.current_t >= fresh || gpu && !s.current_gpu)
+            })
             .unwrap_or_else(|e| e.into_inner());
         let history: Vec<Value> = st
             .ring
             .iter()
             .filter(|p| since.is_none_or(|s| p.t > s))
-            .map(|p| p.to_json())
+            .map(|p| if gpu { *p } else { p.without_gpu() })
+            .map(Point::to_json)
             .collect();
+        let mut current = st
+            .current
+            .as_deref()
+            .filter(|_| now_ms() - st.current_t < 5 * fresh)
+            .cloned()
+            .unwrap_or(Value::Null);
+        if !gpu && current.is_object() {
+            current["gpus"] = json!([]);
+            current["top"]["gpu"] = json!([]);
+        }
         json!({
             "intervalMs": self.every.as_millis() as u64,
             "windowMs": self.every.as_millis() as u64 * WINDOW as u64,
             "running": st.running,
-            "current": st.current.as_deref().cloned().unwrap_or(Value::Null),
+            "current": current,
             "history": history,
         })
     }
@@ -203,6 +272,34 @@ fn frame(seq: u64, data: &Value) -> Arc<String> {
     Arc::new(crate::board::sse_frame(seq, "system.sample", &env))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn gpu_reading(wanted: bool) -> gpumon::Reading {
+    static USED: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+    if unused(&mut used, wanted, Instant::now()) {
+        gpumon::Reader::shared().release();
+    }
+    drop(used);
+    if !wanted {
+        return gpumon::Reading::default();
+    }
+    gpumon::Reader::shared().read(GPU_WAIT)
+}
+
+/// True once when nobody wanted the GPU for `LINGER`: an open driver can keep the card from sleeping.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn unused(used: &mut Option<Instant>, wanted: bool, now: Instant) -> bool {
+    if wanted {
+        *used = Some(now);
+        return false;
+    }
+    let over = used.is_some_and(|t| now.duration_since(t) >= LINGER);
+    if over {
+        *used = None;
+    }
+    over
+}
+
 fn hub() -> &'static Arc<Hub> {
     static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
     HUB.get_or_init(|| {
@@ -210,6 +307,7 @@ fn hub() -> &'static Arc<Hub> {
             Duration::from_millis(EVERY_MS),
             Duration::from_millis(500),
             LEASE_MS,
+            LINGER,
             Box::new(platform),
         )
     })
@@ -224,7 +322,7 @@ pub fn serve(r: &Request, s: &mut dyn Write) -> bool {
     match (r.method.as_str(), segs.as_slice()) {
         ("GET", ["v1", "system"]) => {
             let since = q(r, "since").and_then(|v| v.parse().ok());
-            let v = hub().snapshot(since, Duration::from_millis(1500));
+            let v = hub().snapshot(since, q(r, "gpu") != Some("0"), FIRST_WAIT);
             respond_raw(s, 200, "application/json", v.to_string().as_bytes());
         }
         ("GET", ["v1", "system", "stream"]) => stream(s),
@@ -808,10 +906,10 @@ mod linux {
 
     impl Source for Linux {
         fn stop(&mut self) {
-            gpumon::Gpus::release_shared();
+            gpumon::Reader::shared().release();
         }
 
-        fn sample(&mut self, now: i64) -> (Value, Point) {
+        fn sample(&mut self, now: i64, gpu: bool) -> (Value, Point) {
             let secs = (self.at > 0 && now > self.at).then(|| (now - self.at) as f64 / 1000.0);
             let cpu = parse_stat(&read("/proc/stat"));
             let net = parse_net_dev(&read("/proc/net/dev"));
@@ -844,7 +942,7 @@ mod linux {
                 ]
             });
             let procs = self.procs(secs);
-            let gpu = gpumon::Gpus::read_shared();
+            let gpu = gpu_reading(gpu);
             let snap = Snap {
                 platform: "linux",
                 uptime: read("/proc/uptime")
@@ -1040,10 +1138,10 @@ pub mod mac {
     #[cfg(target_os = "macos")]
     impl Source for Mac {
         fn stop(&mut self) {
-            gpumon::Gpus::release_shared();
+            gpumon::Reader::shared().release();
         }
 
-        fn sample(&mut self, now: i64) -> (Value, Point) {
+        fn sample(&mut self, now: i64, gpu: bool) -> (Value, Point) {
             let sc = parse_sysctl(&run(
                 "sysctl",
                 &[
@@ -1069,7 +1167,7 @@ pub mod mac {
                 self.fs = parse_df(&run("df", &["-kP"]));
                 self.fs_at = now;
             }
-            let gpu = gpumon::Gpus::read_shared();
+            let gpu = gpu_reading(gpu);
             let total: f64 = procs.iter().map(|p| p.cpu).sum::<f64>() / sc.ncpu.max(1) as f64;
             let snap = Snap {
                 platform: "macos",
@@ -1096,7 +1194,7 @@ pub mod mac {
 pub struct Unsupported;
 
 impl Source for Unsupported {
-    fn sample(&mut self, now: i64) -> (Value, Point) {
+    fn sample(&mut self, now: i64, _gpu: bool) -> (Value, Point) {
         (
             json!({"t": now, "platform": std::env::consts::OS, "supported": false}),
             Point {
@@ -1416,7 +1514,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     struct Fake(Arc<AtomicUsize>, bool);
 
     impl Source for Fake {
-        fn sample(&mut self, now: i64) -> (Value, Point) {
+        fn sample(&mut self, now: i64, _gpu: bool) -> (Value, Point) {
             let n = self.0.fetch_add(1, Ordering::SeqCst);
             if self.1 && n > 0 {
                 panic!("boom");
@@ -1439,13 +1537,14 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             Duration::from_millis(every_ms),
             Duration::from_millis(1),
             lease_ms,
+            Duration::ZERO,
             Box::new(move || Box::new(Fake(c.clone(), panics)) as Box<dyn Source>),
         );
         (hub, n)
     }
 
     fn until(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..400 {
+        for _ in 0..2000 {
             if f() {
                 return true;
             }
@@ -1476,7 +1575,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     #[test]
     fn snapshot_leases_and_returns_history_since() {
         let (hub, _) = fake_hub(10, 80, false);
-        let v = hub.snapshot(None, Duration::from_secs(2));
+        let v = hub.snapshot(None, true, Duration::from_secs(2));
         assert!(hub.running());
         assert_eq!(v["intervalMs"], 10);
         assert_eq!(v["windowMs"], 10 * WINDOW as u64);
@@ -1485,7 +1584,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             .as_i64()
             .unwrap();
         assert!(until(|| !hub.running()));
-        let v = hub.snapshot(Some(last), Duration::from_secs(2));
+        let v = hub.snapshot(Some(last), true, Duration::from_secs(2));
         assert!(v["history"]
             .as_array()
             .unwrap()
@@ -1501,7 +1600,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         assert!(until(|| n.load(Ordering::SeqCst) > WINDOW + 20));
         drop(rx);
         assert!(until(|| !hub.running()));
-        let v = hub.snapshot(None, Duration::ZERO);
+        let v = hub.snapshot(None, true, Duration::ZERO);
         let h = v["history"].as_array().unwrap();
         assert_eq!(h.len(), WINDOW);
         assert!(h[0]["cpu"].as_f64().unwrap() > 20.0);
@@ -1536,6 +1635,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                     asleep: false,
                 }],
                 procs: vec![GpuProc { pid: 7, vram: 123 }],
+                failed: false,
             }
         }
     }
@@ -1543,8 +1643,12 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     struct GpuSource(gpumon::Gpus);
 
     impl Source for GpuSource {
-        fn sample(&mut self, now: i64) -> (Value, Point) {
-            let r = self.0.read();
+        fn sample(&mut self, now: i64, gpu: bool) -> (Value, Point) {
+            let r = if gpu {
+                self.0.read()
+            } else {
+                gpumon::Reading::default()
+            };
             let snap = Snap {
                 platform: "linux",
                 gpus: r.gpus,
@@ -1591,6 +1695,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             Duration::from_millis(5),
             Duration::from_millis(1),
             0,
+            Duration::ZERO,
             Box::new(move || {
                 Box::new(GpuSource(gpumon::Gpus::with(vec![Box::new(Handle {
                     inits: i.clone(),
@@ -1617,6 +1722,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
             Duration::from_millis(every_ms),
             Duration::from_millis(1),
             lease_ms,
+            Duration::ZERO,
             Box::new(move || {
                 Box::new(GpuSource(gpumon::Gpus::with(vec![Box::new(CountingGpu(
                     c.clone(),
@@ -1640,12 +1746,182 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
         assert_eq!(n.load(Ordering::SeqCst), after);
     }
 
+    fn chip_hub(linger: Duration) -> (Arc<Hub>, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let (inits, shuts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (i, s) = (inits.clone(), shuts.clone());
+        let hub = Hub::new(
+            Duration::from_millis(5),
+            Duration::from_millis(1),
+            10,
+            linger,
+            Box::new(move || {
+                Box::new(GpuSource(gpumon::Gpus::with(vec![Box::new(Handle {
+                    inits: i.clone(),
+                    shuts: s.clone(),
+                    open: false,
+                })]))) as Box<dyn Source>
+            }),
+        );
+        (hub, inits, shuts)
+    }
+
+    #[test]
+    fn a_chip_asking_now_and_then_keeps_one_gpu_handle_and_no_samples_in_between() {
+        let (hub, inits, shuts) = chip_hub(Duration::from_secs(20));
+        let points = |h: &Arc<Hub>| h.lock().seq;
+        for _ in 0..3 {
+            hub.snapshot(None, true, Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(60));
+            let quiet = points(&hub);
+            std::thread::sleep(Duration::from_millis(60));
+            assert_eq!(points(&hub), quiet);
+        }
+        assert_eq!(inits.load(Ordering::SeqCst), 1);
+        assert_eq!(shuts.load(Ordering::SeqCst), 0);
+
+        let (hub, inits, shuts) = chip_hub(Duration::from_millis(30));
+        hub.snapshot(None, true, Duration::from_secs(2));
+        assert!(until(|| !hub.running()));
+        assert!(until(|| shuts.load(Ordering::SeqCst) == 1));
+        assert_eq!(inits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_gpu_is_left_alone_when_nobody_shows_it() {
+        let (hub, inits, _) = chip_hub(Duration::ZERO);
+        let v = hub.snapshot(None, false, Duration::from_secs(2));
+        assert_eq!(v["current"]["gpus"], json!([]));
+        assert!(until(|| !hub.running()));
+        assert_eq!(inits.load(Ordering::SeqCst), 0);
+        hub.snapshot(None, true, Duration::from_secs(2));
+        assert!(until(|| inits.load(Ordering::SeqCst) == 1));
+        assert!(until(|| !hub.running()));
+    }
+
+    struct Timed(Arc<Mutex<Vec<Instant>>>, Arc<AtomicUsize>);
+
+    impl Source for Timed {
+        fn sample(&mut self, now: i64, _gpu: bool) -> (Value, Point) {
+            std::thread::sleep(Duration::from_millis(self.1.load(Ordering::SeqCst) as u64));
+            self.0.lock().unwrap().push(Instant::now());
+            let point = Point {
+                t: now,
+                ..Point::default()
+            };
+            (json!({"t": now}), point)
+        }
+    }
+
+    fn timed_hub(
+        every: u64,
+        prime: u64,
+        linger: Duration,
+    ) -> (Arc<Hub>, Arc<Mutex<Vec<Instant>>>, Arc<AtomicUsize>) {
+        let (at, slow) = (Arc::new(Mutex::new(vec![])), Arc::new(AtomicUsize::new(0)));
+        let (a, w) = (at.clone(), slow.clone());
+        let hub = Hub::new(
+            Duration::from_millis(every),
+            Duration::from_millis(prime),
+            20,
+            linger,
+            Box::new(move || Box::new(Timed(a.clone(), w.clone())) as Box<dyn Source>),
+        );
+        (hub, at, slow)
+    }
+
+    #[test]
+    fn a_client_back_right_after_a_sample_does_not_get_one_measured_over_no_time() {
+        let (hub, at, _) = timed_hub(300, 100, Duration::from_secs(20));
+        hub.snapshot(None, false, Duration::from_secs(5));
+        for n in 3..6 {
+            assert!(until(|| {
+                hub.lease(true);
+                at.lock().unwrap().len() >= n
+            }));
+        }
+        let at = at.lock().unwrap();
+        for w in at.windows(2) {
+            assert!(
+                w[1] - w[0] >= Duration::from_millis(95),
+                "{:?}",
+                w[1] - w[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_that_turns_the_gpu_on_right_after_a_sample_waits_for_a_measurable_one() {
+        let at = Arc::new(Mutex::new(vec![]));
+        let a = at.clone();
+        let hub = Hub::new(
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+            60_000,
+            Duration::ZERO,
+            Box::new(move || Box::new(Timed(a.clone(), Arc::default())) as Box<dyn Source>),
+        );
+        hub.snapshot(None, false, Duration::from_secs(5));
+        hub.lease(true);
+        assert!(until(|| at.lock().unwrap().len() == 3));
+        let at = at.lock().unwrap();
+        assert!(
+            at[2] - at[1] >= Duration::from_millis(95),
+            "{:?}",
+            at[2] - at[1]
+        );
+    }
+
+    #[test]
+    fn figures_from_long_before_the_monitor_stopped_are_not_shown_as_current() {
+        let (hub, _, slow) = timed_hub(100, 1, Duration::ZERO);
+        let ask = |ms| hub.snapshot(None, true, Duration::from_millis(ms));
+        assert!(ask(5000)["current"].is_object());
+        assert!(until(|| !hub.running()));
+        std::thread::sleep(Duration::from_millis(1050));
+        slow.store(60, Ordering::SeqCst);
+        let v = ask(1);
+        assert!(v["current"].is_null(), "{v}");
+        assert!(!v["history"].as_array().unwrap().is_empty());
+        assert!(ask(5000)["current"].is_object());
+    }
+
+    #[test]
+    fn a_client_that_hides_the_gpu_does_not_hide_it_from_another_one() {
+        let (hub, n) = gpu_hub(60_000, 60_000);
+        let gpus = |gpu| {
+            let v = hub.snapshot(None, gpu, Duration::from_secs(2));
+            let last = v["history"].as_array().unwrap().last().unwrap().clone();
+            let shown = v["current"]["gpus"].as_array().unwrap().len();
+            let procs = v["current"]["top"]["gpu"].as_array().unwrap().len();
+            (shown, procs, last["gpu"].is_null(), last["vramUsed"] == 0)
+        };
+        assert_eq!(gpus(false), (0, 0, true, true));
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+        assert_eq!(gpus(true), (1, 1, false, false));
+        assert_eq!(gpus(false), (0, 0, true, true));
+        assert_eq!(gpus(true), (1, 1, false, false));
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_unused_gpu_is_let_go_once_after_a_while() {
+        let t = Instant::now();
+        let mut used = None;
+        assert!(!unused(&mut used, false, t));
+        assert!(!unused(&mut used, true, t));
+        assert!(!unused(&mut used, false, t + LINGER / 2));
+        assert!(!unused(&mut used, true, t + LINGER / 2));
+        assert!(!unused(&mut used, false, t + LINGER));
+        assert!(unused(&mut used, false, t + LINGER * 2));
+        assert!(!unused(&mut used, false, t + LINGER * 3));
+    }
+
     #[test]
     fn gpu_backend_is_read_once_per_sample() {
         let n = Arc::new(AtomicUsize::new(0));
         let mut src = GpuSource(gpumon::Gpus::with(vec![Box::new(CountingGpu(n.clone()))]));
         for i in 1..=10 {
-            src.sample(i);
+            src.sample(i, true);
             assert_eq!(n.load(Ordering::SeqCst), i as usize);
         }
     }
@@ -1701,9 +1977,9 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     #[cfg(target_os = "linux")]
     fn live_sample_on_this_machine() {
         let mut s = platform();
-        s.sample(now_ms());
+        s.sample(now_ms(), true);
         std::thread::sleep(Duration::from_millis(50));
-        let (v, pt) = s.sample(now_ms());
+        let (v, pt) = s.sample(now_ms(), true);
         assert_eq!(v["supported"], true);
         assert!(pt.mem_total > 0);
         assert!(pt.cpu.is_some());

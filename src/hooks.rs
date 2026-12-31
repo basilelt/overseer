@@ -207,48 +207,105 @@ pub fn term_key(term_id: &str) -> String {
     format!("term:{term_id}")
 }
 
+const NOPID_KEEP: u64 = 64 << 10;
+const ASIDE_MS: i64 = 60_000;
+
+/// What the name of a file set aside says: how much of it was read, when, and its name before.
+fn set_aside(name: &str) -> Option<(u64, i64, &str)> {
+    let name = name.strip_suffix(".old")?;
+    let mut parts = name.strip_prefix("aside-")?.splitn(3, '-');
+    let (off, at) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some((off, at, parts.next()?))
+}
+
+/// Reads the new events of the spool. The caller holds a write transaction: offsets and states are
+/// saved together. Hooks append without a lock, so a finished file is renamed first and removed a
+/// minute later: what a hook that had it open still writes is read meanwhile. The rename cannot be
+/// rolled back, so the new name says what was read before this transaction.
 pub fn ingest(state_dir: &Path, reg: &Registry, probe: &dyn Probe) -> Result<usize, String> {
-    let Ok(dir) = std::fs::read_dir(state_dir.join("spool")) else {
+    ingest_at(state_dir, reg, probe, now_ms())
+}
+
+fn ingest_at(
+    state_dir: &Path,
+    reg: &Registry,
+    probe: &dyn Probe,
+    now: i64,
+) -> Result<usize, String> {
+    let spool = state_dir.join("spool");
+    let Ok(dir) = std::fs::read_dir(&spool) else {
         return Ok(0);
     };
+    let names: Vec<String> = dir
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     let mut events: Vec<Value> = vec![];
-    for e in dir.flatten() {
-        let path = e.path();
-        let Some(name) = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_string)
-        else {
+    let mut saved = reg.spool_offsets()?;
+    for name in &names {
+        let Some((off, _, before)) = set_aside(name).filter(|_| !saved.contains_key(name)) else {
             continue;
         };
-        if !name.ends_with(".jsonl") {
+        if saved.remove(before).is_some() {
+            reg.set_spool_offset(before, None)?;
+        }
+        reg.set_spool_offset(name, Some(off))?;
+        saved.insert(name.clone(), off);
+    }
+    for name in names {
+        let aside = set_aside(&name);
+        if aside.is_none() && !name.ends_with(".jsonl") {
             continue;
         }
+        let path = spool.join(&name);
+        let known = saved.remove(&name);
         let Ok(mut f) = std::fs::File::open(&path) else {
             continue;
         };
-        let off = reg.spool_offset(&name)?;
-        let mut buf = vec![];
-        if f.seek(SeekFrom::Start(off)).is_err() || f.read_to_end(&mut buf).is_err() {
+        let Ok(len) = f.metadata().map(|m| m.len()) else {
+            continue;
+        };
+        let off = known.filter(|o| *o <= len).unwrap_or(0);
+        let mut end = off;
+        if off < len {
+            let mut buf = vec![];
+            if f.seek(SeekFrom::Start(off)).is_err() || f.read_to_end(&mut buf).is_err() {
+                continue;
+            }
+            let complete = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            events.extend(
+                buf[..complete]
+                    .split(|b| *b == b'\n')
+                    .filter_map(|l| serde_json::from_slice::<Value>(l).ok()),
+            );
+            end += complete as u64;
+        }
+        let over = match (aside, name.trim_end_matches(".jsonl").parse::<u32>()) {
+            (Some((_, at, _)), _) => end == off && (now - at).abs() >= ASIDE_MS,
+            (None, Ok(pid)) => probe.info(pid).is_none(),
+            (None, Err(_)) => len >= NOPID_KEEP,
+        };
+        if over && aside.is_some() {
+            if std::fs::remove_file(&path).is_ok() {
+                reg.set_spool_offset(&name, None)?;
+            }
             continue;
         }
-        let complete = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-        events.extend(
-            buf[..complete]
-                .split(|b| *b == b'\n')
-                .filter_map(|l| serde_json::from_slice::<Value>(l).ok()),
-        );
-        let end = off + complete as u64;
-        let pid = name
-            .strip_suffix(".jsonl")
-            .and_then(|p| p.parse::<u32>().ok());
-        let finished = complete == buf.len() && pid.is_some_and(|p| probe.info(p).is_none());
-        if finished {
-            let _ = std::fs::remove_file(&path);
-            reg.set_spool_offset(&name, None)?;
-        } else if complete > 0 {
+        if over {
+            let new = format!("aside-{off}-{now}-{name}.old");
+            // A rename replaces a file set aside in the same millisecond: the next pass does it.
+            if !spool.join(&new).exists() && std::fs::rename(&path, spool.join(&new)).is_ok() {
+                reg.set_spool_offset(&name, None)?;
+                reg.set_spool_offset(&new, Some(end))?;
+                continue;
+            }
+        }
+        if known != Some(end) {
             reg.set_spool_offset(&name, Some(end))?;
         }
+    }
+    for name in saved.keys() {
+        reg.set_spool_offset(name, None)?;
     }
     events.sort_by_key(|e| e["at"].as_i64().unwrap_or(0));
     let n = events.len();
@@ -270,6 +327,193 @@ pub fn ingest(state_dir: &Path, reg: &Registry, probe: &dyn Probe) -> Result<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NOPID: &str = "nopid.jsonl";
+
+    struct Alive(&'static [u32]);
+
+    impl Probe for Alive {
+        fn info(&self, pid: u32) -> Option<crate::procs::ProcInfo> {
+            self.0.contains(&pid).then(|| crate::procs::ProcInfo {
+                start: None,
+                argv: vec![],
+                start_ms: None,
+            })
+        }
+        fn list(&self) -> Vec<(u32, Vec<String>)> {
+            vec![]
+        }
+        fn cwd(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+
+    fn spooled(tag: &str) -> (std::path::PathBuf, Registry) {
+        let d = std::env::temp_dir().join(format!("sb-spool-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        crate::mkdir_private(&d).unwrap();
+        let reg = Registry::open(&d).unwrap();
+        (d, reg)
+    }
+
+    fn event(pid: Option<u32>, name: &str, at: i64) -> Value {
+        json!({"agent": "claude", "event": name, "sessionId": "s1", "pid": pid, "at": at})
+    }
+
+    fn pass(d: &Path, reg: &Registry, alive: &'static [u32]) -> Result<usize, String> {
+        static PASSES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let n = PASSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        pass_at(d, reg, alive, now_ms() + n)
+    }
+
+    fn later(d: &Path, reg: &Registry) -> Result<usize, String> {
+        pass_at(d, reg, &[], now_ms() + 2 * ASIDE_MS)
+    }
+
+    fn pass_at(d: &Path, reg: &Registry, alive: &'static [u32], now: i64) -> Result<usize, String> {
+        reg.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let r = ingest_at(d, reg, &Alive(alive), now);
+        let end = if r.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        reg.conn.execute_batch(end).unwrap();
+        r
+    }
+
+    fn files(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d.join("spool"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_event_written_while_its_finished_file_goes_is_kept() {
+        let (d, reg) = spooled("late");
+        append_spool(&d, &event(Some(7), "SubagentStart", 1)).unwrap();
+        let open = std::fs::OpenOptions::new()
+            .append(true)
+            .open(d.join("spool/7.jsonl"))
+            .unwrap();
+        let now = now_ms();
+        assert_eq!(pass_at(&d, &reg, &[], now), Ok(1));
+        assert!(set_aside(&files(&d)[0]).is_some());
+        let text = format!("{}\n", event(Some(7), "SubagentStart", 2));
+        (&open).write_all(text.as_bytes()).unwrap();
+        append_spool(&d, &event(Some(7), "SubagentStart", 3)).unwrap();
+        assert_eq!(
+            pass_at(&d, &reg, &[], now),
+            Ok(2),
+            "in the same millisecond"
+        );
+        assert_eq!(files(&d).len(), 2);
+        assert_eq!(pass_at(&d, &reg, &[], now + 1), Ok(0));
+        assert_eq!(later(&d, &reg), Ok(0));
+        assert!(files(&d).is_empty());
+        let h = reg.hook_state("claude", "s1").unwrap().unwrap();
+        assert_eq!(h.subagents, 3);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_event_that_could_not_be_saved_is_applied_by_the_next_pass_and_only_once() {
+        let (d, reg) = spooled("retry");
+        append_spool(&d, &event(Some(7), "SubagentStart", 1)).unwrap();
+        append_spool(&d, &event(Some(7), "SubagentStart", 2)).unwrap();
+        reg.conn
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON hook_state BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )
+            .unwrap();
+        assert!(pass(&d, &reg, &[]).is_err());
+        assert_eq!(files(&d).len(), 1);
+        reg.conn.execute_batch("DROP TRIGGER full").unwrap();
+        assert_eq!(pass(&d, &reg, &[]), Ok(2));
+        assert_eq!(pass(&d, &reg, &[]), Ok(0));
+        let h = reg.hook_state("claude", "s1").unwrap().unwrap();
+        assert_eq!(h.subagents, 2);
+        assert_eq!(later(&d, &reg), Ok(0));
+        assert!(files(&d).is_empty());
+        assert!(reg.spool_offsets().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_file_that_comes_back_after_a_rename_that_was_not_saved_is_read_whole() {
+        let (d, reg) = spooled("rollback");
+        append_spool(&d, &event(Some(7), "SubagentStart", 1)).unwrap();
+        assert_eq!(pass(&d, &reg, &[7]), Ok(1));
+        reg.conn
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE DELETE ON spool_offsets BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )
+            .unwrap();
+        assert!(pass(&d, &reg, &[]).is_err());
+        assert!(set_aside(&files(&d)[0]).is_some());
+        reg.conn.execute_batch("DROP TRIGGER full").unwrap();
+        append_spool(&d, &event(Some(7), "SubagentStart", 2)).unwrap();
+        assert_eq!(pass(&d, &reg, &[]), Ok(1));
+        append_spool(&d, &event(Some(7), "SubagentStart", 3)).unwrap();
+        assert_eq!(pass(&d, &reg, &[]), Ok(1));
+        assert_eq!(pass(&d, &reg, &[]), Ok(0));
+        let h = reg.hook_state("claude", "s1").unwrap().unwrap();
+        assert_eq!(h.subagents, 3);
+        assert_eq!(later(&d, &reg), Ok(0));
+        assert!(files(&d).is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_new_process_with_a_used_pid_starts_its_file_from_the_beginning() {
+        let (d, reg) = spooled("reuse");
+        append_spool(&d, &event(Some(7), "Stop", 1)).unwrap();
+        assert_eq!(pass(&d, &reg, &[7]), Ok(1));
+        std::fs::remove_file(d.join("spool/7.jsonl")).unwrap();
+        assert_eq!(pass(&d, &reg, &[7]), Ok(0));
+        append_spool(&d, &event(Some(7), "UserPromptSubmit", 2)).unwrap();
+        append_spool(&d, &event(Some(7), "SubagentStart", 3)).unwrap();
+        assert_eq!(pass(&d, &reg, &[7]), Ok(2));
+        assert_eq!(files(&d), ["7.jsonl"]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_large_spool_without_a_pid_is_set_aside_and_removed_without_losing_an_event() {
+        let (d, reg) = spooled("nopid");
+        let spool = d.join("spool");
+        let mut at = 0;
+        let mut add = |n: usize| {
+            for _ in 0..n {
+                at += 1;
+                append_spool(&d, &event(None, "SubagentStart", at)).unwrap();
+            }
+        };
+        add(1);
+        assert_eq!(pass(&d, &reg, &[]), Ok(1));
+        assert_eq!(pass(&d, &reg, &[]), Ok(0));
+        assert_eq!(files(&d), [NOPID]);
+        let line = std::fs::metadata(spool.join(NOPID)).unwrap().len();
+        add((NOPID_KEEP / line) as usize + 1);
+        let read = pass(&d, &reg, &[]).unwrap();
+        let aside = files(&d);
+        assert_eq!(aside.len(), 1);
+        assert!(set_aside(&aside[0]).is_some(), "{aside:?}");
+        let late = std::fs::OpenOptions::new()
+            .append(true)
+            .open(spool.join(&aside[0]))
+            .unwrap();
+        let mut text = event(None, "SubagentStart", 1).to_string();
+        text.push('\n');
+        (&late).write_all(text.as_bytes()).unwrap();
+        add(1);
+        assert_eq!(pass(&d, &reg, &[]), Ok(2));
+        assert_eq!(later(&d, &reg), Ok(0));
+        assert_eq!(files(&d), [NOPID]);
+        let h = reg.hook_state("claude", "s1").unwrap().unwrap();
+        assert_eq!(h.subagents as usize, read + 3);
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn record_keeps_only_allowed_fields() {

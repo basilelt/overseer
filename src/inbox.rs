@@ -1,8 +1,10 @@
 use crate::actions::{self, log_action, Launch, Report};
-use crate::sync::{complete, inbox};
+use crate::procs::{identity, System};
+use crate::sync::{complete, done, inbox, private_file, sync_dir};
 use crate::wire::*;
 use crate::{mkdir_private, scan, Ctx};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const NO_OWNER: &str = "unknown";
@@ -73,8 +75,62 @@ fn json_files(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
+type Result3 = (&'static str, Option<String>);
+/// The commands this process claimed: `None` while one runs, its result while that is not saved.
+static CLAIMED: std::sync::Mutex<BTreeMap<PathBuf, Option<Result3>>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn claimed_here() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Option<Result3>>> {
+    CLAIMED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn save(ctx: &Ctx, claimed: &Path, id: &str, r: &Result3) -> Result<(), String> {
+    complete(&ctx.state_dir, id, r.0, r.1.as_deref(), ctx.now_ms)?;
+    let _ = std::fs::remove_file(claimed);
+    Ok(())
+}
+
+fn id_of(claimed: &Path) -> Option<(u32, &str)> {
+    let (pid, id) = claimed.file_stem()?.to_str()?.split_once('-')?;
+    Some((pid.parse().ok()?, id))
+}
+
+/// Frees a command whose run ended without a result (a panic), so that it is reported.
+struct Running<'a>(&'a Path);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut all = claimed_here();
+        if all.get(self.0) == Some(&None) {
+            all.remove(self.0);
+        }
+    }
+}
+
+fn save_again(ctx: &Ctx, run_dir: &Path) {
+    claimed_here().retain(|claimed, r| match (r, id_of(claimed)) {
+        (Some(r), Some((_, id))) if claimed.starts_with(run_dir) => {
+            save(ctx, claimed, id, r).is_err()
+        }
+        _ => true,
+    });
+}
+
+/// Whether a command waits, runs or has a result here. The folders are read in the order a command
+/// goes through them, so one that moves meanwhile is still seen.
+pub fn known(state_dir: &Path, id: &str) -> bool {
+    let name = format!("{id}.json");
+    let is_running = || {
+        json_files(&running(state_dir))
+            .iter()
+            .any(|p| id_of(p).is_some_and(|(_, i)| i == id))
+    };
+    inbox(state_dir).join(&name).exists() || is_running() || done(state_dir).join(&name).exists()
+}
+
 fn finish(
     ctx: &Ctx,
+    claimed: &Path,
     cmd: &Value,
     id: &str,
     status: &'static str,
@@ -88,9 +144,15 @@ fn finish(
             "status": status, "reason": reason,
         }),
     );
-    if let Err(e) = complete(&ctx.state_dir, id, status, reason.as_deref(), ctx.now_ms) {
-        eprintln!("overseer: command {id}: {e}");
+    let r = (status, reason);
+    let mut mine = claimed_here();
+    if let Err(e) = save(ctx, claimed, id, &r) {
+        crate::complain!("overseer: command {id}: {e}");
+        mine.insert(claimed.into(), Some(r.clone()));
+    } else {
+        mine.remove(claimed);
     }
+    let (status, reason) = r;
     Outcome {
         id: id.into(),
         status,
@@ -98,29 +160,73 @@ fn finish(
     }
 }
 
+/// Says which process of this pid claims commands: the pid can belong to another one later (a
+/// restart in a container, a reboot).
+fn owner_file(run_dir: &Path, pid: u32) -> PathBuf {
+    run_dir.join(format!("{pid}.owner"))
+}
+
+fn owner(file: &Path) -> Option<i64> {
+    std::fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+fn own(run_dir: &Path) {
+    let me = std::process::id();
+    let file = owner_file(run_dir, me);
+    let id = identity(&System, me).unwrap_or(0);
+    if owner(&file) != Some(id) {
+        let _ = private_file(&file, id.to_string().as_bytes());
+    }
+}
+
+/// Whether the process that claimed a command still runs it.
+fn still_runs(ctx: &Ctx, claimed: &Path, pid: u32) -> bool {
+    if claimed_here().contains_key(claimed) {
+        return true;
+    }
+    if pid == std::process::id() {
+        return false;
+    }
+    let Some(now) = identity(ctx.probe, pid) else {
+        return false;
+    };
+    let file = claimed.with_file_name(format!("{pid}.owner"));
+    owner(&file).is_none_or(|at| at == now || at == 0 || now == 0)
+}
+
+fn forget_owners(ctx: &Ctx, run_dir: &Path) {
+    for e in std::fs::read_dir(run_dir).into_iter().flatten().flatten() {
+        let f = e.path();
+        let pid = f.extension().filter(|x| *x == "owner");
+        let pid = pid.and_then(|_| f.file_stem()?.to_str()?.parse().ok());
+        if pid.is_some_and(|p| identity(ctx.probe, p).is_none()) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
 fn recover(ctx: &Ctx, dir: &Path) -> Vec<Outcome> {
     let mut out = vec![];
     for f in json_files(dir) {
-        let name = f
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let Some((pid, id)) = name.split_once('-') else {
+        let Some((pid, id)) = id_of(&f) else {
             continue;
         };
-        if pid.parse().ok().and_then(|p| ctx.probe.info(p)).is_some() {
+        if still_runs(ctx, &f, pid) {
+            continue;
+        }
+        if done(&ctx.state_dir).join(format!("{id}.json")).exists() {
+            let _ = std::fs::remove_file(&f);
             continue;
         }
         let cmd = read(&f);
         out.push(finish(
             ctx,
+            &f,
             &cmd,
             id,
             STATUS_FAILED,
             Some("interrupted before completion".into()),
         ));
-        let _ = std::fs::remove_file(&f);
     }
     out
 }
@@ -134,11 +240,14 @@ fn read(path: &Path) -> Value {
 
 pub fn process(ctx: &Ctx) -> Vec<Outcome> {
     let run_dir = running(&ctx.state_dir);
+    save_again(ctx, &run_dir);
     let mut out = recover(ctx, &run_dir);
     let files = json_files(&inbox(&ctx.state_dir));
     if files.is_empty() || mkdir_private(&run_dir).is_err() {
         return out;
     }
+    own(&run_dir);
+    forget_owners(ctx, &run_dir);
     let me = std::process::id();
     for f in files {
         let id = f
@@ -147,13 +256,17 @@ pub fn process(ctx: &Ctx) -> Vec<Outcome> {
             .to_string_lossy()
             .into_owned();
         let claimed = run_dir.join(format!("{me}-{id}.json"));
+        claimed_here().insert(claimed.clone(), None);
         if std::fs::rename(&f, &claimed).is_err() {
+            claimed_here().remove(&claimed);
             continue;
         }
+        let _running = Running(&claimed);
+        sync_dir(&run_dir);
+        sync_dir(&inbox(&ctx.state_dir));
         let cmd = read(&claimed);
         let (status, reason) = execute(ctx, &cmd);
-        out.push(finish(ctx, &cmd, &id, status, reason));
-        let _ = std::fs::remove_file(&claimed);
+        out.push(finish(ctx, &claimed, &cmd, &id, status, reason));
     }
     out
 }
@@ -259,6 +372,82 @@ mod tests {
     }
 
     const PASSED: &str = "line vm-1 is not on this station";
+
+    #[test]
+    fn a_run_that_panics_frees_its_command() {
+        let f = PathBuf::from("/none/1-panics.json");
+        claimed_here().insert(f.clone(), None);
+        let run = std::panic::AssertUnwindSafe(|| {
+            let _running = Running(&f);
+            panic!("run");
+        });
+        assert!(std::panic::catch_unwind(run).is_err());
+        assert!(!claimed_here().contains_key(&f));
+    }
+
+    #[test]
+    fn a_command_of_an_earlier_process_with_the_same_pid_is_reported_as_interrupted_once() {
+        let d = std::env::temp_dir().join(format!("sb-inbox-pid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        mkdir_private(&running(&d)).unwrap();
+        let mut ctx = Ctx::from_env(&System);
+        ctx.state_dir = d.clone();
+        ctx.config = load_config(&d);
+        let me = std::process::id();
+        let claim = |pid: u32, id: &str, earlier: i64| {
+            let f = running(&d).join(format!("{pid}-{id}.json"));
+            std::fs::write(&f, format!(r#"{{"id":"{id}","kind":"hold"}}"#)).unwrap();
+            let by = identity(&System, pid).unwrap() ^ earlier;
+            std::fs::write(owner_file(&running(&d), pid), by.to_string()).unwrap();
+        };
+        let sleep = || {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("60").spawn().unwrap()
+        };
+        let (mut other, mut reused) = (sleep(), sleep());
+        claim(me, "mine", 1);
+        claim(reused.id(), "reused", 1);
+        claim(other.id(), "busy", 0);
+        claim(reused.id(), "saved", 1);
+        complete(&d, "saved", STATUS_SUCCEEDED, None, 0).unwrap();
+        let ids: Vec<String> = process(&ctx).into_iter().map(|o| o.id).collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&"mine".into()) && ids.contains(&"reused".into()));
+        assert_eq!(read(&done(&d).join("saved.json"))["status"], "succeeded");
+        assert_eq!(json_files(&running(&d)).len(), 1);
+        for p in [&mut other, &mut reused] {
+            p.kill().unwrap();
+            p.wait().unwrap();
+        }
+        mkdir_private(&inbox(&d)).unwrap();
+        std::fs::write(inbox(&d).join("next.json"), "{}").unwrap();
+        process(&ctx);
+        let mine = owner_file(&running(&d), me);
+        assert_eq!(owner(&mine), identity(&System, me));
+        assert!(!owner_file(&running(&d), reused.id()).exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_result_that_could_not_be_saved_is_saved_later_and_the_command_does_not_run_again() {
+        let d = std::env::temp_dir().join(format!("sb-inbox-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        mkdir_private(&inbox(&d)).unwrap();
+        std::fs::write(inbox(&d).join("c1.json"), r#"{"id":"c1","kind":"hold"}"#).unwrap();
+        std::fs::write(done(&d), "in the way").unwrap();
+        let mut ctx = Ctx::from_env(&System);
+        ctx.state_dir = d.clone();
+        ctx.config = load_config(&d);
+        assert_eq!(process(&ctx).len(), 1);
+        assert!(process(&ctx).is_empty(), "it is neither run nor recovered");
+        assert!(known(&d, "c1"), "the command keeps a trace");
+        std::fs::remove_file(done(&d)).unwrap();
+        assert!(process(&ctx).is_empty());
+        let v = read(&done(&d).join("c1.json"));
+        assert_eq!(v["status"], "refused");
+        assert!(json_files(&running(&d)).is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn a_command_runs_only_for_the_owner_or_a_trusted_requester() {
