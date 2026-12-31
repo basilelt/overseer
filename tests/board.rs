@@ -552,3 +552,17 @@ fn idle_connections_are_closed_for_new_ones_and_open_streams_are_kept() {
     let e = events.read(&mut b);
     assert!(!matches!(e, Ok(0)), "the open event stream was closed");
 }
+
+#[test]
+fn line_filters_arrive_url_encoded() {
+    let fx = Fx::new("lines-decode", 1);
+    let _d = fx.daemon(false);
+    let n = |q: &str| {
+        let (code, raw) = fx.req("GET", &format!("/v1/lines?{q}"), "");
+        assert_eq!(code, 200, "{raw}");
+        js(&raw).as_array().unwrap().len()
+    };
+    assert_eq!(n("repo=Acme%2Fboard"), 1);
+    assert_eq!(n("ticketKey=AS%2D42"), 1);
+    assert_eq!(n("repo=Acme%2Fother"), 0);
+}
