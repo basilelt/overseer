@@ -1,7 +1,8 @@
+use crate::procs::{identity, Probe, System};
 use crate::sys::OpenOptionsExt;
 use crate::util::format_rfc3339;
 use crate::{complain, say};
-use crate::{load_config, mkdir_private, procs::System, scan, Ctx};
+use crate::{load_config, mkdir_private, scan, Ctx};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::cell::Cell;
@@ -15,6 +16,10 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
+const SILENCE: Duration = Duration::from_secs(45);
+const SEND_LIMIT: Duration = Duration::from_secs(30);
+const OUTBOX_FRAMES: i64 = 500;
+const OUTBOX_BYTES: i64 = 16 << 20;
 const CREDS_CHECK: Duration = Duration::from_secs(5);
 use crate::wire::*;
 
@@ -106,11 +111,22 @@ fn print_notice(frame: &Value) {
 
 impl Ws {
     pub fn connect(api: &str, station: &str, token: &str) -> Result<Ws, String> {
+        Ws::connect_within(api, station, token, SEND_LIMIT)
+    }
+
+    fn connect_within(
+        api: &str,
+        station: &str,
+        token: &str,
+        send_limit: Duration,
+    ) -> Result<Ws, String> {
         let (base, sa) = endpoint(api)?;
         let addr = sa.to_string();
         let sock = TcpStream::connect_timeout(&sa, Duration::from_secs(5))
             .map_err(|e| format!("{addr}: {e}"))?;
         sock.set_read_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| e.to_string())?;
+        sock.set_write_timeout(Some(send_limit))
             .map_err(|e| e.to_string())?;
         let mut req = format!("ws://{base}/v1/stations/{station}/sync")
             .into_client_request()
@@ -150,7 +166,9 @@ impl Transport for Ws {
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
                 ) =>
             {
                 Ok(None)
@@ -178,11 +196,35 @@ pub struct Client {
     station: String,
     conn: Option<Box<dyn Transport>>,
     snapshot_unacked: Cell<Option<i64>>,
+    result_acks: bool,
+    answers: bool,
+    heard: Instant,
     policy: Value,
-    other_api: bool,
+    /// The API and station of this connection, saved once they have this station's lines.
+    to: Cell<Option<i64>>,
+}
+
+/// Makes the names in a folder survive a power loss.
+pub(crate) fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_file(path, bytes, false)
+}
+
+fn durable_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_file(path, bytes, true)?;
+    if let Some(d) = path.parent() {
+        sync_dir(d);
+    }
+    Ok(())
+}
+
+fn write_file(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::OpenOptions::new()
         .create(true)
@@ -190,7 +232,13 @@ pub(crate) fn private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)
-        .and_then(|mut f| f.write_all(bytes))
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            if durable {
+                f.sync_all()?;
+            }
+            Ok(())
+        })
         .and_then(|_| std::fs::rename(&tmp, path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -230,7 +278,7 @@ pub fn complete(
     if let Some(r) = reason {
         v["reason"] = json!(r);
     }
-    private_file(
+    durable_file(
         &done(state_dir).join(format!("{id}.json")),
         v.to_string().as_bytes(),
     )
@@ -248,15 +296,21 @@ impl Client {
             .map_err(|e| format!("{}: {e}", path.display()))?;
         let db = Connection::open(&path).map_err(|e| e.to_string())?;
         db.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-        Ok(Client {
+        let c = Client {
             db,
             state_dir: state_dir.into(),
             station: station.into(),
             conn: None,
             snapshot_unacked: Cell::new(None),
+            result_acks: false,
+            answers: false,
+            heard: Instant::now(),
             policy: json!({}),
-            other_api: false,
-        })
+            to: Cell::new(None),
+        };
+        // This process has no connection yet: an earlier one had the same pid.
+        c.lost();
+        Ok(c)
     }
 
     fn meta(&self, k: &str, default: i64) -> i64 {
@@ -327,6 +381,15 @@ impl Client {
                 "INSERT INTO sync_outbox (seq, frame) VALUES (?1, ?2)",
                 params![seq, frame.to_string()],
             )?;
+            // A gap makes the next connection send a snapshot, which holds everything dropped here.
+            tx.execute(
+                "DELETE FROM sync_outbox WHERE seq <= ?1",
+                [seq - OUTBOX_FRAMES],
+            )?;
+            tx.execute(
+                "DELETE FROM sync_outbox WHERE (SELECT SUM(LENGTH(CAST(frame AS BLOB))) FROM sync_outbox) > ?1",
+                [OUTBOX_BYTES],
+            )?;
             for l in &upsert {
                 tx.execute(
                     "INSERT INTO sync_pushed (id, body) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET body = excluded.body",
@@ -386,6 +449,9 @@ impl Client {
     fn on_ack(&self, seq: i64) -> Result<(), String> {
         if self.snapshot_unacked.get().is_some_and(|s| seq >= s) {
             self.snapshot_unacked.set(None);
+            if let Some(to) = self.to.get() {
+                self.set_meta(PEER, to)?;
+            }
         }
         self.set_meta("acked", seq)?;
         self.db
@@ -405,20 +471,25 @@ impl Client {
             echo["reason"] = json!("invalid command id");
             return Ok(json!({ "kind": FRAME_COMMAND_RESULT, "command": echo }));
         }
-        let fresh = self
-            .db
+        self.db
             .execute(
                 "INSERT OR IGNORE INTO sync_commands (id, body, received_at) VALUES (?1, ?2, ?3)",
                 params![id, echo.to_string(), format_rfc3339(now_ms)],
             )
-            .map_err(|e| e.to_string())?
-            == 1;
-        if fresh {
-            mkdir_private(&inbox(&self.state_dir)).map_err(|e| e.to_string())?;
-            private_file(
-                &inbox(&self.state_dir).join(format!("{id}.json")),
-                cmd.to_string().as_bytes(),
-            )?;
+            .map_err(|e| e.to_string())?;
+        let reported: Option<String> = self
+            .db
+            .query_row(
+                "SELECT reported FROM sync_commands WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if reported.is_none() && !crate::inbox::known(&self.state_dir, id) {
+            let dir = inbox(&self.state_dir);
+            mkdir_private(&dir).map_err(|e| e.to_string())?;
+            let path = dir.join(format!("{id}.json"));
+            durable_file(&path, cmd.to_string().as_bytes())?;
         }
         echo["status"] = json!(STATUS_DELIVERED);
         Ok(json!({ "kind": FRAME_COMMAND_RESULT, "command": echo }))
@@ -456,17 +527,21 @@ impl Client {
             }
             out.push((
                 id.to_string(),
-                json!({ "kind": FRAME_COMMAND_RESULT, "command": c }),
+                json!({ "kind": FRAME_COMMAND_RESULT, "command": c, "ack": true }),
             ));
         }
         out
     }
 
     fn reported(&self, id: &str, now_ms: i64) {
-        let _ = self.db.execute(
+        let saved = self.db.execute(
             "UPDATE sync_commands SET reported = ?2 WHERE id = ?1",
             params![id, format_rfc3339(now_ms)],
         );
+        if let Err(e) = saved {
+            complain!("overseer: sync: result of command {id}: {e}");
+            return;
+        }
         let _ = std::fs::remove_file(done(&self.state_dir).join(format!("{id}.json")));
     }
 
@@ -485,6 +560,12 @@ impl Client {
                 }
             }
             Some(FRAME_COMMAND) => Ok(vec![self.receive(&v["command"], now_ms)?]),
+            Some(FRAME_COMMAND_SAVED) => {
+                if let Some(id) = v["id"].as_str().filter(|i| safe_id(i)) {
+                    self.reported(id, now_ms);
+                }
+                Ok(vec![])
+            }
             Some(FRAME_STATIONS) => {
                 write_stations(&self.state_dir, &self.station, v).map(|_| vec![])
             }
@@ -495,7 +576,7 @@ impl Client {
     fn io<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let r = f(self);
         if r.is_err() {
-            self.conn = None;
+            self.disconnect();
         }
         r
     }
@@ -505,8 +586,33 @@ impl Client {
         frames.iter().try_for_each(|f| t.send(f))
     }
 
-    fn leave(&mut self, station: &str) {
+    fn holds_link(&self) -> bool {
+        self.meta(LINK_PID, 0) == i64::from(std::process::id())
+    }
+
+    fn lost(&self) {
+        if self.holds_link() {
+            let _ = self.set_meta(LINK_PID, 0);
+            let _ = self.set_meta(LINK_LOST, crate::util::now_ms());
+        }
+    }
+
+    fn disconnect(&mut self) {
+        if self.conn.take().is_some() {
+            self.lost();
+        }
+    }
+
+    fn finished(&mut self) {
         self.conn = None;
+        if self.holds_link() || self.meta(LINK_PID, 0) == 0 {
+            let _ = self.set_meta(LINK_PID, 0);
+            let _ = self.set_meta(LINK_LOST, 0);
+        }
+    }
+
+    fn leave(&mut self, station: &str) {
+        self.disconnect();
         self.station = station.into();
     }
 
@@ -517,11 +623,8 @@ impl Client {
         version: &str,
         now_ms: i64,
     ) -> Result<(), String> {
-        let peer = crate::util::fnv1a(format!("{} {api}", self.station).as_bytes()) as i64;
-        self.other_api = self.meta("peer", peer) != peer;
-        self.connect(t, version, now_ms)?;
-        self.other_api = false;
-        self.set_meta("peer", peer)
+        self.to.set(Some(peer(&self.station, api)));
+        self.connect(t, version, now_ms)
     }
 
     pub fn connect(
@@ -551,11 +654,42 @@ impl Client {
             }
         };
         print_notice(&ack);
-        let resync = self.other_api || ack[FRAME_RESYNC] == true;
-        let frames = self.frames_after(ack["seq"].as_i64().unwrap_or(0), resync)?;
+        let other = self.to.get().is_some_and(|to| self.meta(PEER, 0) != to);
+        let resync = other || ack[FRAME_RESYNC] == true;
+        let seq = ack["seq"].as_i64().unwrap_or(0);
+        // The acks of the last connection may have been lost with it.
+        if !resync && seq > self.acked() && seq < self.meta("next_seq", 1) {
+            self.on_ack(seq)?;
+        }
+        let frames = self.frames_after(seq, resync)?;
         frames.iter().try_for_each(|f| t.send(f))?;
+        self.result_acks = ack[RESULT_ACKS] == true;
+        self.answers = self.result_acks;
+        self.heard = Instant::now();
+        self.hold_link()?;
         self.conn = Some(t);
         Ok(())
+    }
+
+    /// Records this process as the one that syncs, unless another one that is connected does.
+    fn hold_link(&self) -> Result<(), String> {
+        if self.holds_link() || link(&self.state_dir, &System).is_some_and(|l| l.connected) {
+            return Ok(());
+        }
+        let me = std::process::id();
+        self.set_meta(LINK_START, identity(&System, me).unwrap_or(0))?;
+        self.set_meta(LINK_PID, i64::from(me))?;
+        if self.conn.is_some() && self.unacked() > 0 {
+            return Err("another sync ended here, connecting again to send what it left".into());
+        }
+        Ok(())
+    }
+
+    /// A connection that could not be made: the last complete pass no longer says it all.
+    fn unreachable(&self) {
+        if self.meta(LINK_PID, 0) == 0 && self.meta(LINK_LOST, 0) == 0 {
+            let _ = self.set_meta(LINK_LOST, crate::util::now_ms());
+        }
     }
 
     pub fn push(&mut self, lines: &[Value]) -> Result<(), String> {
@@ -572,7 +706,11 @@ impl Client {
             })
             .ok()
             .and_then(|f| serde_json::from_str(&f).ok());
-        self.io(|c| c.send_all(&frame.into_iter().collect::<Vec<_>>()))
+        let frames = match frame {
+            Some(f) => vec![f],
+            None => self.frames_after(self.acked(), true)?,
+        };
+        self.io(|c| c.send_all(&frames))
     }
 
     pub fn pump(
@@ -581,13 +719,17 @@ impl Client {
         heartbeat: Option<Value>,
         now_ms: i64,
     ) -> Result<(), String> {
+        let asked = heartbeat.is_some();
         self.io(|c| {
             if let Some(h) = heartbeat {
                 c.send_all(&[h])?;
+                c.hold_link()?;
             }
             for (id, f) in c.results() {
                 c.send_all(&[f])?;
-                c.reported(&id, now_ms);
+                if !c.result_acks {
+                    c.reported(&id, now_ms);
+                }
             }
             let deadline = Instant::now() + wait;
             loop {
@@ -595,11 +737,17 @@ impl Client {
                 let t = c.conn.as_mut().ok_or("not connected")?;
                 match t.recv(left)? {
                     Some(v) => {
+                        c.heard = Instant::now();
+                        c.answers |= v["kind"] == FRAME_STATIONS;
                         let replies = c.handle(&v, now_ms)?;
                         c.send_all(&replies)?;
-                        if v["kind"] == FRAME_COMMAND {
+                        if v["kind"] == FRAME_COMMAND || Instant::now() >= deadline + HEARTBEAT {
                             return Ok(());
                         }
+                    }
+                    // Every heartbeat gets an answer, except from an api that never sent one.
+                    None if asked && c.answers && c.heard.elapsed() >= SILENCE => {
+                        return Err("the api stopped answering".into())
                     }
                     None if Instant::now() >= deadline => return Ok(()),
                     None => {}
@@ -620,6 +768,60 @@ impl Client {
         }
         self.with_policy(h)
     }
+}
+
+/// The API and the station the updates went to last.
+const PEER: &str = "peer";
+
+fn peer(station: &str, api: &str) -> i64 {
+    crate::util::fnv1a(format!("{station} {api}").as_bytes()) as i64
+}
+
+const LINK_PID: &str = "link_pid";
+const LINK_LOST: &str = "link_lost_ms";
+const LINK_START: &str = "link_start_ms";
+
+pub struct Link {
+    pub connected: bool,
+    pub behind: bool,
+    pub waiting: i64,
+    pub lost_ms: Option<i64>,
+}
+
+/// How far this station is behind its API; `None` when it is not enrolled.
+pub fn link(state_dir: &Path, probe: &dyn Probe) -> Option<Link> {
+    if !state_dir.join(crate::paths::SYNC_FILE).exists() {
+        return None;
+    }
+    let meta: BTreeMap<String, i64> = Connection::open_with_flags(
+        state_dir.join(crate::paths::SYNC_DB),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .and_then(|db| {
+        db.prepare("SELECT k, v FROM sync_meta")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    })
+    .unwrap_or_default();
+    let get = |k: &str| meta.get(k).copied().unwrap_or(0);
+    let pid = get(LINK_PID);
+    let owner = u32::try_from(pid).ok().filter(|p| *p > 0);
+    let start = get(LINK_START);
+    let connected = owner
+        .and_then(|p| identity(probe, p))
+        .is_some_and(|i| i == start || i == 0 || start == 0);
+    let waiting = (meta.get("next_seq").copied().unwrap_or(1) - 1 - get("acked")).max(0);
+    let one_pass = || {
+        let to = creds(state_dir).map(|c| peer(&load_config(state_dir).station_id, &c.api));
+        let clean = pid == 0 && get(LINK_LOST) == 0 && get("acked") > 0 && waiting == 0;
+        clean && to == Some(get(PEER))
+    };
+    Some(Link {
+        connected,
+        behind: !connected && !one_pass(),
+        waiting,
+        lost_ms: (pid == 0 && get(LINK_LOST) > 0).then(|| get(LINK_LOST)),
+    })
 }
 
 pub fn write_stations(state_dir: &Path, me: &str, v: &Value) -> Result<(), String> {
@@ -817,6 +1019,7 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
             let r = Ws::connect(&link.api, &station, &link.token)
                 .and_then(|ws| client.connect_to(&link.api, Box::new(ws), version, ctx.now_ms));
             if let Err(e) = r {
+                client.unreachable();
                 complain!("overseer: sync: {e}");
             }
         }
@@ -837,16 +1040,20 @@ pub fn cli_sync(args: &[String]) -> ExitCode {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
             }
             let deadline = Instant::now() + Duration::from_secs(10);
-            while client.connected() && client.unacked() > 0 && Instant::now() < deadline {
+            let behind = |c: &Client| c.unacked() > 0 || !c.results().is_empty();
+            while client.connected() && behind(&client) && Instant::now() < deadline {
                 let _ = client.pump(Duration::from_millis(200), None, ctx.now_ms);
             }
-            let ok = client.connected() && client.unacked() == 0;
+            let ok = client.connected() && !behind(&client);
             say!(
                 "station {station}: {} lines, acked seq {}{}",
                 lines.len(),
                 client.acked(),
                 if ok { "" } else { " (not fully synced)" }
             );
+            if ok {
+                client.finished();
+            }
             return if ok {
                 ExitCode::SUCCESS
             } else {
@@ -986,14 +1193,18 @@ mod tests {
         let d = dir("other-api");
         let mut c = Client::open(&d, "vm").unwrap();
         c.stage(&[line("a", "active")]).unwrap();
-        let ack = || json!({ "kind": "ack", "seq": 1, "resync": false });
         let to = |c: &mut Client, api: &str| {
             let f = Fake::default();
-            f.incoming.borrow_mut().push_back(ack());
+            let seq = c.meta("next_seq", 1) - 1;
+            let ack = json!({ "kind": "ack", "seq": seq, "resync": false });
+            f.incoming.borrow_mut().push_back(ack);
             c.connect_to(api, Box::new(f.clone()), "t", 0).unwrap();
             snapshots(&f)
         };
-        assert_eq!(to(&mut c, "http://one"), 0);
+        let acked = |c: &Client| c.on_ack(c.meta("next_seq", 1) - 1).unwrap();
+        assert_eq!(to(&mut c, "http://one"), 1, "a new state folder");
+        assert_eq!(to(&mut c, "http://one"), 1, "the first one was lost");
+        acked(&c);
         assert_eq!(to(&mut c, "http://one"), 0);
         assert_eq!(to(&mut c, "http://two"), 1);
         let _ = std::fs::remove_dir_all(d);
@@ -1130,6 +1341,252 @@ mod tests {
         assert_eq!(sent[0]["command"]["reason"], "agent is mid-turn");
         assert_eq!(sent[0]["command"]["lineId"], "vm-1");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    fn hold(id: &str) -> Value {
+        json!({ "kind": "command", "command": { "id": id, "lineId": "vm-1", "kind": "hold" } })
+    }
+
+    #[test]
+    fn a_command_is_acknowledged_only_once_it_is_stored() {
+        let d = dir("command-store");
+        let c = Client::open(&d, "vm").unwrap();
+        mkdir_private(inbox(&d).parent().unwrap()).unwrap();
+        std::fs::write(inbox(&d), "in the way").unwrap();
+        assert!(c.handle(&hold("c1"), 0).is_err());
+        std::fs::remove_file(inbox(&d)).unwrap();
+        let r = c.handle(&hold("c1"), 0).unwrap();
+        assert_eq!(r[0]["command"]["status"], "delivered");
+        assert!(inbox(&d).join("c1.json").is_file());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_command_delivered_again_is_not_stored_again_wherever_it_is() {
+        let d = dir("command-twice");
+        let c = Client::open(&d, "vm").unwrap();
+        c.handle(&hold("c1"), 0).unwrap();
+        let waiting = inbox(&d).join("c1.json");
+        let running = crate::inbox::running(&d);
+        mkdir_private(&running).unwrap();
+        std::fs::rename(&waiting, running.join("42-c1.json")).unwrap();
+        c.handle(&hold("c1"), 0).unwrap();
+        assert!(!waiting.exists());
+        complete(&d, "c1", "succeeded", None, 0).unwrap();
+        std::fs::remove_file(running.join("42-c1.json")).unwrap();
+        c.handle(&hold("c1"), 0).unwrap();
+        assert!(!waiting.exists());
+        c.reported("c1", 0);
+        c.handle(&hold("c1"), 0).unwrap();
+        assert!(!waiting.exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_result_is_sent_until_an_api_that_confirms_results_has_saved_it() {
+        let d = dir("result-ack");
+        let mut c = Client::open(&d, "vm").unwrap();
+        c.handle(&hold("c1"), 0).unwrap();
+        complete(&d, "c1", "succeeded", None, 0).unwrap();
+        let f = Fake::default();
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "ack", "seq": 0, "resultAcks": true }));
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        let sent = || {
+            let all = f.sent.borrow();
+            let n = |v: &&Value| v["kind"] == "command_result" && v["ack"] == true;
+            all.iter().filter(n).count()
+        };
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        assert_eq!(sent(), 2);
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "command_saved", "id": "c1" }));
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        assert_eq!(sent(), 3);
+        assert!(c.results().is_empty());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_long_outage_keeps_a_bounded_outbox_the_last_state_and_every_result() {
+        let d = dir("outage");
+        let mut c = Client::open(&d, "vm").unwrap();
+        let rows = |c: &Client| -> i64 {
+            c.db.query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))
+                .unwrap()
+        };
+        c.handle(&hold("c1"), 0).unwrap();
+        complete(&d, "c1", "succeeded", None, 0).unwrap();
+        c.db.execute_batch("PRAGMA synchronous = OFF").unwrap();
+        for i in 0..OUTBOX_FRAMES + 100 {
+            let state = if i % 2 == 0 { "active" } else { "idle" };
+            c.stage(&[line("a", state), line("b", "held")]).unwrap();
+        }
+        assert_eq!(rows(&c), OUTBOX_FRAMES);
+        assert_eq!(c.unacked(), OUTBOX_FRAMES + 100);
+
+        let mut big = line("a", "active");
+        big["note"] = json!("x".repeat(OUTBOX_BYTES as usize));
+        c.stage(&[big]).unwrap();
+        assert_eq!(rows(&c), 0);
+        c.stage(&[line("a", "held")]).unwrap();
+
+        let f = Fake::default();
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "ack", "seq": 0 }));
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        c.pump(Duration::ZERO, None, 0).unwrap();
+        let sent = f.sent.borrow();
+        assert_eq!(sent[1]["kind"], "snapshot");
+        assert_eq!(sent[1]["lines"][0]["state"], "held");
+        assert_eq!(sent[1]["lines"].as_array().unwrap().len(), 2);
+        assert_eq!(sent[2]["command"]["status"], "succeeded");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_state_of_the_link_says_how_far_behind_the_station_is() {
+        let d = dir("link");
+        let mut c = Client::open(&d, "vm").unwrap();
+        assert!(link(&d, &System).is_none());
+        let enroll = |api: &str| {
+            let v = json!({"api": api, "token": "t"}).to_string();
+            std::fs::write(d.join(crate::paths::SYNC_FILE), v).unwrap();
+        };
+        enroll("http://one");
+        std::fs::write(d.join("config.json"), r#"{"stationId":"vm"}"#).unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        let l = link(&d, &System).unwrap();
+        assert_eq!((l.connected, l.waiting, l.lost_ms), (false, 1, None));
+        assert!(l.behind);
+        let f = Fake::default();
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "ack", "seq": 1 }));
+        c.connect_to("http://one", Box::new(f.clone()), "t", 0)
+            .unwrap();
+        assert!(link(&d, &System).unwrap().connected);
+        c.on_ack(c.meta("next_seq", 1) - 1).unwrap();
+        c.disconnect();
+        let l = link(&d, &System).unwrap();
+        assert_eq!((l.connected, l.behind, l.waiting), (false, true, 0));
+        assert!(l.lost_ms.is_some());
+        c.finished();
+        assert!(!link(&d, &System).unwrap().behind, "one pass is complete");
+        enroll("http://two");
+        assert!(link(&d, &System).unwrap().behind, "another api");
+        enroll("http://one");
+        c.unreachable();
+        assert!(link(&d, &System).unwrap().behind, "an api that is gone");
+        c.finished();
+        assert!(!link(&d, &System).unwrap().behind);
+        c.stage(&[line("a", "held")]).unwrap();
+        assert!(link(&d, &System).unwrap().behind);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_api_that_stops_answering_is_left_and_one_that_never_answers_is_not() {
+        let d = dir("silent");
+        for (acks, left) in [(true, true), (false, false)] {
+            let mut c = Client::open(&d, "vm").unwrap();
+            let f = Fake::default();
+            f.incoming
+                .borrow_mut()
+                .push_back(json!({ "kind": "ack", "seq": 0, "resultAcks": acks }));
+            c.connect(Box::new(f.clone()), "t", 0).unwrap();
+            c.pump(Duration::ZERO, None, 0).unwrap();
+            c.heard = Instant::now().checked_sub(SILENCE).unwrap();
+            assert!(c.pump(Duration::ZERO, None, 0).is_ok());
+            assert_eq!(c.pump(Duration::ZERO, Some(json!({})), 0).is_err(), left);
+            assert_eq!(c.connected(), !left);
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_result_stays_when_it_cannot_be_marked_as_reported() {
+        let d = dir("mark");
+        let c = Client::open(&d, "vm").unwrap();
+        c.handle(&hold("c1"), 0).unwrap();
+        complete(&d, "c1", "succeeded", None, 0).unwrap();
+        c.db.execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE ON sync_commands BEGIN SELECT RAISE(ABORT, 'full'); END",
+        )
+        .unwrap();
+        c.reported("c1", 0);
+        assert_eq!(c.results().len(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_link_is_connected_only_while_the_process_that_made_it_lives() {
+        let d = dir("link-pid");
+        let mut c = Client::open(&d, "vm").unwrap();
+        std::fs::write(d.join(crate::paths::SYNC_FILE), "{}").unwrap();
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let start = identity(&System, other.id()).unwrap();
+        c.set_meta(LINK_PID, i64::from(other.id())).unwrap();
+        c.set_meta(LINK_START, start).unwrap();
+        assert!(link(&d, &System).unwrap().connected);
+        c.set_meta(LINK_START, start ^ 1).unwrap();
+        assert!(!link(&d, &System).unwrap().connected, "a reused pid");
+        c.set_meta(LINK_START, start).unwrap();
+        c.hold_link().unwrap();
+        assert!(!c.holds_link(), "the other one is connected");
+        other.kill().unwrap();
+        other.wait().unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        c.conn = Some(Box::new(Fake::default()));
+        assert!(c.hold_link().is_err(), "what the other one left is sent");
+        assert!(c.holds_link(), "it takes over from one that is gone");
+        c.hold_link().unwrap();
+        c.set_meta(LINK_PID, i64::from(std::process::id())).unwrap();
+        c.set_meta(LINK_START, 0).unwrap();
+        Client::open(&d, "vm").unwrap();
+        let l = link(&d, &System).unwrap();
+        assert!(!l.connected && l.lost_ms.is_some(), "the pid of a restart");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_ack_lost_with_the_connection_is_made_up_for_by_the_next_one() {
+        let d = dir("lost-ack");
+        let mut c = Client::open(&d, "vm").unwrap();
+        c.stage(&[line("a", "active")]).unwrap();
+        let f = Fake::default();
+        f.incoming
+            .borrow_mut()
+            .push_back(json!({ "kind": "ack", "seq": 1, "resync": false }));
+        c.connect(Box::new(f.clone()), "t", 0).unwrap();
+        assert_eq!((c.acked(), c.unacked()), (1, 0));
+        assert_eq!(kinds(&f), [("hello".into(), -1)]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_peer_that_reads_nothing_does_not_hold_up_the_station() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let peer = std::thread::spawn(move || {
+            let ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            let _ = wait.recv();
+            drop(ws);
+        });
+        let mut ws = Ws::connect_within(&api, "vm", "t", Duration::from_millis(100)).unwrap();
+        let big = json!("x".repeat(1 << 20));
+        assert!((0..64).any(|_| ws.send(&big).is_err()));
+        drop(stop);
+        peer.join().unwrap();
     }
 
     #[test]

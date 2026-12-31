@@ -218,8 +218,10 @@ connection and uses the new enrolment within 15 seconds. When `sync.json` is del
 The station id comes from `config.json`, and so does `owner`: set it to your API user name. `sync`
 prints what to change when the API has no owner or another owner for this station, or when it
 skipped lines. Sync state lives in `<state>/sync.db` (outbox of
-deltas, last pushed lines): an outage is replayed from the outbox, a lost outbox costs one
-snapshot.
+deltas, last pushed lines): an outage is replayed from the outbox, which
+keeps the last 500 updates (16 MiB); after a longer one, or when the outbox is lost, the current state is
+sent as one snapshot. While the API cannot be reached, `overseer status`, `ls` and `doctor` say that this
+station is not synced, since when if it was connected before, and how many updates wait.
 
 ### 3.5 Login (user token)
 
@@ -815,9 +817,11 @@ GET /v1/stations           # online, lastSeenAt, activeCount, memory, revoked
 ### 9.5 Sync WebSocket
 
 `GET /v1/stations/{id}/sync` (station token) carries `hello`/`ack`, `snapshot`/`delta`,
-`heartbeat`, `command`/`command_result` frames (`contract/schemas/sync-message.schema.json`). In
+`heartbeat`, `command`/`command_result`/`command_saved` frames (`contract/schemas/sync-message.schema.json`). In
 reply to each heartbeat the API also sends a `stations` frame: the other stations with their
 `lastSeenAt` and the open lines of this station's owner, which `sync` writes to `<state>/stations/` for the Board.
+A command is acknowledged once it is stored on the station and runs once, even when it is sent again;
+its result is sent again until the API has stored it.
 
 ### 9.6 Events
 

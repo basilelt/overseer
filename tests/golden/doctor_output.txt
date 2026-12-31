@@ -14,5 +14,5 @@ info|remote commands|refused (acceptRemoteCommands is false)
 warn|toolkit|tmux-snapshot/tmux-restore not patched for @sb_held: a held stub comes back as a plain shell after a reboot (still held); see docs/toolkit-patch.md
 warn|existing hooks|tmux-claude-id.sh exists but is not declared in settings.json
 skip|tmux-snapshot|no snapshot state file
-ok|lines|station test: 0 active, 0 idle, 0 held in total; agents RSS 0.0 GB
+warn|lines|station test: 0 active, 0 idle, 0 held in total; agents RSS 0.0 GB; not synced with the API
 skip|memory policy|off (config memoryPolicy)
