@@ -465,6 +465,18 @@ fn main() -> ExitCode {
     let ctx = Ctx::from_env(&probe);
     let flag = |f: &str| rest.iter().any(|a| a == f);
     let target = rest.iter().find(|a| !a.starts_with("--"));
+    let acts = match cmd {
+        "hold" | "close" => flag("--yes"),
+        "resume" | "patch" => !flag("--print"),
+        "open" | "link" | "pin" => true,
+        "hooks" | "uninstall" => flag("--apply"),
+        _ => false,
+    };
+    if acts {
+        if let Err(e) = overseer::caller::user_only(&format!("overseer {cmd}")) {
+            return fail(e);
+        }
+    }
     match cmd {
         "ls" => ls(&ctx, rest),
         "status" => match scan(&ctx) {

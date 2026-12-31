@@ -160,11 +160,18 @@ fn groups(_pid: u32) -> [Option<u32>; 2] {
     [None, None]
 }
 
-fn owner_of(
+/// Who a process tree works for. A line is an agent resumed by hand: it may have a task.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Acts {
+    Task(String),
+    Line(String),
+}
+
+fn owner_of<T: Clone>(
     pid: u32,
-    roots: &[(u32, String)],
+    roots: &[(u32, T)],
     parent: impl Fn(u32) -> Option<u32>,
-) -> Option<String> {
+) -> Option<T> {
     let at = |p: u32| roots.iter().find(|r| r.0 == p).map(|r| r.1.clone());
     let mut p = pid;
     for _ in 0..MAX_ANCESTORS {
@@ -177,17 +184,56 @@ fn owner_of(
     None
 }
 
-fn roots() -> Vec<(u32, String)> {
-    let mut all = crate::term::task_roots();
-    all.extend(crate::acp::roots());
+fn roots() -> Vec<(u32, Acts)> {
+    let mut all = crate::term::agent_roots();
+    let sessions = crate::acp::roots();
+    all.extend(sessions.into_iter().map(|(p, id)| (p, Acts::Task(id))));
     all.retain(|r| r.0 > 1);
     all
 }
 
-/// The task or ACP session whose process tree `pid` belongs to; `None` is the owner.
-pub fn task_of(pid: Option<u32>) -> Option<String> {
-    let pid = pid.filter(|p| *p > 0)?;
+fn task_of_line(line: &str) -> Option<String> {
+    let reg = crate::registry::Registry::open(&crate::default_state_dir()).ok()?;
+    let t = crate::tasks::of_line(&reg, line).ok()??;
+    (!t.from_session()).then_some(t.id)
+}
+
+fn known(id: &str) -> bool {
+    crate::acp::live_parent_of(id).is_some()
+        || crate::registry::Registry::open(&crate::default_state_dir())
+            .is_ok_and(|reg| crate::tasks::get(&reg, id).is_ok())
+}
+
+/// The task this process was started for, by its environment: a program its agent left behind keeps
+/// it once nothing else ties the two together. Another daemon's task is nobody here.
+pub fn named(pid: u32) -> Option<String> {
+    crate::procs::env_var(pid, crate::tasks::ID_ENV).filter(|id| known(id))
+}
+
+const AS_AGENT: &str = "is for the user, and this command runs for a task's agent";
+
+/// Says no to a command that acts without the daemon when a task's agent runs it.
+pub fn user_only(what: &str) -> Result<(), String> {
+    match std::env::var(crate::tasks::ID_ENV).is_ok_and(|id| known(&id)) {
+        true => Err(format!(
+            "{what} {AS_AGENT}: ask the user to run it in their own terminal or in the app. Do not retry."
+        )),
+        false => Ok(()),
+    }
+}
+
+/// The task or ACP session the program at the other end works for; `None` is the owner.
+pub fn task_of(peer: impl FnOnce() -> Option<u32>) -> Option<String> {
     let roots = roots();
+    // Windows shows no environment, so without an agent there is nothing to look for.
+    if cfg!(windows) && roots.is_empty() {
+        return None;
+    }
+    let pid = peer().filter(|p| *p > 0)?;
+    below(pid, &roots).or_else(|| named(pid))
+}
+
+fn below(pid: u32, roots: &[(u32, Acts)]) -> Option<String> {
     if roots.is_empty() {
         return None;
     }
@@ -197,7 +243,10 @@ pub fn task_of(pid: Option<u32>) -> Option<String> {
     let parent = |p| parents.of(p);
     #[cfg(not(windows))]
     let parent = |p| crate::procs::Probe::ppid(&crate::procs::System, p);
-    owner_of(pid, &roots, parent)
+    match owner_of(pid, roots, parent)? {
+        Acts::Task(id) => Some(id),
+        Acts::Line(line) => task_of_line(&line),
+    }
 }
 
 fn owner_only(r: &Request) -> (u16, String) {
@@ -286,8 +335,7 @@ pub fn admit(me: &str, r: &mut Request) -> Res<()> {
         false => Err(not_you("the task in the address", me)),
     };
     match (r.method.as_str(), segs.as_slice()) {
-        ("POST", ["v1", "uploads" | "hook-events"])
-        | ("POST", ["v1", "extensions", _, "tools", _]) => Ok(()),
+        ("POST", ["v1", "uploads"]) | ("POST", ["v1", "extensions", _, "tools", _]) => Ok(()),
         ("POST", ["v1", "tasks"]) => {
             let mut b = body(r)?;
             match &b["origin"] {
@@ -300,15 +348,24 @@ pub fn admit(me: &str, r: &mut Request) -> Res<()> {
             }
             sign(r, "parentId", me, Some(CREATE_KEYS))
         }
-        ("PATCH", ["v1", "tasks", _]) => {
-            if body(r)?["status"] == crate::status::AUTO {
-                return Err(owner_only(r));
+        ("PATCH", ["v1", "tasks", id]) => {
+            match &body(r)?["status"] {
+                Value::Null => {}
+                s if crate::status::AGENT_SETTABLE.iter().any(|a| s == a) => own(id)?,
+                _ => return Err(owner_only(r)),
             }
             sign(r, "from", me, Some(PATCH_KEYS))
         }
         ("POST", ["v1", "tasks", _, "messages" | "cancel" | "votes"])
-        | ("POST", ["v1", "lines", _, "agent-message"])
-        | ("PATCH", ["v1", "review", "comments", _]) => sign(r, "from", me, None),
+        | ("POST", ["v1", "lines", _, "agent-message"]) => sign(r, "from", me, None),
+        ("PATCH", ["v1", "review", "comments", _]) => {
+            let b = body(r)?;
+            let more = |k: &String| !["status", "note", "from"].contains(&k.as_str());
+            if b["status"] != "addressed" || b.as_object().is_some_and(|b| b.keys().any(more)) {
+                return Err(owner_only(r));
+            }
+            sign(r, "from", me, None)
+        }
         ("POST", ["v1", "tasks", id, "proofs"])
         | ("POST", ["v1", "tasks", id, "proofs", "capture"])
         | ("POST", ["v1", "tasks", id, "acp-delegations", ..]) => own(id),
@@ -367,7 +424,7 @@ mod tests {
     #[test]
     fn a_loop_in_the_process_table_ends() {
         let tree = tree([(FAR + 1, FAR + 2), (FAR + 2, FAR + 1)]);
-        assert_eq!(owner_of(FAR + 1, &[(FAR + 5, "T".into())], &tree), None);
+        assert_eq!(owner_of(FAR + 1, &[(FAR + 5, "T")], &tree), None);
     }
 
     #[cfg(unix)]
@@ -416,6 +473,8 @@ mod tests {
             ("POST", "/v1/acp/sessions"),
             ("POST", "/v1/organize/proposals/P/apply"),
             ("PATCH", "/v1/nowhere"),
+            ("PATCH", "/v1/review/comments/R"),
+            ("POST", "/v1/hook-events"),
         ] {
             let e = admit("ME", &mut req(m, t, "{}")).unwrap_err();
             assert_eq!(e.0, 403, "{m} {t}");
@@ -432,7 +491,6 @@ mod tests {
             ("POST", "/v1/tasks/T2/cancel", "from"),
             ("POST", "/v1/tasks/T2/votes", "from"),
             ("POST", "/v1/lines/L/agent-message", "from"),
-            ("PATCH", "/v1/review/comments/R", "from"),
             ("POST", "/v1/organize/proposals", "taskId"),
         ] {
             let mut r = req(m, t, "");
@@ -454,6 +512,28 @@ mod tests {
         let mut r = req("GET", "/v1/tasks/agent-tasks", "");
         admit("ME", &mut r).unwrap();
         assert_eq!(r.param("from"), None);
+    }
+
+    #[test]
+    fn a_task_answers_a_review_and_leaves_the_threads_to_the_user() {
+        let t = "/v1/review/comments/R";
+        let mut r = req("PATCH", t, r#"{"status":"addressed","note":"done"}"#);
+        admit("ME", &mut r).unwrap();
+        let b: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(
+            b,
+            json!({"status": "addressed", "note": "done", "from": "ME"})
+        );
+        admit("ME", &mut r).unwrap();
+        for b in [
+            r#"{"status":"resolved"}"#,
+            r#"{"status":"open"}"#,
+            r#"{"body":"rewritten"}"#,
+            r#"{"status":"addressed","body":"rewritten"}"#,
+            r#"{"status":"addressed","from":"OTHER"}"#,
+        ] {
+            assert_eq!(admit("ME", &mut req("PATCH", t, b)).unwrap_err().0, 403);
+        }
     }
 
     #[test]
@@ -499,6 +579,11 @@ mod tests {
                 .0,
             403
         );
+        let closed = r#"{"status":"completed"}"#;
+        assert!(admit("ME", &mut req("PATCH", "/v1/tasks/ME", closed)).is_err());
+        let review = r#"{"status":"in_testing"}"#;
+        assert!(admit("ME", &mut req("PATCH", "/v1/tasks/ME", review)).is_ok());
+        assert!(admit("ME", &mut req("PATCH", "/v1/tasks/T2", review)).is_err());
         assert_eq!(
             admit("ME", &mut req("PATCH", "/v1/tasks/ME", "[]"))
                 .unwrap_err()

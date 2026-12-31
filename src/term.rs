@@ -1386,12 +1386,24 @@ pub fn remove(id: &str) {
     lock(&TERMS).remove(id);
 }
 
-pub fn task_roots() -> Vec<(u32, String)> {
+/// The root process of every live terminal an agent runs in for a task, or may do: one resumed by
+/// hand only knows its line. A shell left by such an agent is the user's.
+pub fn agent_roots() -> Vec<(u32, crate::caller::Acts)> {
+    use crate::caller::Acts;
     all()
         .iter()
         .map(|t| t.info())
         .filter(|i| !i.exited)
-        .filter_map(|i| Some((i.pid, i.task_id?)))
+        .filter_map(|i| {
+            let acts = match (i.task_id, i.line_id) {
+                (Some(task), _) => Acts::Task(task),
+                (None, Some(line)) if crate::agents::of_launch_argv(&i.cmd).is_some() => {
+                    Acts::Line(line)
+                }
+                _ => return None,
+            };
+            Some((i.pid, acts))
+        })
         .collect()
 }
 

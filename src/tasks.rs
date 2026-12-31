@@ -1009,6 +1009,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let mut t = get(&reg, id)?;
     if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
         s.write_task(&t)?;
+        if b["status"] == status::MERGED && t.status != status::MERGED {
+            crate::worktrees::ensure_landed(ctx, &t)?;
+        }
     }
     let before = t.clone();
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();

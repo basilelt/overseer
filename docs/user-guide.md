@@ -1497,16 +1497,21 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
 
 - **Who does what**: Overseer knows which task a request comes from by asking the operating system
   which program sent it, so there is no key to set up or lose, and older apps and agents that were
-  already running keep working after an update. A task's agent, and every program it starts, can read
-  the board, create tasks, change or cancel its own, message, vote, add proof and answer reviews, and
-  what it does is recorded under its own task. Settings, terminals, review decisions, updates and
-  the agent, model or quorum of a task stay yours: an agent that tries gets "ask the user". This
-  covers what an agent does through Overseer. It is not a sandbox: the agent runs under your
-  account, so it can still read and change your files, and a program it fully detaches from its
-  terminal (a service, a container, a `tmux` server that was already running) counts as you. For
-  that, use the agent's own sandbox and approval settings. Agents you start yourself, without a
-  task, count as you; a command you run from inside a task's agent (`!overseer ...`) counts as that
-  agent.
+  already running keep working after an update. A task's agent, and the programs it starts, can read
+  the board and the sessions and reviews of its project, create tasks, change or cancel its own,
+  message, vote, add proof and answer review threads, and what it does is recorded under its own
+  task. That still holds when you resume the agent yourself; the shell it leaves in the tab is yours.
+  Settings, terminals, review decisions, closing a task, updates and the agent, model or quorum of a
+  task stay yours: an agent that tries gets "ask the user", also from `overseer close`, `hold`,
+  `resume`, `pin` or `link`. A task moves to Merged by its agent only once its branch is merged.
+  Agents you start in a terminal without a task count as you, and so does a command you type in your
+  own shell. ACP sessions count as agents even when you open them, and a command you run from inside
+  a task's agent (`!overseer ...`) counts as that agent.
+- **What this does not do**: it covers what an agent does through Overseer and is not a sandbox. The
+  agent runs under your account, so it can still read and change your files, Overseer's own included.
+  A program counts as you when it left the agent's terminal and dropped its environment, or when
+  something else runs it (a service, a container, your own `tmux` server); on Windows, also when the
+  program that started it has ended. For that, use the agent's own sandbox and approval settings.
 - **Agent-created tasks**: an agent that finds an unrelated bug creates a task for it (MCP
   `create_task`, with optional `urgent` and `important`) instead of fixing it off-scope. These
   cards carry a "by #N" chip naming the task whose agent created them (`origin: "agent"`,

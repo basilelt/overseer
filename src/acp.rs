@@ -1670,7 +1670,8 @@ impl Session {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("PATH", crate::shellenv::path());
+            .env("PATH", crate::shellenv::path())
+            .env(crate::tasks::ID_ENV, &self.id);
         let targs: Vec<String> = p["args"]
             .as_array()
             .map(|a| {
@@ -1933,23 +1934,14 @@ impl Session {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PATH", path)
-            .env(acp_catalog::SESSION_DIR, &self.cwd);
+            .env(acp_catalog::SESSION_DIR, &self.cwd)
+            .env(crate::tasks::ID_ENV, &self.id);
         for (k, v) in self.entry.env {
             c.env(k, v);
         }
         let mut child = spawn_guarded(&launch.program, &launch.args, c, Stdio::piped())
             .map_err(|e| format!("cannot start {}: {e}", launch.program))?;
         let pid = child.id();
-        let pidfile = crate::extensions::write_pidfile_in(
-            &pids_dir(&self.dir),
-            &self.id,
-            pid,
-            Path::new(&launch.program)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&launch.program),
-            &self.cwd,
-        );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
@@ -1972,7 +1964,6 @@ impl Session {
                 drop(g);
                 kill_agent(pid);
                 let _ = child.wait();
-                crate::extensions::remove_pidfile(&pidfile, pid);
                 return Err(String::new());
             }
             g.gen += 1;
@@ -1980,6 +1971,16 @@ impl Session {
             *lock(&self.conn) = Some(conn.clone());
             g.gen
         };
+        let pidfile = crate::extensions::write_pidfile_in(
+            &pids_dir(&self.dir),
+            &self.id,
+            pid,
+            Path::new(&launch.program)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&launch.program),
+            &self.cwd,
+        );
         let me = self.clone();
         let cn = conn.clone();
         let err_thread = std::thread::Builder::new()
@@ -3655,11 +3656,18 @@ pub fn live_parent_of(id: &str) -> Option<Option<String>> {
     Some(meta["parent"].as_str().map(String::from))
 }
 
+/// The agent of every running session and the commands it runs through `terminal/create`.
 pub fn roots() -> Vec<(u32, String)> {
     let all: Vec<_> = lock(sessions()).values().cloned().collect();
-    all.iter()
-        .filter_map(|s| Some((s.conn()?.pid, s.id.clone())))
-        .collect()
+    let mut out = vec![];
+    for s in &all {
+        let conn = s.conn().filter(|c| !c.reaped.load(Ordering::SeqCst));
+        out.extend(conn.map(|c| (c.pid, s.id.clone())));
+        let g = s.inner();
+        let running = g.terms.values().filter(|t| t.running());
+        out.extend(running.map(|t| (t.pid, s.id.clone())));
+    }
+    out
 }
 
 pub fn delegated() -> Vec<Arc<Session>> {

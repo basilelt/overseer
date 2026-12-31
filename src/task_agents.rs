@@ -491,6 +491,30 @@ pub fn check_read(ctx: &Ctx, r: &crate::http::Request, segs: &[&str]) -> Res<()>
     }
 }
 
+/// Sessions and reviews answer the app without asking who reads; an agent gets its own project's.
+pub fn check_agent_read(me: &str, r: &crate::http::Request) -> Res<()> {
+    let segs: Vec<&str> = r.path.trim_matches('/').split('/').collect();
+    let probe = crate::procs::System;
+    let ctx = &Ctx::from_env(&probe);
+    let scope = || scope(ctx, &db(ctx)?, Some(me));
+    match (r.method.as_str(), segs.as_slice()) {
+        ("GET" | "HEAD", ["v1", "lines", id, _, ..]) => {
+            let lines = crate::daemon::cached_lines(ctx, Some(id)).map_err(|e| (500, e))?;
+            match (crate::actions::find_line(&lines, id), scope()?) {
+                (Ok(l), Some(s)) => s.read_line(l),
+                _ => Ok(()),
+            }
+        }
+        ("GET" | "HEAD", ["v1", "review", rest @ ..]) if rest != ["comments"] => {
+            match (crate::review::read_place(ctx, r), scope()?) {
+                (Ok(dir), Some(s)) => s.read_dir(&dir),
+                _ => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
 fn post(reg: &Registry, id: &str, from: Option<String>, body: &str) -> Res<Message> {
     let target = tasks::get(reg, id)?;
     let now = crate::util::now_ms();

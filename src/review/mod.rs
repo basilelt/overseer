@@ -524,6 +524,11 @@ fn target_q(ctx: &Ctx, r: &Request) -> Res<Target> {
     Ok(t)
 }
 
+/// The worktree a review request reads, for the check of what an agent may read.
+pub fn read_place(ctx: &Ctx, r: &Request) -> Res<String> {
+    target_q(ctx, r).map(|t| t.worktree)
+}
+
 fn target_b(ctx: &Ctx, b: &Value) -> Res<Target> {
     let s = |k: &str| b[k].as_str().filter(|s| !s.is_empty());
     resolve(ctx, s("worktree"), s("lineId"), s("taskId"))
