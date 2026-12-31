@@ -64,4 +64,4 @@ export const hidden = (s: string): boolean => visible(s) !== s;
  * so a row of blank cells counts as part of a drawing when its line has no words.
  */
 export const visibleHtml = (html: string): string =>
-  swap(html, (c) => `<span class="unseen">${code(c)}</span>`, (line) => !WORD.test(line.replace(MARKUP, '')));
+  swap(html, (c) => `<span class="unseen">${code(c)}</span>`, (line) => !line.split(MARKUP).some((text) => WORD.test(text)));
