@@ -780,15 +780,13 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
-    pub fn spool_offset(&self, file: &str) -> Result<u64, String> {
+    pub fn spool_offsets(&self) -> Result<std::collections::HashMap<String, u64>, String> {
         self.conn
-            .query_row(
-                "SELECT offset FROM spool_offsets WHERE file = ?1",
-                [file],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|o| o.unwrap_or(0) as u64)
+            .prepare("SELECT file, offset FROM spool_offsets")
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
+                    .collect()
+            })
             .map_err(|e| e.to_string())
     }
 

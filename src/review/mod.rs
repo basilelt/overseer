@@ -19,6 +19,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const SCHEMA: &str = "
@@ -104,6 +105,7 @@ columns!(
 static LINES: Mutex<Vec<Line>> = Mutex::new(vec![]);
 static DELIVER: Mutex<()> = Mutex::new(());
 static QUEUE: crate::deliver::Queue = crate::deliver::Queue::new();
+static SENDING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
@@ -266,6 +268,32 @@ fn add_comment(
     .map(|_| ())
 }
 
+pub fn delivered_to(
+    reg: &Registry,
+    mine: impl Fn(Option<&str>, Option<&str>) -> bool,
+) -> Res<Vec<String>> {
+    let mut stmt = sql(reg
+        .conn
+        .prepare("SELECT line_id, task_id, threads FROM review_deliveries"))?;
+    let rows = sql(stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    }))?;
+    let mut out = vec![];
+    for row in rows {
+        let (line, task, threads) = sql(row)?;
+        if mine(line.as_deref(), task.as_deref()) {
+            out.extend(serde_json::from_str::<Vec<String>>(&threads).unwrap_or_default());
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
 fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
     sql(reg
         .conn
@@ -274,16 +302,25 @@ fn delivery_json(reg: &Registry, id: &str) -> Res<Option<Value>> {
             [id],
             |r| {
                 let threads: String = r.get(5)?;
+                let (mut status, mut reason): (String, Option<String>) = (r.get(2)?, r.get(4)?);
+                if crate::typed::has(id) {
+                    (status, reason) = ("delivered".into(), None);
+                }
                 Ok(json!({
                     "id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
-                    "status": r.get::<_, String>(2)?, "target": r.get::<_, Option<String>>(3)?,
-                    "reason": r.get::<_, Option<String>>(4)?,
+                    "status": status, "target": r.get::<_, Option<String>>(3)?,
+                    "reason": reason,
                     "threads": serde_json::from_str::<Value>(&threads).unwrap_or(json!([])),
                     "at": format_rfc3339(r.get(6)?),
                 }))
             },
         )
         .optional())
+}
+
+pub fn is_queued(reg: &Registry, id: &str) -> bool {
+    let sql = "SELECT 1 FROM review_deliveries WHERE id = ?1 AND status = 'queued'";
+    reg.conn.query_row(sql, [id], |_| Ok(())).is_ok()
 }
 
 pub fn to_json(reg: &Registry, t: &Thread) -> Res<Value> {
@@ -340,7 +377,7 @@ fn missing(path: &str) -> (u16, String) {
     (410, format!("the worktree folder {path} no longer exists"))
 }
 
-fn top(path: &str) -> Res<String> {
+pub(crate) fn top(path: &str) -> Res<String> {
     if !Path::new(path).is_absolute() {
         return Err(bad(format!("{path} is not an absolute path")));
     }
@@ -1101,6 +1138,10 @@ fn comment_by_id(reg: &Registry, id: &str) -> Res<Option<Comment>> {
 
 fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
     let reg = open(ctx)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        let tid = comment_by_id(&reg, id)?.map_or_else(|| id.to_string(), |c| c.thread_id);
+        s.write_thread(&thread(&reg, &tid)?, &s.delivered(&reg)?)?;
+    }
     let now = crate::util::now_ms();
     if let Some(c) = comment_by_id(&reg, id)? {
         let body = b["body"]
@@ -1316,12 +1357,18 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
     let text = deliver::format(kind, &fmt, body);
     let ids: Vec<String> = items.iter().map(|(t, _)| t.id.clone()).collect();
     let task = task_of(ctx, &tg.worktree);
-    if kind == "request_changes" {
-        if let Some(t) = task
-            .as_ref()
-            .filter(|t| t.status == crate::status::IN_TESTING)
-        {
-            let _ = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
+    let busy = match &task {
+        Some(t) if kind == "request_changes" => Some(crate::proof::approving(&t.id)?),
+        _ => None,
+    };
+    if let (Some(t), Some(busy)) = (&task, &busy) {
+        let testing =
+            crate::tasks::get(&reg, &t.id).is_ok_and(|t| t.status == crate::status::IN_TESTING);
+        if testing {
+            let back = crate::tasks::review_with(ctx, &t.id, &json!({"action": "reject"}), busy);
+            if let Err((409, e)) = back {
+                return Err((409, e));
+            }
         }
     }
     if items.is_empty() && body.is_none() {
@@ -1415,15 +1462,24 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         lines,
     );
     let tmux = ctx.tmux.as_ref();
+    let Ok(_active) = crate::deliver::active() else {
+        return true;
+    };
     let (st, why, label) = match &tgt {
+        None if crate::typed::has(id) => ("delivered", None, prev_target.clone()),
         None => (
             "queued",
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
-        Some(x) => match deliver::ready(line, x, tmux)
-            .and_then(|_| crate::deliver::send(x, &text, tmux, &format!("sb-{id}")))
-        {
+        Some(x) if crate::typed::has(id) => ("delivered", None, Some(x.label())),
+        Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            if let Some(why) = crate::deliver::still_held(x, tmux) {
+                return Err(why.into());
+            }
+            crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
+                .map_err(|e| e.to_string())
+        }) {
             Ok(()) => ("delivered", None, Some(x.label())),
             Err(e) => ("queued", Some(e), Some(x.label())),
         },
@@ -1432,15 +1488,27 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         return true;
     }
     let now = crate::util::now_ms();
-    let _ = reg.conn.execute(
+    let saved = reg.conn.execute(
         "UPDATE review_deliveries SET status = ?2, reason = ?3, target = ?4, updated_ms = ?5,
            text = CASE WHEN ?2 = 'delivered' THEN '' ELSE text END WHERE id = ?1",
         params![id, st, why, label, now],
     );
+    // The agent has the text: only the row is left to write, on a later tick.
+    let unmarked = st == "delivered" && saved.is_err();
+    if unmarked && !crate::typed::add(&[id.to_string()]) {
+        crate::pasted::done(id);
+        return true;
+    }
+    if !unmarked && st == "delivered" {
+        crate::typed::remove(id);
+    }
+    if st == "delivered" {
+        crate::pasted::done(id);
+    }
     if let Ok(Some(d)) = delivery_json(reg, id) {
         publish("review.delivery", json!({"delivery": d, "worktree": wt}));
     }
-    st == "queued"
+    st == "queued" || unmarked
 }
 
 pub fn tick(ctx: &Ctx, lines: &[Line]) {
@@ -1461,7 +1529,17 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             id,
         });
     }
-    QUEUE.drain(|j| attempt(ctx, &reg, &j.id, lines));
+    if QUEUE.snapshot().is_empty() || SENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let lines = lines.to_vec();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&SENDING);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        if let Ok(reg) = open(&ctx) {
+            QUEUE.drain(|j| attempt(&ctx, &reg, &j.id, &lines));
+        }
+    });
 }
 
 pub fn open_worktrees(ctx: &Ctx) -> Vec<String> {
@@ -1492,10 +1570,24 @@ fn list(ctx: &Ctx, r: &Request) -> Res<Value> {
         .map(|s| s.split(',').collect())
         .unwrap_or_default();
     let reg = open(ctx)?;
-    let ts = match &wt {
+    let mut ts = match &wt {
         Some(w) => threads_where(&reg, "WHERE worktree = ?1", &[w])?,
         None => threads_where(&reg, "", &[])?,
     };
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, r.param("from").as_deref())? {
+        let delivered = s.delivered(&reg)?;
+        ts.retain(|t| s.reads_dir(&t.worktree) || s.owns_thread(t, &delivered));
+        if let (Some(w), true) = (&wt, ts.is_empty()) {
+            s.read_dir(w)?;
+        }
+        if wt.as_ref().is_some_and(|w| s.owns_dir(w)) {
+            for id in &delivered {
+                if ts.iter().all(|t| t.id != *id) {
+                    ts.extend(thread(&reg, id).ok());
+                }
+            }
+        }
+    }
     ts.iter()
         .filter(|t| wanted.is_empty() || wanted.contains(&t.status.as_str()))
         .map(|t| to_json(&reg, t))

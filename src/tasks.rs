@@ -232,7 +232,13 @@ impl Task {
         self.term_id
             .as_deref()
             .and_then(term::get)
-            .filter(|t| !t.exited())
+            .filter(|t| {
+                let i = t.info();
+                !i.exited
+                    && (i.agent.is_some()
+                        || i.task_id.as_deref() == Some(self.id.as_str())
+                        || (i.line_id.is_some() && i.line_id == self.line_id))
+            })
             .or_else(|| self.line_id.as_deref().and_then(term::live_of_line))
     }
 
@@ -506,6 +512,12 @@ pub(crate) fn save_changed(
                 now.number, now.status
             ),
         ));
+    }
+    if before.status != t.status {
+        crate::typed::remove_all(&format!("review:{}:", t.id));
+        t.term_id
+            .iter()
+            .for_each(|id| crate::deliver::forget_left(id));
     }
     *t = get(reg, &t.id)?;
     published(t, station);
@@ -1003,6 +1015,9 @@ pub fn patch(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let obj = b.as_object().ok_or_else(|| bad("JSON object expected"))?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
+    if let Some(s) = crate::task_agents::scope(ctx, &reg, crate::task_agents::sender(b)?)? {
+        s.write_task(&t)?;
+    }
     let before = t.clone();
     let effort_agent = b["agent"].as_str().unwrap_or(&t.agent).to_owned();
     let mut _spawn = None;
@@ -1183,6 +1198,7 @@ fn remove(reg: &Registry, id: &str) -> Res<Vec<Task>> {
         [id],
     ))?;
     sql(tx.commit())?;
+    crate::typed::remove_all(&format!("review:{id}:"));
     Ok(dependents)
 }
 
@@ -1509,27 +1525,24 @@ fn launch(
     t.session_state = None;
     t.started_ms = Some(crate::util::now_ms());
     seen_busy(|s| s.remove(&t.id));
+    let claim = crate::deliver::Claim::take(&crate::deliver::Channel::Term(term.clone())).ok();
     save_changes(ctx, &reg, &before, &mut t, false)?;
-    crate::task_agents::mark_delivered(&reg, &waiting);
-    let late: Vec<_> = crate::task_agents::undelivered(&reg, &t.id)?
-        .into_iter()
-        .filter(|m| !waiting.iter().any(|w| w.id == m.id))
-        .collect();
-    crate::task_agents::mark_delivered(&reg, &late);
-    let mut text = if by_flag { String::new() } else { prompt };
-    if !late.is_empty() {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&crate::task_agents::backlog(&late));
+    if by_flag {
+        crate::first::forget(&term.info().id);
+        crate::task_agents::mark_delivered(&reg, &waiting);
+        return Ok(t);
     }
     let startup = match t.origin.as_deref() == Some(crate::task_agents::CONFIGURATOR) {
         true => crate::deliver::StartupPrompt::AnswerForUser,
         false => crate::deliver::StartupPrompt::WaitForUser,
     };
-    if !text.is_empty() {
-        std::thread::spawn(move || crate::deliver::when_started(&term, &text, startup));
-    }
+    let first = crate::first::First {
+        text: prompt,
+        startup,
+        messages: waiting.into_iter().map(|m| m.id).collect(),
+        ..Default::default()
+    };
+    crate::deliver::when_claimed(&term, first, claim);
     Ok(t)
 }
 
@@ -1591,7 +1604,40 @@ pub fn agent_env(task_id: &str, extra: Vec<(String, String)>) -> Vec<(String, St
     env
 }
 
+// The end of the agent's turn moves a task to In testing by itself; any other change was asked for.
+fn moved_during_review(before: &Task, now: &Task) -> bool {
+    now.status != before.status
+        && (before.status != status::IN_PROGRESS || now.status != status::IN_TESTING)
+}
+
+// A text that the agent got before the change of its task failed is not typed again by the next try.
+fn tell_once(term: Arc<term::Term>, id: &str, text: &str) -> Res<String> {
+    let hash = crate::util::fnv1a(text.as_bytes());
+    let key = format!("review:{id}:{}:{hash:x}", term.info().id);
+    if !crate::typed::has(&key) {
+        let ch = crate::deliver::Channel::Term(term);
+        if let Err(e) = crate::deliver::send_job(&ch, text, None, "", &key) {
+            crate::pasted::give_up(&key);
+            return Err(e.into());
+        }
+    }
+    Ok(key)
+}
+
+/// The agent already has the text by then, so a status changed meanwhile is kept, not refused.
+fn moved_while_told(reg: &Registry, before: &Task) -> Option<Task> {
+    let now = get(reg, &before.id).ok()?;
+    let moved = moved_during_review(before, &now) && now.status != status::IN_PROGRESS;
+    moved.then_some(now)
+}
+
 pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
+    let busy = crate::proof::approving(id)?;
+    review_with(ctx, id, b, &busy)
+}
+
+/// The review itself, for a caller that already holds the task's review.
+pub fn review_with(ctx: &Ctx, id: &str, b: &Value, _busy: &crate::proof::Approving) -> Res<Value> {
     let action = pick(b, "action", &["approve", "reject", "commit"], "")?;
     if action.is_empty() {
         return Err(bad("action required"));
@@ -1600,10 +1646,12 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
         .as_str()
         .map(str::trim)
         .filter(|m| !m.is_empty());
+    let _active = crate::deliver::active()?;
     let reg = db(ctx)?;
     let mut t = get(&reg, id)?;
-    let before = t.clone();
+    let mut before = t.clone();
     let mut out = json!({});
+    let mut told = None;
     match action {
         "reject" if t.from_session() => {
             if message.is_some() {
@@ -1615,20 +1663,43 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.status = status::IN_PROGRESS.into();
         }
         "approve" => {
-            if let Some(text) = pr_followup(
+            if let Some(mut text) = pr_followup(
                 b["merge"] == true,
                 b["approvePr"] == true,
                 crate::proof::count(ctx, id),
             ) {
-                let term = t.live_term().ok_or_else(|| {
+                let stopped = || {
                     (
                         409,
                         "the agent is not running; start the task again".to_string(),
                     )
-                })?;
+                };
+                let ch = crate::deliver::Channel::Term(t.live_term().ok_or_else(stopped)?);
+                if let Some(why) = crate::deliver::still_held(&ch, None) {
+                    return Err((409, why.into()));
+                }
+                if let Some(e) = crate::proof::publish_approved(ctx, id) {
+                    text.push_str(&format!(" The proof images are not published: {e}."));
+                    out["imageError"] = json!(e);
+                }
+                t = get(&reg, id)?;
+                if moved_during_review(&before, &t) {
+                    let how = match status::is_done(&t.status) {
+                        true => "ended",
+                        false => "was moved",
+                    };
+                    return Err((409, format!("the task {how} while its proof images were being published, so it was not approved")));
+                }
+                before = t.clone();
+                let term = t.live_term().ok_or_else(stopped)?;
                 t.term_id = Some(term.info().id);
-                crate::deliver::send(&crate::deliver::Channel::Term(term), &text, None, "")
-                    .map_err(|e| (500, e))?;
+                let key = tell_once(term, id, &text)?;
+                if let Some(now) = moved_while_told(&reg, &before) {
+                    crate::pasted::done(&key);
+                    out["task"] = now.to_json(&ctx.config.station_id);
+                    return Ok(out);
+                }
+                told = Some(key);
             }
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
@@ -1637,8 +1708,13 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             (Some(term), m) => {
                 t.term_id = Some(term.info().id);
                 if let Some(m) = m {
-                    crate::deliver::send(&crate::deliver::Channel::Term(term), m, None, "")
-                        .map_err(|e| (500, e))?;
+                    let key = tell_once(term, id, m)?;
+                    if let Some(now) = moved_while_told(&reg, &before) {
+                        crate::pasted::done(&key);
+                        out["task"] = now.to_json(&ctx.config.station_id);
+                        return Ok(out);
+                    }
+                    told = Some(key);
                 }
                 t.status = status::IN_PROGRESS.into();
                 t.started_ms = Some(crate::util::now_ms());
@@ -1667,6 +1743,12 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
                 .and_then(|_| git_out(&wt, &["rev-parse", "HEAD"]))
                 .map_err(|e| (409, e))?;
             out["commit"] = json!(sha.trim());
+            t = get(&reg, id)?;
+            if moved_during_review(&before, &t) {
+                out["task"] = t.to_json(&ctx.config.station_id);
+                return Ok(out);
+            }
+            before = t.clone();
             t.status = COMPLETED.into();
             t.session_state = Some(REVIEWED.into());
         }
@@ -1677,7 +1759,13 @@ pub fn review(ctx: &Ctx, id: &str, b: &Value) -> Res<Value> {
             t.session_state = None;
         }
     }
-    task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review)?;
+    if let Err(e) = task_transition::enter(ctx, &reg, &mut t, &before, Origin::Review) {
+        crate::typed::add(told.as_slice());
+        told.iter().for_each(|k| crate::pasted::done(k));
+        return Err(e);
+    }
+    crate::typed::remove_all(&format!("review:{id}:"));
+    told.iter().for_each(|k| crate::pasted::done(k));
     out["task"] = t.to_json(&ctx.config.station_id);
     Ok(out)
 }
@@ -1724,6 +1812,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     let Ok(tasks) = all(&reg) else {
         return;
     };
+    crate::task_agents::deliver_waiting(&ctx.state_dir, &reg, &tasks);
     for mut t in tasks
         .into_iter()
         .filter(|t| t.status == status::IN_PROGRESS && !t.from_session())
@@ -2035,6 +2124,38 @@ mod tests {
             .0,
             404
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_status_changed_while_the_agent_is_told_is_kept() {
+        let dir = std::env::temp_dir().join(format!(
+            "sb-told-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        let mut t = Task {
+            id: "K".into(),
+            title: "Job".into(),
+            project: dir.to_string_lossy().into_owned(),
+            status: status::IN_TESTING.into(),
+            agent: "claude".into(),
+            ..Default::default()
+        };
+        insert(&reg, &mut t, "st").unwrap();
+        let before = t.clone();
+        let mut to = |s: &str| {
+            t.status = s.into();
+            store(&reg, &mut t, "st").unwrap();
+            moved_while_told(&reg, &before).map(|t| t.status)
+        };
+        assert_eq!(to(status::IN_TESTING), None);
+        assert_eq!(to(status::IN_PROGRESS), None, "the agent took the text");
+        assert_eq!(to(PENDING).as_deref(), Some(PENDING));
+        assert_eq!(to(COMPLETED).as_deref(), Some(COMPLETED));
+        drop(reg);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

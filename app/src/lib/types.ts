@@ -262,6 +262,7 @@ export interface TaskMessage {
   body: string;
   createdAt: string;
   delivered: boolean;
+  held?: string;
 }
 
 export interface Proof {
@@ -923,6 +924,8 @@ export interface ChatEntry {
   model?: string;
   images?: number;
   imagesAt?: number;
+  truncated?: boolean;
+  pastes?: { at: number; lines: number; text: string; truncated: boolean }[];
   tool?: ChatTool;
   todos?: { text: string; state: 'pending' | 'in_progress' | 'completed' }[];
 }

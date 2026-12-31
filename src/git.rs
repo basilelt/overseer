@@ -189,17 +189,15 @@ pub fn git_out(dir: &str, args: &[&str]) -> Result<String, String> {
 
 pub fn git_cut(dir: &str, args: &[&str], cap: usize) -> Result<(String, bool), String> {
     let name = subcommand(args);
-    let (out, cut) = crate::exec::run_cut(
-        git_env(
-            command("git", dir, args)
-                .args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
-                .args(args),
-        ),
-        limit_for(args),
-        cap,
-        |_| (),
-    )
-    .map_err(|e| format!("git {name}: {e}"))?;
+    let mut cmd = command("git", dir, args);
+    cmd.args(["-c", "color.ui=never", "-c", "core.quotepath=off"])
+        .args(args);
+    match reads(args) {
+        true => git_read_env(&mut cmd),
+        false => git_env(&mut cmd),
+    };
+    let (out, cut) = crate::exec::run_cut(&mut cmd, limit_for(args), cap, |_| ())
+        .map_err(|e| format!("git {name}: {e}"))?;
     if cut || out.status.success() {
         Ok((String::from_utf8_lossy(&out.stdout).into_owned(), cut))
     } else {
@@ -968,6 +966,26 @@ mod tests {
         c.get_envs()
             .find(|(n, _)| *n == k)
             .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+    }
+
+    #[test]
+    fn reading_the_status_never_takes_the_index_from_a_commit() {
+        let d = tmp("status-lock");
+        fixture::run(&d, &["init", "-q"]);
+        std::fs::write(d.join("f"), "1").unwrap();
+        fixture::run(&d, &["add", "f"]);
+        fixture::run(&d, &["commit", "-q", "-m", "i"]);
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let f = std::fs::File::options().write(true).open(d.join("f"));
+        f.unwrap().set_modified(old).unwrap();
+        let index = || std::fs::read(d.join(".git/index")).unwrap();
+        let before = index();
+        let dir = d.to_str().unwrap();
+        assert_eq!(git_out(dir, &["status", "--porcelain"]).unwrap(), "");
+        assert!(index() == before, "the status wrote the index");
+        fixture::run(&d, &["status"]);
+        assert!(index() != before, "a plain status does");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

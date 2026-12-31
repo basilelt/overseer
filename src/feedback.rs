@@ -238,9 +238,11 @@ pub fn launch(
     .map_err(|e| (409, e))?;
     let json = term.to_json();
     if !by_flag && !by_arg {
-        std::thread::spawn(move || {
-            crate::deliver::when_started(&term, &prompt, crate::deliver::StartupPrompt::WaitForUser)
-        });
+        let first = crate::first::First {
+            text: prompt,
+            ..Default::default()
+        };
+        crate::deliver::when_started(&term, first);
     }
     Ok(json)
 }

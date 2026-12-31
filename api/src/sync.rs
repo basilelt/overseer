@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -152,11 +152,14 @@ impl App {
                 self.set_policy(station, &v);
                 self.expire(db, station);
                 let theirs = v["lastAckedSeq"].as_i64().unwrap_or(0);
-                let mut out = vec![ack_noting(
-                    last,
-                    last == 0 || theirs > last,
-                    owner_notice(db, station, &v),
-                )];
+                let mut hello_ack = json!({
+                    "kind": FRAME_ACK, "seq": last, FRAME_RESYNC: last == 0 || theirs > last,
+                    RESULT_ACKS: true,
+                });
+                if let Some(n) = owner_notice(db, station, &v) {
+                    hello_ack["notice"] = json!(n);
+                }
+                let mut out = vec![hello_ack.to_string()];
                 out.extend(
                     lock(&self.inflight)
                         .values()
@@ -202,10 +205,20 @@ impl App {
                 );
                 vec![self.stations_frame(db, station)]
             }
-            Some(FRAME_COMMAND_RESULT) => {
-                self.complete(db, station, &v["command"]);
-                vec![]
-            }
+            Some(FRAME_COMMAND_RESULT) => match self.complete(db, station, &v["command"]) {
+                Ok(()) if v["ack"] == true => vec![json!({
+                    "kind": FRAME_COMMAND_SAVED, "id": v["command"]["id"],
+                })
+                .to_string()],
+                Ok(()) => vec![],
+                Err(e) => {
+                    crate::serve::log(&format!(
+                        "cannot save the result of command {} from {station}: {e}",
+                        v["command"]["id"]
+                    ));
+                    vec![]
+                }
+            },
             _ => vec![],
         }
     }
@@ -300,14 +313,14 @@ impl App {
         }
     }
 
-    fn complete(&self, db: &Connection, station: &str, c: &Value) {
+    fn complete(&self, db: &Connection, station: &str, c: &Value) -> rusqlite::Result<()> {
         let (Some(id), Some(status)) = (c["id"].as_str(), c["status"].as_str()) else {
-            return;
+            return Ok(());
         };
         if status != STATUS_DELIVERED && !STATUS_TERMINAL.contains(&status) {
-            return;
+            return Ok(());
         }
-        let Ok((owner, body, stored)) = db.query_row(
+        let found = db.query_row(
             "SELECT station_id, body, status FROM commands WHERE id = ?1",
             [id],
             |r| {
@@ -317,15 +330,15 @@ impl App {
                     r.get::<_, String>(2)?,
                 ))
             },
-        ) else {
-            return;
+        );
+        let Some((owner, body, stored)) = found.optional()? else {
+            return Ok(());
         };
         if owner != station {
-            return;
+            return Ok(());
         }
-        lock(&self.inflight).remove(id);
         let Ok(mut cmd) = serde_json::from_str::<Value>(&body) else {
-            return;
+            return Ok(());
         };
         if stored == UNDELIVERED {
             if let Some(m) = cmd.as_object_mut() {
@@ -336,7 +349,8 @@ impl App {
         }
         let old = cmd["status"].as_str().unwrap_or_default();
         if STATUS_TERMINAL.contains(&old) || old == status {
-            return;
+            lock(&self.inflight).remove(id);
+            return Ok(());
         }
         cmd["status"] = json!(status);
         if let Some(r) = c["reason"].as_str() {
@@ -348,12 +362,21 @@ impl App {
                 .map(|s| json!(s))
                 .unwrap_or_else(|| json!(crate::rfc3339(self.now())));
         }
-        let _ = db.execute(
+        let tx = db.unchecked_transaction()?;
+        tx.execute(
             "UPDATE commands SET status = ?2, body = ?3 WHERE id = ?1",
             params![id, status, cmd.to_string()],
-        );
-        if STATUS_TERMINAL.contains(&status) {
-            self.emit(db, "command.completed", cmd);
+        )?;
+        let event = if STATUS_TERMINAL.contains(&status) {
+            Some(self.record(&tx, "command.completed", cmd)?)
+        } else {
+            None
+        };
+        tx.commit()?;
+        lock(&self.inflight).remove(id);
+        if let Some(ev) = event {
+            self.announce(ev);
         }
+        Ok(())
     }
 }

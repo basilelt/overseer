@@ -282,6 +282,7 @@ pub struct Term {
     info: Mutex<Info>,
     out: Mutex<Out>,
     writer: Mutex<Box<dyn Write + Send>>,
+    draft: Mutex<crate::draft::Draft>,
     master: Mutex<Master>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
     gen: AtomicU64,
@@ -712,6 +713,7 @@ pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
         }),
         out: Mutex::default(),
         writer: Mutex::new(writer),
+        draft: Default::default(),
         master: Mutex::new(Master::Pty(master)),
         killer: Mutex::new(Some(child.clone_killer())),
         gen: AtomicU64::new(0),
@@ -794,12 +796,13 @@ fn pump(t: &Arc<Term>, reader: Reader, gen: u64, mut handshake: bool) {
                     }
                 }
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.push(chunk))) {
-                    Ok(true) => {
+                    Ok(deferred) => {
                         let grace = Duration::from_millis(crate::termtheme::DA1_GRACE_MS);
-                        let term = t.clone();
-                        t.late.after(grace, move || term.late_da1());
+                        for _ in 0..deferred {
+                            let term = t.clone();
+                            t.late.after(grace, move || term.late_da1());
+                        }
                     }
-                    Ok(false) => {}
                     Err(p) => {
                         crate::dlog::line(
                             "error",
@@ -922,6 +925,7 @@ impl Term {
             i.exited = false;
             i.exit_code = None;
         }
+        *lock(&self.draft) = Default::default();
         {
             let mut o = lock(&self.out);
             o.closed = false;
@@ -970,7 +974,7 @@ impl Term {
             .map_or_else(|| crate::screen::render(&[], cols, rows), |s| s.grid())
     }
 
-    fn push(&self, b: &[u8]) -> bool {
+    fn push(&self, b: &[u8]) -> usize {
         let mut o = lock(&self.out);
         o.total += b.len() as u64;
         let now = now_ms();
@@ -1095,8 +1099,17 @@ impl Term {
             lock(&self.out).submit_ms = now_ms();
         }
         let mut w = lock(&self.writer);
+        lock(&self.draft).feed(b);
         w.write_all(b)?;
         w.flush()
+    }
+
+    pub fn unsent(&self) -> Option<usize> {
+        lock(&self.draft).count()
+    }
+
+    pub fn unsent_loose(&self) -> bool {
+        lock(&self.draft).loose()
     }
 
     pub fn resize(
@@ -1221,6 +1234,8 @@ impl Term {
             last_ms: o.last_ms,
             closed: o.closed,
             ring,
+            unsent: self.unsent(),
+            unsent_loose: self.unsent_loose(),
             ..i.into()
         }
     }
@@ -1290,6 +1305,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         (Master::Gone, Box::new(std::io::sink()), None)
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
+    let (unsent, loose) = (s.unsent, s.unsent_loose);
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1307,6 +1323,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
             ..Default::default()
         }),
         writer: Mutex::new(writer),
+        draft: Mutex::new(crate::draft::Draft::with(unsent, loose)),
         master: Mutex::new(master),
         killer: Mutex::new(None),
         gen: AtomicU64::new(0),
@@ -1430,6 +1447,23 @@ pub fn link_lines(lines: &[crate::Line]) {
             );
         }
     }
+    let bound: std::collections::HashSet<&str> = lines
+        .iter()
+        .filter(|l| l.alive() || l.held_reason == Some("user"))
+        .map(|l| l.id.as_str())
+        .collect();
+    for t in all() {
+        let left = {
+            let i = lock(&t.info);
+            !i.exited
+                && i.agent.is_none()
+                && !crate::lifecycle::is_stub_wrapper(&i.cmd)
+                && i.line_id.as_deref().is_some_and(|l| !bound.contains(l))
+        };
+        if left {
+            t.detach();
+        }
+    }
 }
 
 pub fn plain(text: &str) -> String {
@@ -1438,10 +1472,19 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+// A shell turns paste markers on for its own prompt and off before it runs a program.
+fn takes_pastes(screen: &[u8]) -> bool {
+    screen
+        .windows(8)
+        .rev()
+        .find(|w| w.starts_with(b"\x1b[?2004"))
+        .is_some_and(|w| w[7] == b'h')
+}
+
 pub fn insert(t: &Term, text: &str) -> std::io::Result<()> {
     let text = plain(text);
     let screen = t.screen();
-    let bracketed = screen.windows(8).any(|w| w == b"\x1b[?2004h");
+    let bracketed = takes_pastes(&screen);
     let body = if bracketed {
         format!("\x1b[200~{text}\x1b[201~")
     } else {
@@ -1613,6 +1656,13 @@ fn ws_output<S: Stream>(ws: &mut WebSocket<S>, t: &Term, ctl: &Ctl, rx: &Chunks)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn paste_markers_are_sent_only_while_the_program_wants_them() {
+        assert!(takes_pastes(b"\x1b[?2004l old \x1b[?2004h$ "));
+        assert!(!takes_pastes(b"\x1b[?2004h$ claude\x1b[?2004l\r\n"));
+        assert!(!takes_pastes(b"$ "));
+    }
+
     #[test]
     fn cell_size_is_read_from_a_resize_message_and_scaled_to_pixels() {
         use super::{cell, pixels};

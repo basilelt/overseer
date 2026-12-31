@@ -1,4 +1,5 @@
 import { sendRequest, sendResult } from '../chat/composer';
+import { fullText } from '../chat/pastes';
 import type { BroadcastRequest, BroadcastResponse, ChatEntry, ChatPage } from '../types';
 import { NoSession, type Reply, type Ticket } from './core';
 
@@ -59,7 +60,7 @@ function find(entries: ChatEntry[], t: Ticket, whole: boolean, me: symbol): numb
   const claimed = claims.get(t.lineId)!.taken;
   const taken = new Set([...claimed].filter(([who]) => who !== me).map(([, id]) => id));
   const pick = (is: (said: string) => boolean) => {
-    const hits = entries.map((e) => e.kind === 'user' && e.id !== t.lastId && !taken.has(e.id) && is(plain(e.text)));
+    const hits = entries.map((e) => e.kind === 'user' && e.id !== t.lastId && !taken.has(e.id) && is(plain(fullText(e))));
     // Times are whole seconds: one dated like the last entry before the message is only taken without a later one.
     const first = hits.findIndex((hit, i) => hit && (!whole || (!!t.last && time(entries[i]) !== t.last)));
     return first >= 0 ? first : hits.lastIndexOf(true);
@@ -134,7 +135,7 @@ export function awaitReply(port: AgentPort, t: Ticket, signal: AbortSignal, inte
         for (const e of page.entries) seen.set(e.id, e);
         for (; paging > 0 && !over; paging--) {
           const list = [...seen.values()];
-          const reached = t.last ? list.some((e) => e.at && time(e) < t.last!) : list.some((e) => e.kind === 'user' && plain(e.text) === plain(t.text));
+          const reached = t.last ? list.some((e) => e.at && time(e) < t.last!) : list.some((e) => e.kind === 'user' && plain(fullText(e)) === plain(t.text));
           if (!more || !list.length || reached) paging = 0;
           else {
             const older = await port.chat(t.lineId, { before: Math.min(...list.map((e) => e.seq)) });

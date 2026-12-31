@@ -291,7 +291,7 @@
   {/if}
   {#if sender.asking}
     <div class="ask">
-      <span class="faint">{t(local?.needsInput ? 'chat.waitingChoice' : 'chat.busyChoice')}</span>
+      <span class="faint">{sender.reason ? t('chat.heldChoice', { why: sender.reason }) : t(local?.needsInput ? 'chat.waitingChoice' : 'chat.busyChoice')}</span>
       <div class="ab">
         <button class="btn primary" disabled={sender.sending} onclick={() => send('queue')}>{t('chat.queue')}</button>
         <button class="btn" disabled={sender.sending} onclick={() => send('now')}>{t('mobile.compose.now')}</button>

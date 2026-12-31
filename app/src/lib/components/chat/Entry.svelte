@@ -11,14 +11,17 @@
   import ToolStep from './ToolStep.svelte';
   import SubagentCard from './SubagentCard.svelte';
   import ChatImage from './ChatImage.svelte';
+  import PastedText from './PastedText.svelte';
+  import { beside, fullText, partsOf } from '../../chat/pastes';
   import { copyFlash } from '../../chat/copy-flash';
 
   let { entry, showModel = false, lineId }: { entry: ChatEntry; showModel?: boolean; lineId?: string } = $props();
 
   const time = $derived(entry.at ? hhmm(entry.at) : '');
+  const parts = $derived(entry.kind === 'user' ? partsOf(entry) : []);
   let copied = $state(false);
 
-  const copy = () => copyFlash(entry.text ?? '', (v) => (copied = v));
+  const copy = () => copyFlash(fullText(entry), (v) => (copied = v));
 </script>
 
 {#snippet meta(label: string)}
@@ -40,7 +43,7 @@
           {#each { length: entry.images } as _, i (i)}<ChatImage {lineId} at={entry.imagesAt} {i} />{/each}
         </div>
       {:else if entry.images}<span class="img faint"><ImageIcon size={12} />{t('chat.images', { n: entry.images })}</span>{/if}
-      <div class="utext">{entry.text ?? ''}</div>
+      <div class="utext">{#each parts as p, i (i)}{#if 'paste' in p}<PastedText {...p} />{:else}{beside(p.text, !i, i === parts.length - 1)}{/if}{/each}</div>
     </div>
     {@render meta(time)}
   </div>

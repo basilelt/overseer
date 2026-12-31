@@ -8,14 +8,14 @@ thread_local! {
 }
 
 // Remembers the last hit, so the calls for growing positions read the text once in total.
-struct Next<'a> {
+pub(crate) struct Next<'a> {
     text: &'a str,
     pattern: &'static str,
     hit: Option<Option<usize>>,
 }
 
 impl<'a> Next<'a> {
-    fn new(text: &'a str, pattern: &'static str) -> Next<'a> {
+    pub(crate) fn new(text: &'a str, pattern: &'static str) -> Next<'a> {
         Next {
             text,
             pattern,
@@ -23,7 +23,7 @@ impl<'a> Next<'a> {
         }
     }
 
-    fn from(&mut self, pos: usize) -> Option<usize> {
+    pub(crate) fn from(&mut self, pos: usize) -> Option<usize> {
         if self.hit.is_none_or(|h| h.is_some_and(|i| i < pos)) {
             let found = self.text[pos..].find(self.pattern).map(|i| pos + i);
             #[cfg(test)]
@@ -34,7 +34,7 @@ impl<'a> Next<'a> {
     }
 }
 
-fn name_len(s: &str) -> usize {
+pub(crate) fn name_len(s: &str) -> usize {
     s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
         .unwrap_or(s.len())
 }
@@ -65,6 +65,11 @@ fn tag_name(s: &str) -> Option<&str> {
 }
 
 fn strip_tags(s: &str) -> String {
+    strip(s, false)
+}
+
+/// Without the tags; `keep` leaves the text inside those the user made up.
+fn strip(s: &str, keep: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut closing = closing_tags(s);
     let mut gt = Next::new(s, ">");
@@ -79,6 +84,14 @@ fn strip_tags(s: &str) -> String {
                 }
                 q.front().copied()
             });
+            let own = keep
+                && !name.starts_with("command-")
+                && crate::chat::machine_tag(&s[at..]).is_none();
+            if let Some(j) = ends.filter(|_| own).and_then(|_| gt.from(at)) {
+                at = j + 1;
+                out.push('\n');
+                continue;
+            }
             if let Some(j) = ends {
                 at = j + name.len() + 3;
                 out.push('\n');
@@ -86,6 +99,14 @@ fn strip_tags(s: &str) -> String {
             }
             if let Some(j) = gt.from(at).filter(|j| s[..*j].ends_with('/')) {
                 at = j + 1;
+                continue;
+            }
+        }
+        if let Some(rest) = s[at..].strip_prefix("</").filter(|_| keep) {
+            let n = name_len(rest);
+            if n > 0 && !is_html_tag(&rest[..n]) && rest[n..].starts_with('>') {
+                at += n + 3;
+                out.push('\n');
                 continue;
             }
         }
@@ -133,7 +154,25 @@ fn is_slash_command(s: &str) -> bool {
 }
 
 pub fn clean_prompt(s: &str) -> Option<String> {
-    let text = strip_placeholders(&strip_tags(s));
+    clean(s, false)
+}
+
+/// Only for what the user is known to have typed: agents write to themselves in tags of their own.
+pub fn clean_typed(s: &str) -> Option<String> {
+    clean(s, true)
+}
+
+fn clean(s: &str, by_user: bool) -> Option<String> {
+    let (typed, pastes) = crate::chat::unwrap_pastes(s, (0, 0));
+    let mut text = strip_placeholders(&strip_tags(&typed));
+    if by_user && strip(&text, true).trim().is_empty() {
+        text = strip_placeholders(&strip(&typed, true));
+    }
+    if text.trim().is_empty() {
+        text = strip_placeholders(&strip_tags(
+            &pastes.iter().map(|p| p.text).collect::<Vec<_>>().join("\n"),
+        ));
+    }
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim_end)
@@ -352,8 +391,64 @@ pub fn plain(s: &str) -> String {
     out
 }
 
+/// Marks as code the HTML tags that nothing closes: the prompt is about them, as in "<div> is misaligned".
+fn quote_lone_tags(s: String) -> String {
+    if s.contains('`') {
+        return s;
+    }
+    let closing = closing_tags(&s);
+    let (mut gt, mut newline) = (Next::new(&s, ">"), Next::new(&s, "\n"));
+    let mut after = (usize::MAX, false);
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    while let Some(i) = s[at..].find('<').map(|i| at + i) {
+        out.push_str(&s[at..=i]);
+        at = i + 1;
+        let name = &s[at..at + name_len(&s[at..])];
+        let shown = is_html_tag(name)
+            && !["br", "hr", "img"]
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(name));
+        let closed = closing
+            .get(name)
+            .and_then(|q| q.back())
+            .is_some_and(|j| *j > i);
+        let end = gt
+            .from(i)
+            .filter(|e| shown && !closed && newline.from(i).is_none_or(|n| n > *e));
+        // Many openings can share one ">".
+        let mut markup_after = |e: usize| {
+            if after.0 != e {
+                let rest = s[e + 1..].trim_start();
+                #[cfg(test)]
+                SEARCHED.set(SEARCHED.get() + s.len() - e - rest.len());
+                after = (e, rest.starts_with('<'));
+            }
+            after.1
+        };
+        let mut said = |e: &usize| match s[e + 1..].chars().next() {
+            Some('\n') | None => {
+                let before = s[..i].trim_end_matches([' ', '\t']);
+                before.len() < i
+                    && !before.is_empty()
+                    && !before.ends_with(['\n', '>'])
+                    && !markup_after(*e)
+            }
+            Some(c @ ('"' | '\'')) => s[..i].ends_with(c),
+            Some(c) => " ,.;:!?)".contains(c) || s[e + 1..].starts_with("/<"),
+        };
+        if let Some(e) = end.filter(|e| said(e) && !s[..*e].ends_with('/')) {
+            out.pop();
+            out.push_str(&format!("`{}`", &s[i..=e]));
+            at = e + 1;
+        }
+    }
+    out.push_str(&s[at..]);
+    out
+}
+
 pub fn title_from_prompt(s: &str) -> Option<String> {
-    let clean = plain(&clean_prompt(s)?);
+    let clean = plain(&quote_lone_tags(clean_prompt(s)?));
     let line = clean
         .lines()
         .map(|l| {
@@ -384,7 +479,7 @@ mod tests {
         let steps = |s: &str| {
             SEARCHED.set(0);
             plain(s);
-            clean_prompt(s);
+            title_from_prompt(s);
             SEARCHED.get()
         };
         let backticks = |n: usize| {
@@ -407,15 +502,29 @@ mod tests {
                 far("[Image ", n, "\n]"),
                 far("[a](", n, ""),
                 far("```", n, "x"),
+                far("<div ", n, "> x"),
+                far("<div> ", n, "</p>"),
+                far("<div ", n / 5, &format!(">{}<b>", "\n".repeat(n))),
+                far("<div ", n / 5, &format!("/>{}x", "\n".repeat(n))),
+                far("<div ", n / 5, &format!(">\n{}x", " ".repeat(n))),
+                far("<pasted_content id=\"1\">", n, ""),
+                far("<pasted_content id=\"1\">", n, "</pasted_content id=\"2\">"),
+                far("</pasted_content id=\"1\">", n, ""),
             ] {
                 let done = steps(&s);
-                assert!(done <= 12 * s.len(), "{:?}: {done}", &s[..8]);
+                assert!(done > 0 && done <= 12 * s.len(), "{:?}: {done}", &s[..8]);
             }
             let s = backticks(n);
             assert!(steps(&s) <= 12 * s.len(), "backticks: {}", steps(&s));
         }
         let distinct: String = (0..20_000).map(|i| format!("<t{i}>")).collect();
         assert_eq!(clean_prompt(&distinct).as_deref(), Some(distinct.as_str()));
+        let pastes = |n: usize| {
+            (0..n)
+                .map(|i| format!("<pasted_content id=\"{i}\">\n"))
+                .collect::<String>()
+        };
+        assert!(steps(&pastes(4_000)) <= 12 * pastes(4_000).len());
     }
 
     #[test]
@@ -479,6 +588,54 @@ mod tests {
     }
 
     #[test]
+    fn each_tag_is_quoted_for_what_follows_its_own_end() {
+        for (text, want) in [
+            (
+                "fix <div>\nthen <ul>\n<li>one",
+                "fix `<div>`\nthen <ul>\n<li>one",
+            ),
+            (
+                "fix <ul>\n<li>one\nthen <div> x",
+                "fix <ul>\n<li>one\nthen `<div>` x",
+            ),
+        ] {
+            assert_eq!(quote_lone_tags(text.into()), want);
+        }
+    }
+
+    #[test]
+    fn a_title_keeps_the_html_tag_the_prompt_is_about() {
+        for (prompt, title) in [
+            ("<div> is misaligned", "<div> is misaligned"),
+            (
+                "why is <span class=\"a\"> too wide",
+                "Why is <span class=\"a\"> too wide",
+            ),
+            ("<b>bold</b> is gone", "Bold is gone"),
+            ("a line <br> break", "A line break"),
+            ("<li>first", "First"),
+            ("fix <div>", "Fix <div>"),
+            ("fix <div>\nand more", "Fix <div>"),
+            (
+                "is <span>, or is it not, too wide",
+                "Is <span>, or is it not, too wide",
+            ),
+            ("the <ul>/<ol> mismatch", "The <ul>/<ol> mismatch"),
+            ("why \"<div>\" is wide", "Why \"<div>\" is wide"),
+            ("<p>\"Hello\" she said", "\"Hello\" she said"),
+            ("one<BR>\ntwo", "One"),
+            ("one <BR> two", "One two"),
+            ("a list:<ul>\n<li>one", "A list"),
+            ("a list: <ul>\n<li>one", "A list"),
+            ("text<p>/usr/bin x", "Text/usr/bin x"),
+            ("<ul>\n<li>one", "One"),
+            ("<ul><li>\none", "One"),
+        ] {
+            assert_eq!(title_from_prompt(prompt).as_deref(), Some(title));
+        }
+    }
+
+    #[test]
     fn strips_system_reminders_and_command_blocks() {
         let p = "<system-reminder>\nYou are in plan mode.\n</system-reminder>\nfix the login redirect loop";
         assert_eq!(
@@ -496,6 +653,26 @@ mod tests {
         assert_eq!(clean_prompt("Caveat: The messages below"), None);
         let env = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>";
         assert_eq!(clean_prompt(env), None);
+    }
+
+    #[test]
+    fn a_typed_prompt_written_inside_its_own_tags_is_kept() {
+        let paste = "<pasted_content id=\"1\">\na crash\n</pasted_content id=\"1\">";
+        for (p, text) in [
+            ("<task>fix the login</task>", Some("fix the login")),
+            ("<task><task>fix the login</task></task>", Some("fix the login")),
+            (
+                "<system-reminder>x</system-reminder>\n<task id=\"1\">\n<goal>fix the login</goal>\n</task>",
+                Some("fix the login"),
+            ),
+            (&format!("<task>fix the login</task>\n{paste}"), Some("fix the login")),
+            ("<context>a page</context> fix the login", Some("fix the login")),
+            ("<command-name>/x</command-name><command-args>fix</command-args>", None),
+            ("<system-reminder><b>x</b></system-reminder>", None),
+        ] {
+            assert_eq!(clean_typed(p).as_deref(), text, "{p}");
+        }
+        assert_eq!(clean_prompt("<skill><name>demo</name></skill>"), None);
     }
 
     #[test]
@@ -524,6 +701,20 @@ mod tests {
             Some("Align the header with the sidebar")
         );
         assert_eq!(title_from_prompt("[Image #1]"), None);
+        let paste = |lines: usize| {
+            let body = "the export button hides the totals\n".repeat(lines);
+            format!("<pasted_content id=\"7a\">\n{body}</pasted_content id=\"7a\">\n")
+        };
+        for lines in [1, 30] {
+            assert_eq!(
+                title_from_prompt(&format!("{}\nexplain this crash", paste(lines))).as_deref(),
+                Some("Explain this crash")
+            );
+            assert_eq!(
+                title_from_prompt(&paste(lines)).as_deref(),
+                Some("The export button hides the totals")
+            );
+        }
         assert_eq!(
             title_from_prompt("look at [the docs] please").as_deref(),
             Some("Look at [the docs] please")
