@@ -870,6 +870,7 @@ export const core = {
   'github.reviewOptions': 'Review options',
   'github.reviewAuto': 'Review, run commands without asking',
   'github.configTitle': 'This pull request changes agent files',
+  'github.configPartial': 'This repository starts too much code to follow, so the agent may load any of the files changed in #{n}. They can give it instructions, hooks, tools or permissions. Read them before you go on.',
   'github.configBody': 'The agent loads these files when it starts in the checkout of #{n}. They can give it instructions, hooks, tools or permissions. Read them before you go on.',
   'github.configDiff': 'See the changes on GitHub',
   'github.configCancel': 'Cancel',

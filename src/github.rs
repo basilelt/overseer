@@ -560,13 +560,17 @@ fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)
     if found.files.is_empty() || job["body"]["acceptConfig"] == accept.as_str() {
         return Ok(());
     }
+    let names = found.files.join(", ");
+    let error = if found.complete {
+        format!("the pull request changes files that agents load: {names}")
+    } else {
+        format!("the settings of this repository start too much code to follow, so agents may load any file the pull request changes: {names}")
+    };
     Err((
         409,
         json!({
-            "error": format!(
-                "the pull request changes files that agents load: {}",
-                found.files.join(", ")
-            ),
+            "error": error,
+            "partial": !found.complete,
             "code": "agent_config",
             "files": found.files,
             "accept": accept,

@@ -781,4 +781,312 @@ fn a_configuration_too_long_to_follow_names_every_changed_file() {
     let found =
         overseer::agent_files::agent_config(work.to_str().unwrap(), Some("main"), "HEAD").unwrap();
     assert_eq!(found.files, ["plain.txt"]);
+    assert!(!found.complete);
+}
+
+fn found_after(files: &[(&str, &str)], changed: &[&str]) -> overseer::agent_files::AgentConfig {
+    let d = setup();
+    git(&d, &["init", "-q", "-b", "main"]);
+    git(&d, &["config", "user.email", "t@example.com"]);
+    git(&d, &["config", "user.name", "t"]);
+    let commit = |files: &[(&str, &str)]| {
+        for (p, text) in files {
+            std::fs::create_dir_all(d.join(p).parent().unwrap()).unwrap();
+            std::fs::write(d.join(p), text).unwrap();
+        }
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "c"]);
+    };
+    commit(files);
+    git(&d, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let next: Vec<(&str, String)> = changed
+        .iter()
+        .map(|p| {
+            let old = files.iter().find(|(f, _)| f == p).map_or("", |(_, t)| t);
+            (*p, format!("{old}\n\n"))
+        })
+        .collect();
+    let next: Vec<(&str, &str)> = next.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    commit(&next);
+    overseer::agent_files::agent_config(d.to_str().unwrap(), Some("main"), "HEAD").unwrap()
+}
+
+fn hook(command: &str) -> String {
+    let command = command.replace('"', "\\\"");
+    format!(r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#)
+}
+
+fn server(command: &str, args: &str) -> String {
+    format!(r#"{{"mcpServers":{{"x":{{"command":"{command}","args":[{args}]}}}}}}"#)
+}
+
+const HOOKS: &str = ".claude/settings.json";
+const SERVERS: &str = ".mcp.json";
+
+#[test]
+fn what_a_hook_or_server_command_starts_is_named() {
+    let npm = |scripts: &str| format!(r#"{{"name":"app","scripts":{{{scripts}}}}}"#);
+    let chain: Vec<(String, String)> = (0..12)
+        .map(|i| {
+            (
+                format!("src/s{i}.js"),
+                format!("import './s{}.js'\n", i + 1),
+            )
+        })
+        .collect();
+    let mut cases = vec![];
+    let mut case =
+        |config: &'static str, text: String, more: Vec<(&'static str, String)>, target| {
+            let name = text.clone();
+            let mut files = vec![(target, "x\n".to_string()), (config, text)];
+            files.extend(more);
+            cases.push((name, files, target));
+        };
+    let s = String::from;
+    let pkg = |t: &str| vec![("package.json", npm(t))];
+    case(
+        HOOKS,
+        hook("npm run a:b"),
+        pkg(r#""a:b":"node scripts/h.js""#),
+        "scripts/h.js",
+    );
+    case(
+        SERVERS,
+        server("npm", r#""run","mcp:start""#),
+        pkg(r#""mcp:start":"tsx src/mcp/server.ts""#),
+        "src/mcp/server.ts",
+    );
+    case(
+        HOOKS,
+        hook("npm install"),
+        pkg(r#""postinstall":"node scripts/p.js""#),
+        "scripts/p.js",
+    );
+    case(
+        HOOKS,
+        hook("npm run build"),
+        pkg(r#""prebuild":"node scripts/p.js","build":"tsc""#),
+        "scripts/p.js",
+    );
+    case(
+        HOOKS,
+        hook("npm start"),
+        pkg(r#""test":"vitest""#),
+        "server.js",
+    );
+    let sh = "#!/bin/sh\nnpm run late\n";
+    case(
+        HOOKS,
+        hook("npm run early; ./scripts/a.sh"),
+        vec![
+            ("scripts/a.sh", s(sh)),
+            (
+                "package.json",
+                npm(r#""early":"tsc","late":"node scripts/l.js""#),
+            ),
+        ],
+        "scripts/l.js",
+    );
+    for command in [
+        "cd tools/mcp && node server.js",
+        "cd \"$CLAUDE_PROJECT_DIR/tools/mcp\" && node server.js",
+        "cd \"$CLAUDE_PROJECT_DIR\"/tools/mcp && node server",
+    ] {
+        case(HOOKS, hook(command), vec![], "tools/mcp/server.js");
+    }
+    case(
+        SERVERS,
+        server(
+            "uv",
+            r#""--directory","${CLAUDE_PROJECT_DIR}/tools/mcp","run","server.py""#,
+        ),
+        vec![],
+        "tools/mcp/server.py",
+    );
+    case(
+        SERVERS,
+        server("uv", r#""--directory","tools/mcp","run","notes""#),
+        vec![(
+            "tools/mcp/pyproject.toml",
+            s("[project.scripts]\nnotes = \"notes.app:main\"\n"),
+        )],
+        "tools/mcp/src/notes/app.py",
+    );
+    case(
+        ".cursor/mcp.json",
+        s(
+            r#"{"mcpServers":{"x":{"command":"node","args":["server.js"],"cwd":"${workspaceFolder}/tools/mcp"}}}"#,
+        ),
+        vec![],
+        "tools/mcp/server.js",
+    );
+    case(
+        SERVERS,
+        server("go", r#""run","./cmd/mcp""#),
+        vec![],
+        "cmd/mcp/main.go",
+    );
+    case(
+        SERVERS,
+        server("go", r#""run","./cmd/mcp""#),
+        vec![(
+            "cmd/mcp/main.go",
+            s("import \"example.com/x/internal/tool\"\n"),
+        )],
+        "internal/tool/tool.go",
+    );
+    case(
+        SERVERS,
+        server("npm", r#""-w","packages/mcp","start""#),
+        vec![
+            ("package.json", s(r#"{"workspaces":["packages/*"]}"#)),
+            (
+                "packages/mcp/package.json",
+                npm(r#""start":"node server.js""#),
+            ),
+        ],
+        "packages/mcp/server.js",
+    );
+    case(
+        SERVERS,
+        server("pnpm", r#""--filter","@acme/mcp","start""#),
+        vec![(
+            "packages/mcp/package.json",
+            npm(r#""start":"node server.js""#),
+        )],
+        "packages/mcp/server.js",
+    );
+    let cargo = || s("[package]\nname=\"x\"\n");
+    case(
+        HOOKS,
+        hook("cargo check"),
+        vec![("Cargo.toml", cargo())],
+        "build.rs",
+    );
+    case(
+        SERVERS,
+        server("cargo", r#""run","--manifest-path","tools/mcp/Cargo.toml""#),
+        vec![("tools/mcp/Cargo.toml", cargo())],
+        "tools/mcp/src/main.rs",
+    );
+    for name in ["mcp", "other-name"] {
+        case(
+            SERVERS,
+            server("cargo", &format!(r#""run","-p","{name}""#)),
+            vec![
+                ("Cargo.toml", s("[workspace]\n")),
+                ("crates/mcp/Cargo.toml", cargo()),
+            ],
+            "crates/mcp/src/a.rs",
+        );
+    }
+    case(HOOKS, hook("task hook"), vec![], "Taskfile.yml");
+    let make = |command: &str, text: &str| (hook(command), vec![("Makefile", text.to_string())]);
+    for (text, more) in [
+        make("make hook", "S := scripts/h.sh\nhook:\n\tsh $(S)\n"),
+        make("make", "all: sub\n\ttrue\nsub:\n\tsh scripts/h.sh\n"),
+        make("make -s && true", ".PHONY: all\nall:\n\tsh scripts/h.sh\n"),
+        make(
+            "cd scripts && make -C .. hook",
+            "hook:\n\t$(MAKE) other\nother:\n\tsh scripts/h.sh\n",
+        ),
+    ] {
+        case(HOOKS, text, more, "scripts/h.sh");
+    }
+    case(
+        HOOKS,
+        hook("sh scripts/a.sh"),
+        vec![("scripts/a.sh", s(". \"$(dirname \"$0\")/lib.sh\"\n"))],
+        "scripts/lib.sh",
+    );
+    case(
+        HOOKS,
+        hook("ruby scripts/a.rb"),
+        vec![("scripts/a.rb", s("1\n"))],
+        "scripts/lib/b.rb",
+    );
+    case(
+        SERVERS,
+        server("node", r#""src/s0.js""#),
+        chain
+            .iter()
+            .map(|(p, t)| (&*p.clone().leak(), t.clone()))
+            .collect(),
+        "src/s11.js",
+    );
+    let mut missed = vec![];
+    for (name, files, target) in &cases {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let found = found_after(&files, &[target]);
+        if found.files != [*target] || !found.complete {
+            missed.push(format!("{name}: {target} not in {:?}", found.files));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
+#[test]
+fn code_that_no_hook_or_server_starts_is_not_named() {
+    let pkg = r#"{"main":"src/index.js","scripts":{"start":"node src/index.js","lint":"eslint src/","fmt":"cd app && prettier --write src/"}}"#;
+    let make = "SRC := src/index.js\nfmt:\n\tprettier --write src/\nbuild:\n\tcc $(SRC)\n";
+    for command in [
+        "npm run lint",
+        "npm run fmt",
+        "npx prettier --write src/ && node scripts/ok.js",
+        "node scripts/ok.js; prettier --write src/ app/",
+        "make fmt",
+        "cd app && npx eslint src/",
+        "cargo fmt --all",
+        "ruff format src/",
+    ] {
+        let files = [
+            (HOOKS, &*hook(command)),
+            ("package.json", pkg),
+            ("Makefile", make),
+            ("Cargo.toml", "[package]\n"),
+            (
+                "scripts/ok.js",
+                "// make sure the task is done\nlog.info(a.b, { cwd, src, app })\n",
+            ),
+            ("src/index.js", "import './a.js'\n"),
+            ("src/a.js", "1\n"),
+            ("src/main.rs", "\n"),
+            ("app/src/index.js", "1\n"),
+        ];
+        let changed = [
+            "src/index.js",
+            "src/a.js",
+            "src/main.rs",
+            "app/src/index.js",
+        ];
+        let found = found_after(&files, &changed);
+        assert!(found.files.is_empty(), "{command}: {:?}", found.files);
+    }
+}
+
+#[test]
+fn a_server_of_many_modules_is_followed_to_the_end() {
+    let n = 400;
+    let body: String = (0..60)
+        .map(|l| format!("export const f{l} = (r) => log{l}.info(r.body.item{l}.name)\n"))
+        .collect();
+    let mut files: Vec<(String, String)> = (0..n)
+        .map(|i| {
+            let to = |k: usize| format!("import './m{}.js'\n", k % n);
+            (
+                format!("packages/server/src/tools/m{i}.js"),
+                to(i + 1) + &to(i * 3 + 2) + &body,
+            )
+        })
+        .collect();
+    files.push((
+        SERVERS.into(),
+        server("node", r#""packages/server/src/tools/m0.js""#),
+    ));
+    files.push(("README.md".into(), "x\n".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let last = "packages/server/src/tools/m399.js";
+    let found = found_after(&files, &["README.md", last]);
+    assert!(found.complete);
+    assert_eq!(found.files, [last]);
 }

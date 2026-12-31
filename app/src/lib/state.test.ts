@@ -925,9 +925,9 @@ describe('daemon events', () => {
     const host = hostKey(app.conn.target);
     asked.set('o/r#5', { pr, autoApprove: true, host });
     app.onEvent(event('review.failed', data));
-    await vi.waitFor(() => expect(review.ask).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], accept: 'abc', host }));
+    await vi.waitFor(() => expect(review.of(host)).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], partial: false, accept: 'abc', host }));
     expect(center.entries).toHaveLength(1);
-    review.ask = null;
+    review.clear();
   });
 
   it('names a failed review by its title when it has no PR number', async () => {

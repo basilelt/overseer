@@ -19,7 +19,7 @@ const click = (label: string) => {
 beforeEach(() => {
   request = vi.fn();
   app.client = { request } as never;
-  review.ask = ask;
+  review.ask(ask);
   made = mount(ConfigDialog, { target: document.body, props: { ask } });
   flushSync();
 });
@@ -27,7 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount(made);
   app.client = client;
-  review.ask = null;
+  review.clear();
   document.body.innerHTML = '';
   vi.restoreAllMocks();
 });
@@ -36,13 +36,21 @@ describe('agent files of a pull request', () => {
   it('names the files and starts nothing on Cancel', () => {
     expect([...document.querySelectorAll('li')].map((l) => l.textContent)).toEqual(ask.files);
     click('Cancel');
-    expect(review.ask).toBeNull();
+    expect(review.of(ask.host)).toBeNull();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('says when the list is every changed file because not everything could be followed', () => {
+    expect(document.body.textContent).toContain('The agent loads these files');
+    unmount(made);
+    made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, partial: true } } });
+    flushSync();
+    expect(document.body.textContent).toContain('too much code to follow');
   });
 
   it('closes on Escape without starting anything', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
-    expect(review.ask).toBeNull();
+    expect(review.of(ask.host)).toBeNull();
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -50,7 +58,7 @@ describe('agent files of a pull request', () => {
     const start = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start the review')!;
     start.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
     flushSync();
-    expect(review.ask).not.toBeNull();
+    expect(review.of(ask.host)).not.toBeNull();
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -58,7 +66,7 @@ describe('agent files of a pull request', () => {
     const notify = vi.spyOn(app, 'notify').mockImplementation(() => {});
     request.mockRejectedValue(new DaemonError(502, 'no network', { error: 'no network' }));
     click('Start the review');
-    expect(review.ask).toBeNull();
+    expect(review.of(ask.host)).toBeNull();
     expect(request.mock.calls[0][2]).toMatchObject({ acceptConfig: 'abc', autoApprove: true });
     await vi.waitFor(() => expect(notify).toHaveBeenCalledWith('Could not start the review: no network', 'error'));
   });

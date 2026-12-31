@@ -11,7 +11,7 @@
 
   let { ask }: { ask: ConfigAsk } = $props();
 
-  const close = () => (review.ask = null);
+  const close = () => review.done(ask);
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape') return;
@@ -34,7 +34,7 @@
 <svelte:window onkeydowncapture={onkeydown} />
 
 <Modal title={gt('configTitle')} onclose={close} width={520}>
-  <p class="muted">{gt('configBody', { n: ask.pr.number })}</p>
+  <p class="muted">{gt(ask.partial ? 'configPartial' : 'configBody', { n: ask.pr.number })}</p>
   <ul class="mono">
     {#each ask.files as f (f)}<li>{f}</li>{/each}
   </ul>

@@ -18,6 +18,7 @@
   const organizeDialog = () => import('./OrganizeDialog.svelte');
   const planReview = () => import('./PlanReview.svelte');
   const pickUp = () => import('./PickUp.svelte');
+  const reviewAsk = $derived(prReview.of(hostKey(app.conn.target)));
   const reviewConfig = () => import('../github/ConfigDialog.svelte');
   const recordSetup = () => import('../record/RecordSetup.svelte');
   const recordPill = () => import('../record/RecordPill.svelte');
@@ -73,8 +74,8 @@
 {:else if rec.phase === 'recording'}
   {#await recordPill() then { default: RecordPill }}<RecordPill />{/await}
 {/if}
-{#if prReview.ask && prReview.ask.host === hostKey(app.conn.target)}
-  {#await reviewConfig() then { default: ConfigDialog }}<ConfigDialog ask={prReview.ask} />{/await}
+{#if reviewAsk}
+  {#await reviewConfig() then { default: ConfigDialog }}<ConfigDialog ask={reviewAsk} />{/await}
 {/if}
 {#if feedback.open}
   {#await feedbackSheet() then { default: FeedbackSheet }}{#key feedback.prefill}<FeedbackSheet />{/key}{/await}

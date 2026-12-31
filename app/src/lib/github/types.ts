@@ -37,6 +37,7 @@ export interface StartedReview {
 export interface ConfigAsk {
   pr: ReviewRequest;
   files: string[];
+  partial?: boolean;
   accept: string;
   autoApprove: boolean;
   host: string;
