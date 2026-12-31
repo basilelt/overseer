@@ -1277,7 +1277,10 @@ fn submit(ctx: &Ctx, b: &Value) -> Res<Value> {
             .as_ref()
             .filter(|t| t.status == crate::status::IN_TESTING)
         {
-            let _ = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
+            let back = crate::tasks::review(ctx, &t.id, &json!({"action": "reject"}));
+            if let Err((409, e)) = back {
+                return Err((409, e));
+            }
         }
     }
     if items.is_empty() && body.is_none() {
