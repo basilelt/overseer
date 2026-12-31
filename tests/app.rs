@@ -2230,7 +2230,7 @@ fn agents_are_detected_and_launched_from_the_table() {
         ids,
         [
             "claude", "codex", "gemini", "agy", "opencode", "amp", "copilot", "cursor", "vibe",
-            "shell"
+            "pi", "maki", "shell"
         ]
     );
     let get = |id: &str| {
@@ -2419,8 +2419,9 @@ fn agent_auto_approval_settings_persist_and_control_new_term_argv() {
     let default = app.ok("GET", "/v1/agents/settings", Value::Null);
     assert_eq!(default["autoApprove"]["claude"], true);
     assert_eq!(default["autoApprove"]["codex"], true);
-    assert_eq!(default["autoApprove"].as_object().unwrap().len(), 8);
+    assert_eq!(default["autoApprove"].as_object().unwrap().len(), 9);
     assert_eq!(default["autoApprove"]["vibe"], true);
+    assert!(default["autoApprove"]["pi"].is_null());
 
     let disabled = app.ok(
         "PUT",

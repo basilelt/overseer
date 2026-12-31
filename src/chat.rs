@@ -1862,7 +1862,7 @@ fn refresh(chat: &mut Chat, path: &Path) -> Option<bool> {
     }
     // Maki writes its file again when the user goes back or compacts, which can leave it longer.
     let file = match chat.kind {
-        Some(Transcript::Maki) => crate::follow::file_id(&std::fs::metadata(path).ok()?),
+        Some(Transcript::Maki) => crate::follow::file_id(path),
         _ => 0,
     };
     let mut reset = false;

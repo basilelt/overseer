@@ -64,7 +64,7 @@ fn open(path: &Path) -> Option<(File, Id)> {
 }
 
 #[cfg(unix)]
-fn look(path: &Path) -> Option<(Id, u64)> {
+pub(crate) fn look(path: &Path) -> Option<(Id, u64)> {
     std::fs::metadata(path).ok().map(described)
 }
 
@@ -80,7 +80,7 @@ fn described(m: std::fs::Metadata) -> (Id, u64) {
 }
 
 #[cfg(windows)]
-fn look(path: &Path) -> Option<(Id, u64)> {
+pub(crate) fn look(path: &Path) -> Option<(Id, u64)> {
     identify(&File::open(path).ok()?)
 }
 

@@ -251,7 +251,7 @@ fn with_state<R>(agent: &str, path: &Path, f: impl FnOnce(&State) -> R) -> Optio
         .entry(path.to_path_buf())
         .or_insert_with(|| (0, State::default()));
     let id = match kind {
-        Some(Transcript::Maki) => crate::follow::file_id(&file.metadata().ok()?),
+        Some(Transcript::Maki) => crate::follow::file_id(path),
         _ => 0,
     };
     if len < slot.0 || id != slot.1.file {

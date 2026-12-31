@@ -2068,6 +2068,13 @@ elsewhere:
   command = "/path/to/overseer"
   args = ["mcp"]
   ```
+- Pi: `pi mcp add overseer --exposure direct -- /path/to/overseer mcp`.
+- Maki, in `~/.config/maki/mcp.toml`:
+
+  ```toml
+  [mcp.overseer]
+  command = ["/path/to/overseer", "mcp"]
+  ```
 
 Set `OVERSEER_STATE_DIR` in the server's `env` when the daemon does not use the default state
 dir.

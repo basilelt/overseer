@@ -399,13 +399,11 @@ mod tests {
         );
         std::fs::rename(&new, &p).unwrap();
         let v = see("maki", &p, Cursor::After(at));
-        if cfg!(unix) {
-            assert_eq!(v["reset"], true);
-            assert_eq!(
-                shown(&v),
-                ["notice Context compacted", "user two", "todos 1"]
-            );
-        }
+        assert_eq!(v["reset"], true);
+        assert_eq!(
+            shown(&v),
+            ["notice Context compacted", "user two", "todos 1"]
+        );
         let _ = std::fs::remove_dir_all(d);
     }
 

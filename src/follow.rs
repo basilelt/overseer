@@ -23,14 +23,9 @@ struct Slot<T> {
 /// Session files read once, then only where they grew.
 pub struct Follow<T>(Mutex<Option<HashMap<PathBuf, Slot<T>>>>);
 
-#[cfg(unix)]
-pub fn file_id(m: &std::fs::Metadata) -> u64 {
-    std::os::unix::fs::MetadataExt::ino(m)
-}
-
-#[cfg(not(unix))]
-pub fn file_id(_: &std::fs::Metadata) -> u64 {
-    0
+/// What tells a file from another one that took its name.
+pub fn file_id(path: &Path) -> u64 {
+    crate::extlog::look(path).map_or(0, |((_, id), _)| id)
 }
 
 fn feed<T: Digest>(f: &mut std::fs::File, from: u64, to: u64, kept: &mut T) -> Option<u64> {
@@ -51,13 +46,15 @@ impl<T: Digest> Follow<T> {
     }
 
     pub fn read(&self, path: &Path, m: &std::fs::Metadata, mtime: i64) -> Option<T> {
-        let (file, len) = (file_id(m), m.len());
+        let len = m.len();
         let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let map = g.get_or_insert_with(HashMap::new);
-        let known = map.get(path).filter(|s| s.file == file && s.len <= len);
+        let known = map.get(path);
         if let Some(s) = known.filter(|s| s.len == len && s.mtime == mtime) {
             return Some(s.kept.clone());
         }
+        let file = file_id(path);
+        let known = known.filter(|s| s.file == file && s.len <= len);
         let (mut offset, mut kept) =
             known.map_or((0, T::default()), |s| (s.offset, s.kept.clone()));
         let mut f = std::fs::File::open(path).ok()?;
@@ -126,9 +123,7 @@ mod tests {
         assert_eq!(read(&f, &p), [1, 2, 4]);
         std::fs::write(d.join("b"), "cccccc\ncccccc\n").unwrap();
         std::fs::rename(d.join("b"), &p).unwrap();
-        if cfg!(unix) {
-            assert_eq!(read(&f, &p), [6, 6]);
-        }
+        assert_eq!(read(&f, &p), [6, 6]);
         std::fs::write(&p, "d\n").unwrap();
         assert_eq!(read(&f, &p), [1]);
         f.retain(&d, |_| false);
