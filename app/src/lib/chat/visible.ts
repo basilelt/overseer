@@ -10,6 +10,9 @@ const PICTURE = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f\u20e3]/u;
 /** Scripts written without spaces, where a zero width space tells the words apart. */
 const WRAPS = /(?!\u200b)[\p{Script=Khmer}\p{Script=Thai}\p{Script=Lao}\p{Script=Myanmar}\p{Script=Tibetan}]/u;
 const BRAILLE = /[\u2801-\u28ff]/;
+const TAG = /<[^>]*>/;
+/** A row of blank cells alone, in a comment or in a frame: nothing there can be a name or an argument. */
+const EMPTY_ROW = /^\s*(?:#|[\u2500-\u257f\u2800])[\s\u2500-\u257f\u2800]*$/;
 const VARIES = /(?![\u0000-\u00a8\u00aa-\u00ad\u00af-\u00ff])[\p{S}\u{1d400}-\u{1d7ff}\p{Emoji}\p{Script=Han}\p{Script=Myanmar}\p{Script=Phags_Pa}\p{Script=Manichaean}\p{Script=Egyptian_Hieroglyphs}\p{Script=Khitan_Small_Script}\u2010-\u205e\u2100-\u214f\u3000-\u303f\uff01-\uff5e]/u;
 
 const next = (s: string, at: number): string => (at < s.length ? String.fromCodePoint(s.codePointAt(at)!) : '');
@@ -20,7 +23,7 @@ function charBefore(s: string, at: number): string {
 }
 
 /** Joiners, variants and vowel separators are part of emoji and of some scripts: only where neither expects them are they out of place. */
-function expected(s: string, c: string, at: number): boolean {
+function expected(s: string, c: string, at: number, emptyRow: (at: number) => boolean): boolean {
   if (c.startsWith(FLAG)) return true;
   const before = charBefore(s, at);
   const after = next(s, at + c.length);
@@ -28,19 +31,41 @@ function expected(s: string, c: string, at: number): boolean {
   if (VARIANT.test(c)) return after === '\u20e3' || VARIES.test(before);
   if (/[\u180b-\u180f]/.test(c)) return /[\u1820-\u18aa]/.test(before);
   if (c === '\u200b') return WRAPS.test(before) && !/\w/.test(after);
-  if (c.startsWith('\u2800')) return BRAILLE.test(before) || BRAILLE.test(after) || (/^\n?$/.test(before) && /^[\r\n]?$/.test(after));
+  if (c.startsWith('\u2800')) return BRAILLE.test(before) || BRAILLE.test(after) || emptyRow(at);
   if (c === '\u{16fe4}') return /\p{Script=Khitan_Small_Script}/u.test(before);
   if (c >= '\u{13430}' && c <= '\u{1343f}') return /\p{Script=Egyptian_Hieroglyphs}/u.test(before) || /\p{Script=Egyptian_Hieroglyphs}/u.test(after);
   if (c === '\u034f') return /[\u0591-\u05c7]/.test(before);
   return false;
 }
 
-const swap = (s: string, as: (c: string) => string): string => s.replace(UNSEEN, (c, at: number) => (expected(s, c, at) ? c : [...c].map(as).join('')));
+/** Whether the line around a blank braille cell is a row of a drawing; `test` runs once per line. */
+function rows(s: string, test: (line: string) => boolean): (at: number) => boolean {
+  let end = -1;
+  let row = false;
+  return (at) => {
+    if (at < end) return row;
+    end = s.indexOf('\n', at);
+    if (end < 0) end = s.length;
+    return (row = test(s.slice(s.lastIndexOf('\n', at) + 1, end)));
+  };
+}
+
+function swap(s: string, as: (c: string) => string, row: (line: string) => boolean): string {
+  const emptyRow = rows(s, row);
+  return s.replace(UNSEEN, (c, at: number) => (expected(s, c, at, emptyRow) ? c : [...c].map(as).join('')));
+}
 
 /** Spells out the characters that would not show, or would reorder the text around them. */
-export const visible = (s: string): string => swap(s, code);
+export function visible(s: string): string {
+  const drawing = s.includes('\u2800') && BRAILLE.test(s);
+  return swap(s, code, (line) => drawing && /^\u2800+\r?$/.test(line));
+}
 
 export const hidden = (s: string): boolean => visible(s) !== s;
 
-/** The same for escaped or highlighted HTML, as marks that stand out from the text of the file. */
-export const visibleHtml = (html: string): string => swap(html, (c) => `<span class="unseen">${code(c)}</span>`);
+/**
+ * The same for escaped or highlighted HTML, as marks that stand out from the text of the file. It gets one line at a time,
+ * so it cannot tell whether other rows of the drawing follow.
+ */
+export const visibleHtml = (html: string): string =>
+  swap(html, (c) => `<span class="unseen">${code(c)}</span>`, (line) => EMPTY_ROW.test(line.split(TAG).join('')));
