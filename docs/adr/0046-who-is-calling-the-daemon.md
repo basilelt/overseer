@@ -27,8 +27,8 @@ apps would not send it. The process tree needs none of that: no client changes, 
 mix in either order, and running agents are recognised right after a hot upgrade.
 
 ## Consequences
-- This keeps an agent to its own work when it uses the daemon. It is not a sandbox: an agent runs as the same OS user, so it can read the user's files (the board's
-  token included), and a process it fully detaches (`setsid`, a service manager, an existing tmux
+- This keeps an agent to its own work when it uses the daemon. It is not a sandbox: an agent runs as
+  the same OS user, so it can read the user's files (the board's token included), and a process it fully detaches (`setsid`, a service manager, an existing tmux
   server, a container) is no longer below its terminal. Use the agent's own sandbox for that.
 - A session the user starts by hand, without a task, is the user.
 - A command the user runs from inside a task's agent (`!overseer ...`) counts as the agent.
