@@ -313,7 +313,9 @@ fn an_existing_checkout_follows_the_pull_request_or_says_why_not() {
         git(&src, &["commit", "-q", "-m", file]);
         let spec = "+HEAD:refs/pull/7/head";
         git(&src, &["push", "-q", bare.to_str().unwrap(), spec]);
-        git(&src, &["rev-parse", "HEAD"])
+        let sha = git(&src, &["rev-parse", "HEAD"]);
+        std::fs::write(d.join("now"), &sha).unwrap();
+        sha
     };
     std::fs::write(d.join("now"), &first).unwrap();
     let p = prepare(Some(&first)).unwrap();
@@ -321,7 +323,6 @@ fn an_existing_checkout_follows_the_pull_request_or_says_why_not() {
     let at = || git(&wt, &["rev-parse", "HEAD"]);
 
     let forced = push("forced.txt", "main");
-    std::fs::write(d.join("now"), &forced).unwrap();
     prepare(Some(&first)).unwrap();
     assert_eq!(at(), forced);
 
@@ -329,6 +330,9 @@ fn an_existing_checkout_follows_the_pull_request_or_says_why_not() {
     std::fs::write(d.join("now"), &wrong).unwrap();
     let e = prepare(Some(&wrong)).err().unwrap();
     assert!(e.0 == 409 && e.1.contains("does not have"), "{e:?}");
+    let e = prepare(None).err().unwrap();
+    assert!(e.0 == 409 && e.1.contains("does not have"), "{e:?}");
+    std::fs::write(d.join("now"), &forced).unwrap();
 
     std::fs::write(wt.join("notes.txt"), "mine\n").unwrap();
     std::fs::write(wt.join("a.txt"), "mine\n").unwrap();
@@ -634,11 +638,12 @@ fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
         "shared/foo/SKILL.md",
         "policy/rules.md",
         "tools/server/index.js",
+        "tools/server/util.js",
         "guides/a.md",
         "lib/helper.ts",
         "win/check.ps1",
     ];
-    for p in reached.iter().chain(&["src/a.ts", "tools/server/util.js"]) {
+    for p in reached.iter().chain(&["src/a.ts"]) {
         write(p, "one\n");
     }
     commit();
@@ -657,9 +662,7 @@ fn agent_files_are_followed_through_links_folders_globs_and_other_spellings() {
     for p in reached {
         assert_eq!(found(p), [p], "{p}");
     }
-    for p in ["src/a.ts", "tools/server/util.js"] {
-        assert!(found(p).is_empty(), "{p}");
-    }
+    assert!(found("src/a.ts").is_empty());
 }
 
 #[test]

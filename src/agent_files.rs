@@ -7,8 +7,33 @@ const LIMIT: Duration = Duration::from_secs(120);
 const MAX_LINKS: usize = 40;
 const MAX_TEXT: u64 = 1 << 20;
 const MAX_BATCH: u64 = 16 << 20;
+const MAX_BASES: usize = 64;
+const MAX_TOKENS: usize = 4096;
 const MAX_HOPS: usize = 5;
 const SCRIPTS: [&str; 8] = ["ts", "js", "mts", "mjs", "cts", "cjs", "tsx", "jsx"];
+const PROSE: [&str; 3] = ["md", "mdc", "txt"];
+const DATA: [&str; 9] = [
+    "json", "jsonc", "toml", "yaml", "yml", "png", "svg", "lock", "env",
+];
+type Runner = (&'static [&'static str], &'static [&'static str]);
+const RUNNERS: &[Runner] = &[
+    (
+        &["npm", "pnpm", "yarn", "bun", "npx", "bunx"],
+        &["package.json"],
+    ),
+    (&["make"], &["Makefile", "makefile", "GNUmakefile"]),
+    (&["just"], &["justfile", "Justfile", ".justfile"]),
+    (&["task"], &["Taskfile.yml", "Taskfile.yaml"]),
+    (
+        &["uv", "uvx", "poetry"],
+        &["pyproject.toml", "uv.lock", "poetry.lock"],
+    ),
+    (&["deno"], &["deno.json", "deno.jsonc"]),
+    (
+        &["cargo"],
+        &["Cargo.toml", "build.rs", "src/main.rs", "src/lib.rs"],
+    ),
+];
 const ENTRIES: [&str; 5] = ["index", "main", "mod", "__main__", "__init__"];
 
 #[derive(Debug, PartialEq)]
@@ -84,6 +109,41 @@ fn names(wt: &str, args: &[&str]) -> Res<Vec<String>> {
     let out = git(wt, args, LIMIT)?;
     let names = out.split('\0').filter(|p| !p.is_empty());
     Ok(names.map(String::from).collect())
+}
+
+fn parents(file: &str) -> Vec<&str> {
+    let (mut dirs, mut dir) = (vec![], file);
+    while let Some((d, _)) = dir.rsplit_once('/') {
+        dirs.push(d);
+        dir = d;
+    }
+    dirs
+}
+
+fn ext(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    ext.to_ascii_lowercase()
+}
+
+// `Bash(npm run test:*)` allows a command, it does not run one.
+fn without_rules(text: &str) -> String {
+    let rules = [
+        "Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "Skill",
+    ];
+    rules
+        .iter()
+        .fold(text.to_string(), |t, r| without_rule(&t, r))
+}
+
+fn without_rule(text: &str, rule: &str) -> String {
+    let open = format!("\"{rule}(");
+    let mut parts = text.split(&open);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        out.push_str(p.split_once(")\"").map_or("", |(_, rest)| rest));
+    }
+    out
 }
 
 fn is_config(path: &str) -> bool {
@@ -182,19 +242,103 @@ impl Tree {
         self.files.contains_key(path) || self.modules.contains(path)
     }
 
+    // What a config can start: the folders it names, the programs in them and their folders.
+    fn started_in(&self, file: &str, text: &str) -> (HashSet<String>, HashSet<String>) {
+        let (mut dirs, mut named) = (HashSet::new(), HashSet::new());
+        if PROSE.contains(&ext(file).as_str()) || file.ends_with("package.json") {
+            return (dirs, named);
+        }
+        let above = || parents(file).into_iter().chain([""]);
+        let word = |c: char| c.is_alphanumeric() || "_-./@+*".contains(c);
+        let slashes = text.replace("\\\\", "/").replace('\\', "/");
+        let text = without_rules(&slashes);
+        let tokens: HashSet<&str> = text
+            .split(|c| !word(c))
+            .filter(|t| !t.is_empty() && !t.starts_with("//") && !t.contains('*'))
+            .collect();
+        let mut bases = HashSet::new();
+        for token in &tokens {
+            let mut tail = Some(*token);
+            while let Some(t) = tail {
+                for d in above() {
+                    let (_, Some(end)) = self.resolve(&format!("{d}/{t}")) else {
+                        continue;
+                    };
+                    if self.exists(&end) {
+                        named.insert(end);
+                    } else if !end.is_empty() && self.under(&end).next().is_some() {
+                        if token.contains('/') {
+                            dirs.insert(end.clone());
+                        }
+                        bases.insert(end);
+                    }
+                }
+                tail = t.split_once('/').map(|(_, rest)| rest);
+            }
+        }
+        for d in bases.iter().take(MAX_BASES) {
+            for token in tokens.iter().take(MAX_TOKENS) {
+                self.at(&format!("{d}/{token}"), true, &mut named);
+            }
+        }
+        for p in &named {
+            let (_, Some(end)) = self.resolve(p) else {
+                continue;
+            };
+            let kind = ext(&end);
+            let kind = kind.as_str();
+            if PROSE.contains(&kind) || DATA.contains(&kind) || SCRIPTS.contains(&kind) {
+                continue;
+            }
+            dirs.extend(end.rsplit_once('/').map(|(d, _)| d.to_string()));
+        }
+        for (tools, files) in RUNNERS {
+            if tools.iter().any(|t| tokens.contains(t)) {
+                for (d, f) in above().flat_map(|d| files.iter().map(move |f| (d, f))) {
+                    self.at(&format!("{d}/{f}"), false, &mut named);
+                }
+            }
+        }
+        (dirs, named)
+    }
+
+    fn python_imports(&self, file: &str, text: &str, out: &mut HashSet<String>) {
+        let here = file.rsplit_once('/').map_or("", |(d, _)| d);
+        for line in text.lines().map(str::trim_start) {
+            let (from, names) = match line.split_once(' ') {
+                Some(("import", names)) => ("", names),
+                Some(("from", rest)) => rest.split_once(" import ").unwrap_or((rest, "")),
+                _ => continue,
+            };
+            let up = from.chars().take_while(|c| *c == '.').count();
+            let base = from[up..].trim().replace('.', "/");
+            let mut paths = vec![base.clone()];
+            for n in names.split([',', '(', ')', ';', '#']) {
+                let n = n.split_whitespace().next().unwrap_or_default();
+                paths.push(format!("{base}/{}", n.replace('.', "/")));
+            }
+            let above = "../".repeat(up.saturating_sub(1));
+            for p in paths {
+                let p = p.trim_matches('/');
+                if p.is_empty() {
+                    continue;
+                }
+                for d in [format!("{here}/{above}"), String::new()] {
+                    self.at(&format!("{d}/{p}.py"), false, out);
+                    self.at(&format!("{d}/{p}"), false, out);
+                }
+            }
+        }
+    }
+
     fn named_in(&self, file: &str, text: &str) -> HashSet<String> {
         let lower = file.to_ascii_lowercase();
         let name = lower.rsplit('/').next().unwrap_or_default();
         let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
         let prose = matches!(ext, "md" | "mdc");
-        let script = SCRIPTS.contains(&ext);
+        let script = !prose;
         let lists = name.starts_with("opencode.json");
-        let mut dirs = vec![];
-        let mut dir = file;
-        while let Some((d, _)) = dir.rsplit_once('/') {
-            dirs.push(d);
-            dir = d;
-        }
+        let dirs = parents(file);
         let word = |c: char| c.is_alphanumeric() || "_-./@+*".contains(c);
         let slashes = text.replace("\\\\", "/").replace('\\', "/");
         let texts = [text, &slashes];
@@ -232,6 +376,9 @@ impl Tree {
                 }
                 tail = t.split_once('/').map(|(_, rest)| rest);
             }
+        }
+        if ext == "py" {
+            self.python_imports(file, text, &mut out);
         }
         out
     }
@@ -271,6 +418,7 @@ impl Tree {
 struct Reached {
     seen: HashSet<String>,
     dirs: HashSet<String>,
+    started: HashSet<String>,
 }
 
 impl Reached {
@@ -296,14 +444,10 @@ impl Reached {
         new
     }
 
-    fn holds(&self, path: &str) -> bool {
-        let mut dir = path;
-        self.seen.contains(path)
-            || std::iter::from_fn(|| {
-                dir = dir.rsplit_once('/')?.0;
-                Some(dir)
-            })
-            .any(|d| self.dirs.contains(d))
+    fn holds(&self, tree: &Tree, path: &str) -> bool {
+        let here = tree.exists(path) || tree.links.contains_key(path);
+        let around = |d: &&str| self.dirs.contains(*d) || (here && self.started.contains(*d));
+        self.seen.contains(path) || parents(path).iter().any(around)
     }
 }
 
@@ -330,7 +474,10 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         let mut next = vec![];
         for f in &now {
             let text = tree.files.get(f).and_then(|sha| texts.get(sha));
-            for named in tree.named_in(f, text.map_or("", String::as_str)) {
+            let text = text.map_or("", String::as_str);
+            let (dirs, started) = tree.started_in(f, text);
+            reached.started.extend(dirs);
+            for named in tree.named_in(f, text).into_iter().chain(started) {
                 next.extend(reached.add(&tree, &named));
             }
         }
@@ -345,7 +492,7 @@ pub fn agent_config(wt: &str, base: Option<&str>, at: &str) -> Res<AgentConfig> 
         match names(wt, &["diff", "--name-only", "--no-renames", "-z", &range]) {
             Ok(changed) => changed
                 .into_iter()
-                .filter(|p| is_config(p) || reached.holds(p))
+                .filter(|p| is_config(p) || reached.holds(&tree, p))
                 .collect(),
             Err(_) => reached.seen.into_iter().collect(),
         };
@@ -427,7 +574,21 @@ mod tests {
         );
         assert!(named(".opencode/plugin/p.ts", "from \"../../lib/helper\"")
             .contains(&"lib/helper.ts".to_string()));
+        assert_eq!(
+            named(".mcp.json", "node ./tools/server/util"),
+            ["tools/server/util.js"]
+        );
         assert!(named("CLAUDE.md", "see lib/helper.ts").is_empty());
         assert!(named(".claude/s.json", "Edit(lib/**) Edit(tools/**)").is_empty());
+    }
+
+    #[test]
+    fn a_permission_rule_starts_nothing() {
+        let t = tree(&["lib/a.py", "lib/b.py", "package.json", "docs/x.md"], &[]);
+        let allow = r#"{"allow":["Bash(npm run test:*)","Bash(python3 lib/a.py)","Read(./lib/b.py)","Edit(docs/**)"]}"#;
+        let (dirs, named) = t.started_in(".claude/settings.json", allow);
+        assert!(dirs.is_empty() && named.is_empty(), "{dirs:?} {named:?}");
+        let (dirs, _) = t.started_in(".claude/settings.json", r#"{"command":"python3 lib/a.py"}"#);
+        assert_eq!(dirs, HashSet::from(["lib".to_string()]));
     }
 }

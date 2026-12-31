@@ -219,6 +219,9 @@ pub fn launch(
     if auto_approve {
         flags.extend(crate::agents::auto_approve_flags(agent.id, extra));
     }
+    if !auto_approve {
+        crate::lifecycle::will_ask(&ctx.state_dir, &cwd);
+    }
     let term = crate::term::spawn(crate::term::Spec {
         cwd,
         shown,

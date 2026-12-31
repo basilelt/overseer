@@ -26,6 +26,7 @@ pub struct Hunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub lines: Vec<DLine>,
+    pub open_end: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,7 +93,8 @@ fn hunks_digest(hunks: &[Hunk]) -> String {
         std::iter::once(h.header.as_bytes()).chain(
             h.lines
                 .iter()
-                .flat_map(|l| [l.kind.as_bytes(), l.text.as_bytes()]),
+                .flat_map(|l| [l.kind.as_bytes(), l.text.as_bytes()])
+                .chain([h.open_end.as_bytes()]),
         )
     }))
 }
@@ -220,7 +222,7 @@ pub fn parse_patch(patch: &str) -> Vec<Section<'_>> {
                     old_lines: ol,
                     new_start: ns,
                     new_lines: nl,
-                    lines: vec![],
+                    ..Default::default()
                 });
                 (old, new) = (os, ns);
                 (used_old, used_new) = (0, 0);
@@ -230,6 +232,10 @@ pub fn parse_patch(patch: &str) -> Vec<Section<'_>> {
         let Some(h) = hunks.last_mut() else {
             continue;
         };
+        if raw.starts_with('\\') {
+            h.open_end.extend(h.lines.last().map(|l| l.kind));
+            continue;
+        }
         let (kind, text) = match raw.as_bytes().first() {
             Some(b'+') => ("add", &raw[1..]),
             Some(b'-') => ("del", &raw[1..]),
@@ -450,6 +456,15 @@ fn file_digest(wt: &str, path: &str, f: &Opened) -> String {
     v
 }
 
+fn is_text(wt: &str, path: &str) -> bool {
+    use std::io::Read;
+    let Ok(Entry::File(f)) = crate::inside::open(wt, path) else {
+        return false;
+    };
+    let mut start = vec![];
+    f.file.take(8000).read_to_end(&mut start).is_ok() && !start.contains(&0)
+}
+
 fn live_digest(wt: &str, path: &str) -> String {
     match crate::inside::open(wt, path) {
         Ok(Entry::File(f)) => file_digest(wt, path, &f),
@@ -503,6 +518,9 @@ fn untracked(wt: &str, path: &str) -> File {
         f.truncated = true;
         return f;
     }
+    if text.contains(['\r', '\u{fffd}']) || !text.ends_with('\n') {
+        f.digest = sha256([bytes.as_slice()]);
+    }
     if !lines.is_empty() {
         f.hunks.push(Hunk {
             header: format!("@@ -0,0 +1,{} @@", lines.len()),
@@ -520,6 +538,7 @@ fn untracked(wt: &str, path: &str) -> File {
                     text: l.strip_suffix('\r').unwrap_or(l).to_string(),
                 })
                 .collect(),
+            ..Default::default()
         });
     }
     f
@@ -780,7 +799,15 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
     ];
     args.extend_from_slice(range);
     args.push("--");
-    let (mut out, cut) = crate::git::git_cut(wt, &args, crate::exec::OUTPUT_CAP)?;
+    let (mut out, mut cut) = crate::git::git_cut(wt, &args, crate::exec::OUTPUT_CAP)?;
+    let mut large = false;
+    if cut {
+        // Too much for one answer: leave out the files above this size, then every patch.
+        let mut fewer = vec!["-c", "core.bigFileThreshold=4m"];
+        fewer.extend_from_slice(&args);
+        (out, cut) = crate::git::git_cut(wt, &fewer, crate::exec::OUTPUT_CAP)?;
+        large = true;
+    }
     if cut {
         args.retain(|a| *a != "-p");
         out = git_out(wt, &args)?;
@@ -826,19 +853,21 @@ fn tracked(wt: &str, range: &[&str]) -> Result<Vec<File>, String> {
                 .filter(|l| l.kind == k)
                 .count()
         };
+        let left_out = binary && large && is_text(wt, &new);
         let mut f = File {
             path: new,
             old_path: old,
             status,
-            binary,
+            binary: binary && !left_out,
             additions: count("add"),
             deletions: count("del"),
-            truncated: cut,
+            truncated: cut || left_out,
             hunks,
             modes,
             ..Default::default()
         };
-        if binary || cut {
+        let lossy = |h: &Hunk| h.lines.iter().any(|l| l.text.contains('\u{fffd}'));
+        if binary || cut || f.hunks.iter().any(lossy) {
             let now = match now {
                 None if status != "deleted" => live_digest(wt, &f.path),
                 now => now.unwrap_or_default(),

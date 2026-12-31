@@ -445,3 +445,112 @@ fn a_review_asks_even_when_edits_are_accepted_by_default() {
     common::wait(|| runs(&app).len() == 1);
     assert!(runs(&app)[0].contains("--permission-mode default"));
 }
+
+#[test]
+fn code_started_by_the_configuration_of_the_base_is_named() {
+    let app = App::new("run-started", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    let src = app.fx.base.join("src");
+    let bare = app.fx.base.join("gh/acme_api.git");
+    let hook = |command: &str| {
+        json!({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}})
+            .to_string()
+    };
+    let cases = [
+        (
+            ".mcp.json",
+            r#"{"mcpServers":{"x":{"command":"uv","args":["--directory","./tools/mcp","run","server.py"]}}}"#.to_string(),
+            "tools/mcp/server.py",
+        ),
+        (
+            ".gemini/settings.json",
+            r#"{"mcpServers":{"x":{"command":"python3","args":["server.py"],"cwd":"./tools/mcp"}}}"#.to_string(),
+            "tools/mcp/server.py",
+        ),
+        (
+            ".codex/config.toml",
+            "[mcp_servers.x]\ncommand = \"node\"\nargs = [\"server.js\"]\ncwd = \"tools\"\n".to_string(),
+            "tools/server.js",
+        ),
+        (
+            ".claude/settings.json",
+            hook("cd tools/mcp && ./start.sh"),
+            "tools/mcp/start.sh",
+        ),
+        (
+            ".claude/settings.json",
+            hook("python3 scripts/hook.py"),
+            "scripts/helper.py",
+        ),
+        (
+            ".claude/settings.json",
+            hook("python3 hook.py"),
+            "lib/deep.py",
+        ),
+        (
+            ".claude/settings.json",
+            hook("npm run hook"),
+            "package.json",
+        ),
+        (
+            ".claude/settings.json",
+            hook("node scripts/srv"),
+            "scripts/srv.js",
+        ),
+    ];
+    for (i, (config, text, target)) in cases.iter().enumerate() {
+        let n = 20 + i as u32;
+        git(&src, &["checkout", "-q", "main"]);
+        let _ = std::fs::remove_dir_all(src.join(".claude"));
+        write(&src.join("scripts/hook.py"), "import helper\n");
+        write(&src.join("hook.py"), "from lib import deep\n");
+        write(&src.join(config), text);
+        write(&src.join(target), "old\n");
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "config"]);
+        let to = bare.to_string_lossy();
+        let head = format!("main:refs/pull/{n}/head");
+        git(&src, &["push", "-q", "-f", &to, "main", &head]);
+        push(&app, n, target, "new\n");
+        let (code, v) = review_with(&app, n, json!({"agent": "claude", "baseRefName": "main"}));
+        assert_eq!(
+            (code, &v["files"]),
+            (409, &json!([target])),
+            "{config}: {v}"
+        );
+    }
+    push(&app, 7, "b.txt", "more\n");
+    let (code, v) = review_with(&app, 7, json!({"agent": "claude", "baseRefName": "main"}));
+    assert_eq!(code, 201, "{v}");
+}
+
+#[test]
+fn reviewing_again_keeps_ignored_files_and_other_branches() {
+    let app = App::new("run-ignored", json!({"autoConcurrency": 0}));
+    pulls(&app);
+    push(&app, 7, ".gitignore", "local.cfg\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 201, "{v}");
+    let wt = std::path::PathBuf::from(v["worktree"].as_str().unwrap());
+    write(&wt.join("local.cfg"), "mine\n");
+    push(&app, 7, "c.txt", "c\n");
+    let src = app.fx.base.join("src");
+    write(&src.join("local.cfg"), "theirs\n");
+    git(&src, &["add", "-f", "local.cfg"]);
+    push(&app, 7, "d.txt", "d\n");
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("local.cfg")).unwrap(),
+        "mine\n"
+    );
+    std::fs::remove_file(wt.join("local.cfg")).unwrap();
+    git(&wt, &["checkout", "-q", "-b", "mine"]);
+    let tip = git(&wt, &["rev-parse", "mine"]);
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(git(&wt, &["rev-parse", "mine"]), tip);
+    git(&wt, &["checkout", "-q", "review/pr-7"]);
+    let (code, v) = review(&app, 7, "claude");
+    assert_eq!(code, 201, "{v}");
+}

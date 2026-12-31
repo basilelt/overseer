@@ -495,6 +495,7 @@ pub const REPO_CONFIG: &[&str] = &[
     "opencode.jsonc",
     ".amp",
     "AGENT.md",
+    "CONTEXT.md",
     ".copilot",
     ".github/copilot-instructions.md",
     ".github/instructions",

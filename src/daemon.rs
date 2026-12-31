@@ -701,7 +701,7 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     let applied = crate::agents::get(l.agent)
         .map(|a| crate::profiles::for_resume(&ctx.state_dir, a, &plan.cwd))
         .unwrap_or_default();
-    let asks = crate::lifecycle::asks(&ctx.state_dir, &l.id);
+    let asks = crate::lifecycle::asks(&ctx.state_dir, l);
     let env = if asks {
         crate::agents::capped_env(l.agent, applied.env)
     } else {

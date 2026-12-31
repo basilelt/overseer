@@ -485,10 +485,24 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
     }
 }
 
-pub fn asks(state_dir: &Path, line: &str) -> bool {
-    Registry::open(state_dir)
-        .and_then(|r| r.get(&asks_key(line)))
-        .map_or(true, |v| v.is_some())
+pub fn asks(state_dir: &Path, l: &Line) -> bool {
+    let known = Registry::open(state_dir).and_then(|r| {
+        let started = r.get(&asks_at(&l.cwd))?;
+        let started = started.and_then(|v| v.parse::<i64>().ok());
+        Ok(r.get(&asks_key(&l.id))?.is_some()
+            || started.is_some_and(|at| (at - 5_000..at + 600_000).contains(&l.last_activity_ms)))
+    });
+    known.unwrap_or(true)
+}
+
+fn asks_at(cwd: &str) -> String {
+    format!("asks-at:{cwd}")
+}
+
+// The line of a run is only known once its agent has written something.
+pub fn will_ask(state_dir: &Path, cwd: &str) {
+    let now = crate::util::now_ms().to_string();
+    let _ = Registry::open(state_dir).and_then(|r| r.put(&asks_at(cwd), &now));
 }
 
 pub fn asks_key(line: &str) -> String {
@@ -511,6 +525,7 @@ pub fn persist(state_dir: &Path, lines: &[Line]) {
         .and_then(|r| {
             for l in asking {
                 r.put(&asks_key(&l.id), "true")?;
+                r.put(&asks_at(&l.cwd), "0")?;
             }
             r.put(TERMS_KEY, &text)
         })
@@ -572,6 +587,25 @@ mod tests {
     use super::*;
 
     const FULL_SAVED: &str = r#"{"id":"t","cwd":"/w","title":"T","cols":80,"rows":24,"agent":"claude","session":"s","flags":["--x"],"lineId":"l","taskId":"k","workspaceId":"w1","titleOverride":"O","profile":{"id":"p1","name":"Fast","model":"m","effort":"high"}}"#;
+
+    #[test]
+    fn a_run_that_asks_is_known_before_its_line_is() {
+        let d = std::env::temp_dir().join(format!("sb-asks-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let line = |cwd: &str, at: i64| Line {
+            id: "claude:x".into(),
+            cwd: cwd.into(),
+            last_activity_ms: at,
+            ..Default::default()
+        };
+        let now = crate::util::now_ms();
+        assert!(!asks(&d, &line("/review", now)));
+        will_ask(&d, "/review");
+        assert!(asks(&d, &line("/review", now + 1_000)));
+        assert!(!asks(&d, &line("/other", now + 1_000)));
+        assert!(!asks(&d, &line("/review", now + 3_600_000)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn saved_json_is_pinned() {

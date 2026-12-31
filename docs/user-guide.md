@@ -2441,8 +2441,8 @@ PR reviews") or, on the phone, More → PR reviews.
   without asking**.
 - When the pull request changes files that agents load at start (`.claude/`, `.mcp.json`,
   `CLAUDE.md`, `AGENTS.md`, `.codex/`, `.gemini/`, `.cursor/` and the like, or a file they link to,
-  import with `@path` or name by its path, such as the script of a hook), nothing starts yet, not even
-  the clone's own checkout hooks: a
+  import with `@path` or name by its path, such as the script of a hook, or a file in the folder of
+  such a script or MCP server), nothing starts yet, not even the clone's own checkout hooks: a
   dialog names the files, and **Start the review** goes on. It asks again if the author changes
   the pull request in between.
 - The agent reads the description and the diff, reviews correctness, security and tests, and

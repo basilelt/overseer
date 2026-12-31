@@ -293,13 +293,19 @@ pub(crate) fn git(dir: &str, args: &[&str], timeout: Duration) -> Res<String> {
 }
 
 fn verify(bin: &str, repo: &str, number: u64, sha: &str, expected: Option<&str>) -> Res<()> {
-    if expected.is_none_or(|e| e == sha) {
+    if expected == Some(sha) {
         return Ok(());
     }
     let n = number.to_string();
     let args = ["pr", "view", &n, "--repo", repo, "--json", "headRefOid"];
-    let now: Value = serde_json::from_str(&run(bin, None, &args, GH_TIMEOUT)?).unwrap_or_default();
-    if now["headRefOid"] == sha {
+    let now = run(bin, None, &args, GH_TIMEOUT);
+    let now = match expected {
+        Some(_) => now?,
+        None => now.unwrap_or_default(),
+    };
+    let now: Value = serde_json::from_str(&now).unwrap_or_default();
+    let head = now["headRefOid"].as_str();
+    if head == Some(sha) || (head.is_none() && expected.is_none()) {
         return Ok(());
     }
     Err((
@@ -332,9 +338,26 @@ fn forward(
             Tip::OnTop => return Ok(()),
             Tip::Theirs => {}
         }
+        if crate::git::current_branch(d).is_some_and(|b| b != branch) {
+            return Err(own(d, "a branch"));
+        }
         let edits = git(d, &["status", "--porcelain", "-uno"], GH_TIMEOUT)?;
         if !edits.trim().is_empty() {
             return Err(own(d, "changes"));
+        }
+        // Git replaces an ignored file without a word.
+        let added = [
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            &head,
+            &sha,
+        ];
+        let added = git(d, &added, GH_TIMEOUT)?;
+        if added.split('\0').any(|p| !p.is_empty() && on_disk(d, p)) {
+            return Err(own(d, "files"));
         }
         moving(&sha)?;
         git(d, &["reset", "--quiet", "--keep", &sha], FETCH_TIMEOUT)?;
@@ -364,6 +387,16 @@ fn ahead(d: &str, branch: &str, tip: &str, sha: &str) -> Tip {
 fn remember(d: &str, branch: &str, sha: &str) -> Res<()> {
     let key = format!("branch.{branch}.{HEAD_KEY}");
     git(d, &["config", &key, sha], GH_TIMEOUT).map(drop)
+}
+
+fn on_disk(root: &str, path: &str) -> bool {
+    let mut at = PathBuf::from(root);
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.iter().enumerate().any(|(i, part)| {
+        at.push(part);
+        let last = i + 1 == parts.len();
+        at.symlink_metadata().is_ok_and(|m| last || !m.is_dir())
+    })
 }
 
 fn own(at: &str, what: &str) -> (u16, String, &'static str) {

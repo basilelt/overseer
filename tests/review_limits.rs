@@ -199,6 +199,17 @@ fn staging_and_discarding_touch_only_the_named_file() {
     }
     assert!(raw.exists());
     assert_eq!(file(&review(&app), "caf\u{fffd}")["status"], "untracked");
+    commit(&wt, "raw");
+    let from = OsStr::from_bytes(b"caf\xe9");
+    let moved = std::process::Command::new("git")
+        .current_dir(&wt)
+        .args(["mv".as_ref(), from, "plain".as_ref()])
+        .status();
+    assert!(moved.unwrap().success());
+    let body = json!({"worktree": wt, "files": ["plain"]});
+    let (code, v) = app.req("POST", "/v1/git/discard", body);
+    assert_eq!(code, 409, "{v}");
+    assert!(wt.join("plain").exists());
 }
 
 #[test]
@@ -248,4 +259,47 @@ fn log_records_keep_their_borders_whatever_the_message_says() {
         Value::Null,
     );
     assert!(g["nodes"].to_string().contains("a.rs"), "{g}");
+}
+
+#[test]
+fn a_very_large_file_leaves_the_rest_of_the_review() {
+    let app = app("limits-large");
+    let wt = &app.fx.wt;
+    std::fs::write(wt.join("small.txt"), "small\n").unwrap();
+    std::fs::write(wt.join("pic.bin"), [0u8, 1, 2]).unwrap();
+    std::fs::write(wt.join("big.txt"), "0123456789abcde\n".repeat(5 << 20)).unwrap();
+    git(wt, &["add", "-A"]);
+    let v = review(&app);
+    assert_eq!(file(&v, "small.txt")["additions"], 1);
+    assert_eq!(file(&v, "small.txt")["truncated"], false);
+    assert_eq!(file(&v, "pic.bin")["binary"], true);
+    let big = file(&v, "big.txt");
+    assert_eq!(
+        (&big["truncated"], &big["binary"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[test]
+fn a_viewed_mark_sees_bytes_that_do_not_show() {
+    let app = app("limits-bytes");
+    let wt = &app.fx.wt;
+    std::fs::write(wt.join("t.txt"), "a\n").unwrap();
+    commit(wt, "t");
+    let hash = |name: &str, bytes: &[u8]| {
+        std::fs::write(wt.join(name), bytes).unwrap();
+        file(&review(&app), name)["hash"].clone()
+    };
+    for name in ["t.txt", "new.txt"] {
+        let seen = [
+            hash(name, b"b \xe9\n"),
+            hash(name, b"b \xe8\n"),
+            hash(name, b"b\n"),
+            hash(name, b"b\r\n"),
+            hash(name, b"b"),
+        ];
+        for (i, h) in seen.iter().enumerate() {
+            assert!(!seen[..i].contains(h), "{name} {i}");
+        }
+    }
 }

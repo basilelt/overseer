@@ -1084,7 +1084,7 @@ pub fn resume_plan(
             l.cwd
         ));
     }
-    if crate::lifecycle::asks(&ctx.state_dir, &l.id) {
+    if crate::lifecycle::asks(&ctx.state_dir, l) {
         if crate::approval_cfg::never_asks(l.agent) {
             let name = crate::agents::get(l.agent).map_or(l.agent, |a| a.name);
             return Err(format!(

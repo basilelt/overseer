@@ -640,7 +640,15 @@ pub fn module_worktree(common: &Path) -> Option<String> {
 pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
     let i = g.info(path)?;
     let common = Path::new(&i.common);
-    let root = if common.file_name().is_some_and(|n| n == ".git") {
+    let bare = |at: &Path| {
+        let args = ["rev-parse", "--is-bare-repository"];
+        crate::git::git(&at.to_string_lossy(), &args).is_some_and(|b| b.trim() == "true")
+    };
+    let parent = common.parent().filter(|_| common.ends_with(".git"));
+    let parent = parent.map(|p| p.to_string_lossy().into_owned());
+    let root = if parent.is_some_and(|p| g.info(&p).is_none()) && bare(common) {
+        i.top.clone()
+    } else if common.file_name().is_some_and(|n| n == ".git") {
         common.parent()?.to_string_lossy().into_owned()
     } else {
         module_worktree(common).unwrap_or_else(|| i.top.clone())
@@ -1867,6 +1875,27 @@ mod tests {
         assert_eq!(main_root(&mut g, sub.to_str().unwrap()).unwrap().0, want);
         let top = meta.canonicalize().unwrap().to_string_lossy().into_owned();
         assert_eq!(main_root(&mut g, meta.to_str().unwrap()).unwrap().0, top);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_worktree_of_a_bare_repository_in_a_dot_git_folder_is_its_own_root() {
+        let base = std::env::temp_dir().join(format!("sb-dotbare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (src, top) = (base.join("src"), base.join("p"));
+        for d in [&src, &top] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = |dir: &Path, args: &[&str]| {
+            crate::git::fixture::run(dir, args);
+        };
+        git(&src, &["init", "-q", "-b", "main"]);
+        git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&top, &["clone", "-q", "--bare", "../src", ".git"]);
+        git(&top, &["worktree", "add", "-q", "main", "main"]);
+        let wt = top.join("main").canonicalize().unwrap();
+        let wt = wt.to_str().unwrap();
+        assert_eq!(main_root(&mut Git::default(), wt).unwrap().0, wt);
         let _ = std::fs::remove_dir_all(&base);
     }
 

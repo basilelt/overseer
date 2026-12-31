@@ -341,9 +341,20 @@ fn ask_first_in(id: &str, args: &[String], cwd: &Path, home: &Path) -> Vec<Strin
 }
 
 pub fn keep_asking(id: &str, cmd: &[String], cwd: &Path) -> Vec<String> {
+    keep_asking_in(id, cmd, cwd, &crate::agents::config_dir(id))
+}
+
+fn keep_asking_in(id: &str, cmd: &[String], cwd: &Path, home: &Path) -> Vec<String> {
     let mut out = cmd.to_vec();
-    if !cmd.is_empty() && crate::agents::explicit_level(id, &cmd[1..]).is_none() {
-        out.extend(ask_first(id, &cmd[1..], cwd));
+    if cmd.is_empty() {
+        return out;
+    }
+    if crate::agents::explicit_level(id, &cmd[1..]).is_none() {
+        out.extend(ask_first_in(id, &cmd[1..], cwd, home));
+    }
+    let named = out.iter().any(|a| a.contains("approvals_reviewer"));
+    if id == crate::agents::CODEX && !named && reviews_by_itself(cwd, home) {
+        out.extend(["-c".to_string(), "approvals_reviewer=user".to_string()]);
     }
     out
 }
@@ -663,8 +674,24 @@ mod tests {
         .unwrap();
         assert_eq!(first(&[])[2..], ["-c", "approvals_reviewer=user"]);
         let cmd = v(&["codex", "resume", "--ask-for-approval", "untrusted", "s"]);
-        assert_eq!(keep_asking("codex", &cmd, &repo), cmd);
+        assert_eq!(keep_asking_in("codex", &cmd, &repo, &cfg)[..5], cmd);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_restored_codex_still_sends_its_questions_to_the_user() {
+        let d = dir("reviewer");
+        let (cfg, repo) = (d.join("cfg"), d.join("repo"));
+        let cmd = a(&["codex", "--ask-for-approval", "untrusted"]);
+        assert_eq!(keep_asking_in("codex", &cmd, &repo, &cfg), cmd);
+        std::fs::write(
+            d.join("cfg/config.toml"),
+            "approvals_reviewer = \"auto_review\"\n",
+        )
+        .unwrap();
+        let kept = keep_asking_in("codex", &cmd, &repo, &cfg);
+        assert_eq!(kept[3..], a(&["-c", "approvals_reviewer=user"]));
+        assert_eq!(keep_asking_in("codex", &kept, &repo, &cfg), kept);
     }
 
     #[test]

@@ -468,6 +468,11 @@ pub fn discard(wt: &str, f: &Files) -> Res<Value> {
     };
     known_names(wt, list)?;
     let known = entries(wt)?;
+    let renamed = known.iter().filter(|e| list.contains(&e.path));
+    known_names(
+        wt,
+        &renamed.filter_map(|e| e.old.clone()).collect::<Vec<_>>(),
+    )?;
     for p in list {
         let e = known.iter().find(|e| &e.path == p);
         if e.is_some_and(|e| e.x == '?' && e.y == '?') {
