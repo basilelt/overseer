@@ -48,6 +48,7 @@ export interface AcpSession {
   needsInput?: boolean;
   error?: string | null;
   turnError?: string | null;
+  stopReason?: string | null;
   unsent?: string | null;
   title?: string | null;
   agentInfo?: { name?: string; version?: string } | null;

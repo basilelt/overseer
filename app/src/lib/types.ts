@@ -683,6 +683,7 @@ export interface AcpRow {
   ask?: number | null;
   error?: string | null;
   turnError?: string | null;
+  stopReason?: string | null;
   createdAt?: number;
   updatedAt?: number;
 }
