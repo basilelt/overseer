@@ -1503,9 +1503,13 @@ curl --unix-socket "$S" 'http://unix/v1/tasks?status=in_progress,in_testing'
   task #B ... both change: ...`) so they agree who changes what. The same pair is not alerted
   again unless the set of shared files changes.
 - **Agent messaging**: agents only message tasks of their own project; a message to a task of
-  another project is refused (403, "belongs to another project"), and `list_tasks` lists the
-  agent's own project unless it names another. There is no switch for it (the old **Agents
+  another project is refused (403, "belongs to another project"). There is no switch for it (the old **Agents
   message each other** setting is gone: a stored value is dropped on upgrade).
+- **What an agent can reach**: with the MCP tools an agent reads the tasks, sessions, worktrees,
+  proof and review comments of its own project, and changes only its own task, the tasks it
+  created or delegated (in any project) and the review comments on its own worktree. Anything else
+  is refused (403, "Do not retry"). The Kanban organizer and the session configurator reach every
+  project, and so do the app, the CLI and an MCP server you configured yourself, which has no task.
 - **Agents calling other agents**: the Overseer MCP gives every task agent `list_agents` (the
   installed agent CLIs, with their models and efforts), `delegate_task` (create a task for the agent
   you name, in its own worktree and in the caller's project, started at once; the same as
@@ -2043,6 +2047,11 @@ The same server has two review tools (§14.8): `list_review_comments {status?, w
 `sent`: the threads waiting for the agent, on its task's worktree or the current repository) and
 `resolve_review_comment {id, note}` (marks a thread `addressed` with the note as the agent's reply).
 
+The tools send the caller's task id as `from` (in the query of a read, in the body of a change) and
+the daemon keeps the call to what that agent may reach (see **What an agent can reach** in
+section 14.2). Without `from` a request is not limited: `list_sessions`, `list_projects` and
+`list_layout` then cover every project.
+
 Visual proof tools (14.8b), on the agent's own task: `capture_proof {url, name?, note?, width?,
 height?, theme?, waitMs?}`, `attach_proof {path, name?, note?}` and `list_proofs {id?}`.
 
@@ -2387,7 +2396,9 @@ An agent shows that its change works by leaving evidence on its task. Two MCP to
   Edge or Brave found on the host's `PATH` (or at `OVERSEER_PROOF_BROWSER`), with a 1280x800
   viewport by default, light or dark (`theme`), and a 30 s limit. One capture runs at a time.
 - `attach_proof` keeps a file the agent made itself: a png, jpg, gif, webp, webm or mp4 of up to
-  8 MB, which is how a screen recording is added.
+  8 MB, which is how a screen recording is added. The file must be in the task's worktree or the
+  temporary directory (`/tmp`, `TMPDIR`) and its content must match its extension; anything else is
+  refused with what to do instead (copy the file into the worktree).
 
 Each proof records its caption, note, the page address and the commit the task's worktree was at.
 They show as thumbnails above the diff in the review dialog (hidden when there are none); click one
@@ -2401,12 +2412,17 @@ To put the pictures in the pull request too, turn on **Show visual proof images 
 in Settings, Defaults. It is off by default because the images get published: Overseer pushes them
 to a branch named `overseer-proofs` of the pull request repository (created as an orphan branch,
 one folder per task) and the markdown the agent pastes embeds their raw GitHub addresses. Anyone who
-can read the repository can see them, and on a public repository that is everyone. The images stay on that branch when you later delete the proof or the task; delete the branch to
+can read the repository can see them, and on a public repository that is everyone. The images are
+published when you approve with **Approve the PR** or **Merge the PR**, never when an agent only
+lists its proof. The images stay on that branch when you later delete the proof or the task; delete the branch to
 remove them. Only GitHub remotes are supported. A private repository's raw addresses need a login, so
 the pictures would not render in its pull requests: Overseer asks `gh repo view` whether the
 repository is private (answer kept for ten minutes, ignored when `gh` is missing or signed out),
-pushes nothing and shows a warning above the proof strip while the setting is on. If the push
-fails, or the repository is private, the agent still gets the text-only markdown, with the reason.
+pushes nothing and shows a warning above the proof strip while the setting is on. Publishing works in a
+temporary repository, never in yours, and gets 15 seconds: past that it is stopped and the approval goes through without the images. If the push
+fails or is stopped, or the repository is private, the instruction the agent gets says why and the
+markdown is text only; the app shows the same reason, and `list_proofs` repeats it until a later
+approval publishes them. Approving a task again while its approval is still running is refused.
 
 Proof is stored under the daemon's state directory (`proofs/<task id>/`), at most 20 per task and
 64 MB in all, the oldest removed first. Each image also gets a small JPEG thumbnail (about 480 by 304, made once, with the
@@ -2425,8 +2441,8 @@ captures are made in `~/snap/<name>/common/` and moved to the state directory at
 Routes: `GET /v1/tasks/<id>/proofs` (`{proofs, markdown}`), `POST /v1/tasks/<id>/proofs`
 (`{path, name?, note?}`), `POST /v1/tasks/<id>/proofs/capture`, `GET` and `DELETE`
 `/v1/tasks/<id>/proofs/<proof id>` (the file as base64), `GET .../<proof id>/thumb` (the thumbnail
-as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (publishes the images and
-embeds them when the setting is on; `imageError` says why not) and `GET`/`PUT /v1/proofs/pr-images`
+as base64, `{id, none: true}` when there is none), `GET /v1/tasks/<id>/proofs?pr=1` (embeds the published
+images when the setting is on; `imageError` says why some are missing) and `GET`/`PUT /v1/proofs/pr-images`
 (`{value}`).
 
 ### 14.8a PR reviews (GitHub)
@@ -2728,7 +2744,10 @@ chat tab.
 - **Start**: command palette (Ctrl/Cmd+P, or More on a phone) > **New ACP agent session**. The list
   is the daemon's catalog (`GET /v1/acp/agents`, a snapshot of the official ACP registry): installed
   agents first, then those that can run through `npx` or `uvx`, then the others with their install
-  command. Pick the folder (it defaults to the selected session's folder or the current workspace)
+  command. An agent started through `npx` is the exact version this release of Overseer names, and
+  `npx` looks it up in a private directory under the state directory, so the project's npm
+  settings and packages are not used; the agent then starts in the folder you picked. To run another
+  version, install it yourself: an installed agent is used first. Pick the folder (it defaults to the selected session's folder or the current workspace)
   and an optional first message.
 - **Open**: **Open ACP session** lists every session, stopped ones included, and deletes them
   (click the bin twice).

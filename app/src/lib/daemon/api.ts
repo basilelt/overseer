@@ -44,10 +44,8 @@ export function api(c: DaemonClient) {
     patchTask: (id: string, patch: Partial<Task>) => c.request<Task>('PATCH', `/v1/tasks/${enc(id)}`, patch),
     deleteTask: (id: string) => c.request('DELETE', `/v1/tasks/${enc(id)}`),
     startTask: (id: string, opts: { inPlace?: boolean } = {}) => c.request<Task>('POST', `/v1/tasks/${enc(id)}/start`, opts.inPlace ? { inPlace: true } : undefined),
-    reviewTask: async (id: string, action: 'approve' | 'reject' | 'commit', message?: string, pr: { merge?: boolean; approvePr?: boolean } = {}): Promise<Task> => {
-      const r = await c.request<{ task: Task; commit?: string }>('POST', `/v1/tasks/${enc(id)}/review`, { action, message, ...pr });
-      return r.task;
-    },
+    reviewTask: (id: string, action: 'approve' | 'reject' | 'commit', message?: string, pr: { merge?: boolean; approvePr?: boolean } = {}): Promise<{ task: Task; imageError?: string }> =>
+      c.request('POST', `/v1/tasks/${enc(id)}/review`, { action, message, ...pr }),
     taskMessages: (id: string) => c.request<TaskMessage[]>('GET', `/v1/tasks/${enc(id)}/messages`),
     sendTaskMessage: (id: string, body: string) => c.request<TaskMessage>('POST', `/v1/tasks/${enc(id)}/messages`, { body }),
     autoOrganize: () => c.request<{ enabled: boolean }>('GET', '/v1/tasks/auto-organize'),
