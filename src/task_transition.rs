@@ -34,15 +34,22 @@ impl Origin {
     }
 }
 
-pub(crate) fn enter(ctx: &Ctx, reg: &Registry, t: &mut Task, was: &str, origin: Origin) -> Res<()> {
+pub(crate) fn enter(
+    ctx: &Ctx,
+    reg: &Registry,
+    t: &mut Task,
+    before: &Task,
+    origin: Origin,
+) -> Res<()> {
+    let was = before.status.as_str();
     if origin.leaves_merged_cleanup() {
         leave_merged(t, was);
     }
     if origin.clears_session_state_on_completed() && t.status == COMPLETED && was != COMPLETED {
         t.session_state = None;
     }
-    let saved = crate::tasks::save(ctx, reg, t);
-    if origin.stops_on_save_error() {
+    let saved = crate::tasks::save_changes(ctx, reg, before, t, origin != Origin::Review);
+    if origin.stops_on_save_error() || matches!(saved, Err((409, _))) {
         saved?;
     }
     if origin.runs_ready_hooks() && t.status == IN_TESTING && was != IN_TESTING {

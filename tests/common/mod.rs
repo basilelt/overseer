@@ -799,12 +799,16 @@ impl App {
         self._d.as_ref().map(|d| d.0.id()).unwrap_or(0)
     }
 
+    pub fn kill_daemon(&mut self) {
+        drop(self._d.take());
+    }
+
     pub fn crash_and_restart(&mut self) {
         self.crash_and_restart_after(|_| ());
     }
 
     pub fn crash_and_restart_after(&mut self, f: impl FnOnce(&App)) {
-        drop(self._d.take());
+        self.kill_daemon();
         f(self);
         let env: Vec<(&str, &str)> = self
             .env

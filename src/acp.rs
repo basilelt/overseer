@@ -2997,10 +2997,24 @@ impl Session {
     }
 
     pub fn in_read_only_mode(&self) -> bool {
-        let Some(m) = self.read_only_mode() else {
-            return false;
+        let g = self.inner();
+        let on = |list: &Value, key: &str, now: &Value| {
+            now.is_string()
+                && list
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m[key] == *now && names_read_only(&m[key], &m["name"]))
         };
-        self.inner().meta.modes["currentModeId"].as_str() == Some(m.as_str())
+        let modes = &g.meta.modes;
+        on(&modes["availableModes"], "id", &modes["currentModeId"])
+            || g.meta
+                .config
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["category"] == "mode" || c["id"] == "mode")
+                .any(|c| on(&c["options"], "value", &c["currentValue"]))
     }
 
     pub fn read_only_mode(&self) -> Option<String> {
@@ -3008,18 +3022,7 @@ impl Session {
         g.meta.modes["availableModes"]
             .as_array()?
             .iter()
-            .find(|m| {
-                let t = format!(
-                    "{} {}",
-                    m["id"].as_str().unwrap_or(""),
-                    m["name"].as_str().unwrap_or("")
-                )
-                .to_ascii_lowercase();
-                t.contains("plan")
-                    || t.contains("read-only")
-                    || t.contains("readonly")
-                    || t.contains("read only")
-            })
+            .find(|m| names_read_only(&m["id"], &m["name"]))
             .and_then(|m| m["id"].as_str().map(String::from))
     }
 
@@ -3032,6 +3035,18 @@ impl Session {
         drop(g);
         !r.timed_out()
     }
+}
+
+fn names_read_only(id: &Value, name: &Value) -> bool {
+    let t = format!(
+        "{} {}",
+        id.as_str().unwrap_or(""),
+        name.as_str().unwrap_or("")
+    )
+    .to_ascii_lowercase();
+    ["plan", "read-only", "readonly", "read only"]
+        .iter()
+        .any(|w| t.contains(w))
 }
 
 fn pump(
@@ -4304,6 +4319,28 @@ mod tests {
         let mut short = "é".to_string();
         cut(&mut short, 10);
         assert_eq!(short, "é");
+    }
+
+    #[test]
+    fn a_read_only_mode_is_seen_in_any_matching_mode_or_option() {
+        let (s, _c) = fake("ro-modes", "sleep 5");
+        let modes = |now: &str| {
+            json!({"currentModeId": now, "availableModes": [
+                {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"},
+                {"id": "look", "name": "Read only"}]})
+        };
+        for (now, want) in [("default", false), ("plan", true), ("look", true)] {
+            s.inner().meta.modes = modes(now);
+            assert_eq!(s.in_read_only_mode(), want, "{now}");
+        }
+        s.inner().meta.modes = Value::Null;
+        for (now, want) in [("write", false), ("ro", true)] {
+            s.inner().meta.config = json!([
+                {"id": "model", "currentValue": "plan", "options": [{"value": "plan", "name": "Plan"}]},
+                {"id": "perm", "category": "mode", "currentValue": now, "options": [
+                    {"value": "write", "name": "Write"}, {"value": "ro", "name": "Read-only"}]}]);
+            assert_eq!(s.in_read_only_mode(), want, "{now}");
+        }
     }
 
     #[test]

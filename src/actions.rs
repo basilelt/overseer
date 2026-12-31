@@ -1005,14 +1005,15 @@ pub struct ResumePlan {
     pub r#where: &'static str,
     pub pane: Option<String>,
     pub session: Option<String>,
-    pub env: Vec<(String, String)>,
+    pub relaunch: Option<crate::delegation::Relaunch>,
 }
 
 impl ResumePlan {
     fn ask(&mut self, agent: &str) {
         let cwd = std::path::Path::new(&self.cwd);
         self.argv = crate::approval_cfg::keep_asking(agent, &self.argv, cwd);
-        self.env = crate::agents::capped_env(agent, vec![]);
+        let again = self.relaunch.take();
+        self.relaunch = Some(crate::delegation::Relaunch::asking(agent, again));
     }
 
     pub fn to_json(&self) -> Value {
@@ -1020,24 +1021,24 @@ impl ResumePlan {
     }
 
     pub fn shell(&self) -> Result<String, String> {
-        if crate::util::uses_powershell() {
-            let line = crate::util::shell_line(Some(&self.cwd), &self.argv, true)?;
-            let set = self
-                .env
-                .iter()
-                .map(|(k, v)| format!("$env:{k}='{}'; ", v.replace('\'', "''")));
-            return Ok(set.chain([line]).collect());
-        }
-        crate::util::shell_line(Some(&self.cwd), &self.with_env(), false)
+        let ps = crate::util::uses_powershell();
+        crate::util::shell_line_with(&self.env(), &self.cwd, &self.argv, ps)
     }
 
-    fn with_env(&self) -> Vec<String> {
-        if self.env.is_empty() {
-            return self.argv.clone();
-        }
-        let set = self.env.iter().map(|(k, v)| format!("{k}={v}"));
-        let env = ["env".to_string()].into_iter().chain(set);
-        env.chain(self.argv.iter().cloned()).collect()
+    fn env(&self) -> Vec<(String, String)> {
+        self.relaunch
+            .as_ref()
+            .map(crate::delegation::Relaunch::shell_env)
+            .unwrap_or_default()
+    }
+
+    fn command(&self) -> String {
+        self.env()
+            .iter()
+            .map(|(k, v)| format!("{k}={}", shell_quote(v)))
+            .chain(self.argv.iter().map(|a| shell_quote(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -1049,7 +1050,7 @@ pub fn ask_again(l: &Line) -> String {
         r#where: "here",
         pane: None,
         session: None,
-        env: vec![],
+        relaunch: None,
     };
     plan.ask(l.agent);
     match plan.shell() {
@@ -1085,7 +1086,7 @@ pub fn resume_plan(
         r#where: "here",
         pane: None,
         session: None,
-        env: vec![],
+        relaunch: None,
     };
     if let Some(pid) = l.pid {
         if let (Launch::Attach, Some(p)) = (launch, &l.pane) {
@@ -1107,6 +1108,14 @@ pub fn resume_plan(
             l.cwd
         ));
     }
+    let reg = Registry::open(&ctx.state_dir)?;
+    let task = crate::tasks::of_line(&reg, &l.id)
+        .map_err(|(_, e)| e)?
+        .filter(|t| !t.from_session());
+    let again =
+        crate::delegation::relaunch(ctx, &reg, l.agent, task.as_ref(), &l.launch_args, &l.cwd)?;
+    plan.argv = crate::resume_argv(l.agent, &l.session_id, &again.flags);
+    plan.relaunch = Some(again);
     if crate::lifecycle::asks(&ctx.state_dir, l) {
         if crate::approval_cfg::never_asks(l.agent) {
             let name = crate::agents::get(l.agent).map_or(l.agent, |a| a.name);
@@ -1145,8 +1154,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         ctx,
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
-    let argv: Vec<String> = plan.with_env().iter().map(|a| shell_quote(a)).collect();
-    let cmd = format!("{}; {}", argv.join(" "), crate::util::SHELL_FALLBACK);
+    let cmd = format!("{}; {}", plan.command(), crate::util::SHELL_FALLBACK);
     match plan.r#where {
         "tmux-pane" => {
             let pane = plan.pane.clone().unwrap_or_default();
@@ -1166,7 +1174,7 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         _ => {
             let err = std::process::Command::new(&plan.argv[0])
                 .args(&plan.argv[1..])
-                .envs(plan.env.clone())
+                .envs(plan.env())
                 .current_dir(&plan.cwd)
                 .exec();
             return Err(format!("exec {}: {err}", plan.argv[0]));
@@ -1298,7 +1306,7 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
     );
     let err = std::process::Command::new(&plan.argv[0])
         .args(&plan.argv[1..])
-        .envs(plan.env.clone())
+        .envs(plan.env())
         .current_dir(&plan.cwd)
         .exec();
     Err(format!("exec {}: {err}", plan.argv[0]))
@@ -1443,14 +1451,16 @@ mod tests {
             r#where: "here",
             pane: None,
             session: None,
-            env: vec![],
+            relaunch: None,
         };
         assert_eq!(plan.shell().unwrap(), "cd /w && opencode --continue");
-        plan.env = vec![("OPENCODE_PERMISSION".into(), r#"{"*":"ask"}"#.into())];
-        assert_eq!(
-            plan.shell().unwrap(),
-            r#"cd /w && env 'OPENCODE_PERMISSION={"*":"ask"}' opencode --continue"#
+        plan.ask("opencode");
+        let line = plan.shell().unwrap();
+        assert!(
+            line.starts_with(r#"cd /w && env 'OPENCODE_PERMISSION={"*":"ask""#),
+            "{line}"
         );
+        assert!(line.ends_with(" opencode --continue"), "{line}");
     }
 
     fn report(ok: bool, error: Option<&str>, pending: bool) -> Report {

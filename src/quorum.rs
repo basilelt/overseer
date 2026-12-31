@@ -55,7 +55,7 @@ pub fn parse(v: &Value) -> Res<Option<Value>> {
     Ok(Some(json!({"workers": workers, "reviewers": reviewers})))
 }
 
-fn list(q: &Value, key: &str) -> Vec<String> {
+pub(crate) fn list(q: &Value, key: &str) -> Vec<String> {
     q[key]
         .as_array()
         .into_iter()
@@ -203,10 +203,11 @@ fn stop_reviewers(ctx: &Ctx, reg: &Registry, worker: &str) {
         if let Some(term) = r.live_term() {
             let _ = term.kill();
         }
+        let before = r.clone();
         r.status = status::COMPLETED.into();
         tasks::logged(
             "reviewer task not saved as completed",
-            tasks::store(reg, &mut r, &ctx.config.station_id),
+            tasks::save_changes(ctx, reg, &before, &mut r, false),
         );
     }
 }
@@ -226,9 +227,14 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         return;
     };
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_reviewers(ctx, &reg, &worker.id);
     let Ok(mut w) = tasks::get(&reg, &worker.id) else {
         return;
     };
+    if w.status != worker.status {
+        return;
+    }
+    let before = w.clone();
     let reviewers = list(root.quorum.as_ref().unwrap_or(&Value::Null), "reviewers");
     let round = w
         .votes
@@ -236,7 +242,6 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         .and_then(|v| v["round"].as_u64())
         .unwrap_or(0)
         + 1;
-    stop_reviewers(ctx, &reg, &w.id);
     let voters = reviewers.len() + 1;
     let base = crate::git::current_branch(&w.project).unwrap_or_else(|| "the base branch".into());
     let now = crate::util::now_ms();
@@ -264,7 +269,8 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         json!({"round": round, "voters": voters, "needed": needed(voters),
                          "votes": [], "outcome": null, "reviewers": ids}),
     );
-    if tasks::store(&reg, &mut w, &ctx.config.station_id).is_err() {
+    if tasks::save_changes(ctx, &reg, &before, &mut w, false).is_err() || w.status != worker.status
+    {
         return;
     }
     let mut started = vec![];
@@ -340,6 +346,7 @@ fn record(
     approve: bool,
     reason: &str,
 ) -> Res<Task> {
+    let before = w.clone();
     let role = voter_role(&w, from);
     let Some(state) = w.votes.as_mut() else {
         return Err((409, format!("no vote is open on task #{}", w.number)));
@@ -365,11 +372,15 @@ fn record(
     state["votes"] = json!(votes);
     state["outcome"] = json!(decided);
     let round = state["round"].as_u64().unwrap_or(1);
+    tasks::save_changes(ctx, reg, &before, &mut w, false)?;
     if decided == Some("rejected") && w.status == status::IN_TESTING && w.live_term().is_some() {
-        w.status = status::IN_PROGRESS.into();
-        w.started_ms = Some(crate::util::now_ms());
+        let (before, mut again) = (w.clone(), w.clone());
+        again.status = status::IN_PROGRESS.into();
+        again.started_ms = Some(crate::util::now_ms());
+        if tasks::save_changes(ctx, reg, &before, &mut again, true).is_ok() {
+            w = again;
+        }
     }
-    tasks::store(reg, &mut w, &ctx.config.station_id)?;
     if let Some(o) = decided {
         stop_reviewers(ctx, reg, &w.id);
         if let Some(root) = w.parent_id.as_deref() {
@@ -418,7 +429,29 @@ fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> Str
     )
 }
 
+// Nobody else tells the orchestrator, and it waits for messages.
+pub fn start_failed(ctx: &Ctx, reg: &Registry, t: &Task) {
+    let why = t.error.as_deref().unwrap_or("unknown error");
+    if is_reviewer(t) {
+        return no_vote(ctx, reg, t, &format!("could not start: {why}"));
+    }
+    if let Some(root) = root_of(reg, t) {
+        tell(
+            ctx,
+            &root.id,
+            format!(
+                "{PREFIX}subtask #{} \"{}\" ({}) could not start: {why}",
+                t.number, t.title, t.agent
+            ),
+        );
+    }
+}
+
 pub fn reviewer_ended(ctx: &Ctx, reg: &Registry, r: &Task) {
+    no_vote(ctx, reg, r, NO_VOTE)
+}
+
+fn no_vote(ctx: &Ctx, reg: &Registry, r: &Task, why: &str) {
     if !is_reviewer(r) {
         return;
     }
@@ -441,7 +474,7 @@ pub fn reviewer_ended(ctx: &Ctx, reg: &Registry, r: &Task) {
     }
     let mut open = r.clone();
     open.status = status::IN_PROGRESS.into();
-    let _ = record(ctx, reg, w, &open, false, NO_VOTE);
+    let _ = record(ctx, reg, w, &open, false, why);
 }
 
 #[cfg(test)]
@@ -677,5 +710,54 @@ mod tests {
         .unwrap();
         assert_eq!(w.votes.as_ref().unwrap()["outcome"], "rejected");
         assert!(check_start(&reg, &second).is_err());
+    }
+
+    #[test]
+    fn a_cancel_and_an_edit_survive_a_round_that_opens_meanwhile() {
+        let (dir, w, _, _) = two_rounds("ready");
+        let g = tasks::start_lock();
+        let h = std::thread::spawn({
+            let (d, w) = (dir.clone(), w.clone());
+            move || on_ready(&ctx(&d), &w)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let c = ctx(&dir);
+        let reg = db(&c).unwrap();
+        tasks::patch(&c, "W", &json!({"title": "edited"})).unwrap();
+        reg.conn
+            .execute(
+                "UPDATE tasks SET status='completed', error='cancelled' WHERE id='W'",
+                [],
+            )
+            .unwrap();
+        drop(g);
+        h.join().unwrap();
+        let t = tasks::get(&reg, "W").unwrap();
+        assert_eq!((t.title.as_str(), t.cancelled()), ("edited", true));
+        assert_eq!(t.votes.as_ref().unwrap()["round"], 2);
+    }
+
+    #[test]
+    fn a_reviewer_that_cannot_start_counts_as_a_no_vote_with_the_reason() {
+        let (dir, _, _, mut second) = two_rounds("nostart");
+        let ctx = ctx(&dir);
+        let reg = db(&ctx).unwrap();
+        second.error = Some("cannot ask".into());
+        start_failed(&ctx, &reg, &second);
+        let w = tasks::get(&reg, "W").unwrap();
+        let v = w.votes.as_ref().unwrap();
+        assert_eq!(v["votes"][0]["reason"], "could not start: cannot ask");
+        assert_eq!(v["outcome"], "rejected");
+        let told = |s: &str| {
+            crate::task_agents::messages(&reg, "ROOT")
+                .unwrap()
+                .iter()
+                .any(|m| m.body.contains(s))
+        };
+        assert!(told("rejected"));
+        let mut worker = w.clone();
+        worker.error = Some("no such agent".into());
+        start_failed(&ctx, &reg, &worker);
+        assert!(told("could not start: no such agent"));
     }
 }
