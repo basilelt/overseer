@@ -23,6 +23,11 @@ fn tools(file_tasks: bool) -> Value {
         json!({"type": "array", "items": {"type": ["string", "integer"]},
                "description": "Task ids or task numbers (#12 or 12) of the same project"})
     };
+    let after = || {
+        let mut d = deps();
+        d["description"] = json!("Task ids or task numbers (#12 or 12) of the same project. It starts only once they are merged or closed: a task in review still blocks it, so do not make it wait for one that you have to await first");
+        d
+    };
     let tool = |name: &str, description: &str, properties: Value, required: Value| {
         json!({"name": name, "description": description, "inputSchema": {
             "type": "object", "properties": properties, "required": required}})
@@ -58,7 +63,7 @@ fn tools(file_tasks: bool) -> Value {
                    "rank": json!({"type": "number", "description": "Position in its column, lower first"})}),
             json!(["id"])),
         tool("send_message", "Send a message to another task's agent. It is typed into that agent's input as soon as the agent is ready for it (held tells why it waits), else delivered when it starts.",
-            json!({"to": s("Id of the recipient task"), "body": s("Message text, at most 8000 characters")}),
+            json!({"to": s("Id of the recipient task, or of an ACP agent"), "body": s("Message text, at most 8000 characters")}),
             json!(["to", "body"])),
         tool("read_messages", "Read the messages sent to or from a task, oldest first (defaults to your own task).",
             json!({"id": s("Task id, defaults to your own task")}),
@@ -109,9 +114,9 @@ fn tools(file_tasks: bool) -> Value {
                    "model": s("Model of that agent, from list_agents (default its own)"),
                    "effort": s("Effort level, from list_agents"),
                    "project": s("Absolute path of the project's main worktree root (default your own task's project)"),
-                   "dependsOn": deps()}),
+                   "dependsOn": after()}),
             json!(["title", "description", "agent"])),
-        tool("await_task", "Wait for a task you delegated to finish (in review, merged, closed or failed to start) and return its status, error, cost and last message. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
+        tool("await_task", "Wait for a task you delegated to finish (in review, merged, closed or failed to start) and return its status, error, cost and last message (truncated: true when the answer is longer than what is returned; status failed with the reason when an ACP agent failed). blockedBy lists the tasks it waits for before it can start. Gives up after timeoutSeconds and returns done: false; call it again to keep waiting.",
             json!({"id": s("Task id"),
                    "timeoutSeconds": n("How long to wait, 0 to 50 (default 30)")}),
             json!(["id"])),
@@ -174,6 +179,8 @@ fn pick(v: &Value, keys: &[&str]) -> Value {
     o
 }
 
+const NO_TRANSCRIPT: &str = "this CLI keeps no transcript that Overseer can read, so its last message is not here: look at the branch, or ask it to write its answer to a file with send_message.";
+
 fn daemon(
     call: &mut Call,
     method: &str,
@@ -189,6 +196,38 @@ fn daemon(
         return Err(format!("daemon answered {status}: {msg}"));
     }
     Ok(v)
+}
+
+fn tell_acp(call: &mut Call, own: &str, sid: &str, body: &str) -> Result<Value, String> {
+    daemon(
+        call,
+        "POST",
+        &format!(
+            "/v1/tasks/{}/acp-delegations/{}/message",
+            encode(own),
+            encode(sid)
+        ),
+        Some(&json!({"body": body})),
+    )
+}
+
+/// The tasks this one waits for: a dependency only counts once it is merged or closed, not when it is in review.
+fn blocked_by(call: &mut Call, own: Option<&str>, t: &Value) -> Vec<Value> {
+    t["dependsOn"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| {
+            let target = scoped(format!("/v1/tasks/{}", encode(id)), own);
+            daemon(call, "GET", &target, None).ok()
+        })
+        .filter(|d| {
+            let status = d["status"].as_str().unwrap_or_default();
+            !crate::status::is_done(status) || d["error"] == crate::tasks::CANCELLED
+        })
+        .map(|d| pick(&d, &["id", "number", "title", "status", "error"]))
+        .collect()
 }
 
 fn acp_available(call: &mut Call) -> Vec<Value> {
@@ -404,6 +443,9 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             let own = own.ok_or("OVERSEER_TASK_ID is not set: you have no task of your own")?;
             let to = s("to").ok_or("to is required")?;
             let body = s("body").ok_or("body is required")?;
+            if let Some(sid) = to.strip_prefix("acp:") {
+                return tell_acp(call, own, sid, body);
+            }
             daemon(
                 call,
                 "POST",
@@ -599,9 +641,34 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
                         ],
                     );
                     out["done"] = json!(done);
+                    if status == crate::status::AUTO {
+                        let by = blocked_by(call, own, &t);
+                        if !by.is_empty() {
+                            out["blockedBy"] = json!(by);
+                        }
+                    }
                     if let Some(l) = t["lineId"].as_str() {
-                        if let Ok(v) = get(call, format!("/v1/lines/{}/activity", encode(l))) {
-                            out["lastMessage"] = v["lastAssistantText"].clone();
+                        if let Ok(v) =
+                            get(call, format!("/v1/lines/{}/activity?reply=full", encode(l)))
+                        {
+                            let text = [&v["lastReply"], &v["lastAssistantText"]]
+                                .into_iter()
+                                .find(|t| !t.is_null());
+                            out["lastMessage"] = text.cloned().unwrap_or(Value::Null);
+                            if v["transcript"] == false {
+                                out["lastMessage"] = Value::Null;
+                                let keeps = t["agent"]
+                                    .as_str()
+                                    .and_then(crate::agents::get)
+                                    .is_some_and(|a| a.transcript.is_some());
+                                out["note"] = json!(match keeps {
+                                    true => "it has not written a message that Overseer can read.",
+                                    false => NO_TRANSCRIPT,
+                                });
+                            } else if v["replyCut"] == true {
+                                out["truncated"] = json!(true);
+                                out["note"] = json!(crate::delegation::cut_note("send_message"));
+                            }
                         }
                     }
                     return Ok(out);
@@ -636,16 +703,7 @@ fn run_tool(name: &str, a: &Value, own: Option<&str>, call: &mut Call) -> Result
             let to = s("to").ok_or("to is required")?;
             let body = s("body").ok_or("body is required")?;
             if let Some(sid) = to.strip_prefix("acp:") {
-                return daemon(
-                    call,
-                    "POST",
-                    &format!(
-                        "/v1/tasks/{}/acp-delegations/{}/message",
-                        encode(own),
-                        encode(sid)
-                    ),
-                    Some(&json!({"body": body})),
-                );
+                return tell_acp(call, own, sid, body);
             }
             daemon(
                 call,
@@ -2162,6 +2220,39 @@ not json\n";
         assert_eq!(v["lastMessage"], "done");
         assert_eq!(v["cost"], 0.5);
         assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn await_task_names_the_tasks_that_still_block_a_queued_one() {
+        let (out, _) = with_fake(
+            tool("await_task", json!({"id": "C", "timeoutSeconds": 0})),
+            Some("OWN"),
+            |_, t| match t {
+                "/v1/tasks/C?from=OWN" => (
+                    200,
+                    json!({"id": "C", "status": "auto", "dependsOn": ["R", "M", "X", "GONE"]}),
+                ),
+                "/v1/tasks/R?from=OWN" => (
+                    200,
+                    json!({"id": "R", "number": 2, "title": "r", "status": "in_testing"}),
+                ),
+                "/v1/tasks/M?from=OWN" => (200, json!({"id": "M", "status": "merged"})),
+                "/v1/tasks/X?from=OWN" => (
+                    200,
+                    json!({"id": "X", "number": 4, "title": "x", "status": "completed", "error": "cancelled"}),
+                ),
+                _ => (404, json!({"error": "no task"})),
+            },
+        );
+        let v = &out.unwrap()["result"]["structuredContent"];
+        let ids: Vec<&str> = v["blockedBy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["id"].as_str())
+            .collect();
+        assert_eq!(ids, ["R", "X"]);
+        assert_eq!(v["done"], false);
     }
 
     #[test]

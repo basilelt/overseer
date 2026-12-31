@@ -269,8 +269,10 @@ describe('system notifications', () => {
       Object.assign(app, { others: [{ key: 'ssh:prod' }], switchHost });
       const stop = await started(app);
       await sendOs(app, { ...note, host: 'ssh:prod' });
+      center.add({ kind: 'needsInput', title: note.title, action: { kind: 'line', key: 'line:a', host: 'ssh:prod' } });
       tap!({ actionId: 'tap', notification: { id: osId({ key: 'line:a', title: note.title }) } });
       await vi.waitFor(() => expect(app.select).toHaveBeenCalledWith('line:a'));
+      expect(center.entries[0].read).toBe(true);
       expect(switchHost).toHaveBeenCalledWith('ssh:prod');
       await sendOs(app, { ...note, host: 'ssh:prod' });
       listeners.fire('focus');

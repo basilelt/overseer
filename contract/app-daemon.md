@@ -453,7 +453,7 @@ project when its newest open `user`/`agent` task is newer than the last organize
 | `POST /v1/tasks/{id}/cancel` | `{from?: taskId}` | 200 `{id, cancelled, stopped?}`: kills the live terminals of the task and of every live descendant and closes them with the error `cancelled`. With `from` it must be an ancestor (403), not the task itself (400), a task id string (400). 404 |
 | `POST /v1/lines/{id}/agent-message` | `{from: taskId, body (1 to 8000 chars)}` | 200 `{lineId, delivered}`: types the text into another coding session of the sender's project. 400 · 403 (other project) · 404 · 409 (not a coding session, no live terminal, waiting for the user's answer) |
 | `GET /v1/tasks/{id}/messages` | | 200 `[Message]`, oldest first: every message sent to or from the task · 404 |
-| `POST /v1/tasks/{id}/messages` | `{body (1 to 8000 chars), from?: taskId}` | **201** Message · 400 (empty or long body, `from` equals the task or is unknown) · 404. `from` absent = the user. When the task has a live term the text is pasted and Enter pressed at once and `delivered` is true; otherwise it stays undelivered and is appended to the prompt when the task starts. Publishes `task.message`. |
+| `POST /v1/tasks/{id}/messages` | `{body (1 to 8000 chars), from?: taskId}` | **201** Message · 400 (empty or long body, `from` equals the task or is unknown) · 404. `from` absent = the user. When the task has a live term the text is pasted and Enter pressed at once and `delivered` is true; otherwise it stays undelivered and is appended to the prompt when the task starts. A task in review goes back to `in_progress` when it gets a message from the task that delegated it. `from` and `{id}` may be ACP session ids: a session gets the text as a prompt and is not stored, 409 while it works on a turn or does not run. Publishes `task.message`. |
 | `GET /v1/tasks/{id}/overlaps` | | 200 `[{task: {id, number, title, status, branch}, files: [path]}]`: other `in_progress`/`in_testing` tasks of the project, with their own worktree, whose changed files (diff against the merge-base with the branch checked out at the project root, plus `git status --porcelain`) intersect this task's. Computed on demand. · 404 |
 | `POST /v1/tasks/organize` | `{project?}` | 200 `{started: [Task]}` · 409 nothing to organize (or the agent could not start). Creates a task with origin `organizer`, title "Organize board", and starts it in place with the organizer prompt, for the project or for every project with open non-session tasks; a project whose organizer already runs is skipped. |
 | `POST /v1/tasks/{id}/review` | `{action: approve\|reject\|commit, message?}` | 200 `{"task": Task, "commit"?: "<sha>"}` · 400 · 404 · 409 |
@@ -562,7 +562,8 @@ directory or not in a git repository.
 
 ## 6. Activity (side panel)
 
-`GET /v1/lines/{id}/activity?since=<RFC3339>` → 200 · 404 unknown line · 409 transcript not found.
+`GET /v1/lines/{id}/activity?since=<RFC3339>&reply=full` → 200 · 404 unknown line · 409 transcript not found.
+`lastAssistantText` is at most 500 characters; `reply=full` adds `lastReply` (the whole last message, at most 64 KB) and `replyCut`.
 
 ```json
 {"lineId":"…","title":"Fix login","goal":"first user prompt (≤500 chars)","status":"active",
@@ -1239,7 +1240,7 @@ MCP review tools (§11, ADR 0030): `list_review_comments {status?, worktree?}` r
 MCP collaboration tools: `prioritize_task {id, urgent?, important?, rank?}` (PATCH, cannot change
 the status), `set_task_dependencies {taskId, dependsOn, inheritBranch?}` (PATCH `dependsOn`; a
 cycle, self-dependency or unknown task comes back as a tool error with the daemon's 400), `send_message {to, body}` (needs `OVERSEER_TASK_ID`; sent `from` the agent's own
-task), `list_agents`, `delegate_task {title, description, agent, model?, effort?, project?, dependsOn?}` (a task created `origin: agent`, `status: auto`, parent the caller, same project, installed agent; 429 beyond 3 levels, 8 running per parent or 16 running agent-made tasks per project), `await_task {id, timeoutSeconds?}`, `cancel_task {id}`, `send_session_message {to, body}`, `read_messages {id?}` returns `{"messages": [Message]}`, `find_overlaps {id?}` returns
+task), `list_agents`, `delegate_task {title, description, agent, model?, effort?, project?, dependsOn?}` (a task created `origin: agent`, `status: auto`, parent the caller, same project, installed agent; 429 beyond 3 levels, 8 running per parent or 16 running agent-made tasks per project), `await_task {id, timeoutSeconds?}` (returns the task's status, `done`, `error`, cost and `lastMessage`, whole up to 64 KB, then `truncated: true` and a `note`; `blockedBy` lists the dependencies a queued task waits for; an ACP child has `status: failed` with its `error`, and `stopReason`), `cancel_task {id}`, `send_session_message {to, body}`, `read_messages {id?}` returns `{"messages": [Message]}`, `find_overlaps {id?}` returns
 `{"overlaps": [...]}`; `id` defaults to the agent's own task. Messages from other agents arrive in
 the agent's input prefixed `[Overseer]`.
 

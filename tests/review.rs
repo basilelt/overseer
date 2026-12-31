@@ -426,3 +426,72 @@ fn delivery_pastes_into_the_agents_tmux_pane() {
     assert_eq!(ch["data"]["files"], json!(["a.txt"]));
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn a_review_that_cannot_be_stored_leaves_the_task_and_its_comments_alone() {
+    let app = App::new("review-store", json!({"autoConcurrency": 0}));
+    let t = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Store it", "project": app.fx.wt.to_string_lossy(), "agent": "claude"}),
+    );
+    let task = t["id"].as_str().unwrap().to_string();
+    let run = app.ok("POST", &format!("/v1/tasks/{task}/start"), json!({}));
+    let wt = run["worktreePath"].as_str().unwrap_or_default().to_string();
+    assert!(!wt.is_empty(), "{run}");
+    for f in ["a.txt", "b.txt"] {
+        std::fs::write(Path::new(&wt).join(f), "one\n").unwrap();
+        app.ok(
+            "POST",
+            "/v1/review/comments",
+            json!({"taskId": task, "path": f, "line": 1, "body": "why?"}),
+        );
+    }
+    let state = || app.ok("GET", &format!("/v1/tasks/{task}"), Value::Null)["status"].clone();
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{task}"),
+        json!({"status": overseer::status::IN_TESTING}),
+    );
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let submit = || {
+        app.req(
+            "POST",
+            "/v1/review/submit",
+            json!({"taskId": task, "kind": "request_changes"}),
+        )
+    };
+    for full in [
+        "INSERT ON review_threads WHEN NEW.status = 'sent' AND NEW.path = 'b.txt'",
+        "UPDATE ON tasks WHEN NEW.status != OLD.status",
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE {full} BEGIN SELECT RAISE(ABORT, 'disk full'); END;"
+        ))
+        .unwrap();
+        let (code, v) = submit();
+        assert_eq!(code, 500, "{v}");
+        assert_eq!(state(), overseer::status::IN_TESTING);
+        let threads = app.ok(
+            "GET",
+            &format!("/v1/review/comments?task={task}"),
+            Value::Null,
+        );
+        let threads = threads.as_array().unwrap();
+        assert_eq!(threads.len(), 2);
+        for t in threads {
+            assert_eq!(t["status"], "pending", "{t}");
+            assert_eq!(t["comments"][0]["pending"], true, "{t}");
+        }
+        let sent: u32 = db
+            .query_row("SELECT count(*) FROM review_deliveries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sent, 0);
+        db.execute_batch("DROP TRIGGER full").unwrap();
+    }
+    let (code, v) = submit();
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["threads"].as_array().unwrap().len(), 2);
+    assert_eq!(state(), overseer::status::IN_PROGRESS);
+}

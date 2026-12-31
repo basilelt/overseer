@@ -204,6 +204,7 @@ struct Out {
     burst_ms: i64,
     submit_ms: i64,
     submit_total: u64,
+    prompted: bool,
     scan: crate::termtheme::Scanner,
     base: crate::termmodes::Modes,
     trimmed: u64,
@@ -996,6 +997,9 @@ impl Term {
             o.burst_ms = now;
         }
         o.last_ms = now;
+        if std::mem::take(&mut o.prompted) {
+            o.submit_ms = now;
+        }
         o.ring.extend(b);
         let over = o.ring.len().saturating_sub(RING);
         let _ = o.trim(over);
@@ -1081,6 +1085,25 @@ impl Term {
     /// Whether Enter was ever pressed here; a terminal taken over from an older daemon may not know.
     pub fn told_nothing(&self) -> bool {
         lock(&self.out).submit_ms == 0
+    }
+
+    /// The prompt was given on the command line: the turn counts from the first output.
+    pub fn prompted(&self) {
+        let mut o = lock(&self.out);
+        if o.total > 0 {
+            o.submit_ms = now_ms();
+        } else {
+            o.prompted = true;
+        }
+    }
+
+    /// For an agent that reports nothing itself: it wrote after the prompt sent since `since` and has been quiet for a while.
+    pub fn turn_ended(&self, since: i64, now_ms: i64) -> bool {
+        let o = lock(&self.out);
+        o.submit_ms > 0
+            && o.submit_ms >= since
+            && o.last_ms - o.submit_ms >= TURN_GRACE_MS
+            && now_ms - o.last_ms >= TURN_QUIET_MS
     }
 
     pub fn submit_ms(&self) -> i64 {
@@ -1265,6 +1288,8 @@ impl Term {
             fd,
             total: o.total,
             last_ms: o.last_ms,
+            burst_ms: o.burst_ms,
+            prompted: o.prompted,
             closed: o.closed,
             ring,
             thread: self.thread(),
@@ -1342,6 +1367,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
     let (thread, submit_ms) = (s.thread.clone(), s.submit_ms.unwrap_or(SUBMIT_UNKNOWN));
     let (unsent, loose) = (s.unsent, s.unsent_loose);
+    let (burst_ms, prompted) = (s.burst_ms, s.prompted);
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1355,7 +1381,9 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
             closed: !live || closed,
             total,
             last_ms,
+            burst_ms,
             submit_ms,
+            prompted,
             scan,
             ..Default::default()
         }),

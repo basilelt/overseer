@@ -63,6 +63,14 @@ pub struct SavedTerm {
     pub thread: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub submit_ms: Option<i64>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub burst_ms: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prompted: bool,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 pub fn version_json() -> Value {
@@ -662,6 +670,8 @@ mod tests {
             run: Some(vec!["codex".into(), "the words".into()]),
             thread: None,
             submit_ms: None,
+            burst_ms: 0,
+            prompted: false,
         };
         let want: Value = serde_json::from_str(FULL_TERM).unwrap();
         assert_eq!(serde_json::to_value(&st).unwrap(), want);

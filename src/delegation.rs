@@ -507,8 +507,7 @@ pub fn stop_acp_children(parents: &[String]) -> usize {
                 if s.working() {
                     n += 1;
                 }
-                let _ = s.cancel();
-                s.stop();
+                s.discard();
             }
         }
     }
@@ -528,7 +527,15 @@ fn cancel_tasks_of(ctx: &Ctx, owners: &[String]) {
     }
 }
 
-const ACP_BOOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+// The agent that delegates waits for this answer and may give up on a tool call after a minute.
+fn start_wait() -> std::time::Duration {
+    std::time::Duration::from_millis(
+        std::env::var("OVERSEER_ACP_DELEGATE_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(45_000),
+    )
+}
 
 fn acp_counts(parent: &Task, project: &str) -> (usize, usize) {
     let mine = crate::acp::delegated()
@@ -570,19 +577,39 @@ fn make_read_only(s: &std::sync::Arc<crate::acp::Session>, name: &str) -> Res<()
         .map_err(|(_, e)| (409, format!("cannot make {name} read-only: {e}")))
 }
 
-fn asking_mode(j: &Value) -> Option<Value> {
-    let asks = |id: &Value, name: &Value| {
-        let id = id.as_str().unwrap_or_default().to_ascii_lowercase();
-        let name = name.as_str().unwrap_or_default().to_ascii_lowercase();
-        let t = format!("{id} {name}");
-        !["auto", "yolo", "bypass", "full", "never", "don't"]
-            .iter()
-            .any(|w| t.contains(w))
-            && (matches!(id.as_str(), "default" | "ask" | "manual" | "approve")
-                || name
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|w| w == "ask"))
+fn asks(id: &Value, name: &Value) -> bool {
+    let id = id.as_str().unwrap_or_default().to_ascii_lowercase();
+    let name = name.as_str().unwrap_or_default().to_ascii_lowercase();
+    let t = format!("{id} {name}");
+    !["auto", "yolo", "bypass", "full", "never", "don't"]
+        .iter()
+        .any(|w| t.contains(w))
+        && (matches!(id.as_str(), "default" | "ask" | "manual" | "approve")
+            || name
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "ask"))
+}
+
+/// The level of the mode a session is in; None when it asks too little or the agent does not say.
+fn acp_level(s: &crate::acp::Session) -> Option<crate::agents::Level> {
+    if s.in_read_only_mode() {
+        return Some(crate::agents::Level::ReadOnly);
+    }
+    let j = s.json();
+    let on = |list: &Value, key: &str, now: &Value| {
+        let mut all = list.as_array().into_iter().flatten();
+        now.is_string() && all.any(|m| m[key] == *now && asks(&m[key], &m["name"]))
     };
+    let modes = &j["modes"];
+    let options = j["configOptions"].as_array().into_iter().flatten();
+    (on(&modes["availableModes"], "id", &modes["currentModeId"])
+        || options
+            .filter(|c| c["category"] == "mode" || c["id"] == "mode")
+            .any(|c| on(&c["options"], "value", &c["currentValue"])))
+    .then_some(crate::agents::Level::Ask)
+}
+
+fn asking_mode(j: &Value) -> Option<Value> {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     if let Some(m) = list(&j["modes"]["availableModes"])
         .iter()
@@ -699,28 +726,23 @@ pub fn acp_delegate(ctx: &Ctx, parent_id: &str, b: &Value) -> Res<Value> {
         (code, msg)
     };
     s.set_read_only(read_only);
-    s.wait_idle(ACP_BOOT_WAIT);
-    let j = s.json();
-    if j["state"] != "ready" {
-        let why = j["error"].as_str().unwrap_or("it did not become ready");
-        return Err(fail(
-            &s,
-            502,
-            format!("{} did not start: {why}", entry.name),
-        ));
-    }
-    if let Err((code, e)) = restrict(&s, entry.name, c) {
+    s.set_title(b["title"].as_str().unwrap_or_default().trim());
+    let name = entry.name;
+    if let Err((code, e)) = s.send_when_ready(s.prepare(), start_wait(), text, move |s| {
+        restrict(s, name, c)
+    }) {
         return Err(fail(&s, code, e));
-    }
-    if let Err((c, e)) = s.prompt(vec![json!({"type": "text", "text": text})]) {
-        return Err(fail(&s, c, e));
     }
     Ok(
         json!({"id": s.id, "kind": "acp", "agent": agent, "readOnly": read_only, "state": s.json()["state"]}),
     )
 }
 
-fn acp_owned(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<std::sync::Arc<crate::acp::Session>> {
+pub fn acp_owned(
+    ctx: &Ctx,
+    parent_id: &str,
+    sid: &str,
+) -> Res<std::sync::Arc<crate::acp::Session>> {
     let reg = db(ctx)?;
     owner(ctx, &reg, parent_id)?;
     let s = crate::acp::get(&ctx.state_dir, sid)?;
@@ -742,23 +764,66 @@ fn acp_owned(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<std::sync::Arc<crate:
 
 pub fn acp_status(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
+    let working = s.working();
     let j = s.json();
-    let state = j["state"].as_str().unwrap_or_default();
-    let done = !matches!(state, "starting" | "busy");
-    if state == "ready" && j["needsInput"] != true {
+    let mut state = j["state"].as_str().unwrap_or_default();
+    let done = !working && !matches!(state, "starting" | "busy");
+    // An agent that exits or cannot start again after a finished turn takes nothing away from its answer.
+    let finished = j["turnError"].is_null()
+        && j["stopReason"]
+            .as_str()
+            .is_some_and(|r| !matches!(r, "error" | "interrupted"));
+    let mut error = [&j["error"], &j["turnError"]]
+        .into_iter()
+        .find_map(|e| e.as_str())
+        .filter(|_| !finished || state == "auth_required")
+        .map(String::from);
+    if state == "ready" && done && j["needsInput"] != true {
         s.stop();
     }
-    Ok(json!({
+    if done && j["awaiting"] == true && state != "auth_required" {
+        let why = error.map_or(String::new(), |e| format!(" ({e})"));
+        error = Some(format!(
+            "it stopped before it got your message{why}: send it again"
+        ));
+    }
+    if done && error.is_none() {
+        error = match j["stopReason"].as_str() {
+            Some("error" | "interrupted") => {
+                Some("it stopped before it could answer: send it the message again".into())
+            }
+            _ => None,
+        };
+    }
+    if done && state != "auth_required" {
+        state = match (&error, state) {
+            (Some(_), _) => "failed",
+            (None, "failed") => "stopped",
+            _ => state,
+        };
+    }
+    let mut out = json!({
         "id": sid, "kind": "acp", "agent": j["agent"], "status": state, "done": done,
-        "needsInput": j["needsInput"], "error": j["error"], "lastMessage": j["lastReply"],
-    }))
+        "needsInput": j["needsInput"], "stopReason": j["stopReason"], "error": error,
+        "lastMessage": j["lastReply"],
+    });
+    if j["replyCut"] == true {
+        out["truncated"] = json!(true);
+        out["note"] = json!(cut_note("send_session_message"));
+    }
+    Ok(out)
+}
+
+pub fn cut_note(tool: &str) -> String {
+    format!(
+        "lastMessage is only the start of a longer answer: ask for the rest with {tool}, or for a file with all of it."
+    )
 }
 
 pub fn acp_cancel(ctx: &Ctx, parent_id: &str, sid: &str) -> Res<Value> {
     let s = acp_owned(ctx, parent_id, sid)?;
     let was = !s.is_stopped();
-    let _ = s.cancel();
-    s.stop();
+    s.discard();
     let mut family = vec![sid.to_string()];
     let mut i = 0;
     while i < family.len() && family.len() <= MAX_CHAIN * MAX_LIVE_CHILDREN {
@@ -791,28 +856,36 @@ pub fn acp_message(ctx: &Ctx, parent_id: &str, sid: &str, b: &Value) -> Res<Valu
         true => Cap::ReadOnly,
         false => child_cap(ctx, &reg, &parent)?,
     };
+    let name = s.agent_name();
+    let reserved = s.reserve()?;
     s.set_read_only(c == Cap::ReadOnly);
-    let revived = s.is_stopped();
-    if revived {
-        {
-            let _spawn = spawn_lock();
-            let all = tasks::all(&reg)?;
-            check_spawn(&all, &parent, &parent.project)?;
-            s.revive()?;
-        }
-        s.wait_idle(ACP_BOOT_WAIT);
-        if s.json()["state"] != "ready" {
-            return Err((502, "the agent did not start again".into()));
-        }
+    if let Some(boot) = reserved {
+        restrict(&s, name, c)
+            .inspect_err(|_| {
+                if c == Cap::ReadOnly {
+                    s.stop();
+                }
+            })
+            .and_then(|_| s.send_reserved(boot, body))
+            .inspect_err(|_| s.release(boot))?;
+        return Ok(json!({"id": sid, "delivered": true}));
     }
-    if let Err(e) = restrict(&s, "the agent", c) {
-        if revived || c == Cap::ReadOnly {
-            s.stop();
-        }
-        return Err(e);
+    let boot = {
+        let _spawn = spawn_lock();
+        let all = tasks::all(&reg)?;
+        check_spawn(&all, &parent, &parent.project)?;
+        s.revive()?
+    };
+    let sent = s.send_when_ready(boot, start_wait(), body.into(), move |s| {
+        restrict(s, name, c)
+    })?;
+    let mut out = json!({"id": sid, "delivered": sent});
+    if !sent {
+        out["note"] = json!(
+            "it is still starting and gets the message once it has: wait for its answer with await_task"
+        );
     }
-    s.prompt(vec![json!({"type": "text", "text": body})])?;
-    Ok(json!({"id": sid, "delivered": true}))
+    Ok(out)
 }
 
 const MAX_BODY: usize = 8000;
@@ -831,6 +904,11 @@ fn allow_level(
         Cap::ReadOnly => crate::agents::Level::ReadOnly,
     };
     let all = tasks::all(reg)?;
+    if target.is_some_and(|t| {
+        sender.parent_id.as_deref() == Some(t.id.as_str()) || is_ancestor(&all, &t.id, sender)
+    }) {
+        return Ok(());
+    }
     let known = all.iter().filter(|t| match target {
         Some(x) => t.id == x.id,
         None => t.line_id.is_some() && t.line_id.as_deref() == line.map(|l| l.id.as_str()),
@@ -848,6 +926,10 @@ fn allow_level(
             crate::approval_cfg::effective(l.agent, &l.launch_args, std::path::Path::new(&l.cwd))
                 .is_some_and(|x| x <= most)
         }
+        (None, Some(t)) if is_acp_owner(t) => crate::acp::get(&ctx.state_dir, &t.id)
+            .ok()
+            .and_then(|s| acp_level(&s))
+            .is_some_and(|x| x <= most),
         (None, Some(t)) => child_cap(ctx, reg, t)?.rank() >= sent_by.rank(),
         (None, None) => false,
     };
@@ -855,6 +937,7 @@ fn allow_level(
         return Ok(());
     }
     let name = match (target, line) {
+        (Some(t), _) if is_acp_owner(t) => format!("session {}", t.id),
         (Some(t), _) => format!("task #{}", t.number),
         (None, Some(l)) => format!("session {}", l.id),
         (None, None) => "it".into(),

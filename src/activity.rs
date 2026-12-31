@@ -10,6 +10,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 500;
+const TEXT: usize = 500;
+const REPLY_CAP: usize = 64 << 10;
 const MAX_PASSED: usize = 50;
 const MAX_DIRS: usize = 256;
 const MAX_SWITCHES: usize = 50;
@@ -57,6 +59,7 @@ struct State {
     edited_set: HashSet<String>,
     dirs: Vec<String>,
     last_text: Option<String>,
+    text_cut: bool,
     last_ts: i64,
     done: HashSet<String>,
     edit_count: HashMap<String, u32>,
@@ -161,6 +164,13 @@ pub fn activity(agent: &str, path: &Path, since_ms: Option<i64>) -> Option<Value
 /// When the last message was sent in a Codex session, and its text.
 pub fn codex_prompt(path: &Path) -> Option<(i64, String)> {
     with_state(crate::agents::CODEX, path, |st| st.codex_prompt.clone())?
+}
+
+/// The agent's last message, and whether it was longer than what is kept of it.
+pub fn last_reply(agent: &str, path: &Path) -> Option<(String, bool)> {
+    with_state(agent, path, |st| {
+        st.last_text.clone().map(|t| (t, st.text_cut))
+    })?
 }
 
 pub fn is_test_run(text: &str) -> bool {
@@ -740,7 +750,13 @@ impl State {
 
     fn text(&mut self, s: &str) {
         if !s.trim().is_empty() {
-            self.last_text = Some(trunc(s, 500));
+            let s = s.trim();
+            let mut n = s.len().min(REPLY_CAP);
+            while !s.is_char_boundary(n) {
+                n -= 1;
+            }
+            self.text_cut = n < s.len();
+            self.last_text = Some(s[..n].to_string());
         }
     }
 
@@ -1056,7 +1072,7 @@ impl State {
             "workLog": work_log,
             "todos": self.todos,
             "editedFiles": self.edited,
-            "lastAssistantText": self.last_text,
+            "lastAssistantText": self.last_text.as_deref().map(|t| trunc(t, TEXT)),
             "at": at.map(format_rfc3339),
         })
     }
