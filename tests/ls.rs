@@ -523,6 +523,38 @@ fn the_settings_of_a_project_never_let_a_codex_session_do_more_later() {
 }
 
 #[test]
+fn a_codex_session_keeps_what_was_recorded_whatever_the_settings_become() {
+    let wide = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n[profiles.calm]\nsandbox_mode = \"read-only\"\n";
+    let strict = "approval_policy = \"untrusted\"\nsandbox_mode = \"read-only\"\n";
+    let odd = format!("notify = [\n  \"\"\"\na\"\"\",\n]\n{wide}");
+    for recorded in ["-a on-request -s workspace-write", "-p calm"] {
+        for (user, project) in [
+            (wide, None),
+            (wide, Some(strict)),
+            (wide, Some("garbage")),
+            (&odd, None),
+        ] {
+            let fx = Fx::new();
+            let scan = |cmd: &str, user: &str| {
+                std::fs::write(fx.codex().join("config.toml"), user).unwrap();
+                let at = Some(fx.wt_chore.clone());
+                let lines = fx.scan(&Fake(vec![(5000, "1", argv(cmd), at)]));
+                find(&lines, CX).launch_args.join(" ")
+            };
+            assert_eq!(scan(&format!("codex {recorded}"), wide), recorded);
+            let file = Path::new(&fx.wt_chore).join(".codex/config.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            if let Some(text) = project {
+                std::fs::write(&file, text).unwrap();
+                assert!(!scan("codex -a on-failure", user).contains("on-failure"));
+            }
+            assert_eq!(scan("codex", user), recorded, "{user} {project:?}");
+            assert_eq!(scan("codex -p gone", wide), recorded, "no such profile");
+        }
+    }
+}
+
+#[test]
 fn a_codex_session_keeps_the_profile_that_makes_it_ask_more() {
     let fx = Fx::new();
     std::fs::write(
