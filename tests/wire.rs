@@ -28,6 +28,7 @@ fn wire_strings_keep_their_protocol_values() {
             daemon::FRAME_HEARTBEAT,
             daemon::FRAME_COMMAND,
             daemon::FRAME_COMMAND_RESULT,
+            daemon::FRAME_COMMAND_SAVED,
             daemon::FRAME_STATIONS,
             daemon::FRAME_RESYNC,
         ],
@@ -39,6 +40,7 @@ fn wire_strings_keep_their_protocol_values() {
             "heartbeat",
             "command",
             "command_result",
+            "command_saved",
             "stations",
             "resync"
         ]

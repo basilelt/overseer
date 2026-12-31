@@ -55,6 +55,13 @@ describe('chat cache', () => {
     expect(anchorOf({ ...box(0, 600), querySelectorAll: () => [] })).toBeNull();
   });
 
+  it('weighs what was pasted', () => {
+    const s = snap(1);
+    const paste = { at: 0, lines: 1, truncated: false };
+    s.state.entries[0].pastes = [{ ...paste, text: 'x'.repeat(900) }, { ...paste, text: 'y'.repeat(50) }];
+    expect(weigh(s)).toBe(64 + 2 + 950);
+  });
+
   it('weighs tool output and diffs', () => {
     const s = snap(1);
     s.state.entries[0].tool = { name: 'Bash', kind: 'bash', label: 'ls', state: 'done', output: 'x'.repeat(100), diff: { patch: 'y'.repeat(50) } } as never;

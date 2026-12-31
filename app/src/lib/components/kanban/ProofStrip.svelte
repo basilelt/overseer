@@ -53,11 +53,11 @@
     if (store[p.id]) return Promise.resolve();
     const running = pending.get(key);
     if (running) return running;
-    const mine = epoch;
+    const mine = taskId;
     const job = (async () => {
-      const got = await loadProofFile(call, base(taskId), p, thumb);
-      if (mine === epoch) store[p.id] = got;
-    })().finally(() => pending.delete(key));
+      const got = await loadProofFile(call, base(mine), p, thumb);
+      if (mine === taskId) store[p.id] = got;
+    })().finally(() => pending.get(key) === job && pending.delete(key));
     pending.set(key, job);
     return job;
   }
