@@ -24,6 +24,7 @@ pub struct Marks {
     pub workspace_id: Option<String>,
     pub hold_pending: bool,
     pub held_at: Option<String>,
+    /// The task the session works for, or an empty string for a session of the user's own.
     pub task_id: Option<String>,
     pub first_seen_ms: Option<i64>,
     pub notes: Vec<serde_json::Value>,
@@ -410,15 +411,23 @@ impl Registry {
             .map_err(|e| e.to_string())
     }
 
-    pub fn session_of(&self, line: &str) -> Option<(String, String, Vec<String>)> {
+    /// Agent, sessions (the last one shown first, then the one the line began with) and launch
+    /// arguments of a line.
+    pub fn sessions_of(&self, line: &str) -> Option<(String, Vec<String>, Vec<String>)> {
         self.conn
             .query_row(
-                "SELECT agent, session_id, launch_args FROM lines WHERE id = ?1",
+                "SELECT agent, session_now, session_id, launch_args FROM lines WHERE id = ?1",
                 [line],
                 |r| {
-                    let args: Option<String> = r.get(2)?;
+                    let first: String = r.get(2)?;
+                    let mut sessions: Vec<String> =
+                        r.get::<_, Option<String>>(1)?.into_iter().collect();
+                    if !sessions.contains(&first) {
+                        sessions.push(first);
+                    }
+                    let args: Option<String> = r.get(3)?;
                     let args = args.and_then(|a| serde_json::from_str(&a).ok());
-                    Ok((r.get(0)?, r.get(1)?, args.unwrap_or_default()))
+                    Ok((r.get(0)?, sessions, args.unwrap_or_default()))
                 },
             )
             .ok()
@@ -821,6 +830,34 @@ mod tests {
                 .unwrap()
                 .pinned
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_knows_the_session_it_shows_now_before_its_first_one() {
+        let dir = std::env::temp_dir().join(format!("sb-reg-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg = Registry::open(&dir).unwrap();
+        let mut line = Line {
+            agent: "claude",
+            key: "first".into(),
+            session_id: "first".into(),
+            state: "idle",
+            ..Default::default()
+        };
+        let args = vec!["--model".to_string(), "opus".to_string()];
+        let (id, _) = reg.upsert_line(&line, Some(&args), None, 1000).unwrap();
+        let of = |s: &[&str]| {
+            let s = s.iter().map(|s| s.to_string()).collect();
+            Some(("claude".to_string(), s, args.clone()))
+        };
+        assert_eq!(reg.sessions_of(&id), of(&["first"]));
+        line.session_id = "after-clear".into();
+        reg.upsert_line(&line, Some(&args), None, 2000).unwrap();
+        assert_eq!(reg.sessions_of(&id), of(&["after-clear", "first"]));
+        assert_eq!(reg.sessions_of("none"), None);
+        drop(reg);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

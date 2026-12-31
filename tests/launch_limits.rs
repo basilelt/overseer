@@ -640,6 +640,107 @@ fn an_own_session_gains_no_limits_from_a_limited_one_opened_in_the_same_terminal
     assert_eq!(after, before, "opened in the terminal of the task");
 }
 
+fn own_codex(app: &App) -> (String, String, String, String) {
+    let term = id(&app.ok(
+        "POST",
+        "/v1/terms",
+        json!({"cwd": wt(app), "agent": "codex"}),
+    ));
+    let mut ws = app.ws(&term);
+    read_until(&mut ws, "Ask Codex");
+    send(&mut ws, "newsession\r");
+    let line = in_term(app, &term, |_| true);
+    let (sid, cmd) = session(app, &line);
+    (term, line, sid, cmd)
+}
+
+fn limited_codex(app: &App) -> (String, String, String) {
+    let root = asking_root(app, "claude");
+    let t = started(app, &id(&root), "codex");
+    let term = t["termId"].as_str().unwrap().to_string();
+    work(app, &term, "Ask Codex");
+    let line = wait_for(|| app.task(&id(&t))["lineId"].as_str().map(String::from));
+    in_term(app, &term, |l| l == line);
+    (term, line.clone(), session(app, &line).0)
+}
+
+fn open_in(app: &App, term: &str, sid: &str, line: &str) {
+    let mut ws = app.ws(term);
+    send(&mut ws, &format!("switch {sid}\r"));
+    in_term(app, term, |l| l == line);
+}
+
+fn resume_command_alone(app: &App, term: &str, line: &str) -> String {
+    kill(app, term);
+    wait(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let l = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["line"]["id"] == line);
+        l.unwrap()["local"]["termId"].is_null()
+    });
+    session(app, line).1
+}
+
+#[test]
+fn a_newer_own_session_opened_in_the_terminal_of_a_task_gains_no_limits() {
+    let app = App::new("ll-newer", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let (own_term, own, own_sid, before) = own_codex(&app);
+    assert!(before.contains("codex resume"), "{before}");
+
+    open_in(&app, &own_term, &limited_sid, &limited);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    open_in(&app, &own_term, &own_sid, &own);
+    assert_eq!(resume_command_alone(&app, &own_term, &own), before);
+
+    open_in(&app, &task_term, &own_sid, &own);
+    assert_eq!(resume_command_alone(&app, &task_term, &own), before);
+    assert!(session(&app, &limited).1.starts_with("overseer resume"));
+}
+
+#[test]
+fn an_own_session_shown_by_a_task_at_a_crash_gains_no_limits() {
+    let mut app = App::new("ll-crash", json!({"autoConcurrency": 6}));
+    let (own_term, own, own_sid, before) = own_codex(&app);
+    kill(&app, &own_term);
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    let (task_term, limited, _) = limited_codex(&app);
+    open_in(&app, &task_term, &own_sid, &own);
+    app.crash_and_restart();
+    let c = resumed(&app, &task_term);
+    assert!(c.contains(&own_sid), "{c:?}");
+    assert!(before.contains("never"), "{before}");
+    assert!(
+        !c.iter().any(|a| a == "never"),
+        "the task's limits hold in its terminal: {c:?}"
+    );
+    in_term(&app, &task_term, |l| l == own);
+    assert_eq!(resume_command_alone(&app, &task_term, &own), before);
+    assert!(session(&app, &limited).1.starts_with("overseer resume"));
+}
+
+#[test]
+fn a_limited_session_continued_from_a_shell_keeps_its_limits_after_a_new_one() {
+    let app = App::new("ll-shell", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    kill(&app, &task_term);
+    let shell = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt(&app)})));
+    let mut ws = app.ws(&shell);
+    let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex");
+    send(&mut ws, &format!("{codex} resume {limited_sid}\r"));
+    read_until(&mut ws, "Ask Codex");
+    in_term(&app, &shell, |l| l == limited);
+    send(&mut ws, "newsession\r");
+    let next = in_term(&app, &shell, |l| l != limited);
+    kill(&app, &shell);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(session(&app, &next).1.starts_with("overseer resume"));
+}
+
 #[test]
 fn a_task_whose_terminal_was_not_matched_resumes_with_its_model() {
     let mut app = App::new("ll-unmatched", json!({"autoConcurrency": 0}));
