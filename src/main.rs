@@ -357,7 +357,26 @@ fn uninstall_cmd(ctx: &Ctx, apply: bool, had_state: bool) -> ExitCode {
     }
 }
 
+// `overseer ls | head` closes the output early, and `println!` panics on that.
+fn stop_quietly_without_a_reader() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = |m: &str| {
+            m.starts_with("failed printing to std")
+                && ["os error 32)", "os error 109)", "os error 232)"]
+                    .iter()
+                    .any(|e| m.ends_with(e))
+        };
+        if std::thread::current().name() == Some("main") && info.payload_as_str().is_some_and(gone)
+        {
+            std::process::exit(141);
+        }
+        report(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    stop_quietly_without_a_reader();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
         return usage();
