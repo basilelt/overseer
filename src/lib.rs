@@ -1688,12 +1688,16 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .then(|| snap.get(&l.session_id))
             .flatten();
         if let (true, Some((_, seen))) = (f.agent == agents::CODEX, &mut f.alive) {
-            let mut known = marks.launch_args.clone().unwrap_or_default();
-            if let Some(i) = l.term_id.as_deref().and_then(term::get).map(|t| t.info()) {
+            let recorded = marks.launch_args.clone().unwrap_or_default();
+            let ours = l.term_id.as_deref().and_then(term::get).map(|t| t.info());
+            let kept = if ours.is_some() { &[][..] } else { &recorded };
+            let mut known = recorded.clone();
+            if let Some(i) = ours {
                 known.extend(i.cmd);
                 known.extend(i.flags);
             }
-            *seen = codex::carried(seen, &known);
+            let config = || approval_cfg::CodexConfig::read(Path::new(&l.cwd), &ctx.codex_dir);
+            *seen = codex::carried(seen, &known, kept, config);
         }
         let term = l.term_id.as_deref().and_then(term::get);
         let place = term.as_ref().map(|t| t.info()).unwrap_or_default();

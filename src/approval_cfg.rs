@@ -142,23 +142,81 @@ fn ancestors_with(cwd: &Path, rel: &str) -> Vec<PathBuf> {
     v
 }
 
-fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
-    let mut files = vec![home.join("config.toml")];
-    files.extend(ancestors_with(cwd, ".codex/config.toml"));
-    let mut texts = vec![];
-    for f in files {
-        texts.push(read(&f).ok()?);
+/// The settings of Codex's own files.
+pub struct CodexConfig(Vec<String>);
+
+impl CodexConfig {
+    pub fn read(cwd: &Path, home: &Path) -> Option<CodexConfig> {
+        let mut files = vec![home.join("config.toml")];
+        files.extend(ancestors_with(cwd, ".codex/config.toml"));
+        let mut texts = vec![];
+        for f in files {
+            texts.extend(read(&f).ok()?);
+        }
+        Some(CodexConfig(texts))
     }
-    let lookup = |key: &str| -> Found {
+
+    fn lookup(&self, key: &str) -> Found {
         let mut out = Found::Missing;
-        for t in texts.iter().flatten() {
+        for t in &self.0 {
             match toml_get(t, key) {
                 Found::Missing => {}
                 f => out = f,
             }
         }
         out
+    }
+
+    fn of_profile(&self, profile: &str, key: &str) -> Found {
+        if !profile.is_empty() {
+            match self.lookup(&format!("profiles.{profile}.{key}")) {
+                Found::Missing => {}
+                f => return f,
+            }
+        }
+        self.lookup(key)
+    }
+
+    /// Without this profile or value, the session would do as much without asking.
+    fn allows(&self, key: &str, wanted: Found) -> Option<bool> {
+        let default = match self.lookup("profile") {
+            Found::Value(p) => p,
+            Found::Missing => String::new(),
+            Found::Unsure => return None,
+        };
+        let now = codex_rank(key, &self.of_profile(&default, key))?;
+        Some(codex_rank(key, &wanted).is_some_and(|w| w <= now))
+    }
+
+    pub fn allows_value(&self, key: &str, value: &str) -> Option<bool> {
+        self.allows(key, Found::Value(value.into()))
+    }
+
+    pub fn allows_profile(&self, profile: &str) -> bool {
+        ["approval_policy", "sandbox_mode"]
+            .iter()
+            .all(|key| self.allows(key, self.of_profile(profile, key)) == Some(true))
+    }
+}
+
+fn codex_rank(key: &str, value: &Found) -> Option<usize> {
+    let (order, default) = match key {
+        "approval_policy" => (&["untrusted", "on-request", "on-failure", "never"][..], 1),
+        _ => (
+            &["read-only", "workspace-write", "danger-full-access"][..],
+            0,
+        ),
     };
+    match value {
+        Found::Missing => Some(default),
+        Found::Unsure => None,
+        Found::Value(v) => order.iter().position(|o| o.eq_ignore_ascii_case(v)),
+    }
+}
+
+fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
+    let config = CodexConfig::read(cwd, home)?;
+    let lookup = |key: &str| config.lookup(key);
     let mut cfg = flag_values(args, &["-c", "--config"]);
     for a in args {
         if let Some(v) = a
@@ -185,14 +243,7 @@ fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
             Found::Unsure => return None,
         },
     };
-    let mut policy = lookup("approval_policy");
-    if !profile.is_empty() {
-        match lookup(&format!("profiles.{profile}.approval_policy")) {
-            Found::Missing => {}
-            f => policy = f,
-        }
-    }
-    match policy {
+    match config.of_profile(&profile, "approval_policy") {
         Found::Unsure => None,
         Found::Missing => Some(Level::Ask),
         Found::Value(v) if v.eq_ignore_ascii_case("never") => Some(Level::Permissive),

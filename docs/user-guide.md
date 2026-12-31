@@ -383,9 +383,11 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 2. else, when run inside tmux, in a new window of the current session;
 3. else in the current terminal (`exec`).
 
-A Codex session you started by hand resumes with its model, its reasoning effort and any option that
-makes it ask more. Its other `--ask-for-approval`, `--sandbox` and `-c` options are not repeated: add
-them again on the command line, or put them in the agent's start arguments in Settings.
+A Codex session you started by hand resumes with its model, its reasoning effort, and the
+`--ask-for-approval`, `--sandbox` or `--profile` option that lets it do no more than your Codex settings
+already do. The others (`--yolo`, `--add-dir`, a wider sandbox, other `-c` options) are not repeated: add
+them again on the command line, or put them in the agent's start arguments in Settings. An option that
+makes a session ask more stays with it, also when you reopen it outside Overseer without that option.
 
 `--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
 shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
@@ -1608,9 +1610,10 @@ opencode, Amp, Copilot CLI, Cursor Agent or Mistral Vibe; only the shell cannot 
   agents that can be made to ask (Claude Code, Codex, Gemini, opencode, Vibe); otherwise the start
   is refused and says which agent to change.
 - A round is about one state of the work. A worker that ends its turn without changing anything keeps
-  its votes; a new commit or edit starts a new round, and a vote cast after a new commit is not
-  counted. After 5 rounds without an agreement the agents stop and the orchestrator asks you: review
-  the work yourself, or send the subtask a message to allow another 5 rounds.
+  its votes; a new commit or edit starts a new round, and so does a turn that ends after a reviewer was
+  cancelled or deleted. A vote cast after a new commit is not counted. After 5 rounds without an
+  agreement the agents stop and the orchestrator asks you: review the work yourself, or send the
+  subtask itself a message, or send it back in Review, to allow another 5 rounds.
 - While it waits for subtasks, the orchestrator's card can sit in Review between its turns; its
   messages still reach it.
 - Agents that have the Overseer MCP (Claude Code, Codex) create subtasks with `create_task`, vote

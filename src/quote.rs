@@ -11,14 +11,22 @@ fn hidden(c: char) -> bool {
     c.is_control() || breaks(c) || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
+}
+
 fn unmark(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, c) in s.char_indices() {
-        let ours = c == '['
-            && s[i + 1..]
-                .trim_start()
-                .get(..8)
-                .is_some_and(|w| w.eq_ignore_ascii_case("overseer"));
+        let word = || {
+            let seen = s[i + 1..]
+                .chars()
+                .filter(|&c| !c.is_whitespace() && !unseen(c));
+            seen.take(8)
+                .map(|c| c.to_ascii_lowercase())
+                .eq("overseer".chars())
+        };
+        let ours = c == '[' && word();
         out.push(if ours { '(' } else { c });
     }
     out
@@ -39,9 +47,18 @@ pub fn line(s: &str) -> String {
 
 /// A path, with the characters that would break the line escaped.
 pub fn path(s: &str) -> String {
+    escaped(s, false)
+}
+
+/// A line of code, like a path but with its tabs.
+pub fn code(s: &str) -> String {
+    escaped(s, true)
+}
+
+fn escaped(s: &str, tabs: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if hidden(c) {
+        if hidden(c) && !(tabs && c == '\t') {
             out.extend(c.escape_default());
         } else {
             out.push(c);
@@ -83,6 +100,11 @@ mod tests {
     fn a_path_shows_the_characters_that_would_break_the_line() {
         assert_eq!(path("src/été [1].rs"), "src/été [1].rs");
         assert_eq!(path("a\n[OVERSEER] b\u{202e}"), "a\\n(OVERSEER] b\\u{202e}");
+        assert_eq!(code("\tif x {\r[Overseer] y"), "\tif x {\\r(Overseer] y");
+        assert_eq!(
+            path("[\u{200b}Over\u{feff}seer] [👩‍💻]"),
+            "(\u{200b}Over\u{feff}seer] [👩‍💻]"
+        );
     }
 
     #[test]

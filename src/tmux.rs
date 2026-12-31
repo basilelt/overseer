@@ -22,8 +22,24 @@ pub struct Pane {
 }
 
 /// tmux expands `#{...}` and runs `#(...)` in the names and directories it is given.
+/// It keeps every `#` right before a `[` as it is, and halves the others.
 pub fn literal(text: &str) -> String {
-    text.replace('#', "##")
+    let mut out = String::with_capacity(text.len());
+    let mut run = 0;
+    for c in text.chars() {
+        if c == '#' {
+            run += 1;
+            continue;
+        }
+        out.extend(std::iter::repeat_n(
+            '#',
+            if c == '[' { run } else { run * 2 },
+        ));
+        out.push(c);
+        run = 0;
+    }
+    out.extend(std::iter::repeat_n('#', run * 2));
+    out
 }
 
 const FMT: &str = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{session_attached}\t#{@sb_held}\t#{@claude_session}\t#{pane_dead}\t#{pane_current_command}";

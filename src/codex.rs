@@ -1,3 +1,4 @@
+use crate::approval_cfg::CodexConfig;
 use crate::claude::mtime_ms;
 use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
@@ -512,34 +513,84 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
 }
 
 /// What a resume repeats of the options read from a running process. Its command line is only a claim,
-/// so an option that widens what the session may do counts when Overseer recorded it before.
-pub fn carried(live: &[String], known: &[String]) -> Vec<String> {
+/// so an option that lets the session do more than its settings counts when Overseer recorded it before
+/// (`known`), and one of `kept` that lets it do less stays unless the process has another.
+pub fn carried(
+    live: &[String],
+    known: &[String],
+    kept: &[String],
+    config: impl FnOnce() -> Option<CodexConfig>,
+) -> Vec<String> {
+    let config = std::cell::LazyCell::new(config);
+    let harmless = |option: &[String]| harmless(option, || config.as_ref());
+    let mut out: Vec<&[String]> = options(live)
+        .into_iter()
+        .filter(|o| known.windows(o.len()).any(|w| w == *o) || harmless(o))
+        .collect();
+    let has = |out: &[&[String]], key| out.iter().any(|o| level(o).is_some_and(|(k, _)| k == key));
+    for o in options(kept) {
+        if level(o).is_some_and(|(key, _)| !has(&out, key)) && harmless(o) {
+            out.push(o);
+        }
+    }
+    out.concat()
+}
+
+fn options(args: &[String]) -> Vec<&[String]> {
     let mut out = vec![];
     let mut i = 0;
-    while i < live.len() {
-        let len = match VALUE_FLAGS.contains(&live[i].as_str()) {
-            true => 2.min(live.len() - i),
+    while i < args.len() {
+        let len = match VALUE_FLAGS.contains(&args[i].as_str()) {
+            true => 2.min(args.len() - i),
             false => 1,
         };
-        let option = &live[i..i + len];
-        if harmless(option) || known.windows(len).any(|w| w == option) {
-            out.extend_from_slice(option);
-        }
+        out.push(&args[i..i + len]);
         i += len;
     }
     out
 }
 
-fn harmless(option: &[String]) -> bool {
-    let (name, value) = match option {
-        [name, value] => (name.as_str(), value.as_str()),
-        [one] => one.split_once('=').unwrap_or((one, "")),
-        _ => return false,
-    };
+fn split(option: &[String]) -> (&str, &str) {
+    match option {
+        [name, value, ..] => (name, value),
+        [one] => {
+            let short = one.len() > 2 && !one.starts_with("--") && one.is_char_boundary(2);
+            match short && VALUE_FLAGS.contains(&&one[..2]) {
+                true => (&one[..2], one[2..].trim_start_matches('=')),
+                false => one.split_once('=').unwrap_or((one, "")),
+            }
+        }
+        [] => ("", ""),
+    }
+}
+
+/// The setting an option changes and its value, when it says what the session does without asking.
+fn level(option: &[String]) -> Option<(&'static str, &str)> {
+    let (name, value) = split(option);
     match name {
-        "-m" | "--model" | "-p" | "--profile" | "--search" | "--oss" | "--local-provider" => true,
+        "-a" | "--ask-for-approval" => Some(("approval_policy", value)),
+        "-s" | "--sandbox" => Some(("sandbox_mode", value)),
+        "-c" | "--config" => {
+            let (key, value) = value.split_once('=')?;
+            let key = ["approval_policy", "sandbox_mode"]
+                .into_iter()
+                .find(|k| *k == key.trim())?;
+            Some((key, value.trim().trim_matches(['"', '\''])))
+        }
+        _ => None,
+    }
+}
+
+fn harmless<'a>(option: &[String], config: impl FnOnce() -> Option<&'a CodexConfig>) -> bool {
+    let (name, value) = split(option);
+    match name {
+        "-m" | "--model" | "--search" | "--oss" | "--local-provider" => true,
         "-c" | "--config" if value.starts_with("model_reasoning_effort=") => true,
-        _ => crate::agents::asks_first(crate::agents::CODEX, option),
+        "-p" | "--profile" => config().is_some_and(|c| c.allows_profile(value)),
+        _ => level(option).is_some_and(|(key, value)| {
+            let known = config().and_then(|c| c.allows_value(key, value));
+            known.unwrap_or_else(|| crate::agents::asks_first(crate::agents::CODEX, option))
+        }),
     }
 }
 
@@ -606,20 +657,64 @@ mod tests {
 
     #[test]
     fn only_recorded_options_widen_a_resumed_session() {
-        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let wide = v("--yolo -s danger-full-access -a never -c notify=[\"x\"] --add-dir / -m gpt-5 -c model_reasoning_effort=high");
+        let v = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let home = tmp("carried");
+        let set = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
+        let seen = |live: &str, known: &str, kept: &str| {
+            let config = || CodexConfig::read(&home, &home);
+            carried(&v(live), &v(known), &v(kept), config).join(" ")
+        };
+        let wide = "--yolo -s danger-full-access -a never -c notify=[\"x\"] --add-dir / -m gpt-5 -c model_reasoning_effort=high";
         assert_eq!(
-            carried(&wide, &[]),
-            v("-m gpt-5 -c model_reasoning_effort=high")
+            seen(wide, "", ""),
+            "-m gpt-5 -c model_reasoning_effort=high"
         );
-        assert_eq!(carried(&wide, &wide), wide);
+        assert_eq!(seen(wide, wide, ""), wide);
         assert_eq!(
-            carried(&wide, &v("codex --yolo -a on-request")),
-            v("--yolo -m gpt-5 -c model_reasoning_effort=high")
+            seen(wide, "codex --yolo -a on-request", ""),
+            "--yolo -m gpt-5 -c model_reasoning_effort=high"
         );
-        let careful = v("-a on-request -s read-only -c approval_policy=\"untrusted\"");
-        assert_eq!(carried(&careful, &[]), careful);
-        assert_eq!(carried(&v("--sandbox=danger-full-access"), &[]), v("")[..0]);
+        for careful in [
+            "-a on-request -s read-only -c approval_policy=\"untrusted\"",
+            "-mo3 -sread-only -auntrusted",
+        ] {
+            assert_eq!(seen(careful, "", ""), careful);
+            assert!(seen("-m o3", "", careful).contains("read-only"));
+        }
+        for more in [
+            "--sandbox=danger-full-access",
+            "-a on-failure",
+            "-s workspace-write",
+            "-s x",
+            "-s",
+        ] {
+            assert_eq!(seen(more, "", ""), "", "{more}");
+        }
+        assert_eq!(
+            seen(
+                "-a never -s danger-full-access",
+                "",
+                "-a untrusted -s read-only --yolo"
+            ),
+            "-a untrusted -s read-only",
+            "a process that claims more does not undo what was recorded"
+        );
+        assert_eq!(seen("-a on-request", "", "-a untrusted"), "-a on-request");
+
+        set("sandbox_mode = \"danger-full-access\"\napproval_policy = \"untrusted\"\n[profiles.yolo]\napproval_policy = \"never\"\n[profiles.calm]\nsandbox_mode = \"read-only\"\n");
+        assert_eq!(seen("-s workspace-write", "", ""), "-s workspace-write");
+        let c = "-c sandbox_mode=workspace-write";
+        assert_eq!(seen(c, "", ""), c);
+        assert_eq!(seen("-a on-request", "", ""), "", "the settings ask more");
+        assert_eq!(seen("-p yolo", "", ""), "");
+        assert_eq!(seen("-p yolo", "-p yolo", ""), "-p yolo");
+        assert_eq!(seen("-p calm", "", ""), "-p calm");
+        set("not toml at all");
+        assert_eq!(
+            seen("-p calm -a untrusted -a never", "", ""),
+            "-a untrusted"
+        );
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     fn session(cmd: &str) -> bool {

@@ -476,6 +476,27 @@ fn idle_threshold_follows_clock() {
 }
 
 #[test]
+fn a_codex_process_changes_only_the_options_it_may() {
+    let seen = |cmds: &[&str]| {
+        let fx = Fx::new();
+        let mut last = vec![];
+        for (i, c) in cmds.iter().enumerate() {
+            let at = Some(fx.wt_chore.clone());
+            let probe = Fake(vec![(5000 + i as u32, "1", argv(c), at)]);
+            last = find(&fx.scan(&probe), CX).launch_args.clone();
+        }
+        last.join(" ")
+    };
+    assert_eq!(seen(&["codex --yolo -s danger-full-access -m o3"]), "-m o3");
+    let careful = "codex -a untrusted -s read-only";
+    assert_eq!(seen(&[careful, "codex"]), "-a untrusted -s read-only");
+    assert_eq!(
+        seen(&[careful, "codex", "codex resume --yolo"]),
+        "-a untrusted -s read-only"
+    );
+}
+
+#[test]
 fn codex_state_db_is_read_from_a_copy() {
     let fx = Fx::new();
     let db_path = fx.codex().join("state_5.sqlite");
