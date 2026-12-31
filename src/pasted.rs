@@ -138,6 +138,16 @@ pub fn take_over(label: &str, job: Option<&str>) {
     });
 }
 
+/// Forgets a text here that no job waits for any more.
+pub fn forget_left(label: &str) {
+    store(|s| {
+        if s.map.get(label).is_some_and(|p| p.job.is_none()) {
+            s.map.remove(label);
+            s.save();
+        }
+    });
+}
+
 fn drop_jobs(gone: impl Fn(&str, &str) -> bool) {
     store(|s| {
         let had = s.map.len();

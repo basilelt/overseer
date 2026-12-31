@@ -892,22 +892,37 @@ fn feedback_that_the_user_cleared_is_typed_again_when_it_is_sent_back_again() {
 
 #[test]
 fn feedback_left_in_the_box_is_completed_once_and_can_be_sent_again_in_a_later_round() {
-    let app = App::new("ready-left", json!({"autoConcurrency": 0}));
-    let t = started(&app, "worker");
-    let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
-    let stuck = app.fx.base.join("stub.log.stuck");
-    app.ok("PATCH", &path, json!({"status": "in_testing"}));
-    std::fs::write(&stuck, "").unwrap();
-    let back = json!({"action": "reject", "message": "rename the button"});
-    let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
-    assert_eq!(code, 409, "{v}");
-    std::fs::remove_file(&stuck).unwrap();
-    for round in 1..=2 {
-        app.ok("POST", &format!("{path}/review"), back.clone());
-        wait(|| times(&app, &l, "rename the button") == round);
-        pause();
-        assert_eq!(times(&app, &l, "rename the button"), round);
-        assert!(!app.fx.state.join("deliveries.json").exists());
+    for (who, by_hand, again) in [
+        ("us", false, true),
+        ("user", true, true),
+        ("moved", true, false),
+    ] {
+        let app = App::new(&format!("ready-left-{who}"), json!({"autoConcurrency": 0}));
+        let t = started(&app, "worker");
+        let (path, l) = (format!("/v1/tasks/{}", text(&t["id"])), text(&t["lineId"]));
+        let stuck = app.fx.base.join("stub.log.stuck");
         app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        std::fs::write(&stuck, "").unwrap();
+        let back = json!({"action": "reject", "message": "rename the button"});
+        let (code, v) = app.req("POST", &format!("{path}/review"), back.clone());
+        assert_eq!(code, 409, "{who}: {v}");
+        std::fs::remove_file(&stuck).unwrap();
+        if by_hand {
+            send(&mut app.ws(t["termId"].as_str().unwrap()), "\r");
+            wait(|| times(&app, &l, "rename the button") == 1);
+            pause();
+        }
+        if !again {
+            app.ok("PATCH", &path, json!({"status": "in_progress"}));
+            app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        }
+        for round in if again { 1..=2 } else { 2..=2 } {
+            app.ok("POST", &format!("{path}/review"), back.clone());
+            wait(|| times(&app, &l, "rename the button") == round);
+            pause();
+            assert_eq!(times(&app, &l, "rename the button"), round, "{who}");
+            assert!(!app.fx.state.join("deliveries.json").exists(), "{who}");
+            app.ok("PATCH", &path, json!({"status": "in_testing"}));
+        }
     }
 }

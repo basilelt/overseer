@@ -515,6 +515,9 @@ pub(crate) fn save_changed(
     }
     if before.status != t.status {
         crate::typed::remove_all(&format!("review:{}:", t.id));
+        t.term_id
+            .iter()
+            .for_each(|id| crate::deliver::forget_left(id));
     }
     *t = get(reg, &t.id)?;
     published(t, station);
