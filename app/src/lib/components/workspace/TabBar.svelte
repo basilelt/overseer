@@ -17,7 +17,8 @@
   import Megaphone from '@lucide/svelte/icons/megaphone';
   import { settings } from '../../settings/settings.svelte';
   import { tabLabel } from '../../tabs/tab-label';
-  import { coarsePointer, endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
+  import { coarsePointer } from '../../focus';
+  import { endsSession, focusSession, stripScroll, tabInfo, type TabInfo } from '../../tabs/tabs';
   import { broadcastTo, newSessionItems } from '../../workspace/wsactions';
   import { wsDropTarget } from '../../workspace/workspaces';
   import { t, type Key } from '../../i18n.svelte';
@@ -33,6 +34,7 @@
   import ModeToggle from '../chat/ModeToggle.svelte';
   import { chipLabel, chipShort } from '../../profiles/profiles';
   import { pages } from '../../session/session-pages.svelte';
+  import { waitingRow } from '../../session/acp-rows';
   import { STATE_COLOR } from '../../workspace/ws-color';
   import { indexBy } from '../../index-by';
   import { tick } from 'svelte';
@@ -295,7 +297,7 @@
         title={tab.item?.status && tab.item.status !== label(tab) ? tab.item.status : label(tab)}
         aria-selected={pane.active === key}
         onclick={(e) => click(e, key)}
-        onkeydown={(e) => e.key === 'Enter' && activate(key)}
+        onkeydown={(e) => e.key === 'Enter' && e.target === e.currentTarget && activate(key)}
         onauxclick={(e) => e.button === 1 && close(e, key)}
         oncontextmenu={(e) => tabMenu(e, tab)}
         onpointerdown={(e) => tabDown(e, key)}
@@ -306,6 +308,7 @@
           <span class="dot" style:background={STATE_COLOR[tab.item.state]}></span>
         {:else}
           <span class="kind"><svg class="i" width="12" height="12" aria-hidden="true"><use href="#sbi-{KIND_ICON[tab.kind] ?? 'git-compare'}" /></svg></span>
+          {#if waitingRow(key, app.data.acp)}<span class="dot" style:background={STATE_COLOR.attention}></span>{/if}
         {/if}
         <span class="label">
           <span class="name">{label(tab)}</span>

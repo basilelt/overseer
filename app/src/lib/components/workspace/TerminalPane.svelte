@@ -67,6 +67,7 @@
   let io: TermIO | null = null;
   let link: TermLink | null = null;
   let kitty: Promise<KittyTap> | null = null;
+  let images: KittyTap | null = null;
   const replay = replayGuard(undefined, undefined, () => app.conn.server?.running ?? app.conn.version);
   let refit: (() => void) | null = null;
   let pickFiles: ((files: File[]) => void) | null = null;
@@ -163,8 +164,8 @@
   let tapper: ((tm: never, host: never) => Promise<KittyTap>) | undefined;
   async function tapKitty() {
     if (!term || !tapper || kitty || !settings.kittyGraphics) return;
-    kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying } as never);
-    await kitty.catch((e) => {
+    kitty = tapper(term as never, { reply: (d: string) => replies.send(d), slot: () => replies.slot(), replaying: replay.replaying, more: replay.more } as never);
+    await kitty.then((k) => (images = k)).catch((e) => {
       kitty = null;
       app.notify(errorText(e), 'error');
     });
@@ -351,7 +352,7 @@
         applyFont();
         opened();
         link = termLink({
-          open: (onData, onClose) => app.requireClient().attachTerm(termId, onData, onClose),
+          open: (onData, onClose, onReplay) => app.requireClient().attachTerm(termId, onData, onClose, onReplay),
           reset: () => {
             if (term) resetViewport(term);
             scrolledBack = false;
@@ -362,8 +363,9 @@
             replay.begin();
             painting.begin();
           },
+          replay: (bytes) => replay.expect(bytes),
           data: (bytes) => {
-            replay.chunk();
+            replay.chunk(bytes.length);
             modes.feed(bytes);
             if (!term) return;
             writing = true;
@@ -374,7 +376,7 @@
             } finally {
               writing = false;
               wrote();
-              painting.chunk(bytes.length);
+              painting.chunk(bytes.length, replay.more());
             }
           },
           up: (conn) => {
@@ -388,6 +390,8 @@
           },
           down: () => {
             io = null;
+            images?.flush();
+            replay.stop();
             painting.end();
           },
           failed: (e) => {
@@ -484,6 +488,7 @@
       painting.end();
       void kitty?.then((k) => k.dispose()).catch(() => {});
       kitty = null;
+      images = null;
       link = null;
       io = null;
       term?.dispose();

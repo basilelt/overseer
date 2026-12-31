@@ -631,7 +631,7 @@ fn facts(root: &str, e: &Entry, base: &str, main: bool) -> Facts {
         return f;
     };
     if tip.bytes().all(|b| b == b'0') {
-        f.unpushed = Some(0);
+        (f.ahead, f.behind, f.unpushed) = (Some(0), Some(0), Some(0));
         return f;
     }
     if let Some(lr) = git(
@@ -943,7 +943,9 @@ pub fn refusal(w: &Value) -> Option<String> {
         }
         _ if w["locked"] == true => "the worktree is locked (git worktree unlock)".into(),
         _ if w["state"] == "missing"
-            && w["path"].as_str().is_some_and(|p| Path::new(p).exists()) =>
+            && w["path"]
+                .as_str()
+                .is_some_and(|p| holds_files(Path::new(p))) =>
         {
             "git no longer reads it as a worktree, and its files are still there".into()
         }
@@ -970,6 +972,13 @@ pub fn refusal(w: &Value) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+fn holds_files(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut d) => d.next().is_some(),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 pub fn plan(w: &Value) -> Value {

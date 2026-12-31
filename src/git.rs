@@ -212,17 +212,44 @@ fn git_dir(dir: &str) -> Result<PathBuf, String> {
         .map(|d| PathBuf::from(d.trim_end_matches(['\r', '\n'])))
 }
 
-pub fn fetched_heads(dir: &str) -> Result<Vec<String>, String> {
+pub struct Fetched {
+    pub heads: Vec<String>,
+    pub message: String,
+}
+
+pub fn fetched(dir: &str, wanted: &[&str]) -> Result<Fetched, String> {
     let file = git_dir(dir)?.join("FETCH_HEAD");
     let text = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    Ok(String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|l| {
-            let mut fields = l.split('\t');
-            let sha = fields.next()?;
-            (fields.next() == Some("")).then(|| sha.to_string())
+    let text = String::from_utf8_lossy(&text);
+    let merge = |l: &&str| l.split('\t').nth(1) == Some("");
+    let lines: Vec<&str> = text.lines().filter(merge).collect();
+    let named = |l: &&str| {
+        wanted.iter().any(|w| {
+            let short = ["refs/heads/", "refs/tags/", "refs/remotes/"]
+                .iter()
+                .find_map(|p| w.strip_prefix(p));
+            *w == "HEAD" || l.contains(&format!("'{}'", short.unwrap_or(w)))
         })
-        .collect())
+    };
+    if lines.len() > wanted.len() || !lines.iter().all(named) {
+        return Err("another fetch ran during the pull: pull again".into());
+    }
+    let mut message = String::new();
+    if !lines.is_empty() {
+        let mut cmd = command("git", dir, &["fmt-merge-msg"]);
+        let out = crate::exec::run_stdin(
+            git_env(cmd.arg("fmt-merge-msg")),
+            (lines.join("\n") + "\n").into_bytes(),
+            TIMEOUT,
+        )
+        .map_err(|e| format!("git fmt-merge-msg: {e}"))?;
+        message = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+    }
+    let sha = |l: &&str| l.split('\t').next().unwrap_or_default().to_string();
+    Ok(Fetched {
+        heads: lines.iter().map(sha).collect(),
+        message,
+    })
 }
 
 pub fn operation(dir: &str) -> Result<Option<&'static str>, String> {

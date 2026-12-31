@@ -590,20 +590,41 @@ pub fn fetch(wt: &str) -> Res<Value> {
     reply(wt, None)
 }
 
-fn fetch_upstream(wt: &str, b: &str, config: &dyn Fn(&[&str]) -> Option<String>) -> Res<()> {
-    let remote = config(&["--get", &format!("branch.{b}.remote")]).unwrap_or_default();
+fn writes(refspec: &str, branch: &str) -> bool {
+    let Some((_, to)) = refspec.rsplit_once(':') else {
+        return false;
+    };
+    let name = format!("refs/heads/{branch}");
+    match to.split_once('*') {
+        Some((before, after)) => {
+            name.len() >= before.len() + after.len()
+                && name.starts_with(before)
+                && name.ends_with(after)
+        }
+        None => name == to,
+    }
+}
+
+fn fetch_upstream(
+    wt: &str,
+    remote: &str,
+    wanted: &[&str],
+    config: &dyn Fn(&[&str]) -> Option<String>,
+) -> Res<()> {
     let refspecs = config(&["--get-all", &format!("remote.{remote}.fetch")]).unwrap_or_default();
     // Git refuses a refspec that writes to a branch that is checked out.
-    if !refspecs
-        .lines()
-        .any(|l| l.contains(":refs/heads/") || l.contains(":refs/*"))
-    {
-        return run(wt, &["fetch", "-q"]).map(|_| ());
+    let local = |l: &str| l.contains(":refs/heads/") || l.contains(":refs/*");
+    let taken = refspecs.lines().any(local)
+        && worktrees::entries(wt)
+            .iter()
+            .filter_map(|e| e.branch.as_deref())
+            .any(|b| refspecs.lines().any(|l| writes(l, b)));
+    if !taken {
+        return run(wt, &["fetch", "-q"]).map(drop);
     }
-    let wanted = config(&["--get-all", &format!("branch.{b}.merge")]).unwrap_or_default();
-    let mut args = vec!["fetch", "-q", "--refmap=", "--", remote.as_str()];
-    args.extend(wanted.lines());
-    run(wt, &args).map(|_| ())
+    let mut args = vec!["fetch", "-q", "--refmap=", "--", remote];
+    args.extend(wanted);
+    run(wt, &args).map(drop)
 }
 
 pub fn pull(wt: &str) -> Res<Value> {
@@ -611,21 +632,24 @@ pub fn pull(wt: &str) -> Res<Value> {
     let up = upstream(wt).ok_or_else(|| conflict(format!("{b} has no upstream branch")))?;
     no_operation(wt)?;
     let config = |args: &[&str]| git(wt, &[&["config"], args].concat());
-    fetch_upstream(wt, &b, &config)?;
+    let remote = config(&["--get", &format!("branch.{b}.remote")]).unwrap_or_default();
+    let wanted = config(&["--get-all", &format!("branch.{b}.merge")]).unwrap_or_default();
+    let wanted: Vec<&str> = wanted.lines().collect();
+    fetch_upstream(wt, &remote, &wanted, &config)?;
     if crate::git::current_branch(wt).as_deref() != Some(b.as_str()) {
         return Err(conflict(format!(
             "{b} was left while the pull was fetching"
         )));
     }
-    let heads = crate::git::fetched_heads(wt).map_err(conflict)?;
-    if heads.is_empty() {
+    let got = crate::git::fetched(wt, &wanted).map_err(conflict)?;
+    if got.heads.is_empty() {
         return Err(conflict(format!(
             "the upstream branch {up} is no longer on the remote"
         )));
     }
     let mut args = vec!["merge", "--no-edit", "-q"];
-    if config(&["--get", "pull.ff"]).as_deref() == Some("only") {
-        // As in `git pull --no-rebase`, which merges whatever this setting says.
+    // As in `git pull --no-rebase`, which merges even when this setting says `only`.
+    if unborn(wt)? || config(&["--get", "pull.ff"]).as_deref() == Some("only") {
         args.push("--ff");
     } else {
         match config(&["--type=bool", "--get", "pull.ff"]).as_deref() {
@@ -634,14 +658,21 @@ pub fn pull(wt: &str) -> Res<Value> {
             _ => {}
         }
     }
-    args.push("FETCH_HEAD");
-    let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+    if !got.message.is_empty() {
+        args.extend(["-m", &got.message]);
+    }
+    let heads: Vec<&str> = got.heads.iter().map(String::as_str).collect();
+    args.extend(&heads);
     all_or_nothing(wt, &args, &heads, "pull").map_err(conflict)?;
     if config(&["--type=bool", "--get", "submodule.recurse"]).as_deref() == Some("true") {
         run(
             wt,
             &["submodule", "update", "--recursive", "--checkout", "-q"],
-        )?;
+        )
+        .map_err(|(c, e)| {
+            let done = "the pull is done, but its submodules could not be updated";
+            (c, format!("{done}: {e}"))
+        })?;
     }
     reply(wt, None)
 }

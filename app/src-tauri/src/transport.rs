@@ -76,19 +76,14 @@ fn loopback_from(raw: &[u8]) -> Option<DaemonConn> {
     })
 }
 
-/// The caller writes the token to the stream it gets, so the listener is checked first.
 async fn open_loopback(
     addr: &str,
     pid: Option<u32>,
     belongs: fn(std::net::SocketAddrV4, u32) -> bool,
 ) -> std::io::Result<tokio::net::TcpStream> {
     let io = tokio::net::TcpStream::connect(addr).await?;
-    match (io.peer_addr()?, pid) {
-        (std::net::SocketAddr::V4(at), Some(pid)) if !belongs(at, pid) => Err(
-            std::io::Error::other(format!("another program answers at {addr}, not the daemon")),
-        ),
-        _ => Ok(io),
-    }
+    crate::peer::check(io.peer_addr()?, pid, belongs)?;
+    Ok(io)
 }
 
 impl DaemonConn {

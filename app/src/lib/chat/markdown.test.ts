@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inline, parseMarkdown, parseMarkdownCached } from './markdown';
+import { GrowingMarkdown, inline, parseMarkdown, parseMarkdownCached } from './markdown';
 
 describe('chat markdown', () => {
   it('renders paragraphs, headings, lists and code fences', () => {
@@ -110,5 +110,43 @@ describe('spaced paths in prose', () => {
 
   it('links the whole spaced path inside a code span', () => {
     expect(inline('`docs/J3 modifications.txt`')).toContain('data-file="docs/J3 modifications.txt"');
+  });
+});
+
+describe('a reply that grows', () => {
+  const TEXTS = [
+    '# Title\n\nFirst *line*\nsecond line\n\n- a\n- b\n  more\n\n1. one\n2. two\n\n---\n\n> quote\n> more\n\nlast',
+    'para\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nafter | not a table\n---\nend',
+    'before\n```ts\nconst a = 1;\n\n# not a title\n```\nafter\n~~~\nopen fence\n\nstill code',
+    '- a\n\n- b\ntext\n# h\n***\n* * *\n**bold** and `code',
+    'one\r\ntwo\r\n\r\n- three\r\n',
+  ];
+
+  it('gives the same blocks as a full parse after every character', () => {
+    for (const text of TEXTS) {
+      const md = new GrowingMarkdown();
+      for (let i = 1; i <= text.length; i++) expect(md.parse(text.slice(0, i))).toEqual(parseMarkdown(text.slice(0, i)));
+    }
+  });
+
+  it('gives the same blocks as a full parse for any mix of lines, however it is cut', () => {
+    const LINES = ['', '', 'plain *text*', '  indented', '- a `b`', '* c', '2. two', '1) one', '> q', '>', '```ts', '```', '~~~', '# h #', '---', '***', '| a | b |', '| - | - |', '|--|', 'x | y', '- - -', '    deep', '**open'];
+    let seed = 7;
+    const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    for (let run = 0; run < 400; run++) {
+      const eol = ['\n', '\n', '\r\n', '\r'][rand(4)];
+      const text = Array.from({ length: 2 + rand(14) }, () => LINES[rand(LINES.length)]).join(eol);
+      const md = new GrowingMarkdown();
+      for (let i = 1 + rand(3); i <= text.length; i += 1 + rand(6)) expect(md.parse(text.slice(0, i))).toEqual(parseMarkdown(text.slice(0, i)));
+    }
+  });
+
+  it('starts over when the text is replaced', () => {
+    const md = new GrowingMarkdown();
+    md.parse('# a\n\nb');
+    md.parse('# a\n\nb\n\nc');
+    expect(md.parse('other')).toEqual(parseMarkdown('other'));
+    expect(md.parse('other\n\nmore')).toEqual(parseMarkdown('other\n\nmore'));
+    expect(md.parse('')).toEqual([]);
   });
 });

@@ -329,7 +329,7 @@ pub fn route(ctx: &Ctx, t: &Target, with: &[String]) -> Res<Value> {
     super::watch::touch(&t.worktree);
     let mut roots = vec![t.worktree.clone()];
     for w in with {
-        let w = super::top(w)?;
+        let w = super::top_of(ctx, w)?;
         if !roots.contains(&w) {
             roots.push(w);
         }

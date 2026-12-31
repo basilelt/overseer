@@ -178,9 +178,10 @@ async fn app_talks_to_a_real_daemon() {
     let term_id = term["id"].as_str().unwrap().to_string();
 
     let io = conn.open().await.unwrap();
-    let socket = ws::connect(io, &format!("/v1/terms/{term_id}/io"))
+    let (socket, replay) = ws::connect(io, &format!("/v1/terms/{term_id}/io"))
         .await
         .unwrap();
+    assert!(replay.is_some());
     let (tx, rx) = mpsc::channel(8);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
     let pump = tokio::spawn(ws::pump(socket, rx, move |b| {

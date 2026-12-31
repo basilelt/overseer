@@ -106,6 +106,7 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+#.-]*)/;
 const HEADING = /^ {0,3}(#{1,6})(?=\s)/;
 const BULLET = /^\s*([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const HR = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
+const EOL = /\r\n?|\n/g;
 const RULE_CELL = /^:?-{2,}:?$/;
 
 function columns(line: string): string[] {
@@ -125,93 +126,186 @@ function headingText(rest: string): string {
   return text.slice(0, end).trimEnd();
 }
 
-export function parseMarkdown(src: string): Block[] {
-  const lines = src.replace(/\r\n?/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let para: string[] = [];
-  const flush = () => {
-    if (para.length) blocks.push({ type: 'p', html: para.map(inline).join('<br>') });
-    para = [];
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+type Open =
+  | { type: 'p'; html: string[] }
+  | { type: 'quote'; html: string[] }
+  | { type: 'code'; lang: string; close: RegExp; lines: string[] }
+  | { type: 'list'; ordered: boolean; start: number; items: string[]; item: string[] }
+  | { type: 'table'; head: string[]; rows: string[][]; rule: boolean };
+
+function closed(o: Open): Block {
+  switch (o.type) {
+    case 'code':
+      return { type: 'code', lang: o.lang, code: o.lines.join('\n') };
+    case 'list':
+      return { type: 'list', ordered: o.ordered, start: o.start, items: [...o.items, o.item.join('<br>')] };
+    case 'table':
+      return { type: 'table', head: o.head, rows: o.rows };
+    default:
+      return { type: o.type, html: o.html.join('<br>') };
+  }
+}
+
+function copied(o: Open): Open {
+  switch (o.type) {
+    case 'code':
+      return { ...o, lines: [...o.lines] };
+    case 'list':
+      return { ...o, items: [...o.items], item: [...o.item] };
+    case 'table':
+      return { ...o, rows: [...o.rows] };
+    default:
+      return { ...o, html: [...o.html] };
+  }
+}
+
+/** Reads one line at a time and looks at most one line ahead, so a text that grows goes on from where it was. */
+class Parser {
+  constructor(
+    private blocks: Block[] = [],
+    private open: Open | null = null,
+  ) {}
+
+  copy(): Parser {
+    return new Parser([...this.blocks], this.open && copied(this.open));
+  }
+
+  end(): Block[] {
+    this.close();
+    return this.blocks;
+  }
+
+  private close() {
+    if (this.open) this.blocks.push(closed(this.open));
+    this.open = null;
+  }
+
+  private goesOn(line: string): boolean {
+    const o = this.open;
+    if (o?.type === 'code') {
+      if (o.close.test(line)) this.close();
+      else o.lines.push(line);
+      return true;
+    }
+    if (o?.type === 'table') {
+      if (o.rule) o.rule = false;
+      else if (line.includes('|') && line.trim()) o.rows.push(cells(line));
+      else return false;
+      return true;
+    }
+    if (o?.type === 'quote') {
+      if (!/^\s*>/.test(line)) return false;
+      o.html.push(inline(line.replace(/^\s*>\s?/, '')));
+      return true;
+    }
+    if (o?.type === 'list') {
+      const n = line.match(BULLET);
+      if (n) {
+        o.items.push(o.item.join('<br>'));
+        o.item = [inline(n[2])];
+      } else if (line.trim() && /^\s+/.test(line)) o.item.push(inline(line.trim()));
+      else return false;
+      return true;
+    }
+    return false;
+  }
+
+  read(line: string, next: string | undefined) {
+    if (this.goesOn(line)) return;
+    if (this.open?.type !== 'p') this.close();
     const fence = line.match(FENCE);
     if (fence) {
-      flush();
+      this.close();
       const close = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`);
-      const code: string[] = [];
-      for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
-      blocks.push({ type: 'code', lang: fence[2].toLowerCase(), code: code.join('\n') });
-      continue;
+      this.open = { type: 'code', lang: fence[2].toLowerCase(), close, lines: [] };
+      return;
     }
-    if (!line.trim()) {
-      flush();
-      continue;
-    }
+    if (!line.trim()) return this.close();
     const h = line.match(HEADING);
     if (h) {
-      flush();
-      blocks.push({ type: 'h', level: h[1].length, html: inline(headingText(line.slice(h[0].length))) });
-      continue;
+      this.close();
+      this.blocks.push({ type: 'h', level: h[1].length, html: inline(headingText(line.slice(h[0].length))) });
+      return;
     }
     if (HR.test(line)) {
-      flush();
-      blocks.push({ type: 'hr' });
-      continue;
+      this.close();
+      this.blocks.push({ type: 'hr' });
+      return;
     }
-    if (line.includes('|') && i + 1 < lines.length && isRule(lines[i + 1])) {
-      flush();
-      const head = cells(line);
-      const rows: string[][] = [];
-      for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) rows.push(cells(lines[i]));
-      i--;
-      blocks.push({ type: 'table', head, rows });
-      continue;
+    if (line.includes('|') && next !== undefined && isRule(next)) {
+      this.close();
+      this.open = { type: 'table', head: cells(line), rows: [], rule: true };
+      return;
     }
     if (/^\s*>/.test(line)) {
-      flush();
-      const q: string[] = [];
-      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-      i--;
-      blocks.push({ type: 'quote', html: q.map(inline).join('<br>') });
-      continue;
+      this.close();
+      this.open = { type: 'quote', html: [] };
+      this.goesOn(line);
+      return;
     }
-    const b = line.match(BULLET);
-    if (b && !para.length) {
+    const b = this.open ? null : line.match(BULLET);
+    if (b) {
       const ordered = /\d/.test(b[1]);
-      const items: string[] = [];
-      let cur = b[2];
-      for (i++; i < lines.length; i++) {
-        const n = lines[i].match(BULLET);
-        if (n && /\d/.test(n[1]) === ordered) {
-          items.push(cur);
-          cur = n[2];
-        } else if (n) {
-          items.push(cur);
-          cur = n[2];
-        } else if (lines[i].trim() && /^\s+/.test(lines[i])) cur += `\n${lines[i].trim()}`;
-        else break;
-      }
-      items.push(cur);
-      i--;
-      blocks.push({ type: 'list', ordered, start: ordered ? parseInt(b[1], 10) : 1, items: items.map((it) => it.split('\n').map(inline).join('<br>')) });
-      continue;
+      this.open = { type: 'list', ordered, start: ordered ? parseInt(b[1], 10) : 1, items: [], item: [inline(b[2])] };
+      return;
     }
-    para.push(line.trim());
+    if (this.open?.type === 'p') this.open.html.push(inline(line.trim()));
+    else this.open = { type: 'p', html: [inline(line.trim())] };
   }
-  flush();
-  return blocks;
+}
+
+export function parseMarkdown(src: string): Block[] {
+  const lines = src.split(EOL);
+  const p = new Parser();
+  for (let i = 0; i < lines.length; i++) p.read(lines[i], lines[i + 1]);
+  return p.end();
 }
 
 export const PARSED_CHARS = 4_000_000;
 export const parsed = new Lru<string, { blocks: Block[]; chars: number }>(400, PARSED_CHARS, (v) => v.chars);
 
-/** `before` is what the caller showed last: a message that is still being written keeps only its newest text. */
-export function parseMarkdownCached(src: string, before = ''): Block[] {
+export function parseMarkdownCached(src: string): Block[] {
   const hit = parsed.get(src);
   if (hit) return hit.blocks;
-  if (before && src.startsWith(before)) parsed.delete(before);
   const blocks = parseMarkdown(src);
   parsed.set(src, { blocks, chars: src.length });
   return blocks;
+}
+
+/** Parses a text that grows at its end, as a streamed reply does: only its last two lines are read again. */
+export class GrowingMarkdown {
+  read = 0;
+  private src = '';
+  private at = 0;
+  private cached = false;
+  private done = new Parser();
+
+  parse(src: string): Block[] {
+    const before = this.src;
+    const grew = before !== '' && src.length > before.length && src.startsWith(before);
+    this.src = src;
+    if (!grew) {
+      this.at = 0;
+      this.done = new Parser();
+      this.cached = true;
+      return parseMarkdownCached(src);
+    }
+    if (this.cached) parsed.delete(before);
+    this.cached = false;
+    const tail = src.slice(this.at);
+    const lines: string[] = [];
+    const starts = [0];
+    for (const m of tail.matchAll(EOL)) {
+      lines.push(tail.slice(starts[starts.length - 1], m.index));
+      starts.push(m.index + m[0].length);
+    }
+    lines.push(tail.slice(starts[starts.length - 1]));
+    this.read += tail.length;
+    const settled = Math.max(0, lines.length - 2);
+    for (let i = 0; i < settled; i++) this.done.read(lines[i], lines[i + 1]);
+    this.at += starts[settled];
+    const rest = this.done.copy();
+    for (let i = settled; i < lines.length; i++) rest.read(lines[i], lines[i + 1]);
+    return rest.end();
+  }
 }

@@ -1136,4 +1136,8 @@ fn a_worktree_that_lost_its_git_file_keeps_its_entry_while_its_files_are_there()
         "{e:?}"
     );
     assert!(run(&fx.root, &["worktree", "list"]).contains(&path));
+    std::fs::remove_dir_all(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let p = fx.cleanup(&path, false).unwrap();
+    assert_eq!(p["remove"][0]["kind"], "prune");
 }

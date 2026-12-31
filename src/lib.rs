@@ -50,6 +50,7 @@ pub mod naming;
 pub mod notes;
 pub mod organize;
 pub mod paths;
+pub mod peer;
 pub mod plan;
 pub mod ports;
 pub mod power;

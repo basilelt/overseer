@@ -834,6 +834,8 @@ describe('nested workspaces', () => {
   it('keeps the native context menu away when it opens the session menu', () => {
     app.items = [{ key: 'line:l1', title: 'Accueil', state: 'running' }];
     const preventDefault = vi.fn();
+    itemMenuAt('acp:s1', 'Goose', { clientX: 1, clientY: 2, preventDefault() {} } as unknown as MouseEvent);
+    expect(app.openMenu).not.toHaveBeenCalled();
     itemMenuAt('line:l1', 'Accueil', { clientX: 1, clientY: 2, preventDefault } as unknown as MouseEvent);
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(app.openMenu).toHaveBeenCalledWith({ clientX: 1, clientY: 2, preventDefault }, 'Accueil', expect.any(Array));

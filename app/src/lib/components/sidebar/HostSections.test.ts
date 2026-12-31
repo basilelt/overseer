@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import { HostLink } from '../../host/host-link.svelte';
-import { itemsOf, load, watch } from '../../host/host-watch';
+import { itemsOf } from '../../host/host-items';
+import { load, watch } from '../../host/host-watch';
 import { MockDaemon } from '../../daemon/mock';
 import { settings } from '../../settings/settings.svelte';
 import { app } from '../../state.svelte';
