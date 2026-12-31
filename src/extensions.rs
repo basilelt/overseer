@@ -3,7 +3,7 @@ use crate::{extlog, Ctx};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -22,6 +22,8 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LINE: usize = 1 << 20;
 const QUEUE: usize = 256;
+const ANSWERS_MAX: usize = 4 << 20;
+const WAKE: &str = "\n";
 const MAX_STRIKES: u32 = 3;
 const NOTIFY_BURST: f64 = 10.0;
 const NOTIFY_PER_SEC: f64 = 10.0 / 60.0;
@@ -518,10 +520,37 @@ fn find_enabled(state: &Path, id: &str) -> Result<(Manifest, PathBuf), (u16, Str
 
 type Reply = Result<Value, (i64, String)>;
 
+/// What the extension asked for and has not read yet, sent before its queue.
+#[derive(Default)]
+struct Answers {
+    lines: VecDeque<String>,
+    bytes: usize,
+}
+
+impl Answers {
+    fn push(&mut self, line: String) -> bool {
+        if !self.lines.is_empty() && self.bytes + line.len() > ANSWERS_MAX {
+            return false;
+        }
+        self.bytes += line.len();
+        self.lines.push_back(line);
+        true
+    }
+
+    fn pop(&mut self) -> Option<String> {
+        let line = self.lines.pop_front()?;
+        self.bytes -= line.len();
+        Some(line)
+    }
+}
+
 struct Proc {
     id: String,
     manifest: Manifest,
     tx: SyncSender<String>,
+    answers: Arc<Mutex<Answers>>,
+    log: PathBuf,
+    removed: Arc<Mutex<bool>>,
     next: AtomicU64,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     last: Mutex<Instant>,
@@ -987,6 +1016,19 @@ impl Proc {
             .map_err(|_| (503, format!("extension {} is busy", self.id)))
     }
 
+    /// Never waits, so that the reader goes on reading. False when the extension left too many answers unread.
+    fn answer(&self, v: &Value) -> bool {
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = answers.lines.is_empty();
+        let kept = answers.push(format!("{v}\n"));
+        drop(answers);
+        if idle {
+            // The writer sends every answer each time it takes a line, so a full queue wakes it too.
+            let _ = self.tx.try_send(WAKE.into());
+        }
+        kept
+    }
+
     fn request(
         &self,
         method: &str,
@@ -1188,6 +1230,7 @@ impl Proc {
 fn reader(p: Arc<Proc>, out: impl Read) {
     let mut r = BufReader::new(out);
     let mut buf = Vec::new();
+    let mut why = "extension stopped";
     loop {
         match read_capped(&mut r, &mut buf) {
             Ok(true) => {}
@@ -1230,7 +1273,14 @@ fn reader(p: Arc<Proc>, out: impl Read) {
                             json!({"jsonrpc": "2.0", "id": id, "error": {"code": c, "message": m}})
                         }
                     };
-                    let _ = p.send_line(&v);
+                    if !p.answer(&v) {
+                        why = "it does not read the answers to its requests";
+                        let line = format!("extension {}: {why}; stopping it", p.id);
+                        crate::dlog::line("warn", &line);
+                        let line = format!("overseer: {why}; stopping it\n");
+                        extlog::copy(&p.log, line.as_bytes(), extlog::RETRY, &p.removed);
+                        break;
+                    }
                 }
             }
             _ => {}
@@ -1243,31 +1293,39 @@ fn reader(p: Arc<Proc>, out: impl Read) {
     p.stdin_open.store(false, Ordering::SeqCst);
     let _ = p.tx.try_send(String::new());
     p.stop.notify_all();
-    p.fail_pending("extension stopped");
+    p.fail_pending(why);
     let mut c = p.child.lock().unwrap_or_else(|e| e.into_inner());
     kill_tree(&mut c);
     remove_pidfile(&p.pidfile, p.pid);
 }
 
-fn writer(open: Arc<AtomicBool>, mut stdin: ChildStdin, rx: std::sync::mpsc::Receiver<String>) {
-    while let Ok(line) = rx.recv() {
-        if line.is_empty() {
-            break;
+fn writer(
+    open: Arc<AtomicBool>,
+    mut stdin: ChildStdin,
+    rx: std::sync::mpsc::Receiver<String>,
+    answers: Arc<Mutex<Answers>>,
+) {
+    let mut send = |line: &str| {
+        loop {
+            let next = answers.lock().unwrap_or_else(|e| e.into_inner()).pop();
+            let Some(answer) = next else { break };
+            stdin.write_all(answer.as_bytes())?;
         }
-        if stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| stdin.flush())
-            .is_err()
-        {
+        if line != WAKE {
+            stdin.write_all(line.as_bytes())?;
+        }
+        stdin.flush()
+    };
+    while let Ok(line) = rx.recv() {
+        if line.is_empty() || send(&line).is_err() {
             break;
         }
         if !open.load(Ordering::SeqCst) {
             while let Ok(l) = rx.try_recv() {
-                if l.is_empty() || stdin.write_all(l.as_bytes()).is_err() {
+                if l.is_empty() || send(&l).is_err() {
                     break;
                 }
             }
-            let _ = stdin.flush();
             break;
         }
     }
@@ -1388,10 +1446,18 @@ fn start(
     let child_pid = child.id();
     let pidfile = write_pidfile(state, &m.id, child_pid, &m.entry, dir);
     let (tx, rx) = sync_channel(QUEUE);
+    let answers = Arc::new(Mutex::new(Answers::default()));
     let p = Arc::new(Proc {
         id: m.id.clone(),
         manifest: m.clone(),
         tx,
+        answers: answers.clone(),
+        log: log_file(state, &m.id),
+        removed: shared
+            .removed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         next: AtomicU64::new(1),
         pending: Mutex::new(HashMap::new()),
         last: Mutex::new(Instant::now()),
@@ -1418,7 +1484,7 @@ fn start(
             .map_err(|e| (500, e.to_string()))
     };
     spawn("out", Box::new(move || reader(a, stdout)))?;
-    spawn("in", Box::new(move || writer(open, stdin, rx)))?;
+    spawn("in", Box::new(move || writer(open, stdin, rx, answers)))?;
     let init = p.request(
         "initialize",
         json!({"api": API, "id": m.id, "capabilities": m.capabilities, "dataDir": data_dir(state, &m.id)}),
@@ -2697,13 +2763,14 @@ mod tests {
         assert_eq!(quick.idle(base), base);
     }
 
-    #[test]
-    fn a_token_bucket_allows_a_burst_then_refuses_with_a_retry_time() {
-        let (tx, _rx) = sync_channel(1);
-        let p = Proc {
+    fn proc_with(tx: SyncSender<String>) -> Proc {
+        Proc {
             id: "x".into(),
             manifest: manifest(json!({})),
             tx,
+            answers: Arc::default(),
+            log: PathBuf::new(),
+            removed: Arc::default(),
             next: AtomicU64::new(1),
             pending: Mutex::new(HashMap::new()),
             last: Mutex::new(Instant::now()),
@@ -2721,7 +2788,61 @@ mod tests {
             cadence: Arc::new(Mutex::new(Cadence::default())),
             pidfile: PathBuf::new(),
             pid: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn a_long_call_is_not_cut_short_by_events_that_find_no_room() {
+        let (tx, rx) = sync_channel(1);
+        let p = proc_with(tx);
+        let refused_for_long =
+            || *p.full_since.lock().unwrap() = Some(Instant::now() - call_timeout() * 2);
+        let event = || p.notify("event", json!({}));
+        std::thread::scope(|s| {
+            let call = s.spawn(|| p.request("tool/call", json!({}), Duration::from_secs(60)));
+            let sent = rx.recv().unwrap();
+            assert!(sent.contains("tool/call"), "{sent}");
+            event();
+            refused_for_long();
+            event();
+            let stopped = p.dead.load(Ordering::SeqCst);
+            for (_, answer) in p.pending.lock().unwrap().drain() {
+                answer.send(Ok(json!("done"))).unwrap();
+            }
+            assert_eq!(call.join().unwrap(), Ok(json!("done")));
+            assert!(!stopped);
+        });
+        event();
+        assert!(
+            !p.dead.load(Ordering::SeqCst),
+            "the time counts from the end of the call"
+        );
+        refused_for_long();
+        event();
+        assert!(p.dead.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn answers_are_kept_in_order_up_to_a_limit_and_one_large_answer_always_fits() {
+        let mut a = Answers::default();
+        assert!(a.push("x".repeat(ANSWERS_MAX + 1)));
+        assert!(!a.push("y".into()));
+        assert!(a.pop().is_some_and(|l| l.len() == ANSWERS_MAX + 1));
+        assert!(a.push("1".into()));
+        assert!(a.push("2".repeat(ANSWERS_MAX - 1)));
+        assert!(!a.push("3".into()));
+        assert_eq!(a.pop().as_deref(), Some("1"));
+        assert!(a.push("3".into()));
+        assert!(a.pop().is_some_and(|l| l.starts_with('2')));
+        assert_eq!(a.pop().as_deref(), Some("3"));
+        assert_eq!(a.pop(), None);
+        assert_eq!(a.bytes, 0);
+    }
+
+    #[test]
+    fn a_token_bucket_allows_a_burst_then_refuses_with_a_retry_time() {
+        let (tx, _rx) = sync_channel(1);
+        let p = proc_with(tx);
         for _ in 0..3 {
             p.take("host/lines", 3.0, 0.001).unwrap();
         }
