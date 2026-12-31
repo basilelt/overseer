@@ -1,5 +1,6 @@
 use crate::registry::Registry;
 use crate::util::{format_rfc3339, ulid};
+use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 
 pub const NOTE_MAX: usize = 4000;
@@ -16,8 +17,8 @@ pub fn clean_note(raw: Option<&str>) -> Option<String> {
     Some(t.trim_end().to_string()).filter(|t| !t.is_empty())
 }
 
-pub fn parse(raw: Option<&str>) -> Vec<Value> {
-    raw.and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+pub fn valid(stored: Option<Vec<Value>>) -> Vec<Value> {
+    stored
         .unwrap_or_default()
         .into_iter()
         .filter(|n| n["id"].is_string() && n["text"].is_string())
@@ -64,20 +65,16 @@ pub fn update<T>(
         .conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| (500, e.to_string()))?;
-    let raw: Option<Option<String>> = tx
+    let stored = tx
         .query_row("SELECT notes FROM lines WHERE id = ?1", [line_id], |r| {
-            r.get(0)
+            Ok(crate::registry::json_col(r, 0, line_id))
         })
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            e => Err(e),
-        })
+        .optional()
         .map_err(|e| (500, e.to_string()))?;
-    let Some(raw) = raw else {
+    let Some(stored) = stored else {
         return Err((404, format!("no line {line_id}")));
     };
-    let mut notes = parse(raw.as_deref());
+    let mut notes = valid(stored);
     let out = f(&mut notes)?;
     let stored = (!notes.is_empty()).then(|| Value::Array(notes.clone()).to_string());
     tx.execute(
@@ -108,10 +105,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_skips_garbage() {
-        assert!(parse(None).is_empty());
-        assert!(parse(Some("not json")).is_empty());
-        let v = parse(Some(r#"[{"id":"a","text":"t"},{"id":1},"x"]"#));
+    fn stored_notes_without_an_id_or_a_text_are_skipped() {
+        assert!(valid(None).is_empty());
+        let v = valid(Some(vec![
+            json!({"id": "a", "text": "t"}),
+            json!({"id": 1}),
+            json!("x"),
+        ]));
         assert_eq!(v.len(), 1);
         assert_eq!(v[0]["id"], "a");
     }
