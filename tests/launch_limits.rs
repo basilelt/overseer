@@ -724,6 +724,136 @@ fn an_own_session_shown_by_a_task_at_a_crash_gains_no_limits() {
 }
 
 #[test]
+fn a_new_session_right_after_a_hand_resume_in_a_shell_keeps_the_limits() {
+    let app = App::new("ll-quick", json!({"autoConcurrency": 6}));
+    let (task_term, limited, limited_sid) = limited_codex(&app);
+    kill(&app, &task_term);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let shell = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt(&app)})));
+    let mut ws = app.ws(&shell);
+    let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stubs/codex");
+    send(&mut ws, &format!("{codex} resume {limited_sid}\r"));
+    read_until(&mut ws, "Ask Codex");
+    send(&mut ws, "newsession\r");
+    let next = in_term(&app, &shell, |l| l != limited);
+    kill(&app, &shell);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(session(&app, &next).1.starts_with("overseer resume"));
+}
+
+fn claude_line(app: &App, term: &str) -> (String, String) {
+    let line = in_term(app, term, |_| true);
+    let sid = session(app, &line).0;
+    (line, sid)
+}
+
+fn show_claude(app: &App, term: &str, line: &str, sid: &str) {
+    let mut ws = app.ws(term);
+    send(&mut ws, &format!("switch {sid}\r"));
+    wait(|| session(app, line).0 == sid);
+    kill(app, term);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+}
+
+fn resume_by_hand(app: &App, line: &str) -> Vec<String> {
+    let v = app.ok(
+        "POST",
+        &format!("/v1/lines/{line}/resume"),
+        json!({"target": "term", "cols": 100, "rows": 30}),
+    );
+    strs(&v["cmd"])
+}
+
+#[test]
+fn a_claude_session_keeps_its_own_limits_when_opened_in_another_claude() {
+    let app = App::new("ll-claude", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let start = || {
+        let t = started(&app, &id(&root), "claude");
+        let term = t["termId"].as_str().unwrap().to_string();
+        let (line, sid) = claude_line(&app, &term);
+        (term, line, sid)
+    };
+    let (first_term, _, first_sid) = start();
+    let (second_term, second, _) = start();
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let own = || {
+        let body = json!({"cwd": wt(&app), "agent": "claude"});
+        let term = id(&app.ok("POST", "/v1/terms", body));
+        let (line, sid) = claude_line(&app, &term);
+        (term, line, sid)
+    };
+    let (own_term, own_line, _) = own();
+    let (other_term, _, other_sid) = own();
+    kill(&app, &first_term);
+    kill(&app, &other_term);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+
+    show_claude(&app, &own_term, &own_line, &first_sid);
+    assert!(session(&app, &own_line).1.starts_with("overseer resume"));
+    let c = resume_by_hand(&app, &own_line);
+    assert!(
+        c.contains(&first_sid) && !has(&c, ["--permission-mode", "auto"]),
+        "{c:?}"
+    );
+
+    show_claude(&app, &second_term, &second, &other_sid);
+    assert!(session(&app, &second).1.contains(&other_sid));
+    let c = resume_by_hand(&app, &second);
+    assert!(
+        c.contains(&other_sid) && has(&c, ["--permission-mode", "auto"]),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn a_claude_session_begun_by_clear_keeps_the_limits_wherever_it_is_opened() {
+    let app = App::new("ll-begun", json!({"autoConcurrency": 6}));
+    let root = asking_root(&app, "claude");
+    let t = started(&app, &id(&root), "claude");
+    let term = t["termId"].as_str().unwrap().to_string();
+    let (line, first) = claude_line(&app, &term);
+    let cleared = "0199aaaa-1111-4000-8000-00000000000b";
+    app.ok(
+        "PUT",
+        "/v1/agents/settings",
+        json!({"agent": "claude", "autoApprove": true}),
+    );
+    let body = json!({"cwd": wt(&app), "agent": "claude"});
+    let own_term = id(&app.ok("POST", "/v1/terms", body));
+    let (own, _) = claude_line(&app, &own_term);
+
+    let mut ws = app.ws(&term);
+    for sid in [cleared, &first] {
+        send(&mut ws, &format!("switch {sid}\r"));
+        wait(|| session(&app, &line).0 == sid);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    kill(&app, &term);
+    let alone = wait_for(|| {
+        let all = app.ok("GET", "/v1/lines", Value::Null);
+        let of = |l: &&Value| l["line"]["agentSessionId"] == cleared;
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(of)
+            .map(|l| id(&l["line"]))
+    });
+    assert_ne!(alone, line);
+    assert!(session(&app, &alone).1.starts_with("overseer resume"));
+
+    show_claude(&app, &own_term, &own, cleared);
+    assert!(session(&app, &own).1.starts_with("overseer resume"));
+    let c = resume_by_hand(&app, &own);
+    assert!(c.iter().any(|a| a == cleared), "{c:?}");
+    assert!(!has(&c, ["--permission-mode", "auto"]), "{c:?}");
+}
+
+#[test]
 fn a_limited_session_continued_from_a_shell_keeps_its_limits_after_a_new_one() {
     let app = App::new("ll-shell", json!({"autoConcurrency": 6}));
     let (task_term, limited, limited_sid) = limited_codex(&app);
@@ -785,4 +915,50 @@ fn a_task_whose_terminal_was_not_matched_resumes_with_its_model() {
         has(&c, ["--model", "gpt-5.4"]) || has(&c, ["-m", "gpt-5.4"]),
         "{c:?}"
     );
+}
+
+#[test]
+fn an_own_claude_session_restored_in_a_task_terminal_gets_its_own_flags_back() {
+    let cleared = "0199aaaa-1111-4000-8000-00000000000c";
+    for after_clear in [true, false] {
+        let tag = format!("ll-back-{after_clear}");
+        let mut app = App::new(&tag, json!({"autoConcurrency": 6}));
+        let root = asking_root(&app, "claude");
+        let t = started(&app, &id(&root), "claude");
+        let term = t["termId"].as_str().unwrap().to_string();
+        let (line, _) = claude_line(&app, &term);
+        app.ok(
+            "PUT",
+            "/v1/agents/settings",
+            json!({"agent": "claude", "autoApprove": true}),
+        );
+        let body = json!({"cwd": wt(&app), "agent": "claude"});
+        let own_term = id(&app.ok("POST", "/v1/terms", body));
+        let (own, mut sid) = claude_line(&app, &own_term);
+        match after_clear {
+            true => {
+                sid = cleared.into();
+                show_claude(&app, &own_term, &own, &sid);
+            }
+            false => kill(&app, &own_term),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+
+        let mut ws = app.ws(&term);
+        send(&mut ws, &format!("switch {sid}\r"));
+        wait(|| session(&app, &line).0 == sid);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        drop(ws);
+        app.crash_and_restart();
+        let c = resumed(&app, &term);
+        let auto = ["--permission-mode", "auto"];
+        assert!(c.contains(&sid) && !has(&c, auto), "{c:?}");
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        kill(&app, &term);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+
+        let c = resume_by_hand(&app, if after_clear { &own } else { &line });
+        assert!(c.contains(&sid) && has(&c, auto), "{after_clear}: {c:?}");
+        assert!(!c.iter().any(|a| a == "--allowedTools"), "{c:?}");
+    }
 }

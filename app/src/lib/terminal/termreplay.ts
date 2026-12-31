@@ -12,6 +12,8 @@ export interface ReplayGuard {
   begin(): void;
   /** The daemon says how many bytes it replays. */
   expect(bytes: number): void;
+  /** A chunk that runs past the end of the replay, cut there: the rest is live. */
+  split(bytes: Uint8Array): Uint8Array[];
   chunk(bytes: number): void;
   /** Whether more of the replay follows the last chunk; undefined when the daemon did not say. */
   more(): boolean | undefined;
@@ -51,8 +53,15 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon
       last = now();
       if (timer === undefined) arm(settleMs);
     },
+    split: (bytes) => (left && left < bytes.length ? [bytes.subarray(0, left), bytes.subarray(left)] : [bytes]),
     chunk(bytes) {
-      if (!replaying || left === 0) return;
+      if (!replaying) return;
+      if (left === 0) {
+        replaying = false;
+        clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
       if (left !== undefined) left = Math.max(0, left - bytes);
       last = now();
       if (timer === undefined) arm(settleMs);
@@ -83,7 +92,7 @@ export const REPLAY_FRAME = 64 * 1024;
 
 export interface ReplayPaint {
   begin(): void;
-  up(): void;
+  up(more?: boolean): void;
   chunk(bytes: number, more?: boolean): void;
   end(): void;
 }
@@ -116,8 +125,8 @@ export function replayPaint(hold: () => void, release: () => void, quietMs = 60,
       hold();
       cap = setTimeout(end, maxMs);
     },
-    up() {
-      if (held) arm();
+    up(more) {
+      if (held && !more) arm();
     },
     chunk(bytes, more) {
       if (!held) return;

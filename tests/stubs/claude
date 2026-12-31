@@ -95,6 +95,7 @@ $more"
       hook PermissionRequest
       continue ;;
     approved) hook PostToolUse ;;
+    switch*) sid=${line#switch }; transcript; status idle; hook SessionStart ;;
     sub) hook SubagentStart ;;
     unsub) hook SubagentStop ;;
     task) hook TaskCreated ;;
