@@ -36,6 +36,17 @@ fn children(pid: u32) -> Vec<u32> {
     out
 }
 
+/// `/proc/<pid>/task/*/children` can miss a child for a moment.
+fn all_children(pid: u32, n: usize) -> Vec<u32> {
+    let mut kids = vec![];
+    wait(|| {
+        kids = children(pid);
+        kids.len() >= n
+    });
+    assert_eq!(kids.len(), n, "{kids:?}");
+    kids
+}
+
 fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .map(|s| !s.rsplit(") ").next().unwrap_or("").starts_with('Z'))
@@ -52,9 +63,7 @@ fn killing_the_daemon_with_kill_9_leaves_no_extension_process() {
     );
     app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
     let pid = app.daemon_pid();
-    let kids = children(pid);
-    assert_eq!(kids.len(), 1, "{kids:?}");
-    let child = kids[0];
+    let child = all_children(pid, 1)[0];
     assert!(alive(child));
     app.crash_and_restart();
     wait(|| !alive(child));
@@ -237,8 +246,7 @@ fn a_hot_upgrade_lets_an_extension_exit_gracefully_and_kills_only_stragglers() {
     script_ext(&app, GRACEFUL, |m| m["events"] = json!([]));
     app.ok("POST", "/v1/extensions/script/commands/go", json!({}));
     let pid = app.daemon_pid();
-    let kids = children(pid);
-    assert_eq!(kids.len(), 1, "{kids:?}");
+    let kids = all_children(pid, 1);
     let (code, r) = app.req(
         "POST",
         "/v1/upgrade",
@@ -398,8 +406,7 @@ fn a_hot_upgrade_kills_a_stubborn_extension_within_the_bound_while_a_graceful_on
     app.ok("POST", "/v1/extensions/grace/commands/go", json!({}));
     app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
     let pid = app.daemon_pid();
-    let kids = children(pid);
-    assert_eq!(kids.len(), 2, "{kids:?}");
+    let kids = all_children(pid, 2);
     let start = Instant::now();
     do_upgrade(&app);
     std::thread::sleep(Duration::from_millis(1500));
@@ -492,8 +499,7 @@ fn an_extension_that_takes_no_events_is_stopped_once_its_queue_is_full() {
         poke_workspace_in(&app, "w", &deep.join(i.to_string()));
     }
     let pid = app.daemon_pid();
-    let kids = children(pid);
-    assert_eq!(kids.len(), 1, "{kids:?}");
+    let kids = all_children(pid, 1);
     std::thread::sleep(Duration::from_millis(1100));
     poke_workspace(&app, "last");
     wait(|| !alive(kids[0]));
@@ -709,11 +715,60 @@ fn enabling_again_takes_the_events_of_an_edited_manifest() {
 }
 
 #[test]
+fn enabling_again_follows_events_that_come_and_go_on_one_thread() {
+    let app = App::new("ext-noevents", json!({"autoConcurrency": 0}));
+    let body = format!("{INIT}while read l; do case \"$l\" in *workspace.deleted*) echo e >> \"$OVERSEER_EXT_DATA/events\";; esac; done\n");
+    named_ext(&app, "quiet", &body, json!(["workspace.deleted"]));
+    poke_workspace(&app, "one");
+    wait(|| lines(&app, "quiet", "events") == 1);
+    let path = app
+        .fx
+        .base
+        .join("home/.overseer/extensions/quiet/overseer-extension.json");
+    let set = |events: Value| {
+        let mut m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        m["events"] = events;
+        std::fs::write(&path, m.to_string()).unwrap();
+        app.ok("POST", "/v1/extensions/quiet/enable", Value::Null);
+    };
+    set(json!([]));
+    wait(|| {
+        poke_workspace(&app, "two");
+        event_threads(&app) == 0
+    });
+    assert_eq!(lines(&app, "quiet", "events"), 1);
+    for _ in 0..5 {
+        set(json!(["workspace.deleted"]));
+    }
+    poke_workspace(&app, "three");
+    wait(|| lines(&app, "quiet", "events") == 2);
+    assert_eq!(event_threads(&app), 1);
+}
+
+#[test]
+fn a_new_process_on_a_nearly_full_log_keeps_the_newest_lines() {
+    let app = App::new("ext-nearlyfull", json!({"autoConcurrency": 0}));
+    let body = format!("{INIT}echo started >&2\nwhile read l; do {ANSWER}; done\n");
+    named_ext(&app, "heir", &body, json!([]));
+    let log = app.fx.state.join("extension-logs/heir.log");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let old: String = (0..32_768).map(|i| format!("{i:07}\n")).collect();
+    std::fs::write(&log, &old[..old.len() - 3]).unwrap();
+    app.ok("POST", "/v1/extensions/heir/commands/go", json!({}));
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    wait(|| read().ends_with("started\n"));
+    let t = read();
+    assert!((100 * 1024..=200 * 1024).contains(&t.len()), "{}", t.len());
+    assert!(t.contains("\n0032766\n") && !t.contains("0000001\n"));
+    assert_eq!(t.lines().next().unwrap().len(), 7);
+}
+
+#[test]
 fn terminals_keep_printing_while_an_upgrade_waits_for_a_stubborn_extension() {
     let app = App::new("ext-upgrade-term", json!({"autoConcurrency": 0}));
     named_ext(&app, "stub", STUBBORN_NAMED, json!([]));
     app.ok("POST", "/v1/extensions/stub/commands/go", json!({}));
-    let stub = children(app.daemon_pid())[0];
+    let stub = all_children(app.daemon_pid(), 1)[0];
     let wt = app.fx.wt.to_string_lossy().into_owned();
     let script = "read go; echo mark-$go; sleep 30";
     let t = app.ok(

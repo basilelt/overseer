@@ -32,6 +32,7 @@ const MAX_UI_DEPTH: usize = 12;
 const MAX_UI_NODES: usize = 2000;
 const MAX_UI_TEXT: usize = 10_000;
 const LOG_CAP: u64 = 256 * 1024;
+const LOG_RETRY: Duration = Duration::from_secs(5);
 const WASM_MEMORY: u64 = 256 * 1024 * 1024;
 const WASM_MEMORIES: u32 = 4;
 const ORIGINS: &str = "extension-origins.json";
@@ -586,25 +587,25 @@ struct Failures {
     count: u32,
     until: Option<Instant>,
     why: String,
-    starts: bool,
+    start_failed: bool,
 }
 
 impl Slot {
     /// The first failure is tried again at once, the next ones after 4 s, 8 s, up to 64 s.
-    fn failed(&self, why: &str, starts: bool) {
+    fn failed(&self, why: &str, start_failed: bool) {
         let mut fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         fails.count += 1;
         fails.until = (fails.count > 1)
             .then(|| Instant::now() + Duration::from_secs(1u64 << fails.count.min(6)));
         fails.why = why.to_string();
-        fails.starts = starts;
+        fails.start_failed = start_failed;
     }
 
     /// Why a start has to wait. One that starts, then dies on an event still serves what somebody asks of it.
     fn waits(&self, event: bool) -> Option<String> {
         let fails = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         let waiting = fails.until.is_some_and(|t| Instant::now() < t);
-        (waiting && (event || fails.starts)).then(|| fails.why.clone())
+        (waiting && (event || fails.start_failed)).then(|| fails.why.clone())
     }
 
     fn ended(&self, crashed_early: bool) {
@@ -622,6 +623,7 @@ static WORKERS: Mutex<Option<HashMap<String, Arc<Worker>>>> = Mutex::new(None);
 struct Worker {
     stop: AtomicBool,
     known: Mutex<Known>,
+    renewed: AtomicU64,
 }
 
 /// The name and the events of an extension, `None` while its manifest can't be read.
@@ -944,41 +946,56 @@ pub(crate) fn reap_orphans_in(pids: &Path) {
     }
 }
 
-fn pump_log(state: &Path, id: &str, mut err: impl Read + Send + 'static) {
+fn pump_log(state: &Path, id: &str, err: impl Read + Send + 'static) {
     let path = log_file(state, id);
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    let open = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path);
     let _ = std::thread::Builder::new()
         .name(format!("ext-log-{id}"))
-        .spawn(move || {
-            let mut file = open.ok();
-            let mut size = file
-                .as_ref()
-                .and_then(|f| f.metadata().ok())
-                .map_or(0, |m| m.len());
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = err.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let Some(f) = file.as_mut() else { continue };
-                if size + n as u64 > LOG_CAP {
-                    size = keep_newest(&path);
-                }
-                if f.write_all(&buf[..n]).is_err() {
-                    file = None;
-                }
-                size += n as u64;
-            }
-        });
+        .spawn(move || copy_log(&path, err, LOG_RETRY));
 }
 
-fn keep_newest(path: &Path) -> u64 {
+/// A log that can't be written, on a full disk for instance, is tried again with a later line.
+fn copy_log(path: &Path, mut err: impl Read, retry: Duration) {
+    let mut log = open_log(path);
+    let mut tried = Instant::now();
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = err.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        if log
+            .as_ref()
+            .is_some_and(|(_, size)| size + n as u64 > LOG_CAP)
+        {
+            keep_newest(path);
+            // Opened again: somebody may have deleted the file.
+            log = open_log(path);
+            tried = Instant::now();
+        } else if log.is_none() && tried.elapsed() >= retry {
+            log = open_log(path);
+            tried = Instant::now();
+        }
+        let Some((file, size)) = log.as_mut() else {
+            continue;
+        };
+        *size += n as u64;
+        if file.write_all(&buf[..n]).is_err() {
+            log = None;
+        }
+    }
+}
+
+fn open_log(path: &Path) -> Option<(std::fs::File, u64)> {
+    let _ = std::fs::create_dir_all(path.parent()?);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()?;
+    let size = file.metadata().map_or(0, |m| m.len());
+    Some((file, size))
+}
+
+fn keep_newest(path: &Path) {
     let all = std::fs::read(path).unwrap_or_default();
     let half = &all[all.len().saturating_sub(LOG_CAP as usize / 2)..];
     let line = half
@@ -986,7 +1003,6 @@ fn keep_newest(path: &Path) -> u64 {
         .position(|b| *b == b'\n')
         .map_or(half.len(), |i| i + 1);
     let _ = std::fs::write(path, &half[line..]);
-    std::fs::metadata(path).map_or(0, |m| m.len())
 }
 
 fn read_capped(r: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
@@ -2036,13 +2052,18 @@ fn frame_data(frame: &str) -> Option<Value> {
     Some(env["data"].clone())
 }
 
-fn release_worker(id: &str, flag: &Arc<Worker>) {
+/// Ends the worker of an extension that wants no more events, unless it was enabled again since `seen`.
+fn retire(id: &str, worker: &Arc<Worker>, seen: u64) -> bool {
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if worker.renewed.load(Ordering::SeqCst) != seen {
+        return false;
+    }
     if let Some(m) = g.as_mut() {
-        if m.get(id).is_some_and(|f| Arc::ptr_eq(f, flag)) {
+        if m.get(id).is_some_and(|w| Arc::ptr_eq(w, worker)) {
             m.remove(id);
         }
     }
+    true
 }
 
 fn ensure_worker(state: &Path, m: &Manifest) {
@@ -2059,6 +2080,7 @@ fn watch(state: &Path, id: &str, known: Known) {
         let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
         let map = g.get_or_insert_with(HashMap::new);
         if let Some(w) = map.get(id) {
+            w.renewed.fetch_add(1, Ordering::SeqCst);
             if known.is_some() {
                 *w.known.lock().unwrap_or_else(|e| e.into_inner()) = known;
             }
@@ -2067,6 +2089,7 @@ fn watch(state: &Path, id: &str, known: Known) {
         let w = Arc::new(Worker {
             stop: AtomicBool::new(false),
             known: Mutex::new(known),
+            renewed: AtomicU64::new(0),
         });
         map.insert(id.to_string(), w.clone());
         w
@@ -2090,6 +2113,7 @@ fn watch(state: &Path, id: &str, known: Known) {
                 if kind.starts_with("extension") {
                     continue;
                 }
+                let seen = worker.renewed.load(Ordering::SeqCst);
                 let mut known = worker
                     .known
                     .lock()
@@ -2097,14 +2121,21 @@ fn watch(state: &Path, id: &str, known: Known) {
                     .clone();
                 if known.is_none() && read.is_none_or(|t| t.elapsed() >= REREAD) {
                     read = Some(Instant::now());
-                    match find_enabled(&state, &id) {
-                        Ok((m, _)) if m.events.is_empty() => break,
-                        Ok((m, _)) => {
-                            known = Some((m.name, m.events));
-                            *worker.known.lock().unwrap_or_else(|e| e.into_inner()) = known.clone();
+                    let found = find_enabled(&state, &id);
+                    let none = match &found {
+                        Ok((m, _)) => m.events.is_empty(),
+                        Err((code, _)) => *code == 404,
+                    };
+                    if none {
+                        if retire(&id, &worker, seen) {
+                            return;
                         }
-                        Err((404, _)) => break,
-                        Err(_) => {}
+                        read = None;
+                        continue;
+                    }
+                    if let Ok((m, _)) = found {
+                        let mut now = worker.known.lock().unwrap_or_else(|e| e.into_inner());
+                        known = Some(now.get_or_insert((m.name, m.events)).clone());
                     }
                 }
                 let Some((name, patterns)) = &known else {
@@ -2132,7 +2163,10 @@ fn watch(state: &Path, id: &str, known: Known) {
                 // An update swaps the folder in a moment; one that stays away was deleted by hand.
                 if matches!(r, Err((404, _))) {
                     if gone.get_or_insert_with(Instant::now).elapsed() >= call_timeout() {
-                        break;
+                        if retire(&id, &worker, seen) {
+                            return;
+                        }
+                        gone = None;
                     }
                 } else {
                     gone = None;
@@ -2142,7 +2176,7 @@ fn watch(state: &Path, id: &str, known: Known) {
                     full_until = Some(Instant::now() + data_check().max(began.elapsed() * 50));
                 }
             }
-            release_worker(&id, &worker);
+            retire(&id, &worker, worker.renewed.load(Ordering::SeqCst));
         });
     if spawned.is_err() {
         stop_worker(id);
@@ -2688,5 +2722,85 @@ mod tests {
         assert!(enabled_manifests(&state).is_empty());
         assert_eq!(tool_list(&state), json!([]));
         assert!(!running("ghost"));
+    }
+
+    struct Steps(Vec<Box<dyn FnMut() -> Vec<u8>>>);
+
+    impl Read for Steps {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            let out = self.0.remove(0)();
+            buf[..out.len()].copy_from_slice(&out);
+            Ok(out.len())
+        }
+    }
+
+    fn step(f: impl FnMut() -> Vec<u8> + 'static) -> Box<dyn FnMut() -> Vec<u8>> {
+        Box::new(f)
+    }
+
+    #[test]
+    fn a_log_deleted_by_hand_is_written_again_and_stays_capped() {
+        let path = dir().join("extension-logs/x.log");
+        let chunk = || step(|| b"0123456\n".repeat(1024));
+        let gone = path.clone();
+        let mut steps = vec![
+            chunk(),
+            step(move || {
+                std::fs::remove_file(&gone)
+                    .map(|_| b"x\n".to_vec())
+                    .unwrap()
+            }),
+        ];
+        steps.extend((0..40).map(|_| chunk()));
+        steps.push(step(|| b"last\n".to_vec()));
+        copy_log(&path, Steps(steps), LOG_RETRY);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with("0123456\nlast\n"));
+        assert!(text.len() as u64 <= LOG_CAP);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_log_that_could_not_be_written_is_tried_again() {
+        for (retry, want) in [(Duration::ZERO, "two\n"), (Duration::from_secs(3600), "")] {
+            let path = dir().join("x.log");
+            std::os::unix::fs::symlink("/dev/full", &path).unwrap();
+            let full = path.clone();
+            let freed = step(move || {
+                std::fs::remove_file(&full)
+                    .map(|_| b"two\n".to_vec())
+                    .unwrap()
+            });
+            copy_log(&path, Steps(vec![step(|| b"one\n".to_vec()), freed]), retry);
+            assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want);
+        }
+    }
+
+    #[test]
+    fn a_worker_about_to_stop_goes_on_when_its_extension_is_enabled_again() {
+        let id = "retire-race";
+        let w = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            known: Mutex::new(None),
+            renewed: AtomicU64::new(0),
+        });
+        let held = || {
+            let g = WORKERS.lock().unwrap();
+            g.as_ref().is_some_and(|m| m.contains_key(id))
+        };
+        WORKERS
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(id.into(), w.clone());
+        let seen = w.renewed.load(Ordering::SeqCst);
+        let events = vec!["workspace.created".to_string()];
+        watch(&dir(), id, Some(("Race".into(), events.clone())));
+        assert!(!retire(id, &w, seen) && held());
+        assert_eq!(*w.known.lock().unwrap(), Some(("Race".into(), events)));
+        assert!(retire(id, &w, w.renewed.load(Ordering::SeqCst)) && !held());
     }
 }
