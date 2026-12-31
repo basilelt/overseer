@@ -514,9 +514,8 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     let saved = remap_codex_roots(&parents, saved);
     let probe = crate::procs::System;
     let ctx = crate::Ctx::from_env(&probe);
-    let (saved, begun) = crate::begun::settle(&ctx, &reg, &threads, saved);
-    let Wanted { keep, how, again } = still_wanted(&ctx, &reg, saved, &begun);
-    let (saved, mut restart) = triage(keep, |agent, sid| {
+    let (mut saved, begun) = crate::begun::settle(&ctx, &reg, &threads, saved);
+    let transcript = |agent: &str, sid: &str| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
             &codex_dir,
@@ -524,8 +523,34 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
             agent,
             sid,
         )
-        .is_some()
-    });
+    };
+    let mut waiting = std::collections::HashMap::new();
+    for s in &mut saved {
+        if begun.contains(&s.id) {
+            crate::deliver::first_taken(&s.id);
+            continue;
+        }
+        let agent = s.agent.as_deref().and_then(crate::agents::get);
+        let launched = crate::agents::of_launch_argv(&s.launch);
+        if s.agent.is_none() && launched.is_some_and(|a| a.transcript.is_some()) {
+            // It wrote no session down, so it was told nothing.
+            waiting.extend(crate::first::get(&s.id).map(|f| (s.id.clone(), f)));
+            continue;
+        }
+        let written = agent
+            .zip(s.session.as_deref())
+            .and_then(|(a, sid)| transcript(a.id, sid));
+        crate::deliver::settle_taken(&s.id, agent, written.as_deref());
+        let Some(first) = crate::deliver::unfinished(&s.id, agent, written.as_deref()) else {
+            continue;
+        };
+        waiting.insert(s.id.clone(), first);
+        // An agent that was told nothing yet has no session to resume.
+        let blank = agent.is_some_and(|a| a.transcript.is_some()) && written.is_none();
+        s.unstarted |= blank && s.task_id.is_some();
+    }
+    let Wanted { keep, how, again } = still_wanted(&ctx, &reg, saved, &begun);
+    let (saved, mut restart) = triage(keep, |agent, sid| transcript(agent, sid).is_some());
     restart.extend(again);
     let restart = if mode == AfterReboot::Agents {
         restart
@@ -537,6 +562,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
     for r in todo {
         let s = r.saved;
         let agent = s.agent.as_deref().and_then(crate::agents::get);
+        let launched = agent.is_none() && crate::agents::of_launch_argv(&r.cmd).is_some();
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
@@ -563,16 +589,19 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
-            if s.busy && agent.is_some() {
-                resumed += 1;
-                let (t, text) = (t.clone(), nudge.clone());
-                std::thread::spawn(move || {
-                    crate::deliver::when_started(
-                        &t,
-                        &text,
-                        crate::deliver::StartupPrompt::WaitForUser,
-                    )
+            let first = waiting
+                .remove(&s.id)
+                .filter(|_| agent.is_some() || launched);
+            if first.is_none() {
+                crate::first::forget(&s.id);
+            }
+            if first.is_some() || (agent.is_some() && s.busy) {
+                resumed += usize::from(first.is_none());
+                let first = first.unwrap_or_else(|| crate::first::First {
+                    text: nudge.clone(),
+                    ..Default::default()
                 });
+                crate::deliver::when_started(t, first);
             }
         }
         match spawned {

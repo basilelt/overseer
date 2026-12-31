@@ -59,6 +59,13 @@ fn nap(secs: u64) {
     std::thread::sleep(std::time::Duration::from_secs(secs));
 }
 
+fn upgrade(app: &App) {
+    let epoch = app.ok("GET", "/v1/version", Value::Null)["epoch"].clone();
+    let body = json!({"path": common::bin(), "force": true});
+    assert_eq!(app.req("POST", "/v1/upgrade", body).0, 202);
+    wait_for(|| common::version(&app.fx.sock).filter(|v| v["epoch"] != epoch));
+}
+
 fn hold(app: &App, on: bool) {
     let p = app.fx.base.join("stub.log.hold");
     match on {
@@ -189,10 +196,7 @@ fn a_hot_upgrade_keeps_codex_sessions_linked_to_their_terminals() {
     for (_, term) in &terms {
         wait_for(|| session_in(&app, term));
     }
-    let epoch = app.ok("GET", "/v1/version", Value::Null)["epoch"].clone();
-    let body = json!({"path": common::bin(), "force": true});
-    assert_eq!(app.req("POST", "/v1/upgrade", body).0, 202);
-    wait_for(|| common::version(&app.fx.sock).filter(|v| v["epoch"] != epoch));
+    upgrade(&app);
     for (p, term) in &terms {
         let sid = wait_for(|| session_in(&app, term));
         assert_eq!(sid, session_about(&app, p));
@@ -287,6 +291,9 @@ fn a_codex_task_whose_session_file_was_only_just_created_is_not_started_again() 
         app.crash_and_restart();
         assert_eq!(cmd(&app, &term)[1], "resume", "still the list");
     }
+    upgrade(&app);
+    nap(4);
+    assert_eq!(times(&app, "sort the list"), 1, "{}", log(&app));
 }
 
 #[test]

@@ -178,7 +178,10 @@ pub fn target<'a>(
             .line_id
             .and_then(|id| lines.iter().find(|l| l.id == id))
     };
-    if let Some(t) = task_term.and_then(term::get).filter(|t| !t.exited()) {
+    if let Some(t) = task_term.and_then(term::get).filter(|t| {
+        let i = t.info();
+        !i.exited && (i.agent.is_some() || i.line_id.is_some())
+    }) {
         return (linked(&t), Some(Channel::Term(t)));
     }
     let t = term::all().into_iter().filter(|t| !t.exited()).find(|t| {

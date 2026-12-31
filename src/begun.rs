@@ -157,6 +157,9 @@ fn asked(reg: &Registry, s: &Saved) -> Option<String> {
     if let Some(p) = crate::agents::prompt_of(&s.launch) {
         return Some(opening(&p));
     }
+    if let Some(f) = crate::first::get(&s.id) {
+        return Some(opening(&f.text));
+    }
     let t = crate::tasks::get(reg, s.task_id.as_deref()?).ok()?;
     Some(opening(&format!("{}\n\n{}", t.title, t.description)))
 }

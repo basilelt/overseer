@@ -382,10 +382,9 @@ fn broadcast_types_into_idle_daemon_terms_and_queues_for_busy_ones() {
     let w = find(&app.ok("GET", "/v1/workspaces", Value::Null), "path", &wt).unwrap();
     std::thread::sleep(Duration::from_millis(2000));
     let r = bc(json!({"text": "echo ws-$((5*5))", "workspaceId": id(&w)}));
-    assert_eq!(r["results"].as_array().unwrap().len(), 2, "{r}");
+    let only = r["results"].as_array().unwrap();
+    assert_eq!(only.len(), 1, "a plain shell is not an agent: {r}");
     assert_eq!(result(&r, &lk)["result"], "sent", "{r}");
-    assert_eq!(result(&r, &format!("term:{sh}"))["result"], "sent", "{r}");
-    read_until(&mut shws, "ws-25");
 
     for (body, code) in [
         (json!({"text": "x"}), 400),
@@ -597,7 +596,7 @@ fn sessions_move_to_an_explicitly_assigned_workspace() {
     read_until(&mut tws, "❯");
     let line = wait_for(|| line_of(&app, &term));
     let lk = format!("line:{line}");
-    let sh = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt, "cmd": ["/bin/sh"]})));
+    let sh = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt, "agent": "codex"})));
     let sk = format!("term:{sh}");
     let repo = wait_for(|| find(&app.ok("GET", "/v1/workspaces", Value::Null), "path", &wt));
     let targets = |wid: &str| -> Vec<String> {
@@ -822,7 +821,7 @@ fn a_session_in_a_dir_workspace_assigned_to_a_subject_shows_only_in_the_subject(
         "/v1/workspaces",
         json!({"kind": "subject", "name": "Support", "cwd": wt}),
     ));
-    let sh = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt, "cmd": ["/bin/sh"]})));
+    let sh = id(&app.ok("POST", "/v1/terms", json!({"cwd": wt, "agent": "codex"})));
     let sk = format!("term:{sh}");
     let repo = id(&app.ok("POST", "/v1/workspaces", json!({"path": wt})));
     assert_eq!(targets_of(&app, &repo), vec![sk.clone()]);
@@ -872,7 +871,7 @@ fn a_term_started_for_a_subject_starts_in_its_cwd_and_its_line_inherits_the_assi
     let sh = app.ok(
         "POST",
         "/v1/terms",
-        json!({"workspaceId": subject, "cmd": ["/bin/sh"]}),
+        json!({"workspaceId": subject, "agent": "codex"}),
     );
     assert_eq!(sh["workspaceId"], subject.as_str());
     assert_eq!(
@@ -1152,13 +1151,13 @@ fn nested_workspaces_validate_their_parent_and_start_in_their_cwd() {
     let started = app.ok(
         "POST",
         "/v1/terms",
-        json!({"workspaceId": n["id"], "cmd": ["/bin/sh"]}),
+        json!({"workspaceId": n["id"], "agent": "codex"}),
     );
     assert_eq!(started["cwd"], rootp.as_str());
     let inside = app.ok(
         "POST",
         "/v1/terms",
-        json!({"cwd": canon_of(&sub.join("kyc")), "cmd": ["/bin/sh"]}),
+        json!({"cwd": canon_of(&sub.join("kyc")), "agent": "codex"}),
     );
     let want = [id(&started), id(&inside)];
     let got: Vec<String> = targets_of(&app, &id(&n))

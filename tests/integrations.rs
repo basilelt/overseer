@@ -482,6 +482,7 @@ fn patch_attaches_by_default_or_opens_a_local_line_with_a_summary() {
     git(&t.wt, &["branch", "feature/AS-77-remote"]);
     git(&t.wt, &["push", "-q", "origin", "feature/AS-77-remote"]);
     git(&t.wt, &["branch", "-D", "feature/AS-77-remote"]);
+    t.tmux(&["set-environment", "-g", "SB_STUB_PASTE", "1"]);
     let api = Api::start(&t.base);
     let wt_root = t.base.join("worktrees");
     config(

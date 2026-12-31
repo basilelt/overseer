@@ -130,7 +130,7 @@ pub struct Live {
     pub status_ms: i64,
     pub session_id: String,
     pub cwd: Option<String>,
-    pub busy: bool,
+    pub busy: Option<bool>,
     pub updated_ms: i64,
     pub tmux: Option<String>,
     pub alive: Option<Vec<String>>,
@@ -464,7 +464,11 @@ fn live_in(dir: std::fs::ReadDir, probe: &dyn Probe, seen: &mut HashSet<PathBuf>
             pid,
             session_id,
             cwd: v["cwd"].as_str().map(str::to_string),
-            busy: v["status"].as_str() == Some("busy"),
+            busy: match v["status"].as_str() {
+                Some("busy") => Some(true),
+                Some("idle") => Some(false),
+                _ => None,
+            },
             updated_ms: v["updatedAt"].as_i64().unwrap_or(0),
             status_ms: v["statusUpdatedAt"]
                 .as_i64()
@@ -699,12 +703,12 @@ mod tests {
         let probe = Alive(std::cell::Cell::new(true));
         let first = live(&dir, &probe);
         assert_eq!(first.len(), 1);
-        assert!(first[0].alive.is_some() && first[0].busy);
+        assert!(first[0].alive.is_some() && first[0].busy == Some(true));
         std::fs::write(&file, &body[..body.len() / 2]).unwrap();
         let torn = live(&dir, &probe);
         assert_eq!(torn.len(), 1, "a torn read must not drop the session");
         assert_eq!(torn[0].session_id, "s1");
-        assert!(torn[0].alive.is_some() && torn[0].busy);
+        assert!(torn[0].alive.is_some() && torn[0].busy == Some(true));
         probe.0.set(false);
         assert!(live(&dir, &probe).iter().all(|l| l.alive.is_none()));
         std::fs::remove_file(&file).unwrap();
@@ -715,6 +719,25 @@ mod tests {
             live(&dir, &probe).is_empty(),
             "no stale cache once the file was gone"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_status_claude_names_says_whether_a_session_works() {
+        let dir = std::env::temp_dir().join(format!("sb-claude-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sessions")).unwrap();
+        let probe = Alive(std::cell::Cell::new(true));
+        for (status, want) in [
+            (r#","status":"busy""#, Some(true)),
+            (r#","status":"idle""#, Some(false)),
+            (r#","status":"waiting""#, None),
+            ("", None),
+        ] {
+            let body = format!(r#"{{"pid":4242,"sessionId":"s1","procStart":"77"{status}}}"#);
+            std::fs::write(dir.join("sessions/4242.json"), body).unwrap();
+            assert_eq!(live(&dir, &probe)[0].busy, want, "{status}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
