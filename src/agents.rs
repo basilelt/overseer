@@ -1024,6 +1024,26 @@ const VALUE_OPTIONS: &[&str] = &[
     "--port",
     "--hostname",
     "--session-id",
+    "--session",
+    "-s",
+    "--resume",
+    "-r",
+    "--workspace",
+    "--workdir",
+    "--worktree",
+    "--worktree-base",
+    "-w",
+    "-e",
+    "--admin-policy",
+    "--thinking",
+    "--max-turns",
+    "--max-price",
+    "--max-tokens",
+    "--enabled-tools",
+    "--disabled-tools",
+    "--settings-file",
+    "--log-level",
+    "--log-file",
 ];
 
 /// The first message of a session, when it is a word of its command.
@@ -1051,7 +1071,7 @@ pub fn without_prompt(argv: &[String]) -> Vec<String> {
             let mut value = false;
             for f in crate::without_prompt(rest) {
                 if value || f.starts_with('-') {
-                    let on_its_own = a.id == GEMINI && f == "--sandbox";
+                    let on_its_own = a.id == GEMINI && (f == "--sandbox" || f == "-s");
                     value = !value && !on_its_own && VALUE_OPTIONS.contains(&f.as_str());
                     out.push(f);
                 }
@@ -1519,6 +1539,18 @@ mod tests {
             ("gemini -m pro -i words", "gemini -m pro"),
             ("gemini --yolo words", "gemini --yolo"),
             ("vibe --agent plan -- words", "vibe --agent plan"),
+            ("vibe --workdir /tmp words", "vibe --workdir /tmp"),
+            (
+                "vibe --max-turns 3 --thinking high",
+                "vibe --max-turns 3 --thinking high",
+            ),
+            ("gemini -e x --worktree tree", "gemini -e x --worktree tree"),
+            ("gemini -s words", "gemini -s"),
+            ("opencode -s ses_1", "opencode -s ses_1"),
+            (
+                "cursor-agent --workspace /w words",
+                "cursor-agent --workspace /w",
+            ),
             ("opencode --prompt words", "opencode"),
             ("cursor-agent words", "cursor-agent"),
             ("zsh -i", ""),

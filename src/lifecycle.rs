@@ -658,6 +658,13 @@ pub fn persist(state_dir: &Path, lines: &[Line]) {
 /// A terminal that was just started, before the next scan sees it.
 pub fn remember(state_dir: &Path, term: &std::sync::Arc<crate::term::Term>) {
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_none() {
+        // Nothing was scanned since the start: the list is still the one of the last daemon.
+        match Registry::open(state_dir).and_then(|r| r.get(TERMS_KEY)) {
+            Ok(saved) => *last = saved,
+            Err(_) => return,
+        }
+    }
     let known = last.as_deref().and_then(|s| serde_json::from_str(s).ok());
     let mut saved: Vec<Saved> = known.unwrap_or_default();
     let id = term.info().id;

@@ -930,3 +930,72 @@ fn a_task_is_started_again_after_a_crash_right_after_its_start() {
     let now = (t["status"].clone(), t["termId"].clone());
     assert_eq!(now, (json!("in_progress"), json!(term)));
 }
+
+fn saved(app: &App) -> Vec<Value> {
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.query_row("SELECT value FROM kv WHERE key = 'saved_terms'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default()
+}
+
+// Three shells and a Codex session, once all of them are written down.
+fn four_terminals(app: &App) -> Vec<String> {
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let mut terms = vec![started(app, &["codex", "alpha words"])];
+    wait_for(|| session_in(app, &terms[0]));
+    for _ in 0..3 {
+        let t = app.ok("POST", "/v1/terms", json!({"cwd": wt}));
+        terms.push(t["id"].as_str().unwrap().to_string());
+    }
+    wait_for(|| (saved(app).len() == 4).then_some(()));
+    terms
+}
+
+// Crashes at once when the list of terminals gets shorter, which only lasts until the next scan.
+fn all_come_back_after_a_crash(app: &mut App, terms: &[String]) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while std::time::Instant::now() < end && saved(app).len() >= terms.len() {}
+    unsafe { libc::kill(daemon_pid(app), libc::SIGKILL) };
+    app.crash_and_restart();
+    for t in terms {
+        let (code, v) = app.req("GET", &format!("/v1/terms/{t}"), Value::Null);
+        assert_eq!((code, &v["exited"]), (200, &json!(false)), "{t} is lost");
+    }
+}
+
+fn daemon_pid(app: &App) -> i32 {
+    let pid = std::fs::read_to_string(app.fx.state.join("daemon.pid")).unwrap();
+    pid.trim().parse().unwrap()
+}
+
+#[test]
+fn a_task_started_again_after_a_crash_does_not_make_the_next_one_lose_the_other_terminals() {
+    let mut app = app("rp-list-crash");
+    let mut terms = four_terminals(&app);
+    hold(&app, true);
+    let (_, held) = task(&app, "held job", true);
+    at_the_trust_question(&app, &held);
+    terms.push(held);
+    wait_for(|| (saved(&app).len() == 5).then_some(()));
+    app.crash_and_restart();
+    all_come_back_after_a_crash(&mut app, &terms);
+}
+
+#[test]
+fn a_task_started_right_after_an_upgrade_does_not_make_a_crash_lose_the_other_terminals() {
+    let mut app = app("rp-list-upgrade");
+    let mut terms = four_terminals(&app);
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let new = json!({"title": "later job", "project": wt, "agent": "codex"});
+    let id = app.ok("POST", "/v1/tasks", new)["id"].clone();
+    let start = format!("/v1/tasks/{}/start", id.as_str().unwrap());
+    let body = json!({"path": common::bin(), "force": true});
+    assert_eq!(app.req("POST", "/v1/upgrade", body).0, 202);
+    tight(|| common::version(&app.fx.sock).is_some_and(|v| v["epoch"] == 1));
+    let t = app.ok("POST", &start, json!({"inPlace": true}));
+    terms.push(t["termId"].as_str().unwrap().to_string());
+    all_come_back_after_a_crash(&mut app, &terms);
+}
