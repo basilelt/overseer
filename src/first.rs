@@ -133,6 +133,7 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
     }
     fn is(said: &str, text: &str) -> bool {
         let want = &squash(text);
+        let said = &crate::chat::unwrap_pastes(said, (usize::MAX, usize::MAX)).0;
         if said.trim_start().starts_with('<') && !text.trim_start().starts_with('<') {
             return text.starts_with('/') && command(said).is_some_and(|c| squash(&c) == *want);
         }
@@ -150,6 +151,9 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
                 let at = kind("timestamp").and_then(crate::util::parse_rfc3339);
                 if at.is_some_and(|at| at + 1000 < since_ms) {
                     return false;
+                }
+                if let Some(typed) = crate::chat::queued_prompt(v) {
+                    return holds(typed, want, since_ms, true);
                 }
                 let user = match kind("role").or(kind("type")) {
                     Some("user") => true,
@@ -209,6 +213,40 @@ mod tests {
             assert!(said(&f, text, 0), "{line}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_text_in_paste_tags_or_queued_while_the_agent_works_is_found() {
+        use serde_json::json;
+        let f = std::env::temp_dir().join(format!("sb-said-tags-{}", std::process::id()));
+        let text = "Fix the login\n\nThe button does nothing when clicked twice.";
+        let tagged =
+            |s: &str| format!("<pasted_content id=\"7a\">\n{s}\n</pasted_content id=\"7a\">\n");
+        let user = |c: Value| json!({"type": "user", "message": {"role": "user", "content": c}});
+        let queued = |mode: &str, c: Value| {
+            json!({"type": "attachment", "timestamp": "2026-10-29T10:00:00Z",
+                "attachment": {"type": "queued_command", "commandMode": mode, "prompt": c}})
+        };
+        let part = |s: &str| json!([{"type": "text", "text": s}]);
+        let long = format!("{text}\n{}", "one more line\n".repeat(400));
+        let at = crate::util::parse_rfc3339("2026-10-29T10:00:00Z").unwrap();
+        for (line, text) in [
+            (user(json!(tagged(text))), text),
+            (user(json!(tagged(&long))), &long),
+            (user(part(&tagged(text))), text),
+            (queued("prompt", json!(text)), text),
+            (queued("prompt", json!(tagged(text))), text),
+            (queued("prompt", part(text)), text),
+        ] {
+            std::fs::write(&f, line.to_string()).unwrap();
+            assert!(said(&f, text, at), "{line}");
+            assert!(!said(&f, "Fix the logout", at), "{line}");
+        }
+        assert!(!said(&f, text, at + 60_000), "said before it was asked for");
+        let task = queued("task-notification", json!(text));
+        std::fs::write(&f, task.to_string()).unwrap();
+        assert!(!said(&f, text, 0));
+        std::fs::remove_file(f).unwrap();
     }
 
     #[test]

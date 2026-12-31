@@ -389,7 +389,7 @@ fn a_first_prompt_behind_the_trust_dialog_survives_an_upgrade_and_a_crash() {
         send(&mut ws, "trust\r");
         read_until(&mut ws, "got: worker");
         wait(|| delivered(&app) == true);
-        assert!(!app.fx.state.join("prompts.json").exists());
+        wait(|| !app.fx.state.join("prompts.json").exists());
         std::thread::sleep(std::time::Duration::from_secs(3));
         let shown = screen(&app, &text(&app.task(&text(&t["id"]))["lineId"]));
         assert_eq!(shown.matches("got: worker").count(), 1, "{how}: {shown}");
