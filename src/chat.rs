@@ -402,7 +402,7 @@ const MACHINE_TAGS: [&str; 31] = [
     "hook_context",
 ];
 
-fn machine_tag(s: &str) -> Option<&'static str> {
+pub(crate) fn machine_tag(s: &str) -> Option<&'static str> {
     let rest = s.strip_prefix('<')?;
     MACHINE_TAGS.into_iter().find(|t| {
         rest.strip_prefix(t)
@@ -622,6 +622,18 @@ pub(crate) fn queued_prompt(v: &Value) -> Option<&Value> {
         .then_some(&a["prompt"])
 }
 
+fn only_editor(mut t: &str) -> bool {
+    while let Some(tag) = machine_tag(t) {
+        let editor =
+            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag);
+        let Some(end) = machine_block(t).filter(|_| editor) else {
+            return false;
+        };
+        t = t[end..].trim_start();
+    }
+    t.is_empty()
+}
+
 pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
     if let Some(s) = content.as_str() {
         return (s.to_string(), 0);
@@ -632,12 +644,7 @@ pub(crate) fn said(content: &Value, human: bool) -> (String, usize) {
         .filter_map(|c| c["text"].as_str())
         .collect();
     // An editor adds the open file or the selection as a part of its own, next to what the user typed.
-    let added = |t: &str| {
-        let editor = |tag: &str| {
-            tag.starts_with("ide_") || ["new-diagnostics", "system-reminder"].contains(&tag)
-        };
-        human && machine_tag(t).is_some_and(editor) && machine_block(t) == Some(t.len())
-    };
+    let added = |t: &str| human && !t.is_empty() && only_editor(t);
     let images = parts().filter(|c| c["type"] == "image").count();
     let own: Vec<&str> = texts.iter().copied().filter(|t| !added(t.trim())).collect();
     match texts.last() {
@@ -3467,6 +3474,12 @@ mod tests {
         for (parts, want, images) in [
             (json!([part(ide), png]), "", 1),
             (json!([part(typed), png]), typed, 1),
+            (json!([part(&format!("{ide}\n{ide}")), png]), "", 1),
+            (
+                json!([part(&format!("{ide} why?")), png]),
+                &format!("{ide} why?"),
+                1,
+            ),
             (json!([part(ide), part(typed)]), typed, 0),
             (json!([part(ide), part(ide)]), ide, 0),
             (

@@ -65,6 +65,11 @@ fn tag_name(s: &str) -> Option<&str> {
 }
 
 fn strip_tags(s: &str) -> String {
+    strip(s, false)
+}
+
+/// Without the tags; `keep` leaves the text inside those the user made up.
+fn strip(s: &str, keep: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut closing = closing_tags(s);
     let mut gt = Next::new(s, ">");
@@ -79,6 +84,14 @@ fn strip_tags(s: &str) -> String {
                 }
                 q.front().copied()
             });
+            let own = keep
+                && !name.starts_with("command-")
+                && crate::chat::machine_tag(&s[at..]).is_none();
+            if let Some(j) = ends.filter(|_| own).and_then(|_| gt.from(at)) {
+                at = j + 1;
+                out.push('\n');
+                continue;
+            }
             if let Some(j) = ends {
                 at = j + name.len() + 3;
                 out.push('\n');
@@ -86,6 +99,14 @@ fn strip_tags(s: &str) -> String {
             }
             if let Some(j) = gt.from(at).filter(|j| s[..*j].ends_with('/')) {
                 at = j + 1;
+                continue;
+            }
+        }
+        if let Some(rest) = s[at..].strip_prefix("</").filter(|_| keep) {
+            let n = name_len(rest);
+            if n > 0 && !is_html_tag(&rest[..n]) && rest[n..].starts_with('>') {
+                at += n + 3;
+                out.push('\n');
                 continue;
             }
         }
@@ -139,6 +160,9 @@ pub fn clean_prompt(s: &str) -> Option<String> {
         text = strip_placeholders(&strip_tags(
             &pastes.iter().map(|p| p.text).collect::<Vec<_>>().join("\n"),
         ));
+    }
+    if text.trim().is_empty() {
+        text = strip_placeholders(&strip(&typed, true));
     }
     let lines: Vec<&str> = text
         .lines()
@@ -575,6 +599,22 @@ mod tests {
         assert_eq!(clean_prompt("Caveat: The messages below"), None);
         let env = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>";
         assert_eq!(clean_prompt(env), None);
+    }
+
+    #[test]
+    fn a_prompt_written_inside_its_own_tags_gives_the_title() {
+        for (p, title) in [
+            ("<task>fix the login</task>", Some("Fix the login")),
+            (
+                "<system-reminder>x</system-reminder>\n<task id=\"1\">\n<goal>fix the login</goal>\n</task>",
+                Some("Fix the login"),
+            ),
+            ("<context>a page</context> fix the login", Some("Fix the login")),
+            ("<command-name>/x</command-name><command-args>fix</command-args>", None),
+            ("<system-reminder><b>x</b></system-reminder>", None),
+        ] {
+            assert_eq!(title_from_prompt(p).as_deref(), title, "{p}");
+        }
     }
 
     #[test]

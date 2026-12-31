@@ -1136,6 +1136,9 @@ mod tests {
             left("f.jsonl", done.clone() + &typed(json!([{"type": "image"}]))),
             0
         );
+        let ide = text("<ide_opened_file>a.ts</ide_opened_file>");
+        let shot = json!({"type": "user", "origin": {"kind": "human"}, "message": {"content": [ide, {"type": "image"}]}});
+        assert_eq!(left("ide.jsonl", done.clone() + &line(shot)), 0);
         let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
         assert_eq!(left("g.jsonl", done.clone() + &line(summary)), 2);
         let queued = |mode: &str, meta: bool| {
