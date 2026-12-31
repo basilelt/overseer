@@ -2417,7 +2417,16 @@ mod tests {
         let v = page("codex", &p, tail()).unwrap();
         assert_eq!(
             kinds(&v),
-            ["user", "tool", "tool", "text", "user", "tool", "tool", "text"]
+            [
+                "user",
+                "tool",
+                "tool",
+                "assistant",
+                "user",
+                "tool",
+                "tool",
+                "assistant"
+            ]
         );
         let e = entries(&v);
         assert_eq!(
@@ -2460,15 +2469,19 @@ mod tests {
             json!({"type": "item_completed", "item": {"type": "HookPrompt", "fragments": [{"text": "x"}]}}),
         );
         let context = raw("<environment_context>x</environment_context>") + &hook;
-        for (file, want) in [
+        let d = tmp("codex-forms");
+        for (n, (file, want)) in [
             (context + &event("a") + &raw("a") + &item("a"), vec!["a"]),
             (raw("a") + &item("a") + &event("a"), vec!["a"]),
             (item("a") + &item("a"), vec!["a", "a"]),
             (event("a") + &event("a"), vec!["a", "a"]),
             (event("a") + &item("b"), vec!["a", "b"]),
             (event("a") + &turn + &raw("a") + &item("a"), vec!["a", "a"]),
-        ] {
-            let p = tmp("codex-forms").join("rollout.jsonl");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = d.join(format!("{n}.jsonl"));
             std::fs::write(&p, file).unwrap();
             let v = page("codex", &p, tail()).unwrap();
             let shown: Vec<_> = entries(&v)

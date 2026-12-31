@@ -1459,7 +1459,7 @@ mod tests {
         let v = activity("codex", &path, None).unwrap();
         assert_eq!(v["title"], "tidy the header");
         assert_eq!(v["todos"].as_array().unwrap().len(), 1);
-        let states: Vec<_> = v["entries"]
+        let states: Vec<_> = v["workLog"]
             .as_array()
             .unwrap()
             .iter()
