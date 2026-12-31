@@ -39,10 +39,10 @@ prompt() {
 }
 takes() {
   [ -n "$rollout" ] || thread
-  echo "$$ codex got: $1" >> "${SB_STUB_LOG:?}"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   printf '{"timestamp":"%s","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$now" "$1" >> "$rollout"
   printf '{"timestamp":"%s","type":"event_msg","payload":{"type":"user_message","message":"%s"}}\n' "$now" "$1" >> "$rollout"
+  echo "$$ codex got: $1" >> "${SB_STUB_LOG:?}"
 }
 if [ -e "$SB_STUB_LOG.hold" ]; then
   printf 'Trust this folder?\r\n\033[36m›\033[0m 1. Trust and continue\r\n  2. Back\r\n'
