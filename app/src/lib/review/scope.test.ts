@@ -71,6 +71,7 @@ describe('review scope labels', () => {
 
   it('summarises files, commits and agents with singular and plural forms', () => {
     expect(counts({ files: 0, ahead: 0 })).toBe('no changes');
+    expect(counts({ files: 0, ahead: null })).toBe('? commits');
     expect(counts({ files: 1, ahead: 1 })).toBe('1 file · 1 commit');
     expect(counts({ files: 3, ahead: 0, agents: 1 })).toBe('3 files · 1 agent');
     expect(counts({ files: 0, ahead: 2, agents: 4 })).toBe('2 commits · 4 agents');

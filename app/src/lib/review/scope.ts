@@ -15,7 +15,7 @@ export function folder(path: string): string {
 }
 
 export function changed(w: RelatedWorktree): boolean {
-  return w.files > 0 || w.ahead > 0;
+  return w.files > 0 || w.ahead !== 0;
 }
 
 export function changedWorktrees(r: Related | null): RelatedWorktree[] {
@@ -39,10 +39,10 @@ export function includeCurrent(opts: ScopeOption[], key: string, name: string, p
   return [{ key, name, path }, ...opts];
 }
 
-export function counts(w: { files: number; ahead: number; agents?: number }): string {
+export function counts(w: { files: number; ahead: number | null; agents?: number }): string {
   const parts: string[] = [];
   if (w.files) parts.push(w.files === 1 ? t('review.optFile') : t('review.optFiles', { n: w.files }));
-  if (w.ahead) parts.push(w.ahead === 1 ? t('review.optCommit') : t('review.optCommits', { n: w.ahead }));
+  if (w.ahead !== 0) parts.push(w.ahead === 1 ? t('review.optCommit') : t('review.optCommits', { n: w.ahead ?? '?' }));
   if (!parts.length) parts.push(t('review.optClean'));
   if (w.agents) parts.push(w.agents === 1 ? t('review.optAgent') : t('review.optAgents', { n: w.agents }));
   return parts.join(' · ');

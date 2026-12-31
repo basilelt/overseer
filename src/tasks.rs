@@ -717,7 +717,8 @@ pub fn main_root(g: &mut Git, path: &str) -> Option<(String, String)> {
 /// written on the task.
 pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> {
     let mut q = sql(reg.conn.prepare(
-        "SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)
+        "SELECT id FROM tasks WHERE cap IN (?1, ?2)
+         UNION SELECT line_id FROM tasks WHERE line_id IS NOT NULL AND cap IN (?1, ?2)
          UNION SELECT term_id FROM tasks WHERE term_id IS NOT NULL AND cap IN (?1, ?2)
          UNION SELECT lines.id FROM lines JOIN tasks ON tasks.id = lines.task_id
                WHERE tasks.cap IN (?1, ?2)",

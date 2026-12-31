@@ -282,6 +282,8 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // A fixture that is gone must never make git act on the checkout around the target folder.
+        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .output()
@@ -307,8 +309,16 @@ pub fn remote_line(station: &str, i: usize, state: &str, at_ms: i64) -> Value {
 
 impl Fx {
     pub fn new(tag: &str, local: usize) -> Fx {
+        static TAGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+        let mut tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
+        let again = match tags.iter().filter(|t| *t == tag).count() {
+            0 => String::new(),
+            n => format!("-{n}"),
+        };
+        tags.push(tag.to_string());
+        drop(tags);
         let base = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("board-{tag}-{}", std::process::id()));
+            .join(format!("board-{tag}-{}{again}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let wt = base.join("repo");
         let state = base.join("state");
