@@ -598,7 +598,7 @@ mod tests {
             ("one <BR> two", "One two"),
             ("a list:<ul>\n<li>one", "A list"),
             ("a list: <ul>\n<li>one", "A list"),
-            ("text<p>/usr/bin x", "Text x"),
+            ("text<p>/usr/bin x", "Text/usr/bin x"),
             ("<ul>\n<li>one", "One"),
             ("<ul><li>\none", "One"),
         ] {
