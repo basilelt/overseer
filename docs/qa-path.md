@@ -372,6 +372,7 @@ Command line only. Run `overseer-api` on `127.0.0.1` with a throwaway `OVERSEER_
 - **Q6** `kill -9` the API and start it again on the same database → both stations reconnect, lines and owners are as before.
 - **Q7** While `sync` runs, enrol the station with a second API (or revoke its token, enrol it again on the same API and run `overseer enroll` with the new token) → within 15 seconds `sync` prints that it connects to the new one, the lines are listed there, and the first API shows the station offline within a minute. Delete `sync.json` → `sync` stops and says how to enrol.
 - **Q8** As admin, `GET /v1/users` and `GET /v1/webhooks` → names, dates and revoked users, no token or secret; as `bob` → 403.
+- **Q9** While `sync` runs, freeze the API (`kill -STOP`) or kill it → within a minute `overseer status` and `ls` end with "not synced with the API since ..." and `doctor` warns; let it go on or start it again → the text goes away. Send a command to a line of the station, twice with the same id → it runs once, and its result shows on the API even when the API was restarted meanwhile.
 
 ## Keeping the path current
 

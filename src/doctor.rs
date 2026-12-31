@@ -400,7 +400,16 @@ pub fn run(ctx: &Ctx) -> Vec<Item> {
         Ok(lines) => {
             let st = actions::status(ctx, &lines);
             let text = actions::status_line(&st);
-            out.push(item("ok", "lines", text.lines().next().unwrap_or_default()));
+            let level = if st["apiBehind"] == true {
+                "warn"
+            } else {
+                "ok"
+            };
+            out.push(item(
+                level,
+                "lines",
+                text.lines().next().unwrap_or_default(),
+            ));
             out.push(match actions::memory_line(&st) {
                 None => item("skip", "memory policy", "off (config memoryPolicy)"),
                 Some(m) if st["memoryPolicy"]["over"] == true => item("warn", "memory policy", m),

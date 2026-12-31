@@ -269,7 +269,7 @@ jobs:
 
       - run: cargo build --locked --target x86_64-pc-windows-msvc --bin overseer
 
-      - name: Access to a state folder outside the profile
+      - name: State folder outside the profile and process lookup
         shell: pwsh
         run: scripts/windows-state-access.ps1 target/x86_64-pc-windows-msvc/debug/overseer.exe
 
