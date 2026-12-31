@@ -351,6 +351,21 @@
           });
         applyFont();
         opened();
+        const show = (bytes: Uint8Array) => {
+          replay.chunk(bytes.length);
+          modes.feed(bytes);
+          if (!term) return;
+          writing = true;
+          const wrote = busy.since('term.write', bytes.length);
+          try {
+            scrolledBack = writeAnchored(term, bytes);
+            if (scrolledBack) unseen = true;
+          } finally {
+            writing = false;
+            wrote();
+            painting.chunk(bytes.length, replay.more());
+          }
+        };
         link = termLink({
           open: (onData, onClose, onReplay) => app.requireClient().attachTerm(termId, onData, onClose, onReplay),
           reset: () => {
@@ -367,21 +382,7 @@
             replay.expect(bytes);
             painting.chunk(0, replay.more());
           },
-          data: (bytes) => {
-            replay.chunk(bytes.length);
-            modes.feed(bytes);
-            if (!term) return;
-            writing = true;
-            const wrote = busy.since('term.write', bytes.length);
-            try {
-              scrolledBack = writeAnchored(term, bytes);
-              if (scrolledBack) unseen = true;
-            } finally {
-              writing = false;
-              wrote();
-              painting.chunk(bytes.length, replay.more());
-            }
-          },
+          data: (bytes) => replay.split(bytes).forEach(show),
           up: (conn) => {
             io = conn;
             error = null;

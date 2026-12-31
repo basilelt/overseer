@@ -129,6 +129,20 @@ describe('replayGuard', () => {
     expect(g.replaying()).toBe(false);
   });
 
+  it('cuts a chunk that carries the end of the replay and live output', () => {
+    const g = replayGuard(100);
+    const sizes = (n: number) => g.split(new Uint8Array(n)).map((b) => b.length);
+    g.begin();
+    expect(sizes(15)).toEqual([15]);
+    g.expect(10);
+    expect(sizes(15)).toEqual([10, 5]);
+    expect(sizes(10)).toEqual([10]);
+    g.chunk(4);
+    expect(sizes(7)).toEqual([6, 1]);
+    g.chunk(6);
+    expect(sizes(7)).toEqual([7]);
+  });
+
   it('waits for the size of a connection that takes longer to open than the pause that ends a replay', () => {
     const g = replayGuard(100);
     g.begin();
