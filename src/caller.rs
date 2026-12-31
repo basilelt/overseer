@@ -79,10 +79,7 @@ pub fn peer(_: &std::os::unix::net::UnixStream) -> Option<u32> {
 pub mod win {
     use std::net::SocketAddr;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
-    };
-    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    use windows_sys::Win32::NetworkManagement::IpHelper::TCP_TABLE_OWNER_PID_CONNECTIONS;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
@@ -95,37 +92,10 @@ pub mod win {
         let (SocketAddr::V4(client), SocketAddr::V4(daemon)) = (client, daemon) else {
             return None;
         };
-        let mut size = 0u32;
-        let mut buf: Vec<u32> = vec![];
-        for _ in 0..4 {
-            let to = match buf.is_empty() {
-                true => std::ptr::null_mut(),
-                false => buf.as_mut_ptr().cast(),
-            };
-            let r = unsafe {
-                GetExtendedTcpTable(
-                    to,
-                    &mut size,
-                    0,
-                    AF_INET as u32,
-                    TCP_TABLE_OWNER_PID_CONNECTIONS,
-                    0,
-                )
-            };
-            if r == 0 && !buf.is_empty() {
-                break;
-            }
-            buf = vec![0; size as usize / 4 + 256];
-            size = (buf.len() * 4) as u32;
-        }
-        let n =
-            (*buf.first()? as usize).min((buf.len() - 1) * 4 / size_of::<MIB_TCPROW_OWNER_PID>());
-        let rows = unsafe {
-            std::slice::from_raw_parts(buf[1..].as_ptr().cast::<MIB_TCPROW_OWNER_PID>(), n)
-        };
         let ip = |a: &std::net::SocketAddrV4| u32::from_ne_bytes(a.ip().octets());
         let port = |raw: u32| u16::from_be(raw as u16);
-        rows.iter()
+        crate::peer::win::table(TCP_TABLE_OWNER_PID_CONNECTIONS)
+            .iter()
             .find(|r| {
                 (r.dwLocalAddr, port(r.dwLocalPort)) == (ip(&client), client.port())
                     && (r.dwRemoteAddr, port(r.dwRemotePort)) == (ip(&daemon), daemon.port())
