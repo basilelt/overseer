@@ -727,6 +727,7 @@ fn enabling_again_follows_events_that_come_and_go_on_one_thread() {
         .join("home/.overseer/extensions/quiet/overseer-extension.json");
     let set = |events: Value| {
         let mut m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        m["capabilities"] = json!(["events.read"]);
         m["events"] = events;
         std::fs::write(&path, m.to_string()).unwrap();
         app.ok("POST", "/v1/extensions/quiet/enable", Value::Null);
@@ -743,6 +744,22 @@ fn enabling_again_follows_events_that_come_and_go_on_one_thread() {
     poke_workspace(&app, "three");
     wait(|| lines(&app, "quiet", "events") == 2);
     assert_eq!(event_threads(&app), 1);
+}
+
+#[test]
+fn a_line_written_after_the_log_was_deleted_shows_at_once() {
+    let app = App::new("ext-dellog", json!({"autoConcurrency": 0}));
+    let body =
+        format!("{INIT}n=0\nwhile read l; do n=$((n+1)); echo \"mark $n\" >&2; {ANSWER}; done\n");
+    named_ext(&app, "tidy", &body, json!([]));
+    let shown = || app.ok("GET", "/v1/extensions/tidy/log", Value::Null)["log"].clone();
+    app.ok("POST", "/v1/extensions/tidy/commands/go", json!({}));
+    wait(|| shown() == "mark 1");
+    std::fs::remove_file(app.fx.state.join("extension-logs/tidy.log")).unwrap();
+    assert_eq!(shown(), "");
+    app.ok("POST", "/v1/extensions/tidy/commands/go", json!({}));
+    wait(|| shown() == "mark 2");
+    assert_eq!(lines(&app, "tidy", "starts"), 1);
 }
 
 #[test]

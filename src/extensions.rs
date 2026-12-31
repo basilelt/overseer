@@ -962,37 +962,47 @@ fn copy_log(path: &Path, mut err: impl Read, retry: Duration) {
         if n == 0 {
             break;
         }
-        if log
+        let there = std::fs::metadata(path).ok();
+        // Somebody may have deleted or replaced the file.
+        let moved = log
             .as_ref()
-            .is_some_and(|(_, size)| size + n as u64 > LOG_CAP)
-        {
-            keep_newest(path);
-            // Opened again: somebody may have deleted the file.
-            log = open_log(path);
-            tried = Instant::now();
-        } else if log.is_none() && tried.elapsed() >= retry {
+            .is_some_and(|(_, id)| there.as_ref().map(file_id) != Some(*id));
+        if moved || log.is_none() && tried.elapsed() >= retry {
             log = open_log(path);
             tried = Instant::now();
         }
-        let Some((file, size)) = log.as_mut() else {
+        let Some((file, _)) = log.as_mut() else {
             continue;
         };
-        *size += n as u64;
+        if there.is_some_and(|m| m.len() + n as u64 > LOG_CAP) {
+            keep_newest(path);
+        }
         if file.write_all(&buf[..n]).is_err() {
             log = None;
         }
     }
 }
 
-fn open_log(path: &Path) -> Option<(std::fs::File, u64)> {
+#[cfg(unix)]
+fn file_id(m: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (m.dev(), m.ino())
+}
+
+#[cfg(not(unix))]
+fn file_id(_: &std::fs::Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+fn open_log(path: &Path) -> Option<(std::fs::File, (u64, u64))> {
     let _ = std::fs::create_dir_all(path.parent()?);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .ok()?;
-    let size = file.metadata().map_or(0, |m| m.len());
-    Some((file, size))
+    let id = file_id(&file.metadata().ok()?);
+    Some((file, id))
 }
 
 fn keep_newest(path: &Path) {
@@ -2054,6 +2064,8 @@ fn frame_data(frame: &str) -> Option<Value> {
 
 /// Ends the worker of an extension that wants no more events, unless it was enabled again since `seen`.
 fn retire(id: &str, worker: &Arc<Worker>, seen: u64) -> bool {
+    #[cfg(test)]
+    tests::before_retiring(id);
     let mut g = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
     if worker.renewed.load(Ordering::SeqCst) != seen {
         return false;
@@ -2764,6 +2776,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_full_log_found_by_a_retry_or_put_in_place_of_the_log_is_trimmed_first() {
+        for start in ["/dev/full", "/dev/null"] {
+            let d = dir();
+            let (path, full) = (d.join("x.log"), d.join("full.log"));
+            std::os::unix::fs::symlink(start, &path).unwrap();
+            std::fs::write(&full, b"0123456\n".repeat(LOG_CAP as usize / 8)).unwrap();
+            let to = path.clone();
+            let back = step(move || {
+                std::fs::rename(&full, &to)
+                    .map(|_| b"new\n".to_vec())
+                    .unwrap()
+            });
+            let steps = vec![step(|| b"one\n".to_vec()), back];
+            copy_log(&path, Steps(steps), Duration::ZERO);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.ends_with("0123456\nnew\n"), "{start}");
+            assert!(text.len() as u64 <= LOG_CAP, "{start}: {}", text.len());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_log_that_could_not_be_written_is_tried_again() {
         for (retry, want) in [(Duration::ZERO, "two\n"), (Duration::from_secs(3600), "")] {
             let path = dir().join("x.log");
@@ -2777,6 +2811,45 @@ mod tests {
             copy_log(&path, Steps(vec![step(|| b"one\n".to_vec()), freed]), retry);
             assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want);
         }
+    }
+
+    type Hook = (&'static str, Box<dyn FnOnce() + Send>);
+    static BEFORE: Mutex<Option<Hook>> = Mutex::new(None);
+
+    pub(super) fn before_retiring(id: &str) {
+        let hook = BEFORE.lock().unwrap().take_if(|(of, _)| *of == id);
+        if let Some((_, f)) = hook {
+            f();
+        }
+    }
+
+    #[test]
+    fn the_worker_loop_keeps_its_events_when_enabled_again_as_it_stops() {
+        let id = "loop-race";
+        let state = dir();
+        let again = state.clone();
+        let events = Some(("Race".to_string(), vec!["race.created".to_string()]));
+        *BEFORE.lock().unwrap() = Some((id, Box::new(move || watch(&again, id, events))));
+        let worker = || {
+            let g = WORKERS.lock().unwrap();
+            g.as_ref().and_then(|m| m.get(id).cloned())
+        };
+        let until = |f: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while !f() {
+                assert!(Instant::now() < end, "timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        watch(&state, id, None);
+        let first = worker().unwrap();
+        crate::board::publish("race.other", json!({}));
+        until(&|| BEFORE.lock().unwrap().is_none());
+        until(&|| first.known.lock().unwrap().is_some());
+        crate::board::publish("race.created", json!({}));
+        until(&|| slot(id).cadence.lock().unwrap().last.is_some());
+        assert!(Arc::ptr_eq(&first, &worker().unwrap()));
+        stop_worker(id);
     }
 
     #[test]
