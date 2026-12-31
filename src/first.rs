@@ -133,7 +133,6 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
     }
     fn is(said: &str, text: &str) -> bool {
         let want = &squash(text);
-        let said = &crate::chat::unwrap_pastes(said, (usize::MAX, usize::MAX)).0;
         if said.trim_start().starts_with('<') && !text.trim_start().starts_with('<') {
             return text.starts_with('/') && command(said).is_some_and(|c| squash(&c) == *want);
         }
@@ -144,7 +143,10 @@ pub fn said(transcript: &Path, text: &str, since_ms: i64, lately: bool) -> bool 
     }
     fn holds(v: &Value, want: &str, since_ms: i64, user: bool) -> bool {
         match v {
-            Value::String(s) => user && is(s, want),
+            Value::String(s) => {
+                let all = (usize::MAX, usize::MAX);
+                user && (is(s, want) || is(&crate::chat::unwrap_pastes(s, all).0, want))
+            }
             Value::Array(a) => a.iter().any(|v| holds(v, want, since_ms, user)),
             Value::Object(o) => {
                 let kind = |k: &str| o.get(k).and_then(Value::as_str);
@@ -238,6 +240,8 @@ mod tests {
                 "attachment": {"type": "queued_command", "commandMode": mode, "prompt": c}})
         };
         let part = |s: &str| json!([{"type": "text", "text": s}]);
+        let quoting = format!("Why does this show its tags?\n{}", tagged("x"));
+        let outer = tagged("@").replace("7a", "8b").replace('@', &quoting);
         let long = format!("{text}\n{}", "one more line\n".repeat(400));
         let at = crate::util::parse_rfc3339("2026-10-29T10:00:00Z").unwrap();
         for (line, text) in [
@@ -247,6 +251,8 @@ mod tests {
             (queued("prompt", json!(text)), text),
             (queued("prompt", json!(tagged(text))), text),
             (queued("prompt", part(text)), text),
+            (user(json!(quoting)), &quoting),
+            (user(json!(outer)), &quoting),
         ] {
             std::fs::write(&f, line.to_string()).unwrap();
             assert!(said(&f, text, at), "{line}");

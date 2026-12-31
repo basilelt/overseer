@@ -38,6 +38,7 @@ function hello(): Entry {
 
 export class MockExtensions {
   private list: Entry[] = [hello()];
+  private installs = 0;
 
   constructor(private emit: (type: EventType, data: unknown) => void) {}
 
@@ -99,16 +100,21 @@ export class MockExtensions {
     if (!path.endsWith('/hello')) throw new DaemonError(404, `${path} does not exist`);
     const fresh = { ...hello(), from: path };
     const old = this.list.find((e) => e.info.id === 'hello');
+    if (!old && (body.id ?? 'hello') !== 'hello') throw new DaemonError(409, `${path} now holds the extension hello, not ${body.id}; install it again`);
     if (old) {
       const { name, version } = old.info;
       const keepData = old.from === null || old.from === path;
       const data = old.notes.length > 0;
-      if (body.replace !== true) {
-        const error = 'an extension with the id hello is already installed; confirm to replace it (`overseer ext install --replace`)';
-        throw new DaemonError(409, error, { error, replaces: { id: 'hello', name: fresh.info.name, version: fresh.info.version, path, installed: { name, version, path: old.from }, data, keepData } });
+      const shown = JSON.stringify([fresh.info.version, path, version, old.from, data, this.installs]);
+      const agreed = body.replace === true && (body.id ?? 'hello') === 'hello';
+      if (!agreed || (body.shown !== undefined && body.shown !== shown)) {
+        const what = agreed ? 'the extension hello or its folder changed since it was shown' : 'an extension with the id hello is already installed';
+        const error = `${what}; confirm to replace it (\`overseer ext install --replace\`)`;
+        throw new DaemonError(409, error, { error, replaces: { id: 'hello', name: fresh.info.name, version: fresh.info.version, path, installed: { name, version, path: old.from }, data, keepData, shown } });
       }
       if (body.keepData ?? keepData) fresh.notes = old.notes;
     }
+    this.installs += 1;
     this.list = [...this.list.filter((e) => e.info.id !== 'hello'), fresh];
     this.changed('hello');
     return structuredClone(fresh.info);

@@ -84,6 +84,28 @@ describe('mock /v1/extensions answers like the daemon', () => {
     expect(await items()).toEqual([]);
   });
 
+  it('asks again when what was shown changed, as the daemon', async () => {
+    const m = make();
+    const install = (body: object) => m.request('POST', '/v1/extensions/install', body);
+    const shownIn = async (body: object) => ((await err(install(body))) as { body: { replaces: { shown: string } } }).body.replaces.shown;
+    const shown = await shownIn({ path: '/a/hello' });
+    await install({ path: '/b/hello', replace: true });
+    const yes = { path: '/a/hello', replace: true, id: 'hello' };
+    expect(await err(install({ ...yes, shown }))).toMatchObject({ status: 409, message: expect.stringContaining('changed since it was shown') });
+    await install({ ...yes, shown: await shownIn({ ...yes, shown }) });
+    const before = await shownIn({ path: '/b/hello' });
+    await install(yes);
+    expect(await err(install({ path: '/b/hello', replace: true, id: 'hello', shown: before }))).toMatchObject({ status: 409 });
+  });
+
+  it('does not install another extension than the one agreed to', async () => {
+    const m = make();
+    await m.request('DELETE', '/v1/extensions/hello');
+    const install = (id: string) => m.request('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, id });
+    expect(await err(install('other'))).toMatchObject({ status: 409, message: '/a/hello now holds the extension hello, not other; install it again' });
+    await install('hello');
+  });
+
   it('has no route for extra or missing path segments, as the daemon', async () => {
     const m = make();
     for (const [method, path] of [['POST', '/v1/extensions/hello/panels/main'], ['POST', '/v1/extensions/hello/panels/main/bogus'], ['POST', '/v1/extensions/hello/enable/x'], ['GET', '/v1/extensions/hello/log/x']]) {
