@@ -427,6 +427,12 @@ pub fn ulid(ms: i64) -> String {
         .collect()
 }
 
+pub fn is_ulid(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+}
+
 pub fn same_path(a: &Path, b: &Path) -> bool {
     let c = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     c(a) == c(b)

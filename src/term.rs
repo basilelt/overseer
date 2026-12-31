@@ -199,6 +199,10 @@ struct Out {
     screen: Option<crate::screen::Screen>,
 }
 
+// Enter as terminals with the kitty keyboard protocol send it.
+const ENTER: &[u8] = b"\x1b[13u";
+const SUBMIT_UNKNOWN: i64 = -1;
+
 pub const TURN_GRACE_MS: i64 = 1_500;
 pub const TURN_QUIET_MS: i64 = 4_000;
 
@@ -1056,6 +1060,11 @@ impl Term {
         (o.submit_ms > 0).then(|| turn_busy(o.submit_ms, o.burst_ms, o.last_ms, now_ms))
     }
 
+    /// Whether Enter was ever pressed here; a terminal taken over from an older daemon may not know.
+    pub fn told_nothing(&self) -> bool {
+        lock(&self.out).submit_ms == 0
+    }
+
     pub fn submit_ms(&self) -> i64 {
         lock(&self.out).submit_ms
     }
@@ -1087,7 +1096,7 @@ impl Term {
     }
 
     pub fn input(&self, b: &[u8]) -> std::io::Result<()> {
-        if b.contains(&b'\r') {
+        if b.contains(&b'\r') || b.windows(ENTER.len()).any(|w| w == ENTER) {
             lock(&self.out).submit_ms = now_ms();
         }
         let mut w = lock(&self.writer);
@@ -1217,6 +1226,8 @@ impl Term {
             last_ms: o.last_ms,
             closed: o.closed,
             ring,
+            thread: self.thread(),
+            submit_ms: Some(o.submit_ms),
             ..i.into()
         }
     }
@@ -1286,6 +1297,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         (Master::Gone, Box::new(std::io::sink()), None)
     };
     let (pid, id, closed, total, last_ms) = (s.pid, s.id.clone(), s.closed, s.total, s.last_ms);
+    let (thread, submit_ms) = (s.thread.clone(), s.submit_ms.unwrap_or(SUBMIT_UNKNOWN));
     let mut scan = crate::termtheme::Scanner::default();
     scan.feed(&ring, None, false);
     let term = Arc::new(Term {
@@ -1299,6 +1311,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
             closed: !live || closed,
             total,
             last_ms,
+            submit_ms,
             scan,
             ..Default::default()
         }),
@@ -1308,7 +1321,7 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         gen: AtomicU64::new(0),
         holding: AtomicBool::new(false),
         killed: AtomicBool::new(false),
-        thread: Mutex::new(None),
+        thread: Mutex::new(thread),
         report: Mutex::new(None),
         late: Arc::default(),
     });

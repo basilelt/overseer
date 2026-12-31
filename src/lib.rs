@@ -6,6 +6,7 @@ pub mod activity;
 pub mod agents;
 pub mod approval_cfg;
 pub mod autostart;
+pub mod begun;
 pub mod board;
 pub mod broadcast;
 pub mod chat;
@@ -779,6 +780,87 @@ fn codex_found(
             .as_deref()
             == Some(cwd)
     };
+    // Several sessions can start in one folder at once: the prompt of the command tells whose is whose.
+    let words: Vec<Option<String>> = procs
+        .iter()
+        .map(|p| codex::prompt_of(&p.1).map(begun::opening))
+        .collect();
+    for j in 0..procs.len() {
+        let Some(want) = words[j].as_deref().filter(|_| !claimed.contains(&j)) else {
+            continue;
+        };
+        let (pid, _, start) = &procs[j];
+        let Some(cwd) = ctx.probe.cwd(*pid) else {
+            continue;
+        };
+        let twin = |k: usize| {
+            k != j
+                && !claimed.contains(&k)
+                && words[k].as_deref() == Some(want)
+                && ctx.probe.cwd(procs[k].0).as_ref() == Some(&cwd)
+        };
+        if (0..procs.len()).any(twin) {
+            continue;
+        }
+        let started = |i: &usize| {
+            let t = &threads[*i];
+            owner[*i].is_none()
+                && !t.headless
+                && t.cwd.as_ref() == Some(&cwd)
+                && start
+                    .zip(t.started_ms)
+                    .is_some_and(|(s, c)| c + CODEX_SLACK_MS >= s)
+                && begun::of_codex(ctx, t).is_some_and(|f| f == want)
+        };
+        let mine: Vec<usize> = newest.iter().copied().filter(started).collect();
+        if let [i] = mine[..] {
+            if let Some(x) = &terms[j] {
+                x.bind_thread(&threads[i].id);
+            }
+            claimed.insert(j);
+            owner[i] = Some(j);
+        }
+    }
+    let folder = |j: usize| ctx.probe.cwd(procs[j].0);
+    // Which session such a process runs only shows in what is sent to it, not in what is left over.
+    let vague: Vec<bool> = (0..procs.len())
+        .map(|j| {
+            let watched = terms[j].as_ref().is_some_and(|x| x.submit_ms() >= 0);
+            watched && (words[j].is_some() || codex::lists(&procs[j].1))
+        })
+        .collect();
+    for j in (0..procs.len()).filter(|j| vague[*j]) {
+        let sent = terms[j].as_ref().map_or(0, |x| x.submit_ms());
+        let Some(cwd) = folder(j).filter(|_| sent > 0 && !claimed.contains(&j)) else {
+            continue;
+        };
+        let rival = |k: usize| {
+            let quiet = terms[k].as_ref().is_some_and(|x| x.told_nothing());
+            k != j && !claimed.contains(&k) && !quiet && folder(k).as_ref() == Some(&cwd)
+        };
+        if (0..procs.len()).any(rival) {
+            continue;
+        }
+        let used = |i: &usize| {
+            let t = &threads[*i];
+            owner[*i].is_none()
+                && !t.headless
+                && t.cwd.as_ref() == Some(&cwd)
+                && t.activity_ms + CODEX_TYPED_MS >= sent
+        };
+        let used: Vec<usize> = newest.iter().copied().filter(used).collect();
+        if let ([i], Some(x)) = (&used[..], &terms[j]) {
+            x.bind_thread(&threads[*i].id);
+            claimed.insert(j);
+            owner[*i] = Some(j);
+        }
+    }
+    let idle: Vec<bool> = (0..procs.len())
+        .map(|j| {
+            let new = words[j].is_none() && !codex::reopens(&procs[j].1);
+            new && terms[j].as_ref().is_some_and(|x| x.told_nothing())
+        })
+        .collect();
     let mut fits_new = vec![vec![false; procs.len()]; threads.len()];
     let mut fits_used = fits_new.clone();
     for i in newest.iter().chain(recent.iter()).copied() {
@@ -790,7 +872,7 @@ fn codex_found(
             } else {
                 t.headless != exec[j]
             };
-            if other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
+            if idle[j] || other_kind || names_other(argv, &t.id) || !in_cwd(*pid, cwd) {
                 continue;
             }
             fits_new[i][j] = !codex::reopens(argv)
@@ -818,7 +900,8 @@ fn codex_found(
                 };
                 let typed: Vec<usize> = free.iter().copied().filter(|j| typed_at(*j, at)).collect();
                 let pick = match (free.as_slice(), typed.as_slice()) {
-                    ([j], _) | (_, [j]) => *j,
+                    (_, [j]) => *j,
+                    ([j], _) if !vague[*j] => *j,
                     _ => continue,
                 };
                 if let Some(x) = &terms[pick] {

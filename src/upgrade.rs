@@ -54,6 +54,10 @@ pub struct SavedTerm {
     pub ring: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit_ms: Option<i64>,
 }
 
 pub fn version_json() -> Value {
@@ -641,6 +645,8 @@ mod tests {
             closed: true,
             ring: "ab".into(),
             agent_pending: false,
+            thread: None,
+            submit_ms: None,
         };
         let want: Value = serde_json::from_str(FULL_TERM).unwrap();
         assert_eq!(serde_json::to_value(&st).unwrap(), want);

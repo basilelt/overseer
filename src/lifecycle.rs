@@ -62,6 +62,15 @@ pub struct Saved {
     pub busy: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unstarted: bool,
+    #[serde(skip_serializing_if = "undated")]
+    pub created_ms: i64,
+    /// Whether something was sent to it, if only the Enter of a prompt.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+}
+
+fn undated(ms: &i64) -> bool {
+    *ms == 0
 }
 
 impl From<&Info> for Saved {
@@ -83,6 +92,8 @@ impl From<&Info> for Saved {
             launch: vec![],
             busy: false,
             unstarted: false,
+            created_ms: 0,
+            told: false,
         }
     }
 }
@@ -93,6 +104,9 @@ fn fresh_launch(cmd: &[String]) -> Vec<String> {
         .and_then(|c| c.rsplit('/').next())
         .unwrap_or_default();
     let agent = crate::agents::get(name).filter(|a| a.coding());
+    if crate::agents::chooses_session(cmd) {
+        return cmd.to_vec();
+    }
     let pinned = cmd
         .iter()
         .any(|a| a == "--resume" || a == "resume" || a.starts_with("--session-id"));
@@ -345,7 +359,12 @@ fn known_session(
     })
 }
 
-fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
+fn still_wanted(
+    ctx: &crate::Ctx,
+    reg: &Registry,
+    saved: Vec<Saved>,
+    begun: &std::collections::HashSet<String>,
+) -> Wanted {
     let mut how = Relaunches::new();
     let mut again = vec![];
     let keep = saved.into_iter().filter_map(|mut s| {
@@ -382,7 +401,23 @@ fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
             }
         }
         // No session to resume yet: the saved command has neither the prompt nor today's limits.
-        if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
+        if s.agent.is_none() && begun.contains(&s.id) && !by_hand {
+            let program = s.launch[0].clone();
+            let flags = crate::agents::without_prompt(&s.launch).split_off(1);
+            let agent = crate::agents::get(&t.agent)?;
+            match crate::delegation::relaunch(ctx, reg, agent.id, Some(&t), &flags, &s.cwd) {
+                Ok(r) => {
+                    let flags = crate::resume_flags(agent.id, &r.flags);
+                    s.launch = crate::agents::choose_session(&program, agent, &flags)
+                        .unwrap_or_else(|| [vec![program], flags].concat());
+                    how.insert(s.id.clone(), r);
+                }
+                Err(e) => {
+                    refused(&e);
+                    return None;
+                }
+            }
+        } else if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
             if t.status == crate::status::IN_PROGRESS && t.term_id.as_ref() == Some(&s.id) {
                 again.push(crate::tasks::Unstarted {
                     task_id: t.id,
@@ -430,12 +465,13 @@ pub fn after_reboot(reg: &Registry) -> AfterReboot {
         .unwrap_or(AfterReboot::Agents)
 }
 
-fn remap_codex_roots(codex_dir: &Path, state_dir: &Path, mut saved: Vec<Saved>) -> Vec<Saved> {
-    let (_, parents) = crate::codex::load(codex_dir, state_dir);
+type Parents = std::collections::HashMap<String, String>;
+
+fn remap_codex_roots(parents: &Parents, mut saved: Vec<Saved>) -> Vec<Saved> {
     for s in &mut saved {
         if s.agent.as_deref() == Some(crate::agents::CODEX) {
             if let Some(sid) = s.session.clone() {
-                if let Some(root) = crate::codex::root_in(&parents, &sid) {
+                if let Some(root) = crate::codex::root_in(parents, &sid) {
                     s.session = Some(root);
                 }
             }
@@ -474,9 +510,12 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
-    let saved = remap_codex_roots(&codex_dir, state_dir, saved);
+    let (threads, parents) = crate::codex::load(&codex_dir, state_dir);
+    let saved = remap_codex_roots(&parents, saved);
     let probe = crate::procs::System;
-    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
+    let ctx = crate::Ctx::from_env(&probe);
+    let (saved, begun) = crate::begun::settle(&ctx, &reg, &threads, saved);
+    let Wanted { keep, how, again } = still_wanted(&ctx, &reg, saved, &begun);
     let (saved, mut restart) = triage(keep, |agent, sid| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
@@ -571,8 +610,15 @@ pub fn restart_tasks(ctx: &crate::Ctx, todo: &[crate::tasks::Unstarted]) {
 }
 
 pub fn persist(state_dir: &Path, lines: &[Line]) {
-    let infos: Vec<Info> = crate::term::all().iter().map(|t| t.info()).collect();
-    let text = serde_json::to_string(&snapshot(&infos, lines)).unwrap_or_default();
+    let terms = crate::term::all();
+    let infos: Vec<Info> = terms.iter().map(|t| t.info()).collect();
+    let mut saved = snapshot(&infos, lines);
+    for s in saved.iter_mut().filter(|s| !s.launch.is_empty()) {
+        let term = terms.iter().find(|t| t.info().id == s.id);
+        s.told = term.is_some_and(|t| !t.told_nothing());
+        s.created_ms = term.map_or(0, |t| t.info().created_ms);
+    }
+    let text = serde_json::to_string(&saved).unwrap_or_default();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_deref() == Some(text.as_str()) {
         return;
@@ -662,6 +708,8 @@ mod tests {
             launch: vec![],
             busy: false,
             unstarted: false,
+            created_ms: 0,
+            told: false,
         };
         let want: serde_json::Value = serde_json::from_str(FULL_SAVED).unwrap();
         assert_eq!(serde_json::to_value(&sv).unwrap(), want);
@@ -1111,7 +1159,7 @@ mod tests {
             session: Some("sub-s".into()),
             ..Default::default()
         }];
-        let out = remap_codex_roots(&d, &d.join("state"), saved);
+        let out = remap_codex_roots(&crate::codex::load(&d, &d.join("state")).1, saved);
         assert_eq!(
             out[0].session.as_deref(),
             Some("root-r"),
@@ -1125,7 +1173,7 @@ mod tests {
             ..Default::default()
         }];
         assert_eq!(
-            remap_codex_roots(&d, &d.join("state"), saved)[0]
+            remap_codex_roots(&crate::codex::load(&d, &d.join("state")).1, saved)[0]
                 .session
                 .as_deref(),
             Some("root-r"),

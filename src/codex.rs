@@ -19,6 +19,8 @@ pub struct Thread {
     pub activity_ms: i64,
     pub archived: bool,
     pub headless: bool,
+    /// The first message, when the state database holds it.
+    pub first: Option<String>,
 }
 
 fn state_db(codex_dir: &Path) -> Option<PathBuf> {
@@ -277,6 +279,7 @@ fn copy_and_query(db: &Path, tmp: &Path) -> Option<Vec<Row>> {
                         != 0,
                     branch: text("git_branch"),
                     headless: text("source").as_deref() == Some(EXEC_SOURCE),
+                    first: text("first_user_message"),
                 },
             })
         })
@@ -343,6 +346,7 @@ fn from_rollouts(codex_dir: &Path) -> Vec<Thread> {
                 activity_ms: mtime_ms(&path),
                 archived: false,
                 headless: p["source"].as_str() == Some(EXEC_SOURCE),
+                first: None,
             })
         })
         .collect();
@@ -368,6 +372,32 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+/// Sessions whose file changed since then, which the state database may not list yet: the folder
+/// and the start of each, unknown while its file is still empty.
+pub fn written_since(codex_dir: &Path, ms: i64) -> Vec<(String, Option<(String, i64)>)> {
+    let mut files = vec![];
+    collect(&codex_dir.join("sessions"), 4, &mut files);
+    files.retain(|p| mtime_ms(p) >= ms);
+    files
+        .iter()
+        .filter_map(|path| {
+            let mut line = String::new();
+            let mut file = BufReader::new(std::fs::File::open(path).ok()?);
+            file.read_line(&mut line).ok()?;
+            let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+            let p = &v["payload"];
+            if subagent_parent(&v).is_some() || p["source"] == EXEC_SOURCE {
+                return None;
+            }
+            let started = p["timestamp"].as_str().and_then(parse_rfc3339);
+            let at = p["cwd"].as_str().map(str::to_string).zip(started);
+            let name = path.file_stem()?.to_str()?;
+            let id = name.get(name.len().checked_sub(36)?..)?;
+            Some((id.to_string(), at))
+        })
+        .collect()
 }
 
 // Codex starts MCP servers with a cleared environment, so the task id and state dir must be
@@ -533,6 +563,23 @@ pub fn is_exec(argv: &[String]) -> bool {
         .is_some_and(|s| matches!(s, "exec" | "e" | "review"))
 }
 
+// The first message of a new session, when it is part of the command.
+pub fn prompt_of(argv: &[String]) -> Option<&str> {
+    let first = args(argv).and_then(subcommand)?;
+    let reads_on = matches!(first, "resume" | "fork" | "exec" | "e" | "review");
+    (!reads_on && !NOT_SESSIONS.contains(&first)).then_some(first)
+}
+
+// `codex resume` alone shows a list: which session it reopens is not known before something is sent.
+pub fn lists(argv: &[String]) -> bool {
+    let Some(rest) = args(argv).filter(|r| subcommand(r).is_some_and(|s| s == "resume")) else {
+        return false;
+    };
+    let after = rest.iter().skip_while(|a| *a != "resume").skip(1);
+    let after: Vec<String> = after.cloned().collect();
+    subcommand(&after).is_none() && !after.iter().any(|a| a == "--last")
+}
+
 // `codex resume` and `codex fork` reopen a thread created before the process; anything else
 // starts a new one.
 pub fn reopens(argv: &[String]) -> bool {
@@ -570,6 +617,29 @@ mod tests {
             ]
         );
         assert_eq!(launch_flags(&a), a);
+    }
+
+    #[test]
+    fn a_command_names_its_first_message_or_the_session_it_reopens() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        for (cmd, prompt, list) in [
+            ("codex hello", Some("hello"), false),
+            ("node /x/bin/codex -m gpt hello", Some("hello"), false),
+            ("codex -m gpt", None, false),
+            ("codex login", None, false),
+            ("codex exec hello", None, false),
+            ("codex resume", None, true),
+            ("codex -m gpt resume -a never", None, true),
+            ("codex resume --last", None, false),
+            ("codex resume some-id", None, false),
+            ("codex fork some-id", None, false),
+        ] {
+            assert_eq!(
+                (prompt_of(&v(cmd)), lists(&v(cmd))),
+                (prompt, list),
+                "{cmd}"
+            );
+        }
     }
 
     fn session(cmd: &str) -> bool {
