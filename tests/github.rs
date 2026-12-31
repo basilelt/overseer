@@ -1146,7 +1146,7 @@ fn what_cannot_be_read_counts_as_not_checked() {
         (&hook("cd tools && ./gradlew -q :mcp:run"), "1\n"),
         (&hook("npx nx run mcp:serve"), "1\n"),
         (&hook("npx nx run build-tools:serve"), "1\n"),
-        (&hook("zig build run"), "1\n"),
+        (&hook("mix run --no-halt"), "1\n"),
         (&hook("mvn -q compile exec:java"), "1\n"),
         (&hook("java -cp build/classes Main"), "1\n"),
         (
@@ -1160,6 +1160,23 @@ fn what_cannot_be_read_counts_as_not_checked() {
         (
             r#"{"mcpServers":{"x":{"args":["run"],"command":"dotnet"}}}"#,
             "1\n",
+        ),
+        (
+            "{\"mcp\":{\"x\":{\"command\":[\n\"dotnet\",\n\"run\"\n]}}}",
+            "1\n",
+        ),
+        (
+            &hook("./gradlew --quiet --console=plain --no-daemon --info -x a -p srv run"),
+            "1\n",
+        ),
+        (
+            &hook("java -Xms1m -Xmx9m -Da.b=c -Dd.e=f -Dg.h=i -cp out Main"),
+            "1\n",
+        ),
+        (&hook("node tools/x.js"), "run(`\ncd srv\ndotnet run\n`)\n"),
+        (
+            &hook("node tools/x.js"),
+            "spawn(\n  'dotnet',\n  ['run', '--project', 'srv'],\n)\n",
         ),
         (
             r#"{"mcpServers":{"permissions":{"command":"dotnet","args":["run"]}}}"#,
@@ -1179,25 +1196,34 @@ fn what_cannot_be_read_counts_as_not_checked() {
     let found = found_after(&files, &["src/other.cs"]);
     assert!(found.files.is_empty() && found.complete);
     for (command, path, text) in [
-        ("dotnet test", "x", "1\n"),
-        ("npx turbo run lint", "x", "1\n"),
-        ("npx nx run app:lint", "x", "1\n"),
         ("bundle exec rubocop", "x", "1\n"),
+        ("dotnet format && npm run pretty", "x", "1\n"),
+        ("dotnet csharpier .", "x", "1\n"),
+        ("mix format", "x", "1\n"),
+        ("java -jar /opt/google-java-format.jar -i x", "x", "1\n"),
+        ("cargo fmt", "Cargo.toml", "[package]\nname=\"x\"\n"),
+        ("npx prettier --write . && npx eslint --fix .", "x", "1\n"),
+        ("gofmt -w . && go vet ./...", "x", "1\n"),
+        (
+            "docker compose up -d db",
+            "compose.yaml",
+            "services:\n  db:\n    image: x\n",
+        ),
+        (
+            "npx eslint .",
+            "eslint.config.js",
+            "export default [{plugins: ['jest', 'import']}]\n",
+        ),
         (
             "node .claude/h.js",
             ".claude/h.js",
-            "const a=['swift','zig']; run(a)\n",
+            "const a=['swift','java']; run(a)\n",
         ),
         ("echo mix it and then run", "x", "1\n"),
         (
             "docker compose exec web ls",
             "compose.yaml",
             "services:\n  web:\n    build: .\n",
-        ),
-        (
-            "docker compose up -d db",
-            "compose.yaml",
-            "services:\n  db:\n    image: x\n  web:\n    build: .\n",
         ),
         ("ls", ".claude/skills/a/data.json", large.as_str()),
         (
@@ -1219,18 +1245,25 @@ fn what_cannot_be_read_counts_as_not_checked() {
     }
     let deep = format!(".claude/{}x.sh", "a/".repeat(60));
     assert!(!found_after(&[(&deep, "1\n")], &["src/other.cs"]).complete);
-    for command in ["docker compose up", "docker compose run web"] {
+    let web = "services:\n  db:\n    image: x\n  web:\n    build: .\n";
+    for command in [
+        "docker compose up",
+        "cd db && docker compose up -d",
+        "docker compose watch",
+    ] {
         let hook = hook(command);
-        let compose = "services:\n  db:\n    image: x\n  web:\n    build: .\n";
         let files = [
             (".claude/settings.json", hook.as_str()),
-            ("compose.yaml", compose),
+            ("compose.yaml", web),
         ];
         assert!(
             !found_after(&files, &["src/other.cs"]).complete,
             "{command}"
         );
     }
+    let codex = "[mcp_servers.x]\ncommand = \"swift\"\ncwd = \"srv\"\nargs = [\"run\"]\n";
+    let files = [(".codex/config.toml", codex)];
+    assert!(!found_after(&files, &["src/other.cs"]).complete);
     for script in ["tools/x.sh", "tools/x"] {
         let hook = hook(&format!("sh {script}"));
         let files = [
@@ -1238,6 +1271,52 @@ fn what_cannot_be_read_counts_as_not_checked() {
             (script, large.as_str()),
         ];
         assert!(!found_after(&files, &["src/other.cs"]).complete, "{script}");
+    }
+}
+
+#[test]
+fn a_hook_that_runs_the_tests_or_build_names_the_changed_code() {
+    for (command, path, text) in [
+        ("dotnet test", "x", "1\n"),
+        ("dotnet build", "x", "1\n"),
+        ("cd app && ./gradlew clean test", "x", "1\n"),
+        ("npx turbo run build", "x", "1\n"),
+        ("npx nx run app:lint", "x", "1\n"),
+        ("cargo test --all", "x", "1\n"),
+        ("cargo clippy", "x", "1\n"),
+        ("go test ./...", "x", "1\n"),
+        ("uv run pytest -q", "x", "1\n"),
+        ("python -m unittest", "x", "1\n"),
+        ("bun test", "x", "1\n"),
+        (
+            "npm test",
+            "package.json",
+            r#"{"scripts":{"test":"vitest run"}}"#,
+        ),
+        (
+            "npm run check",
+            "package.json",
+            r#"{"scripts":{"check":"next build"}}"#,
+        ),
+        ("make", "Makefile", "all:\n\tcargo build\n"),
+        ("sh tools/x.sh", "tools/x.sh", "set -e\ncargo test\n"),
+        (
+            "python3 t/h.py",
+            "t/h.py",
+            "subprocess.run([\n  \"pytest\",\n  \"-q\"])\n",
+        ),
+        ("node t/h.js", "t/h.js", "execSync('npx jest --ci')\n"),
+    ] {
+        let hook = format!(r#"{{"hooks":[{{"command":"{command}"}}]}}"#);
+        let files = [(".claude/settings.json", hook.as_str()), (path, text)];
+        let changed = ["README.md", "docs/a.png", "src/other.cs"];
+        let found = found_after(&files, &changed);
+        assert_eq!(found.files, ["src/other.cs"], "{command}");
+        assert!(found.runs_project && found.complete, "{command}");
+        assert!(
+            found_after(&files, &changed[..2]).files.is_empty(),
+            "{command}"
+        );
     }
 }
 

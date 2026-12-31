@@ -561,7 +561,9 @@ fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)
         return Ok(());
     }
     let names = found.files.join(", ");
-    let error = if found.complete {
+    let error = if found.complete && found.runs_project {
+        format!("a hook or server of this repository runs its tests or build, and the pull request changes: {names}")
+    } else if found.complete {
         format!("the pull request changes files that agents load: {names}")
     } else {
         format!("not everything that agents may start in this repository could be checked, so any file the pull request changes may run: {names}")
@@ -571,6 +573,7 @@ fn unconfirmed(job: &Value, worktree: &str, at: &str) -> Result<(), (u16, Value)
         json!({
             "error": error,
             "partial": !found.complete,
+            "runsProject": found.runs_project,
             "code": "agent_config",
             "files": found.files,
             "accept": accept,
@@ -648,6 +651,7 @@ fn failed(job: &Value, why: &Value) {
             "code": why["code"],
             "files": why["files"],
             "partial": why["partial"],
+            "runsProject": why["runsProject"],
             "accept": why["accept"],
         }),
     );

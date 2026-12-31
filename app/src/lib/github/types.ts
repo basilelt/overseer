@@ -38,6 +38,7 @@ export interface ConfigAsk {
   pr: ReviewRequest;
   files: string[];
   partial?: boolean;
+  runsProject?: boolean;
   accept: string;
   autoApprove: boolean;
   host: string;

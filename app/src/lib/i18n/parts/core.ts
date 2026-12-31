@@ -871,6 +871,7 @@ export const core = {
   'github.reviewAuto': 'Review, run commands without asking',
   'github.configTitle': 'This pull request changes agent files',
   'github.configPartial': 'Overseer could not check everything that the agent may start in the checkout of #{n}. Any of the changed files may run, or give it instructions, hooks, tools or permissions. Read them before you go on.',
+  'github.configProject': 'A hook or server of this repository runs its tests or build, and #{n} changes files that they may run. Read them before you go on.',
   'github.configPartialTitle': 'This pull request may run its own code',
   'github.configBody': 'The agent loads these files when it starts in the checkout of #{n}. They can give it instructions, hooks, tools or permissions. Read them before you go on.',
   'github.configDiff': 'See the changes on GitHub',

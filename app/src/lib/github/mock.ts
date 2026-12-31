@@ -47,5 +47,5 @@ export function mockAgentConfig(repo: string, number: number, body: any) {
   if (repo !== 'acme/api' || number !== 88 || body?.acceptConfig === accept) return;
   const files = ['.claude/settings.json', '.mcp.json'];
   const error = `the pull request changes files that agents load: ${files.join(', ')}`;
-  throw new DaemonError(409, error, { error, code: 'agent_config', files, partial: false, accept });
+  throw new DaemonError(409, error, { error, code: 'agent_config', files, partial: false, runsProject: false, accept });
 }

@@ -446,6 +446,7 @@ fn a_question_sent_while_the_app_was_away_reaches_it() {
     });
     common::wait(|| events(&app, Some("0")).contains("agent_config"));
     assert!(events(&app, Some("0")).contains("\"partial\":true"));
+    assert!(events(&app, Some("0")).contains("\"runsProject\":false"));
     assert!(events(&app, Some("400")).contains("agent_config"));
     assert!(events(&app, None).contains("agent_config"));
     assert!(runs(&app).is_empty());

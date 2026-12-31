@@ -925,7 +925,7 @@ describe('daemon events', () => {
     const host = hostKey(app.conn.target);
     asked.set(`${host} o/r#5`, { pr, autoApprove: true, host });
     app.onEvent(event('review.failed', data));
-    await vi.waitFor(() => expect(review.of(host)).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], partial: false, accept: 'abc', host }));
+    await vi.waitFor(() => expect(review.of(host)).toEqual({ pr, autoApprove: true, files: ['.mcp.json'], partial: false, runsProject: false, accept: 'abc', host }));
     expect(center.entries).toHaveLength(1);
     review.clear();
   });

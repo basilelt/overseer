@@ -49,6 +49,14 @@ describe('agent files of a pull request', () => {
     expect(document.body.textContent).toContain('This pull request may run its own code');
   });
 
+  it('says when a hook runs the tests or build of the project', () => {
+    unmount(made);
+    made = mount(ConfigDialog, { target: document.body, props: { ask: { ...ask, runsProject: true } } });
+    flushSync();
+    expect(document.body.textContent).toContain('runs its tests or build');
+    expect(document.body.textContent).toContain('This pull request may run its own code');
+  });
+
   it('closes on Escape without starting anything', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
     expect(review.of(ask.host)).toBeNull();

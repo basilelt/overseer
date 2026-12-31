@@ -84,6 +84,6 @@ export function askConfig(d: any, host: string): boolean {
   if (!from) return waiting.some((w) => idFor(w) === id) || answered.get(id)?.accept === d.accept;
   from.stop?.();
   asked.delete(id);
-  review.ask({ pr: from.pr, autoApprove: from.autoApprove, files: d.files.map(String), partial: d.partial === true, accept: d.accept, host });
+  review.ask({ pr: from.pr, autoApprove: from.autoApprove, files: d.files.map(String), partial: d.partial === true, runsProject: d.runsProject === true, accept: d.accept, host });
   return true;
 }
