@@ -25,8 +25,8 @@ pub struct GpuProc {
 pub struct Reading {
     pub gpus: Vec<Gpu>,
     pub procs: Vec<GpuProc>,
-    /// Some figures are the last known ones, because the driver did not answer.
-    pub kept: bool,
+    /// The driver did not answer for some figures: they are the last known ones, or missing.
+    pub failed: bool,
 }
 
 impl Gpu {
@@ -408,7 +408,7 @@ impl Backend for Gated {
         for (g, &i) in inner.gpus.iter_mut().zip(&self.open_set) {
             g.id = format!("nvidia{i}");
             self.names[i] = Some(g.name.clone());
-            if !inner.kept {
+            if !inner.failed {
                 self.rests.note(i, &self.devs[i], g);
             }
         }
@@ -433,7 +433,7 @@ impl Backend for Gated {
         Reading {
             gpus,
             procs: self.procs.clone(),
-            kept: inner.kept,
+            failed: inner.failed,
         }
     }
 
@@ -551,14 +551,18 @@ impl Backend for Sysfs {
                     vram_total: total,
                     asleep: false,
                 };
-                rests.note(i, &dev, &g);
+                let failed =
+                    c.vendor == "amd" && util.is_none() && dev.join("gpu_busy_percent").exists();
+                if !failed {
+                    rests.note(i, &dev, &g);
+                }
                 g
             })
             .collect();
         Reading {
             gpus,
             procs: vec![],
-            kept: false,
+            failed: false,
         }
     }
 }
@@ -693,7 +697,7 @@ impl Backend for Smi {
                 self.kept_procs.recent()
             };
             return Reading {
-                kept: !gpus.is_empty(),
+                failed: true,
                 gpus,
                 procs,
             };
@@ -701,7 +705,7 @@ impl Backend for Smi {
         Reading {
             gpus,
             procs: self.procs(),
-            kept: false,
+            failed: false,
         }
     }
 }
@@ -822,7 +826,7 @@ impl Backend for Ioreg {
             None => self.kept.recent(),
         };
         Reading {
-            kept: failed && !gpus.is_empty(),
+            failed,
             gpus,
             procs: vec![],
         }
@@ -860,6 +864,8 @@ mod nvml {
     }
 
     const MEM_V2_VERSION: c_uint = (std::mem::size_of::<MemV2>() as c_uint) | (2 << 24);
+    // Not supported, no permission, function not found, version mismatch: asking again gives the same.
+    const NEVER: [c_int; 4] = [3, 4, 13, 25];
     const INSUFFICIENT_SIZE: c_int = 7;
 
     #[repr(C)]
@@ -1046,33 +1052,43 @@ mod nvml {
         }
     }
 
+    /// The figure, or none when the card has no such figure.
+    fn answer<T>(code: c_int, v: T) -> Result<Option<T>, ()> {
+        match code {
+            0 => Ok(Some(v)),
+            c if NEVER.contains(&c) => Ok(None),
+            _ => Err(()),
+        }
+    }
+
     fn pick_mem(
         v2: Option<&dyn Fn(&mut MemV2) -> c_int>,
         v1: &dyn Fn(&mut Mem) -> c_int,
-    ) -> Option<(u64, u64)> {
+    ) -> Result<Option<(u64, u64)>, ()> {
         if let Some(f) = v2 {
             let mut m = MemV2 {
                 version: MEM_V2_VERSION,
                 ..MemV2::default()
             };
             if f(&mut m) == 0 {
-                return Some((m.used, m.total));
+                return Ok(Some((m.used, m.total)));
             }
         }
         let mut m = Mem::default();
-        (v1(&mut m) == 0).then_some((m.used, m.total))
+        let code = v1(&mut m);
+        answer(code, (m.used, m.total))
     }
 
     impl<T: Clone> Kept<Option<T>> {
-        /// `v`, or the last answer while it is recent; the flag says which one.
-        fn or_last(&mut self, at: Instant, v: Option<T>) -> (Option<T>, bool) {
-            if v.is_some() {
-                self.note(at, &v);
-                return (v, false);
+        /// The answer, or the last one while it is recent.
+        fn or_last(&mut self, at: Instant, r: Result<Option<T>, ()>) -> Option<T> {
+            match r {
+                Ok(v) => {
+                    self.note(at, &v);
+                    v
+                }
+                Err(()) => self.recent(),
             }
-            let last = self.recent();
-            let kept = last.is_some();
-            (last, kept)
         }
     }
 
@@ -1082,15 +1098,18 @@ mod nvml {
             for d in &mut self.devs {
                 let (at, h) = (Instant::now(), d.h);
                 let mut u = Util::default();
-                let util = (unsafe { (self.rates)(h, &mut u) } == 0).then_some(u.gpu as f64);
+                let code = unsafe { (self.rates)(h, &mut u) };
+                let util = answer(code, u.gpu as f64);
                 let v2 = self.mem2.map(|f| move |m: &mut MemV2| unsafe { f(h, m) });
                 let mem = pick_mem(
                     v2.as_ref().map(|f| f as &dyn Fn(&mut MemV2) -> c_int),
                     &|m| unsafe { (self.mem)(h, m) },
                 );
-                let (util, old_util) = d.util.or_last(at, util);
-                let (mem, old_mem) = d.vram.or_last(at, mem);
-                r.kept |= old_util || old_mem;
+                let c = Self::procs(self.compute, h);
+                let g = Self::procs(self.graphics, h);
+                r.failed |= util.is_err() || mem.is_err();
+                let util = d.util.or_last(at, util);
+                let mem = d.vram.or_last(at, mem);
                 r.gpus.push(Gpu {
                     id: d.id.clone(),
                     vendor: "nvidia",
@@ -1100,10 +1119,14 @@ mod nvml {
                     vram_total: mem.map(|m| m.1),
                     asleep: false,
                 });
-                let c = Self::procs(self.compute, h);
-                let g = Self::procs(self.graphics, h);
-                let c = d.compute.or_last(at, c).0.unwrap_or_default();
-                let g = d.graphics.or_last(at, g).0.unwrap_or_default();
+                let c = d
+                    .compute
+                    .or_last(at, c.map(Some).ok_or(()))
+                    .unwrap_or_default();
+                let g = d
+                    .graphics
+                    .or_last(at, g.map(Some).ok_or(()))
+                    .unwrap_or_default();
                 add_device_procs(&mut r.procs, &[&c, &g]);
             }
             r
@@ -1223,10 +1246,10 @@ mod nvml {
                 (g.util, g.vram_used, g.vram_total),
                 (Some(7.0), Some(10), Some(20))
             );
-            assert_eq!((good.procs.len(), good.kept), (1, false));
+            assert_eq!((good.procs.len(), good.failed), (1, false));
             BROKEN.store(true, std::sync::atomic::Ordering::SeqCst);
             let old = Reading {
-                kept: true,
+                failed: true,
                 ..good.clone()
             };
             assert_eq!((n.read(), n.read()), (old.clone(), old));
@@ -1237,8 +1260,8 @@ mod nvml {
             let none = n.read();
             let g = &none.gpus[0];
             assert_eq!(
-                (g.util, g.vram_used, none.procs.len(), none.kept),
-                (None, None, 0, false)
+                (g.util, g.vram_used, none.procs.len(), none.failed),
+                (None, None, 0, true)
             );
             BROKEN.store(false, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(n.read(), good);
@@ -1257,10 +1280,11 @@ mod nvml {
                 m.used = 1580;
                 0
             };
-            assert_eq!(pick_mem(Some(&v2), &v1), Some((1516, 4096)));
-            assert_eq!(pick_mem(None, &v1), Some((1580, 4096)));
-            assert_eq!(pick_mem(Some(&|_| 3), &v1), Some((1580, 4096)));
-            assert_eq!(pick_mem(Some(&|_| 3), &|_| 3), None);
+            assert_eq!(pick_mem(Some(&v2), &v1), Ok(Some((1516, 4096))));
+            assert_eq!(pick_mem(None, &v1), Ok(Some((1580, 4096))));
+            assert_eq!(pick_mem(Some(&|_| 3), &v1), Ok(Some((1580, 4096))));
+            assert_eq!(pick_mem(Some(&|_| 3), &|_| 3), Ok(None));
+            assert_eq!(pick_mem(Some(&|_| 3), &|_| 9), Err(()));
         }
     }
 }
@@ -1456,7 +1480,7 @@ mod tests {
                     ..Gpu::default()
                 }],
                 procs: vec![GpuProc { pid: 1, vram: 2 }],
-                kept: false,
+                failed: false,
             }
         }
     }
@@ -1558,7 +1582,7 @@ mod tests {
                     ..Gpu::default()
                 }],
                 procs: vec![],
-                kept: false,
+                failed: false,
             }
         }
     }
@@ -1619,7 +1643,7 @@ mod tests {
                     })
                     .collect(),
                 procs: vec![],
-                kept: false,
+                failed: false,
             }
         }
     }
@@ -1787,36 +1811,38 @@ mod tests {
     }
 
     #[test]
-    fn figures_kept_after_a_failed_read_do_not_let_the_card_rest() {
+    fn a_failed_read_does_not_let_the_card_rest() {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         use std::sync::Arc;
         let r = tmp("gate-kept");
         let a = pci(&r, "0000:01:00.0", "0x10de\n", "0x030200\n", "active\n");
         fs::create_dir_all(a.join("power")).unwrap();
         fs::write(a.join("power/control"), "auto\n").unwrap();
-        struct Failing(Arc<AtomicBool>);
+        struct Failing(Arc<AtomicBool>, Option<f64>);
         impl Backend for Failing {
             fn read(&mut self) -> Reading {
                 Reading {
                     gpus: vec![Gpu {
-                        util: Some(0.0),
+                        util: self.1,
                         ..Gpu::default()
                     }],
                     procs: vec![],
-                    kept: self.0.load(SeqCst),
+                    failed: self.0.load(SeqCst),
                 }
             }
         }
-        let failing = Arc::new(AtomicBool::new(true));
-        let f = failing.clone();
-        let open: Opener =
-            Box::new(move |_| Some(Box::new(Failing(f.clone())) as Box<dyn Backend>));
-        let mut g = Gated::new(vec![a], open);
-        assert!(g.read().kept);
-        assert!(g.rests.at_rest(0).is_none());
-        failing.store(false, SeqCst);
-        assert!(!g.read().kept);
-        assert!(g.rests.at_rest(0).is_some());
+        for util in [Some(0.0), None] {
+            let failing = Arc::new(AtomicBool::new(true));
+            let f = failing.clone();
+            let open: Opener =
+                Box::new(move |_| Some(Box::new(Failing(f.clone(), util)) as Box<dyn Backend>));
+            let mut g = Gated::new(vec![a.clone()], open);
+            assert!(g.read().failed);
+            assert!(g.rests.at_rest(0).is_none());
+            failing.store(false, SeqCst);
+            assert!(!g.read().failed);
+            assert!(g.rests.at_rest(0).is_some());
+        }
     }
 
     struct Idle(Box<dyn Backend>);
@@ -1852,7 +1878,8 @@ mod tests {
             fs::write(&busy, v).unwrap();
             s.read().gpus.remove(0).util
         };
-        assert_eq!((read("40\n"), read("0\n")), (Some(40.0), Some(0.0)));
+        assert_eq!((read(""), read("40\n")), (None, Some(40.0)));
+        assert_eq!(read("0\n"), Some(0.0));
         assert_eq!(read("90\n"), Some(0.0));
         s.rests.every = Duration::ZERO;
         assert_eq!(s.read().gpus.remove(0).util, Some(90.0));
@@ -1878,7 +1905,13 @@ mod tests {
         let mut s = Smi::new(&[], tool, Duration::from_millis(1500));
         let start = Instant::now();
         for _ in 0..RETRY_TICKS {
-            assert_eq!(s.read(), Reading::default());
+            assert_eq!(
+                s.read(),
+                Reading {
+                    failed: true,
+                    ..Reading::default()
+                }
+            );
         }
         assert!(start.elapsed() < Duration::from_secs(20));
         assert_eq!(fs::read_to_string(&runs).unwrap().lines().count(), 1);
@@ -1936,10 +1969,16 @@ mod tests {
         for _ in 0..3 {
             let old = s.read();
             assert_eq!((&old.gpus, &old.procs), (&good.gpus, &good.procs));
-            assert!(old.kept && !good.kept);
+            assert!(old.failed && !good.failed);
         }
         s.kept.keep = Duration::ZERO;
-        assert_eq!(s.read(), Reading::default());
+        assert_eq!(
+            s.read(),
+            Reading {
+                failed: true,
+                ..Reading::default()
+            }
+        );
     }
 
     #[cfg(unix)]
@@ -1965,12 +2004,18 @@ mod tests {
         for _ in 0..3 {
             let old = m.read();
             assert_eq!(old.gpus, good.gpus);
-            assert!(old.kept && !good.kept);
+            assert!(old.failed && !good.failed);
         }
         let asked = fs::read_to_string(&runs).unwrap();
         assert_eq!(asked, "-r -d 1 -w0 -c IOAccelerator\n".repeat(2));
         m.kept.keep = Duration::ZERO;
-        assert_eq!(m.read(), Reading::default());
+        assert_eq!(
+            m.read(),
+            Reading {
+                failed: true,
+                ..Reading::default()
+            }
+        );
         m.kept.keep = KEEP;
         m.skip = 0;
         fs::remove_file(&broken).unwrap();
@@ -1987,7 +2032,7 @@ mod tests {
                     ..Gpu::default()
                 }],
                 procs: vec![],
-                kept: false,
+                failed: false,
             }
         }
     }
@@ -2041,7 +2086,7 @@ mod tests {
                 Reading {
                     gpus: vec![Gpu::default()],
                     procs: vec![],
-                    kept: false,
+                    failed: false,
                 }
             }
         }

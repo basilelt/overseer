@@ -1635,7 +1635,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                     asleep: false,
                 }],
                 procs: vec![GpuProc { pid: 7, vram: 123 }],
-                kept: false,
+                failed: false,
             }
         }
     }
@@ -1847,6 +1847,28 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                 w[1] - w[0]
             );
         }
+    }
+
+    #[test]
+    fn a_client_that_turns_the_gpu_on_right_after_a_sample_waits_for_a_measurable_one() {
+        let at = Arc::new(Mutex::new(vec![]));
+        let a = at.clone();
+        let hub = Hub::new(
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+            60_000,
+            Duration::ZERO,
+            Box::new(move || Box::new(Timed(a.clone(), Arc::default())) as Box<dyn Source>),
+        );
+        hub.snapshot(None, false, Duration::from_secs(5));
+        hub.lease(true);
+        assert!(until(|| at.lock().unwrap().len() == 3));
+        let at = at.lock().unwrap();
+        assert!(
+            at[2] - at[1] >= Duration::from_millis(95),
+            "{:?}",
+            at[2] - at[1]
+        );
     }
 
     #[test]
