@@ -192,7 +192,9 @@ fn one(
         .or_else(|| term.map(|t| t.flags.clone()))
         .unwrap_or_default();
     f.alive = Some((p.pid, (cli.flags)(&args)));
-    let turn = s.turn.map(|t| (t.running, t.at_ms));
+    // A turn that an earlier process left open died with it.
+    let own_turn = |at: i64| p.start_ms.is_none_or(|start| at + SLACK_MS >= start);
+    let turn = s.turn.map(|t| (t.running && own_turn(t.at_ms), t.at_ms));
     let own = hook.map(|h| (h.busy, h.at_ms)).or(turn);
     let live = p.term.as_ref().and_then(|t| term::get(&t.id));
     let detector = live.as_ref().and_then(|t| t.turn_busy(ctx.now_ms));
@@ -349,6 +351,14 @@ mod tests {
         assert_eq!(f["named1"].alive.as_ref().unwrap().1, ["--yolo"]);
         assert_eq!(f["last1"].alive.as_ref().unwrap().1, ["-m", "a/b"]);
         assert!(f["last1"].busy && f["last1"].busy_known);
+    }
+
+    #[test]
+    fn a_turn_cut_by_the_end_of_an_earlier_process_is_over() {
+        let procs = || vec![proc(1, "maki --resume cut1", 50_000)];
+        let busy = |at: i64| look(&MAKI, procs(), &[], vec![session("cut1", at)])["cut1"].busy;
+        assert!(!busy(20_000));
+        assert!(busy(60_000));
     }
 
     #[test]
