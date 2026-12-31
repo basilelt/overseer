@@ -398,6 +398,7 @@ fn quote_lone_tags(s: String) -> String {
     }
     let closing = closing_tags(&s);
     let (mut gt, mut newline) = (Next::new(&s, ">"), Next::new(&s, "\n"));
+    let mut after = (usize::MAX, false);
     let mut out = String::with_capacity(s.len());
     let mut at = 0;
     while let Some(i) = s[at..].find('<').map(|i| at + i) {
@@ -415,14 +416,23 @@ fn quote_lone_tags(s: String) -> String {
         let end = gt
             .from(i)
             .filter(|e| shown && !closed && newline.from(i).is_none_or(|n| n > *e));
-        let said = |e: &usize| match s[e + 1..].chars().next() {
+        // Many openings can share one ">".
+        let mut markup_after = |e: usize| {
+            if after.0 != e {
+                let rest = s[e + 1..].trim_start();
+                #[cfg(test)]
+                SEARCHED.set(SEARCHED.get() + s.len() - e - rest.len());
+                after = (e, rest.starts_with('<'));
+            }
+            after.1
+        };
+        let mut said = |e: &usize| match s[e + 1..].chars().next() {
             Some('\n') | None => {
                 let before = s[..i].trim_end_matches([' ', '\t']);
-                let markup_next = s[e + 1..].trim_start().starts_with('<');
                 before.len() < i
-                    && !markup_next
                     && !before.is_empty()
                     && !before.ends_with(['\n', '>'])
+                    && !markup_after(*e)
             }
             Some(c @ ('"' | '\'')) => s[..i].ends_with(c),
             Some(c) => " ,.;:!?)".contains(c) || s[e + 1..].starts_with("/<"),
@@ -494,6 +504,9 @@ mod tests {
                 far("```", n, "x"),
                 far("<div ", n, "> x"),
                 far("<div> ", n, "</p>"),
+                far("<div ", n / 5, &format!(">{}<b>", "\n".repeat(n))),
+                far("<div ", n / 5, &format!("/>{}x", "\n".repeat(n))),
+                far("<div ", n / 5, &format!(">\n{}x", " ".repeat(n))),
                 far("<pasted_content id=\"1\">", n, ""),
                 far("<pasted_content id=\"1\">", n, "</pasted_content id=\"2\">"),
                 far("</pasted_content id=\"1\">", n, ""),
