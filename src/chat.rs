@@ -1824,6 +1824,11 @@ pub fn transcript_stamp(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|m| m.len())
 }
 
+// A transcript that is one JSON document is parsed again whole at every change.
+fn slow(chat: &Chat, path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json") && stamp(path).is_some_and(|s| s != chat.stamp)
+}
+
 fn refresh(chat: &mut Chat, path: &Path) -> Option<bool> {
     if chat.kind == Some(Transcript::Vibe) {
         return refresh_vibe(chat, path);
@@ -2036,30 +2041,21 @@ pub fn page(agent: &str, path: &Path, q: Query) -> Option<Value> {
         g = parsed().wait(g).unwrap_or_else(|e| e.into_inner());
     }
     let fresh = !g.chats.contains_key(path);
-    let guard = fresh.then(|| {
-        g.loading.insert(path.to_path_buf());
-        Loading(path)
-    });
-    drop(g);
     // A cold transcript can take seconds to parse: do it outside the lock so other chats stay served.
-    let loaded = if fresh {
-        #[cfg(test)]
-        probe_parse(path);
+    if fresh {
         let mut c = Chat::new(agent, path);
         c.live = q.live;
-        refresh(&mut c, path)?;
-        Some(c)
+        g = load(g, c, path, false)?;
     } else {
-        None
-    };
+        g = reload(g, path)?;
+    }
     let now = now_ms();
-    let mut g = lock();
     evict(&mut g, now);
     g.dropped.remove(path);
     let chat = g
         .chats
         .entry(path.to_path_buf())
-        .or_insert_with(|| loaded.unwrap_or_else(|| Chat::new(agent, path)));
+        .or_insert_with(|| Chat::new(agent, path));
     chat.used_ms = now;
     if q.live.is_some() {
         chat.live = q.live;
@@ -2068,11 +2064,40 @@ pub fn page(agent: &str, path: &Path, q: Query) -> Option<Value> {
     note_running(path, chat);
     let reset = reset?;
     let v = chat.page(q, reset || (fresh && q.cursor != Cursor::Tail));
-    // Waiters are woken once the chat is cached, so they reuse it instead of parsing again.
-    g.loading.remove(path);
-    drop(g);
-    drop(guard);
     Some(v)
+}
+
+/// Reads a chat outside the lock and puts it in the cache, before those who wait for it wake up.
+/// With `keep`, a file that cannot be read now (half written) leaves the chat as it was.
+fn load(
+    mut g: MutexGuard<'static, Cache>,
+    mut c: Chat,
+    path: &Path,
+    keep: bool,
+) -> Option<MutexGuard<'static, Cache>> {
+    g.loading.insert(path.to_path_buf());
+    drop(g);
+    let guard = Loading(path);
+    #[cfg(test)]
+    probe_parse(path);
+    let read = refresh(&mut c, path);
+    let mut g = lock();
+    if read.is_some() || keep {
+        g.chats.insert(path.to_path_buf(), c);
+    }
+    g.loading.remove(path);
+    parsed().notify_all();
+    // It would lock again; it is only there for a parse that panics.
+    std::mem::forget(guard);
+    read.map(|_| g)
+}
+
+fn reload(mut g: MutexGuard<'static, Cache>, path: &Path) -> Option<MutexGuard<'static, Cache>> {
+    if !g.chats.get(path).is_some_and(|c| slow(c, path)) {
+        return Some(g);
+    }
+    let c = g.chats.remove(path)?;
+    load(g, c, path, true)
 }
 
 pub fn agent_page(main: &Path, agent_id: &str, q: Query) -> Option<Value> {
@@ -2143,6 +2168,7 @@ pub fn changed(path: &Path) -> Option<u64> {
     if g.dropped.contains(path) {
         return Some(0);
     }
+    g = reload(g, path)?;
     let chat = g.chats.get_mut(path)?;
     let r = refresh(chat, path);
     note_running(path, chat);
@@ -3442,6 +3468,46 @@ mod tests {
         let (ra, rb) = (a.join().unwrap(), b.join().unwrap());
         assert!(ra.is_some() && rb.is_some());
         assert_eq!(cold_parses(&slow), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_long_json_chat_that_changes_does_not_block_the_others() {
+        let d = tmp("reread");
+        let (big, other) = (d.join("big.json"), d.join("other.jsonl"));
+        let said = |texts: &[&str]| {
+            let one = |(i, t): (usize, &&str)| json!({"id": format!("m{i}"), "type": "user", "content": t});
+            let all: Vec<Value> = texts.iter().enumerate().map(one).collect();
+            std::fs::write(&big, json!({"messages": all}).to_string()).unwrap();
+        };
+        said(&["one"]);
+        let hi = json!({"type": "user", "uuid": "u1", "message": {"content": "hi"}});
+        std::fs::write(&other, format!("{hi}\n")).unwrap();
+        let first = page("gemini", &big, tail()).unwrap();
+        assert_eq!(kinds(&first), ["user"]);
+        said(&["one", "two"]);
+        probe_lock().held.insert(big.clone());
+        let b = big.clone();
+        let read = std::thread::spawn(move || changed(&b));
+        probe_until("the file to be read again", |p| {
+            p.parses.get(&big).is_some_and(|n| *n == 2)
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(page("claude", &other, tail()).is_some()));
+        let served = rx.recv_timeout(std::time::Duration::from_secs(5));
+        probe_lock().held.remove(&big);
+        probe().1.notify_all();
+        assert_eq!(served, Ok(true), "another chat waited for it");
+        let rev = read.join().unwrap().unwrap();
+        assert!(rev > first["cursor"].as_u64().unwrap());
+        assert_eq!(
+            kinds(&page("gemini", &big, tail()).unwrap()),
+            ["user", "user"]
+        );
+        std::fs::write(&big, "{\"messages\": [").unwrap();
+        assert!(changed(&big).is_none());
+        said(&["one", "two", "three"]);
+        assert!(changed(&big).unwrap() > rev, "the same chat goes on");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

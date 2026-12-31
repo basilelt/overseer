@@ -1894,9 +1894,18 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
     if crate::task_agents::auto_organize_on(ctx, &reg) {
         crate::task_agents::auto_organize(ctx, &reg);
     }
+}
+
+/// Starts the queued tasks there is room for, and says whether there were any. It fetches and
+/// makes worktrees, which can take minutes: never call it from the scan loop.
+pub fn start_queued(ctx: &Ctx) -> bool {
+    let mut any = false;
+    let Ok(reg) = db(ctx) else {
+        return any;
+    };
     loop {
         let Ok(tasks) = all(&reg) else {
-            return;
+            return any;
         };
         let running = tasks
             .iter()
@@ -1908,7 +1917,7 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             })
             .count();
         if running >= crate::task_agents::auto_concurrency(&reg, ctx.config.auto_concurrency) {
-            return;
+            return any;
         }
         let Some(next) = tasks
             .iter()
@@ -1921,12 +1930,13 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
         else {
-            return;
+            return any;
         };
+        any = true;
         if let Err((_, e)) = launch(ctx, &next.id, None, false, &[], None, true) {
             let _g = start_lock();
             let Ok(mut n) = get(&reg, &next.id) else {
-                return;
+                return any;
             };
             if n.status != status::AUTO {
                 continue;

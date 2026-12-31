@@ -1582,6 +1582,7 @@ pub fn run(
     crate::power::on_start(&state_dir);
     let path = socket_path(&state_dir);
     crate::scanner::share();
+    crate::extensions::before_listening(&state_dir);
     listen(&path, adopted)?;
     let _ = std::fs::remove_file(crate::board::url_file(&state_dir));
     let msg = format!("overseer daemon: listening on {}", path.display());
@@ -1623,6 +1624,20 @@ pub fn run(
             crate::dlog::rotate_forever(ld.clone())
         });
     }
+    let inbox = aside("inbox", once, |()| {
+        if !crate::inbox::process(&Ctx::from_env(&crate::procs::System)).is_empty() {
+            crate::scanner::poke();
+        }
+    });
+    let start_queued = aside("task-starts", once, |()| {
+        if crate::tasks::start_queued(&Ctx::from_env(&crate::procs::System)) {
+            crate::scanner::poke();
+        }
+    });
+    let tasks = aside("tasks", once, move |lines: Vec<crate::Line>| {
+        crate::tasks::tick(&Ctx::from_env(&crate::procs::System), &lines);
+        start_queued(());
+    });
     let mut chores = 0;
     loop {
         if !once && now_ms() >= chores {
@@ -1637,7 +1652,7 @@ pub fn run(
         }
         let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ctx = Ctx::from_env(&probe);
-            crate::inbox::process(&ctx);
+            inbox(());
             match scan(&ctx) {
                 Ok(lines) => {
                     let st = actions::status(&ctx, &lines);
@@ -1648,7 +1663,7 @@ pub fn run(
                     crate::term::trim_exited(ctx.now_ms);
                     crate::lifecycle::persist(&state_dir, &lines);
                     actions::apply_pending_holds(&ctx, &lines);
-                    crate::tasks::tick(&ctx, &lines);
+                    tasks(lines.clone());
                     crate::review::tick(&ctx, &lines);
                     crate::broadcast::tick(&ctx, &lines);
                     *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = lines
@@ -1683,6 +1698,35 @@ pub fn run(
     let _ = std::fs::remove_file(crate::board::url_file(&state_dir));
     drop(held);
     Ok(())
+}
+
+type Aside<T> = Box<dyn Fn(T) + Send>;
+
+/// Gives work that can wait for git, an agent or the lock of a starting task a thread of its own,
+/// since the scan loop cannot wait: it gets the last value handed over once it is free.
+fn aside<T: Send + 'static>(
+    name: &'static str,
+    inline: bool,
+    work: impl Fn(T) + Send + 'static,
+) -> Aside<T> {
+    if inline {
+        return Box::new(work);
+    }
+    let next = std::sync::Arc::new(Mutex::new(None));
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    let theirs = next.clone();
+    crate::dlog::supervise(name, move || {
+        while woken.recv().is_ok() {
+            let v = theirs.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(v) = v {
+                work(v);
+            }
+        }
+    });
+    Box::new(move |v| {
+        *next.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+        let _ = wake.try_send(());
+    })
 }
 
 #[cfg(unix)]
@@ -2007,6 +2051,24 @@ mod server_error_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_set_aside_does_not_hold_up_the_scan_and_gets_the_last_value() {
+        use std::sync::mpsc::channel;
+        let ((began, begins), (go, goes)) = (channel(), channel::<()>());
+        let give = aside("test-aside", false, move |n: u32| {
+            began.send(n).unwrap();
+            goes.recv().unwrap();
+        });
+        let limit = Duration::from_secs(10);
+        give(1);
+        assert_eq!(begins.recv_timeout(limit), Ok(1));
+        give(2);
+        give(3);
+        go.send(()).unwrap();
+        assert_eq!(begins.recv_timeout(limit), Ok(3));
+        go.send(()).unwrap();
+    }
 
     #[test]
     fn the_token_goes_only_to_the_daemon_that_wrote_the_endpoint() {

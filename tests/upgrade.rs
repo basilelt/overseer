@@ -9,6 +9,37 @@ use std::path::Path;
 use std::time::Duration;
 
 #[test]
+fn an_agent_that_quits_after_an_upgrade_leaves_a_shell_like_before_it() {
+    let app = App::new("upgradequit", json!({}));
+    let wt = app.fx.wt.to_string_lossy().into_owned();
+    let start = || {
+        let t = app.ok(
+            "POST",
+            "/v1/terms",
+            json!({"cwd": wt, "agent": "codex", "cols": 120, "rows": 24}),
+        );
+        let id = t["id"].as_str().unwrap().to_string();
+        read_until(&mut app.ws(&id), "codex ready");
+        (id, t["pid"].as_u64().unwrap())
+    };
+    let (quits, _) = start();
+    let (dies, pid) = start();
+    let (code, r) = app.req("POST", "/v1/upgrade", json!({"path": bin(), "force": true}));
+    assert_eq!(code, 202, "{r}");
+    wait_for(|| version(&app.fx.sock).filter(|v| v["epoch"] == 1));
+    let mut ws = app.ws(&quits);
+    send(&mut ws, "exit\r");
+    read_until(&mut ws, "codex exited.");
+    send(&mut ws, "echo SHELL-$((40+2))\r");
+    read_until(&mut ws, "SHELL-42");
+    let term = |id: &str| app.ok("GET", &format!("/v1/terms/{id}"), Value::Null);
+    let t = term(&quits);
+    assert_eq!((&t["exited"], &t["agent"]), (&json!(false), &Value::Null));
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    wait(|| term(&dies)["exited"] == true);
+}
+
+#[test]
 fn hot_upgrade_keeps_terms_alive() {
     let app = App::new("upgrade", json!({}));
     let wt = app.fx.wt.to_string_lossy().into_owned();

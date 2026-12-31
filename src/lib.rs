@@ -1589,6 +1589,11 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .unwrap_or_else(|| "unknown".into());
         trees.push((repo, git::worktrees(&top)));
     }
+    // A folder on a dead network mount can block: ask before the write transaction.
+    let missing: Vec<bool> = probed
+        .iter()
+        .map(|p| p.0.cwd.is_empty() || !Path::new(&p.0.cwd).is_dir())
+        .collect();
     reg.conn
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
@@ -1603,7 +1608,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
-    for (f, pid, term_id, info, pane, rss) in probed {
+    for ((f, pid, term_id, info, pane, rss), cwd_missing) in probed.into_iter().zip(missing) {
         let branch = f
             .branch
             .filter(|b| !b.is_empty() && b != "HEAD")
@@ -1661,7 +1666,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             state,
             held_reason,
             last_activity_ms: f.activity_ms,
-            cwd_missing: f.cwd.is_empty() || !Path::new(&f.cwd).is_dir(),
+            cwd_missing,
             cwd: f.cwd,
             pid,
             busy: alive && f.busy,

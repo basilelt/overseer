@@ -633,29 +633,18 @@ fn watch(
     });
     let t = term.clone();
     std::thread::spawn(move || {
-        let status = child.wait().ok();
-        let code = status.as_ref().map(|s| s.exit_code());
+        let end = child.wait().ok().map(|s| End {
+            code: s.exit_code(),
+            signalled: s.signal().is_some(),
+        });
         let _ = done_rx.recv_timeout(Duration::from_secs(1));
-        if t.stale(gen) {
-            return;
-        }
-        if status.is_some_and(|s| s.signal().is_none()) && t.fall_back_to_shell() {
-            return;
-        }
-        {
-            let mut o = lock(&t.out);
-            if !o.closed {
-                o.closed = true;
-                o.hang_up();
-            }
-        }
-        {
-            let mut i = lock(&t.info);
-            i.exited = true;
-            i.exit_code = code;
-        }
-        publish("term.exited", json!({"term": t.to_json()}));
+        t.ended(gen, end);
     });
+}
+
+struct End {
+    code: u32,
+    signalled: bool,
 }
 
 pub fn spawn(s: Spec) -> Result<Arc<Term>, String> {
@@ -829,6 +818,28 @@ impl Term {
 
     pub fn hold(&self, on: bool) {
         self.holding.store(on, Ordering::SeqCst);
+    }
+
+    fn ended(self: &Arc<Self>, gen: u64, end: Option<End>) {
+        if self.stale(gen) {
+            return;
+        }
+        if end.as_ref().is_some_and(|e| !e.signalled) && self.fall_back_to_shell() {
+            return;
+        }
+        {
+            let mut o = lock(&self.out);
+            if !o.closed {
+                o.closed = true;
+                o.hang_up();
+            }
+        }
+        {
+            let mut i = lock(&self.info);
+            i.exited = true;
+            i.exit_code = end.map(|e| e.code);
+        }
+        publish("term.exited", json!({"term": self.to_json()}));
     }
 
     // An agent that quits on its own (Ctrl+C, /quit) leaves a shell in its tab, with the
@@ -1273,18 +1284,19 @@ pub fn save_all() -> Vec<crate::upgrade::SavedTerm> {
 }
 
 #[cfg(unix)]
-fn wait_pid(pid: u32) -> Option<u32> {
+fn wait_pid(pid: u32) -> Option<End> {
     let mut status = 0;
     while unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) } == -1 {
         if std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
             return None;
         }
     }
-    if libc::WIFEXITED(status) {
-        Some(libc::WEXITSTATUS(status) as u32)
-    } else {
-        libc::WIFSIGNALED(status).then_some(1)
-    }
+    let signalled = libc::WIFSIGNALED(status);
+    let code = match signalled {
+        true => 1,
+        false => libc::WEXITSTATUS(status) as u32,
+    };
+    Some(End { code, signalled })
 }
 
 #[cfg(unix)]
@@ -1342,17 +1354,9 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         }
         let t = term.clone();
         std::thread::spawn(move || {
-            let code = wait_pid(pid);
+            let end = wait_pid(pid);
             let _ = done_rx.recv_timeout(Duration::from_secs(1));
-            if t.stale(0) {
-                return;
-            }
-            {
-                let mut i = lock(&t.info);
-                i.exited = true;
-                i.exit_code = code;
-            }
-            publish("term.exited", json!({"term": t.to_json()}));
+            t.ended(0, end);
         });
     }
     Ok(term)
