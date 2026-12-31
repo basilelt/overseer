@@ -148,6 +148,7 @@ struct Chat {
     turn_mid: Option<String>,
     shell: Option<String>,
     line_at: Option<u64>,
+    whole: bool,
     store: Option<crate::vibe::Store>,
 }
 
@@ -190,6 +191,7 @@ impl Chat {
             turn_mid: None,
             shell: None,
             line_at: None,
+            whole: false,
             store: None,
         }
     }
@@ -394,8 +396,32 @@ fn user_text(s: &str) -> UserText {
     UserText::Prompt(capped(t, USER_CAP))
 }
 
-pub(crate) fn is_prompt(s: &str) -> bool {
-    matches!(user_text(s), UserText::Prompt(_))
+pub(crate) fn starts_turn(text: &str, images: usize) -> bool {
+    match user_text(text) {
+        UserText::Prompt(_) => true,
+        UserText::Notice(_) => false,
+        UserText::Skip => images > 0,
+    }
+}
+
+/// What the user typed while Claude was working; it is written only as an attachment.
+pub(crate) fn queued_prompt(v: &Value) -> Option<&Value> {
+    let a = &v["attachment"];
+    (a["type"] == "queued_command" && a["commandMode"] == "prompt" && a["isMeta"] != true)
+        .then_some(&a["prompt"])
+}
+
+pub(crate) fn said(content: &Value) -> (String, usize) {
+    if let Some(s) = content.as_str() {
+        return (s.to_string(), 0);
+    }
+    let parts = || content.as_array().into_iter().flatten();
+    let texts: Vec<&str> = parts()
+        .filter(|c| c["type"] == "text")
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    let images = parts().filter(|c| c["type"] == "image").count();
+    (texts.join("\n"), images)
 }
 
 pub(crate) fn output_text(v: &Value) -> String {
@@ -550,11 +576,10 @@ impl Chat {
             }
             return;
         }
-        let said = user_text(text);
-        if !matches!(said, UserText::Notice(_)) && (images > 0 || !matches!(said, UserText::Skip)) {
+        if starts_turn(text, images) {
             self.next_prompt(id);
         }
-        match said {
+        match user_text(text) {
             UserText::Prompt(t) => {
                 let mut v = json!({"kind": "user", "at": at_json(at), "text": t});
                 if images > 0 {
@@ -577,7 +602,7 @@ impl Chat {
     }
 
     fn next_prompt(&mut self, id: &str) {
-        if self.pos(id).is_some() {
+        if !self.whole && self.pos(id).is_some() {
             return;
         }
         self.tasks.next_prompt();
@@ -917,6 +942,11 @@ impl Chat {
             return;
         }
         let uuid = v["uuid"].as_str().unwrap_or("").to_string();
+        let user_id = if uuid.is_empty() {
+            format!("u{}", self.next_seq)
+        } else {
+            uuid.clone()
+        };
         let msg = &v["message"];
         let content = &msg["content"];
         match v["type"].as_str() {
@@ -988,43 +1018,34 @@ impl Chat {
                 }
             }
             Some("attachment") if v["attachment"]["type"] == "queued_command" => {
+                if let Some(p) = queued_prompt(v) {
+                    let (text, images) = said(p);
+                    return self.push_user(&user_id, at, &text, images);
+                }
                 self.notify(v["attachment"]["prompt"].as_str().unwrap_or(""), at)
             }
+            Some("user") if v["isCompactSummary"] == true => {}
             Some("user") => {
-                let id = if uuid.is_empty() {
-                    format!("u{}", self.next_seq)
-                } else {
-                    uuid.clone()
-                };
+                let id = user_id;
                 if let Some(s) = content.as_str() {
                     if s.starts_with("<task-notification>") || s.starts_with("<agent-message ") {
                         return self.notify(s, at);
                     }
                     return self.push_user(&id, at, s, 0);
                 }
-                let mut texts = vec![];
-                let mut images = 0;
                 for c in content.as_array().into_iter().flatten() {
-                    match c["type"].as_str() {
-                        Some("tool_result") => {
-                            let tid = c["tool_use_id"].as_str().unwrap_or("");
-                            if self.subs.contains_key(tid) {
-                                self.sub_result(tid, at, c, &v["toolUseResult"]);
-                            } else {
-                                self.finish(
-                                    tid,
-                                    c["is_error"] == true,
-                                    &output_text(&c["content"]),
-                                );
-                            }
+                    if c["type"] == "tool_result" {
+                        let tid = c["tool_use_id"].as_str().unwrap_or("");
+                        if self.subs.contains_key(tid) {
+                            self.sub_result(tid, at, c, &v["toolUseResult"]);
+                        } else {
+                            self.finish(tid, c["is_error"] == true, &output_text(&c["content"]));
                         }
-                        Some("text") => texts.push(c["text"].as_str().unwrap_or("")),
-                        Some("image") => images += 1,
-                        _ => {}
                     }
                 }
-                if !texts.is_empty() || images > 0 {
-                    self.push_user(&id, at, &texts.join("\n"), images);
+                let (text, images) = said(content);
+                if !text.is_empty() || images > 0 {
+                    self.push_user(&id, at, &text, images);
                 }
             }
             Some("system") if v["subtype"] == "compact_boundary" => {
@@ -1550,6 +1571,9 @@ fn refresh(chat: &mut Chat, path: &Path) -> Option<bool> {
                 .read_to_end(&mut buf)
                 .ok()?;
             let v: Value = serde_json::from_slice(&buf).ok()?;
+            chat.whole = true;
+            chat.plan = None;
+            chat.tasks = TaskPlan::default();
             for m in v["messages"].as_array().into_iter().flatten() {
                 chat.ingest(m);
             }
@@ -1619,8 +1643,9 @@ pub fn image(path: &Path, at: u64, i: usize) -> Result<(String, Vec<u8>), (u16, 
         .map_err(|_| gone())?;
     let v: Value = serde_json::from_slice(&line).map_err(|_| gone())?;
     let p = &v["payload"];
-    let found: Option<(String, &str)> = if v["type"] == "user" {
-        v["message"]["content"]
+    let typed = queued_prompt(&v).or((v["type"] == "user").then(|| &v["message"]["content"]));
+    let found: Option<(String, &str)> = if let Some(content) = typed {
+        content
             .as_array()
             .into_iter()
             .flatten()
@@ -3041,6 +3066,79 @@ mod tests {
             commands("gemini", &claude, &codex, "")["commands"],
             json!([])
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_finished_plan_stays_gone_when_a_json_session_is_read_again() {
+        let d = std::env::temp_dir().join(format!("chat-json-plan-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("session-1.json");
+        let plan = |status: &str| json!({"id": "g1", "type": "gemini", "content": "", "toolCalls": [{"id": "t1", "name": "write_todos", "args": {"todos": [{"description": "One", "status": status}]}, "status": "success"}]});
+        let user = |id: &str| json!({"id": id, "type": "user", "content": "Go"});
+        let left = |m: Value| {
+            std::fs::write(&p, json!({"messages": m}).to_string()).unwrap();
+            let q = Query {
+                cursor: Cursor::Tail,
+                limit: 50,
+                live: None,
+            };
+            let v = page("gemini", &p, q).unwrap();
+            v["plan"].as_array().map_or(0, Vec::len)
+        };
+        let reply = |t: &str| json!({"id": "g2", "type": "gemini", "content": t});
+        assert_eq!(left(json!([user("u1"), plan("completed")])), 1);
+        assert_eq!(left(json!([user("u1"), plan("completed"), user("u2")])), 0);
+        for t in ["Working", "Working on it"] {
+            let all = json!([user("u1"), plan("completed"), user("u2"), reply(t)]);
+            assert_eq!(left(all), 0, "{t}");
+        }
+        let open = json!([user("u1"), plan("in_progress"), user("u2"), reply("Hm")]);
+        assert_eq!(left(open), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_typed_while_claude_works_is_shown_and_a_compaction_summary_is_not() {
+        let d = std::env::temp_dir().join(format!("chat-queued-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let done = json!({"type": "assistant", "uuid": "a1", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "completed"}]}}]}});
+        let summary = json!({"type": "user", "uuid": "c1", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        let peer = json!({"type": "attachment", "uuid": "q0", "attachment": {"type": "queued_command", "commandMode": "prompt", "isMeta": true, "origin": {"kind": "peer"}, "prompt": "From an agent"}});
+        let picture = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="}});
+        let queued = |id: &str, prompt: Value| json!({"type": "attachment", "uuid": id, "attachment": {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": prompt}});
+        let read = |p: &Path, lines: &[&Value]| {
+            let all: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(p, all).unwrap();
+            let q = Query {
+                cursor: Cursor::Tail,
+                limit: 50,
+                live: None,
+            };
+            page("claude", p, q).unwrap()
+        };
+        let v = read(&d.join("a.jsonl"), &[&done, &summary, &peer]);
+        assert_eq!(v["entries"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["plan"].as_array().unwrap().len(), 1);
+        let text = queued("q1", json!("Also fix the docs"));
+        let shot = queued(
+            "q2",
+            json!([{"type": "text", "text": "Like this"}, picture.clone(), picture]),
+        );
+        let p = d.join("b.jsonl");
+        let v = read(&p, &[&done, &text, &shot]);
+        let e = &v["entries"].as_array().unwrap()[1..];
+        assert_eq!(
+            (e[0]["kind"].as_str(), e[0]["text"].as_str()),
+            (Some("user"), Some("Also fix the docs"))
+        );
+        assert_eq!(
+            (e[1]["text"].as_str(), e[1]["images"].as_u64()),
+            (Some("Like this"), Some(2))
+        );
+        assert_eq!(v["plan"], json!([]));
+        let at = e[1]["imagesAt"].as_u64().unwrap();
+        assert_eq!(image(&p, at, 1).unwrap().0, "image/png");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

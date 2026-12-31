@@ -538,10 +538,10 @@ impl State {
     fn gemini(&mut self, v: &Value, ts: i64) {
         match v["type"].as_str() {
             Some("user") => match &v["content"] {
-                Value::String(s) => self.prompt(s),
+                Value::String(s) => self.prompt(s, 0),
                 Value::Array(a) => {
                     let t: Vec<&str> = a.iter().filter_map(|p| p["text"].as_str()).collect();
-                    self.prompt(&t.join("\n"))
+                    self.prompt(&t.join("\n"), 0)
                 }
                 _ => {}
             },
@@ -634,7 +634,7 @@ impl State {
                 let t = t.join("\n");
                 match v["role"].as_str() {
                     Some("user") => {
-                        self.prompt(&t);
+                        self.prompt(&t, 0);
                         if !t.trim().is_empty() {
                             self.last_prompt = Some(trunc(&t, 500));
                         }
@@ -703,13 +703,17 @@ impl State {
         }
     }
 
-    fn prompt(&mut self, s: &str) {
-        if crate::chat::is_prompt(s) {
+    fn prompt(&mut self, s: &str, images: usize) {
+        if crate::chat::starts_turn(s, images) {
             self.tasks.next_prompt();
             if crate::plan::finished(&self.todos) {
                 self.todos.clear();
             }
         }
+        self.first(s);
+    }
+
+    fn first(&mut self, s: &str) {
         if self.first_prompt.is_none() {
             self.first_prompt = crate::naming::clean_prompt(s);
         }
@@ -824,25 +828,26 @@ impl State {
                     }
                 }
             }
-            Some("user") if v["isMeta"] != true => {
-                if let Some(s) = content.as_str() {
-                    self.prompt(s);
+            Some("attachment") => {
+                if let Some(p) = crate::chat::queued_prompt(v) {
+                    let (text, images) = crate::chat::said(p);
+                    self.prompt(&text, images);
                 }
+            }
+            Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => {
+                let (text, images) = crate::chat::said(content);
+                self.prompt(&text, images);
                 for c in content.as_array().into_iter().flatten() {
-                    match c["type"].as_str() {
-                        Some("tool_result") => {
-                            let call = c["tool_use_id"].as_str().unwrap_or("");
-                            let failed = c["is_error"] == true;
-                            if self.tasks.awaits(call) {
-                                let out = crate::chat::output_text(&c["content"]);
-                                if self.tasks.result(call, failed, &out) {
-                                    self.todos = self.tasks.items();
-                                }
+                    if c["type"] == "tool_result" {
+                        let call = c["tool_use_id"].as_str().unwrap_or("");
+                        let failed = c["is_error"] == true;
+                        if self.tasks.awaits(call) {
+                            let out = crate::chat::output_text(&c["content"]);
+                            if self.tasks.result(call, failed, &out) {
+                                self.todos = self.tasks.items();
                             }
-                            self.finish(call, failed, ts)
                         }
-                        Some("text") => self.prompt(c["text"].as_str().unwrap_or("")),
-                        _ => {}
+                        self.finish(call, failed, ts)
                     }
                 }
             }
@@ -908,13 +913,14 @@ impl State {
         match (v["type"].as_str(), p["type"].as_str()) {
             (Some("turn_context"), _) => keep(&mut self.spend.effort, &p["effort"]),
             (Some("event_msg"), Some("user_message")) => {
-                self.prompt(p["message"].as_str().unwrap_or(""))
+                let images = p["images"].as_array().map_or(0, Vec::len);
+                self.prompt(p["message"].as_str().unwrap_or(""), images)
             }
             (Some("response_item"), Some("message")) => {
                 for c in p["content"].as_array().into_iter().flatten() {
                     let t = c["text"].as_str().unwrap_or("");
                     match p["role"].as_str() {
-                        Some("user") => self.prompt(t),
+                        Some("user") => self.first(t),
                         Some("assistant") => self.text(t),
                         _ => {}
                     }
@@ -1116,6 +1122,34 @@ mod tests {
         assert_eq!(left("a.jsonl", done.clone()), 2);
         let aside = say("<system-reminder>x</system-reminder>") + &say("[Request interrupted]");
         assert_eq!(left("b.jsonl", done.clone() + &aside), 2);
+        let line = |v: Value| v.to_string() + "\n";
+        let typed = |content: Value| line(json!({"type": "user", "message": {"content": content}}));
+        let text = |t: &str| json!({"type": "text", "text": t});
+        let hidden = typed(json!([
+            text("<system-reminder>x</system-reminder>"),
+            text("y")
+        ]));
+        assert_eq!(left("e.jsonl", done.clone() + &hidden), 2);
+        assert_eq!(
+            left("f.jsonl", done.clone() + &typed(json!([{"type": "image"}]))),
+            0
+        );
+        let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        assert_eq!(left("g.jsonl", done.clone() + &line(summary)), 2);
+        let queued = |mode: &str, meta: bool| {
+            line(
+                json!({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": mode, "isMeta": meta, "prompt": "Next"}}),
+            )
+        };
+        assert_eq!(left("h.jsonl", done.clone() + &queued("prompt", false)), 0);
+        assert_eq!(left("i.jsonl", done.clone() + &queued("prompt", true)), 2);
+        assert_eq!(
+            left(
+                "j.jsonl",
+                done.clone() + &queued("task-notification", false)
+            ),
+            2
+        );
         assert_eq!(left("c.jsonl", done + &say("Next")), 0);
         let open = say("Go") + &plan("completed", "pending") + &say("Next");
         assert_eq!(left("d.jsonl", open), 2);
