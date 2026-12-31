@@ -282,6 +282,8 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // A fixture that is gone must never make git act on the checkout around the target folder.
+        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .output()
