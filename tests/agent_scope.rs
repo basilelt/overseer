@@ -505,11 +505,21 @@ fn an_agent_answers_comments_that_were_sent_to_a_later_session_of_its_own() {
     .unwrap();
     let answer = json!({"id": sent, "note": "done"});
     refused(&w.app, &w.me, &[("resolve_review_comment", answer.clone())]);
+    let belongs = |session: &str| {
+        db.execute(
+            "INSERT INTO session_home (agent, session_id, task_id, launch_args)
+             SELECT agent, ?2, ?1, '[]' FROM lines WHERE id = 'later'",
+            [w.me.as_str(), session],
+        )
+        .unwrap();
+    };
+    belongs("opened");
     db.execute(
-        "INSERT INTO session_home (agent, session_id, task_id, launch_args)
-         SELECT agent, session_id, ?1, '[]' FROM lines WHERE id = 'later'",
-        [&w.me],
+        "UPDATE lines SET session_now = 'opened' WHERE id = 'later'",
+        [],
     )
     .unwrap();
+    refused(&w.app, &w.me, &[("resolve_review_comment", answer.clone())]);
+    belongs("later-session");
     allowed(&w.app, Some(&w.me), &[("resolve_review_comment", answer)]);
 }
