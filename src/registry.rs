@@ -433,6 +433,48 @@ impl Registry {
             .ok()
     }
 
+    /// The line that began with a session or shows it now.
+    pub fn line_of_session(&self, agent: &str, session: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT id FROM lines WHERE agent = ?1 AND (session_id = ?2 OR session_now = ?2)
+                 ORDER BY session_id = ?2 DESC LIMIT 1",
+                [agent, session],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// The line a session belongs to when it is only opened in another one, with its launch
+    /// arguments. A session that began in the line (/clear) is the line's own.
+    pub fn opened_from(&self, line: &str) -> Option<(String, Vec<String>)> {
+        self.conn
+            .query_row(
+                "SELECT o.id, o.launch_args FROM lines l
+                 JOIN lines o ON o.agent = l.agent AND o.session_id = l.session_now AND o.id != l.id
+                 WHERE l.id = ?1 AND (o.task_id IS NOT NULL OR o.first_seen_at < l.first_seen_at
+                   OR o.id IN (SELECT line_id FROM tasks
+                     WHERE line_id IS NOT NULL AND IFNULL(origin, '') != 'session'))",
+                [line],
+                |r| {
+                    let args: Option<String> = r.get(1)?;
+                    let args = args.and_then(|a| serde_json::from_str(&a).ok());
+                    Ok((r.get(0)?, args.unwrap_or_default()))
+                },
+            )
+            .ok()
+    }
+
+    pub fn is_own(&self, line: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT task_id = '' FROM lines WHERE id = ?1",
+                [line],
+                |r| r.get::<_, Option<bool>>(0),
+            )
+            .is_ok_and(|own| own == Some(true))
+    }
+
     pub fn kept_sessions(&self) -> Result<HashSet<(String, String)>, String> {
         let mut st = self
             .conn

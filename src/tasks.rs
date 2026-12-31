@@ -732,7 +732,10 @@ pub fn limited_places(reg: &Registry) -> Res<std::collections::HashSet<String>> 
     sql(rows.collect())
 }
 
+/// The task that the session shown by a line works for.
 pub fn of_line(reg: &Registry, line: &str) -> Res<Option<Task>> {
+    let from = reg.opened_from(line).map(|(id, _)| id);
+    let line = from.as_deref().unwrap_or(line);
     sql(reg
         .conn
         .query_row(
