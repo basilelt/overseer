@@ -136,21 +136,63 @@ fn cmdline(pid: u32) -> Option<Vec<String>> {
 
 /// Parses a macOS `KERN_PROCARGS2` buffer: argc, exec path, NUL padding, then argc NUL-ended args.
 pub fn parse_procargs(buf: &[u8]) -> Option<Vec<String>> {
+    split_procargs(buf).map(|(argv, _)| argv)
+}
+
+/// The value of `key` in the environment that follows the arguments in the same buffer.
+pub fn procargs_env(buf: &[u8], key: &str) -> Option<String> {
+    let (_, env) = split_procargs(buf)?;
+    value_in(env, key)
+}
+
+fn value_in(env: &[u8], key: &str) -> Option<String> {
+    env.split(|b| *b == 0).find_map(|kv| {
+        let v = kv.strip_prefix(key.as_bytes())?.strip_prefix(b"=")?;
+        Some(String::from_utf8_lossy(v).into_owned())
+    })
+}
+
+/// A variable `pid` was started with, where the system shows it.
+pub fn env_var(pid: u32, key: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return procargs_env(&mac::procargs(pid)?, key);
+    #[cfg(not(target_os = "macos"))]
+    value_in(&std::fs::read(format!("/proc/{pid}/environ")).ok()?, key)
+}
+
+/// Whether `pid` runs in a terminal: a program a person uses rather than one left in the background.
+#[cfg(unix)]
+pub fn in_terminal(pid: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::in_terminal(pid);
+    #[cfg(not(target_os = "macos"))]
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| stat_tty(&s))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stat_tty(stat: &str) -> bool {
+    let tty = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(4));
+    tty.is_some_and(|t| t != "0")
+}
+
+fn split_procargs(buf: &[u8]) -> Option<(Vec<String>, &[u8])> {
     let raw = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
     let argc = usize::try_from(raw).ok()?;
     let rest = buf.get(4..)?;
     let rest = &rest[rest.iter().position(|b| *b == 0)?..];
     let rest = &rest[rest.iter().position(|b| *b != 0)?..];
-    let mut parts = rest.split(|b| *b == 0);
+    let mut parts = rest.splitn(argc.checked_add(1)?, |b| *b == 0);
     let argv: Vec<String> = parts
         .by_ref()
         .take(argc)
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
-    if argc == 0 || argv.len() < argc || parts.next().is_none() {
+    if argc == 0 || argv.len() < argc {
         return None;
     }
-    Some(argv)
+    Some((argv, parts.next()?))
 }
 
 #[cfg(target_os = "macos")]
@@ -342,6 +384,10 @@ pub mod mac {
         pidinfo(pid, libc::PROC_PIDTBSDINFO)
     }
 
+    pub fn in_terminal(pid: u32) -> bool {
+        bsd(pid).is_some_and(|b| !matches!(b.e_tdev, 0 | u32::MAX))
+    }
+
     pub fn ppid(pid: u32) -> Option<u32> {
         bsd(pid).map(|b| b.pbi_ppid)
     }
@@ -370,6 +416,10 @@ pub mod mac {
     }
 
     pub fn argv(pid: u32) -> Option<Vec<String>> {
+        super::parse_procargs(&procargs(pid)?)
+    }
+
+    pub fn procargs(pid: u32) -> Option<Vec<u8>> {
         let pid = i32::try_from(pid).ok().filter(|p| *p > 0)?;
         let mut max: libc::c_int = 0;
         let mut len = size_of::<libc::c_int>();
@@ -403,7 +453,8 @@ pub mod mac {
         if ok != 0 || size < size_of::<libc::c_int>() {
             return None;
         }
-        super::parse_procargs(&buf[..size])
+        buf.truncate(size);
+        Some(buf)
     }
 
     fn pid_list(fill: impl Fn(*mut libc::c_void, i32) -> i32) -> Vec<u32> {
@@ -818,7 +869,18 @@ mod tests {
         let mut b = 2i32.to_ne_bytes().to_vec();
         b.extend_from_slice(b"/usr/bin/claude\0\0\0claude\0--resume\0HOME=/x\0");
         assert_eq!(parse_procargs(&b).unwrap(), ["claude", "--resume"]);
+        assert_eq!(procargs_env(&b, "HOME").as_deref(), Some("/x"));
+        assert_eq!(procargs_env(&b, "HOM"), None);
+        assert_eq!(procargs_env(&b, "claude"), None);
         assert!(parse_procargs(&[1, 0]).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_background_program_has_no_terminal() {
+        assert!(stat_tty("12 (a) b (c)) S 1 12 12 34816 12 4194304"));
+        assert!(!stat_tty("12 (a) b (c)) S 1 12 12 0 -1 4194304"));
+        assert!(!stat_tty(""));
     }
 
     #[test]

@@ -162,11 +162,7 @@ fn ensure_landed(call: &mut Call, own: &str) -> Result<(), String> {
     if v["landed"] == true {
         return Ok(());
     }
-    let branch = v["branch"].as_str().unwrap_or("the task branch");
-    let base = v["base"].as_str().unwrap_or("the base branch");
-    Err(format!(
-        "branch {branch} is not merged into {base} yet: merge it first, then set merged"
-    ))
+    Err(crate::worktrees::not_landed(&v))
 }
 
 fn pick(v: &Value, keys: &[&str]) -> Value {

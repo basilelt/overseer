@@ -251,6 +251,20 @@ pub fn task_landed(ctx: &Ctx, project: &str, branch: Option<String>) -> Res<Valu
     Ok(v)
 }
 
+pub fn ensure_landed(ctx: &Ctx, t: &crate::tasks::Task) -> Res<()> {
+    let v = task_landed(ctx, &t.project, t.branch.clone())?;
+    match v["landed"] == true {
+        true => Ok(()),
+        false => Err((409, not_landed(&v))),
+    }
+}
+
+pub fn not_landed(v: &Value) -> String {
+    let branch = v["branch"].as_str().unwrap_or("the task branch");
+    let base = v["base"].as_str().unwrap_or("the base branch");
+    format!("branch {branch} is not merged into {base} yet: merge it first, then set merged")
+}
+
 pub fn branch_merged(root: &str, branch: &str) -> bool {
     branch_merged_into(root, branch, &default_branch_cached(root))
 }

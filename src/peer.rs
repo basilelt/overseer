@@ -60,7 +60,7 @@ pub mod win {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_LISTENER,
     };
     use windows_sys::Win32::Networking::WinSock::AF_INET;
     use windows_sys::Win32::Security::{
@@ -71,6 +71,19 @@ pub mod win {
     };
 
     pub fn listeners() -> Vec<Listener> {
+        table(TCP_TABLE_OWNER_PID_LISTENER)
+            .iter()
+            .map(|row| Listener {
+                addr: SocketAddrV4::new(
+                    Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()),
+                    u16::from_be(row.dwLocalPort as u16),
+                ),
+                pid: row.dwOwningPid,
+            })
+            .collect()
+    }
+
+    pub fn table(class: TCP_TABLE_CLASS) -> Vec<MIB_TCPROW_OWNER_PID> {
         let mut size = 16 * 1024u32;
         for _ in 0..4 {
             let mut buf = vec![0u32; (size as usize).div_ceil(4)];
@@ -81,7 +94,7 @@ pub mod win {
                     &mut size,
                     0,
                     AF_INET as u32,
-                    TCP_TABLE_OWNER_PID_LISTENER,
+                    class,
                     0,
                 )
             };
@@ -93,23 +106,14 @@ pub mod win {
     }
 
     /// The table is a count followed by rows made only of 32-bit fields.
-    fn rows(buf: &[u32]) -> Vec<Listener> {
+    fn rows(buf: &[u32]) -> Vec<MIB_TCPROW_OWNER_PID> {
         const FIELDS: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
         buf[1..]
             .as_chunks::<FIELDS>()
             .0
             .iter()
             .take(buf[0] as usize)
-            .map(|r| {
-                let row: MIB_TCPROW_OWNER_PID = unsafe { std::ptr::read(r.as_ptr().cast()) };
-                Listener {
-                    addr: SocketAddrV4::new(
-                        Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()),
-                        u16::from_be(row.dwLocalPort as u16),
-                    ),
-                    pid: row.dwOwningPid,
-                }
-            })
+            .map(|r| unsafe { std::ptr::read(r.as_ptr().cast()) })
             .collect()
     }
 

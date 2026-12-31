@@ -357,7 +357,26 @@ fn uninstall_cmd(ctx: &Ctx, apply: bool, had_state: bool) -> ExitCode {
     }
 }
 
+// `overseer ls | head` closes the output early, and `println!` panics on that.
+fn stop_quietly_without_a_reader() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = |m: &str| {
+            m.starts_with("failed printing to std")
+                && ["os error 32)", "os error 109)", "os error 232)"]
+                    .iter()
+                    .any(|e| m.ends_with(e))
+        };
+        if std::thread::current().name() == Some("main") && info.payload_as_str().is_some_and(gone)
+        {
+            std::process::exit(141);
+        }
+        report(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    stop_quietly_without_a_reader();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
         return usage();
@@ -370,6 +389,20 @@ fn main() -> ExitCode {
     if let Err(e) = overseer::cli::check(cmd, rest) {
         complain!("overseer: {e}\n{USAGE}");
         return ExitCode::from(2);
+    }
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    let acts = match cmd {
+        "hold" | "close" => has("--yes"),
+        "resume" | "patch" => !has("--print"),
+        "open" | "link" | "pin" | "login" | "enroll" | "sync" => true,
+        "hooks" | "uninstall" | "statusline-tap" => has("--apply"),
+        "daemon" => has("--replace"),
+        _ => false,
+    };
+    if acts {
+        if let Err(e) = overseer::caller::user_only(&format!("overseer {cmd}")) {
+            return fail(e);
+        }
     }
     match cmd {
         "login" => return remote::cli_login(rest),

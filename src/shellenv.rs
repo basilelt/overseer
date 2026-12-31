@@ -69,6 +69,7 @@ const AGENT_SESSION: &[&str] = &[
     "CODEX_COMPANION_SESSION_ID",
     "CODEX_SANDBOX",
     "CODEX_SANDBOX_NETWORK_DISABLED",
+    crate::tasks::ID_ENV,
 ];
 
 pub fn session_bound(k: &str, v: &str) -> bool {
@@ -495,6 +496,7 @@ mod session_tests {
             "TMUX",
             "TMUX_PANE",
             "STY",
+            "OVERSEER_TASK_ID",
         ] {
             assert!(session_bound(k, "x"), "{k}");
         }

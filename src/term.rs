@@ -1299,7 +1299,7 @@ pub fn save_all() -> Vec<crate::upgrade::SavedTerm> {
 }
 
 #[cfg(unix)]
-fn wait_pid(pid: u32) -> Option<u32> {
+fn wait_pid(pid: u32) -> Option<(u32, bool)> {
     let mut status = 0;
     while unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) } == -1 {
         if std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
@@ -1307,9 +1307,9 @@ fn wait_pid(pid: u32) -> Option<u32> {
         }
     }
     if libc::WIFEXITED(status) {
-        Some(libc::WEXITSTATUS(status) as u32)
+        Some((libc::WEXITSTATUS(status) as u32, true))
     } else {
-        libc::WIFSIGNALED(status).then_some(1)
+        libc::WIFSIGNALED(status).then_some((1, false))
     }
 }
 
@@ -1372,15 +1372,25 @@ pub fn adopt(s: crate::upgrade::SavedTerm) -> Result<Arc<Term>, String> {
         }
         let t = term.clone();
         std::thread::spawn(move || {
-            let code = wait_pid(pid);
+            let ended = wait_pid(pid);
             let _ = done_rx.recv_timeout(Duration::from_secs(1));
             if t.stale(0) {
                 return;
             }
+            if ended.is_some_and(|e| e.1) && t.fall_back_to_shell() {
+                return;
+            }
+            {
+                let mut o = lock(&t.out);
+                if !o.closed {
+                    o.closed = true;
+                    o.hang_up();
+                }
+            }
             {
                 let mut i = lock(&t.info);
                 i.exited = true;
-                i.exit_code = code;
+                i.exit_code = ended.map(|e| e.0);
             }
             publish("term.exited", json!({"term": t.to_json()}));
         });
@@ -1414,6 +1424,27 @@ pub fn live_of_line(line_id: &str) -> Option<Arc<Term>> {
 
 pub fn remove(id: &str) {
     lock(&TERMS).remove(id);
+}
+
+/// The root process of every live terminal an agent runs in for a task, or may do: one resumed by
+/// hand only knows its line. A shell left by such an agent is the user's.
+pub fn agent_roots() -> Vec<(u32, crate::caller::Acts)> {
+    use crate::caller::Acts;
+    all()
+        .iter()
+        .map(|t| t.info())
+        .filter(|i| !i.exited)
+        .filter_map(|i| {
+            let acts = match (i.task_id, i.line_id) {
+                (Some(task), _) => Acts::Task(task),
+                (None, Some(line)) if crate::agents::of_launch_argv(&i.cmd).is_some() => {
+                    Acts::Line(line)
+                }
+                _ => return None,
+            };
+            Some((i.pid, acts))
+        })
+        .collect()
 }
 
 pub fn owner_of(pid: u32, probe: &dyn Probe) -> Option<String> {

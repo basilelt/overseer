@@ -591,6 +591,11 @@ fn only_the_users_own_settings_say_what_a_codex_option_allows() {
             "{project:?}"
         );
     }
+    let fx = Fx::new();
+    std::fs::create_dir(fx.codex().join("config.toml")).unwrap();
+    let probe = Fake(vec![(5000, "1", argv(more), Some(fx.wt_chore.clone()))]);
+    let unreadable = find(&fx.scan(&probe), CX).launch_args.clone();
+    assert!(unreadable.is_empty(), "{unreadable:?}");
     let never = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
     for project in [None, Some("garbage"), Some("")] {
         assert_eq!(last(never, project, &[more]), "-a on-request");

@@ -248,3 +248,20 @@ fn a_stale_pid_file_does_not_block_a_daemon() {
     let _d = Reap(sb.daemon());
     wait_for(|| sb.version().is_some());
 }
+
+#[test]
+fn a_command_whose_reader_is_gone_ends_without_an_error_text() {
+    let s = Sandbox::new();
+    for args in [&["ls", "--json"][..], &["help"], &["socket-path"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = s
+            .cmd(args)
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert_eq!((out.status.code(), &*text), (Some(141), ""), "{args:?}");
+    }
+}

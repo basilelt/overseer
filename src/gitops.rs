@@ -182,6 +182,11 @@ fn target_q(ctx: &Ctx, r: &Request) -> Res<String> {
     target(ctx, d("worktree"), d("line"))
 }
 
+/// The worktree a git request reads, for the check of what an agent may read.
+pub fn read_place(ctx: &Ctx, r: &Request) -> Res<String> {
+    target_q(ctx, r)
+}
+
 fn target_b(ctx: &Ctx, b: &Value) -> Res<String> {
     let s = |k: &str| b[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
     let wt = s("worktree");

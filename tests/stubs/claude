@@ -101,6 +101,7 @@ $more"
       printf '%s\n' '     echo removed' '   Remove the build output' '' ' Do you want to proceed?' ' ❯ 1. Yes' "   2. Yes, and don't ask again for rm commands in" '      /srv/project' '   3. No' '' ' Esc to cancel'
       hook PermissionRequest
       continue ;;
+    run\ *) sh -c "${line#run }" ;;
     approved) hook PostToolUse ;;
     switch*) sid=${line#switch }; transcript; status idle; hook SessionStart ;;
     sub) hook SubagentStart ;;

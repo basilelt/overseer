@@ -192,6 +192,10 @@ impl<S: Stream> Stream for Timed<S> {
         self.inner.reader()
     }
 
+    fn peer(&self) -> Option<u32> {
+        self.inner.peer()
+    }
+
     fn hang_up(&self) {
         self.inner.hang_up()
     }

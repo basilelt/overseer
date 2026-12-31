@@ -347,7 +347,10 @@ fn the_depth_cap_survives_a_daemon_restart() {
             .strip_prefix("acp:")
             .unwrap()
             .to_string();
-        wait(|| session(&app, &c)["state"] == "ready");
+        wait(|| {
+            let s = session(&app, &c);
+            s["state"] == "ready" && s["lastReply"] != ""
+        });
         cur = c;
     }
     app.crash_and_restart();
