@@ -1635,6 +1635,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
                     asleep: false,
                 }],
                 procs: vec![GpuProc { pid: 7, vram: 123 }],
+                kept: false,
             }
         }
     }
@@ -1831,7 +1832,7 @@ map auto_home            0         0         0   100%    /System/Volumes/Data/ho
     #[test]
     fn a_client_back_right_after_a_sample_does_not_get_one_measured_over_no_time() {
         let (hub, at, _) = timed_hub(300, 100, Duration::from_secs(20));
-        hub.snapshot(None, true, Duration::from_secs(5));
+        hub.snapshot(None, false, Duration::from_secs(5));
         for n in 3..6 {
             assert!(until(|| {
                 hub.lease(true);
