@@ -175,7 +175,7 @@ impl Tmux {
         if let Some(s) = &self.socket {
             c.args(["-L", s]);
         }
-        c.args(["attach-session", "-t", session]).exec()
+        c.args(["attach-session", "-t", &argument(session)]).exec()
     }
 }
 

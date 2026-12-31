@@ -1,4 +1,4 @@
-use crate::approval_cfg::{within_default, CodexConfig};
+use crate::approval_cfg::CodexConfig;
 use crate::claude::mtime_ms;
 use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
@@ -519,24 +519,24 @@ pub fn carried(
     live: &[String],
     known: &[String],
     kept: &[String],
-    config: impl FnOnce() -> Option<CodexConfig>,
+    config: impl FnOnce() -> CodexConfig,
 ) -> Vec<String> {
     let config = std::cell::LazyCell::new(config);
-    let harmless = |option: &[String]| harmless(option, || config.as_ref());
+    let harmless = |option: &[String]| harmless(option, || &config);
     let mut out: Vec<&[String]> = options(live)
         .into_iter()
         .filter(|o| known.windows(o.len()).any(|w| w == *o) || harmless(o))
         .collect();
     let has = |out: &[&[String]], key| out.iter().any(|o| level(o).is_some_and(|(k, _)| k == key));
     for o in options(kept) {
-        let less = match level(o) {
-            Some((PROFILE, name)) => {
-                config.as_ref().and_then(|c| c.compare_profile(name))
-                    == Some(std::cmp::Ordering::Less)
-            }
-            _ => harmless(o),
+        let Some((key, value)) = level(o) else {
+            continue;
         };
-        if less && level(o).is_some_and(|(key, _)| !has(&out, key)) {
+        let less = || match key {
+            PROFILE => config.keeps_profile(value),
+            _ => config.keeps_value(key, value),
+        };
+        if !has(&out, key) && less() {
             out.push(o);
         }
     }
@@ -591,18 +591,14 @@ fn level(option: &[String]) -> Option<(&'static str, &str)> {
     }
 }
 
-fn harmless<'a>(option: &[String], config: impl FnOnce() -> Option<&'a CodexConfig>) -> bool {
+fn harmless<'a>(option: &[String], config: impl FnOnce() -> &'a CodexConfig) -> bool {
     let (name, value) = split(option);
     match name {
         "-m" | "--model" | "--search" | "--oss" | "--local-provider" => true,
         "-c" | "--config" if value.starts_with("model_reasoning_effort=") => true,
         _ => match level(option) {
-            Some((PROFILE, name)) => config()
-                .and_then(|c| c.compare_profile(name))
-                .is_some_and(std::cmp::Ordering::is_le),
-            Some((key, value)) => config()
-                .and_then(|c| c.allows_value(key, value))
-                .unwrap_or_else(|| within_default(key, value)),
+            Some((PROFILE, name)) => config().allows_profile(name),
+            Some((key, value)) => config().allows_value(key, value),
             None => false,
         },
     }
@@ -730,10 +726,19 @@ mod tests {
         assert_eq!(seen("-p plain", "", "-p calm"), "-p plain");
         assert_eq!(seen("", "", "-p plain -p yolo -p gone"), "");
         set("not toml at all");
-        for unread in ["-a never", "-a on-failure", "-s workspace-write", "-p calm"] {
+        for unread in [
+            "-a never",
+            "-a on-failure",
+            "-a on-request",
+            "-s workspace-write",
+            "-p calm",
+        ] {
             assert_eq!(seen(unread, "", ""), "", "{unread}");
         }
         assert_eq!(seen("-a untrusted", "", ""), "-a untrusted");
+        let kept = "-a on-failure -s workspace-write -p calm";
+        assert_eq!(seen("", "", kept), kept);
+        assert_eq!(seen("", "", "-a never -s danger-full-access -s x"), "");
         std::fs::remove_dir_all(home).unwrap();
     }
 

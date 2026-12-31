@@ -388,6 +388,7 @@ A Codex session you started by hand resumes with its model, its reasoning effort
 already do (a project's own `.codex/config.toml` never counts for more than yours). The others (`--yolo`, `--add-dir`, a wider sandbox, other `-c` options) are not repeated: add
 them again on the command line, or put them in the agent's start arguments in Settings. An option that
 makes a session ask more stays with it, also when you reopen it outside Overseer without that option.
+A profile is recognised when your `~/.codex/config.toml` has it as a `[profiles.name]` table.
 
 `--print` only prints the command, quoted for the shell you use: bash, zsh, fish and other POSIX
 shells, or PowerShell (on Windows, or when `$SHELL` is `pwsh`; use 7.3 or later when a flag holds quotes). A folder or flag with a control
