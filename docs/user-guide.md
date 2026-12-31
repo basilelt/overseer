@@ -385,7 +385,7 @@ Relaunches a line that is not running, in its cwd, with its original flags:
 
 A Codex session you started by hand resumes with its model, its reasoning effort, and the
 `--ask-for-approval`, `--sandbox` or `--profile` option that lets it do no more than your Codex settings
-already do. The others (`--yolo`, `--add-dir`, a wider sandbox, other `-c` options) are not repeated: add
+already do (a project's own `.codex/config.toml` never counts for more than yours). The others (`--yolo`, `--add-dir`, a wider sandbox, other `-c` options) are not repeated: add
 them again on the command line, or put them in the agent's start arguments in Settings. An option that
 makes a session ask more stays with it, also when you reopen it outside Overseer without that option.
 

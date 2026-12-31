@@ -682,15 +682,6 @@ fn scan(id: &str, extra: &[String]) -> Vec<Hit> {
     hits
 }
 
-/// True when `option` is an approval or sandbox choice that only makes the agent ask more.
-pub fn asks_first(id: &str, option: &[String]) -> bool {
-    let hits = scan(id, option);
-    !hits.is_empty()
-        && hits
-            .iter()
-            .all(|h| matches!(h.level, Some(Level::Ask | Level::ReadOnly)))
-}
-
 pub fn auto_approve_flags(id: &str, extra: &[String]) -> Vec<String> {
     let Some(flags) = auto_approve_args(id) else {
         return vec![];

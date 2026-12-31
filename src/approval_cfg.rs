@@ -1,5 +1,6 @@
 use crate::agents::Level;
 use serde_json::Value;
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq)]
@@ -17,17 +18,30 @@ fn read(path: &Path) -> Result<Option<String>, ()> {
     }
 }
 
-fn strip_comment(line: &str) -> &str {
+fn outside_strings(line: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut quote = None;
-    for (i, c) in line.char_indices() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
+    let mut escaped = false;
+    line.char_indices().filter(move |(_, c)| {
+        match (quote, *c) {
+            _ if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (None, '"' | '\'') => quote = Some(*c),
             (Some(q), c) if c == q => quote = None,
-            (None, '#') => return &line[..i],
+            (None, _) => return true,
             _ => {}
         }
-    }
-    line
+        false
+    })
+}
+
+fn strip_comment(line: &str) -> &str {
+    let hash = outside_strings(line).find(|(_, c)| *c == '#');
+    hash.map_or(line, |(i, _)| &line[..i])
+}
+
+fn open_brackets(line: &str) -> i32 {
+    let count = |c| outside_strings(line).filter(|(_, x)| *x == c).count() as i32;
+    count('[') - count(']')
 }
 
 fn unquote(s: &str) -> String {
@@ -47,6 +61,7 @@ fn toml_get(text: &str, wanted: &str) -> Found {
     let mut table = String::new();
     let mut out = Found::Missing;
     let mut multiline = false;
+    let mut list = 0;
     for raw in text.lines() {
         if multiline {
             if raw.contains("\"\"\"") || raw.contains("'''") {
@@ -56,6 +71,13 @@ fn toml_get(text: &str, wanted: &str) -> Found {
         }
         let line = strip_comment(raw).trim();
         if line.is_empty() {
+            continue;
+        }
+        if list > 0 {
+            if line.contains("\"\"\"") || line.contains("'''") {
+                return Found::Unsure;
+            }
+            list += open_brackets(line);
             continue;
         }
         if let Some(h) = line.strip_prefix('[') {
@@ -79,6 +101,8 @@ fn toml_get(text: &str, wanted: &str) -> Found {
             if !(rest.contains("\"\"\"") || rest.contains("'''")) {
                 multiline = true;
             }
+        } else if v.starts_with('[') {
+            list = open_brackets(v);
         }
         if full == wanted {
             if v.contains('\\') {
@@ -95,7 +119,10 @@ fn toml_get(text: &str, wanted: &str) -> Found {
             return Found::Unsure;
         }
     }
-    out
+    match list > 0 {
+        true => Found::Unsure,
+        false => out,
+    }
 }
 
 fn dot_get<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
@@ -142,61 +169,89 @@ fn ancestors_with(cwd: &Path, rel: &str) -> Vec<PathBuf> {
     v
 }
 
-/// The settings of Codex's own files.
-pub struct CodexConfig(Vec<String>);
+/// The settings of Codex's own files: the user's, then the project's.
+pub struct CodexConfig {
+    texts: Vec<String>,
+    users: usize,
+}
+
+fn lookup(texts: &[String], key: &str) -> Found {
+    let mut out = Found::Missing;
+    for t in texts {
+        match toml_get(t, key) {
+            Found::Missing => {}
+            f => out = f,
+        }
+    }
+    out
+}
+
+fn of_profile(texts: &[String], profile: &str, key: &str) -> Found {
+    if !profile.is_empty() {
+        match lookup(texts, &format!("profiles.{profile}.{key}")) {
+            Found::Missing => {}
+            f => return f,
+        }
+    }
+    lookup(texts, key)
+}
 
 impl CodexConfig {
     pub fn read(cwd: &Path, home: &Path) -> Option<CodexConfig> {
-        let mut files = vec![home.join("config.toml")];
-        files.extend(ancestors_with(cwd, ".codex/config.toml"));
-        let mut texts = vec![];
-        for f in files {
+        let mut texts: Vec<_> = read(&home.join("config.toml")).ok()?.into_iter().collect();
+        let users = texts.len();
+        for f in ancestors_with(cwd, ".codex/config.toml") {
             texts.extend(read(&f).ok()?);
         }
-        Some(CodexConfig(texts))
+        Some(CodexConfig { texts, users })
     }
 
-    fn lookup(&self, key: &str) -> Found {
-        let mut out = Found::Missing;
-        for t in &self.0 {
-            match toml_get(t, key) {
-                Found::Missing => {}
-                f => out = f,
-            }
-        }
-        out
+    /// An agent can write the project's settings, so they never count for more than the user's own.
+    fn views(&self) -> [&[String]; 2] {
+        [&self.texts[..self.users], &self.texts]
     }
 
-    fn of_profile(&self, profile: &str, key: &str) -> Found {
-        if !profile.is_empty() {
-            match self.lookup(&format!("profiles.{profile}.{key}")) {
-                Found::Missing => {}
-                f => return f,
-            }
-        }
-        self.lookup(key)
+    /// The rank of what a session may do without asking when it is started without options.
+    fn now(&self, key: &str) -> Option<usize> {
+        let [user, all] = self.views().map(|texts| {
+            let default = match lookup(texts, "profile") {
+                Found::Value(p) => p,
+                Found::Missing => String::new(),
+                Found::Unsure => return None,
+            };
+            codex_rank(key, &of_profile(texts, &default, key))
+        });
+        Some(user?.min(all?))
     }
 
-    /// Without this profile or value, the session would do as much without asking.
-    fn allows(&self, key: &str, wanted: Found) -> Option<bool> {
-        let default = match self.lookup("profile") {
-            Found::Value(p) => p,
-            Found::Missing => String::new(),
-            Found::Unsure => return None,
-        };
-        let now = codex_rank(key, &self.of_profile(&default, key))?;
-        Some(codex_rank(key, &wanted).is_some_and(|w| w <= now))
-    }
-
+    /// Whether a value lets a session do no more than it would without it.
     pub fn allows_value(&self, key: &str, value: &str) -> Option<bool> {
-        self.allows(key, Found::Value(value.into()))
+        let now = self.now(key)?;
+        Some(codex_rank(key, &Found::Value(value.into())).is_some_and(|w| w <= now))
     }
 
-    pub fn allows_profile(&self, profile: &str) -> bool {
-        ["approval_policy", "sandbox_mode"]
-            .iter()
-            .all(|key| self.allows(key, self.of_profile(profile, key)) == Some(true))
+    /// How a session with this profile compares with one without: `Greater` when it may do more.
+    pub fn compare_profile(&self, profile: &str) -> Option<Ordering> {
+        let mut out = Ordering::Equal;
+        for key in ["approval_policy", "sandbox_mode"] {
+            let now = self.now(key)?;
+            let [user, all] = self
+                .views()
+                .map(|texts| codex_rank(key, &of_profile(texts, profile, key)));
+            match user?.max(all?).cmp(&now) {
+                Ordering::Equal => {}
+                Ordering::Greater => return Some(Ordering::Greater),
+                Ordering::Less => out = Ordering::Less,
+            }
+        }
+        Some(out)
     }
+}
+
+/// `allows_value` for settings that can't be read: against what Codex does without any.
+pub fn within_default(key: &str, value: &str) -> bool {
+    codex_rank(key, &Found::Value(value.into()))
+        .is_some_and(|w| Some(w) <= codex_rank(key, &Found::Missing))
 }
 
 fn codex_rank(key: &str, value: &Found) -> Option<usize> {
@@ -216,7 +271,6 @@ fn codex_rank(key: &str, value: &Found) -> Option<usize> {
 
 fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
     let config = CodexConfig::read(cwd, home)?;
-    let lookup = |key: &str| config.lookup(key);
     let mut cfg = flag_values(args, &["-c", "--config"]);
     for a in args {
         if let Some(v) = a
@@ -237,13 +291,13 @@ fn codex(args: &[String], cwd: &Path, home: &Path) -> Option<Level> {
         .next_back();
     let profile = match flag_values(args, &["-p", "--profile"]).pop().or(via_config) {
         Some(p) => p,
-        None => match lookup("profile") {
+        None => match lookup(&config.texts, "profile") {
             Found::Value(p) => p,
             Found::Missing => String::new(),
             Found::Unsure => return None,
         },
     };
-    match config.of_profile(&profile, "approval_policy") {
+    match of_profile(&config.texts, &profile, "approval_policy") {
         Found::Unsure => None,
         Found::Missing => Some(Level::Ask),
         Found::Value(v) if v.eq_ignore_ascii_case("never") => Some(Level::Permissive),
@@ -426,6 +480,28 @@ mod tests {
     #[test]
     fn a_hash_inside_a_string_is_not_a_comment() {
         assert_eq!(strip_comment("a = \"x#y\" # c"), "a = \"x#y\" ");
+        assert_eq!(strip_comment(r##"a = "\"#y" # c"##), r##"a = "\"#y" "##);
+    }
+
+    #[test]
+    fn a_list_over_several_lines_does_not_hide_the_other_keys() {
+        let list = "notify = [ # [\n  \"a]\", \"\\\"]\",\n  [\n    'approval_policy = \"never\"',\n  ],\n]\n";
+        for t in [
+            format!("sandbox_mode = \"read-only\"\n{list}"),
+            format!("{list}sandbox_mode = \"read-only\"\n"),
+        ] {
+            assert_eq!(
+                toml_get(&t, "sandbox_mode"),
+                Found::Value("read-only".into())
+            );
+            assert_eq!(toml_get(&t, "approval_policy"), Found::Missing);
+        }
+        for t in [
+            "x = [\n\"a\"\n",
+            "x = [\n\"\"\"\n]\n\"\"\"]\nsandbox_mode = \"read-only\"",
+        ] {
+            assert_eq!(toml_get(t, "sandbox_mode"), Found::Unsure, "{t}");
+        }
     }
 
     #[test]

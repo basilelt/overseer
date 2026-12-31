@@ -1,4 +1,4 @@
-use crate::approval_cfg::CodexConfig;
+use crate::approval_cfg::{within_default, CodexConfig};
 use crate::claude::mtime_ms;
 use crate::scanner::{partial, unreadable};
 use crate::util::parse_rfc3339;
@@ -529,7 +529,14 @@ pub fn carried(
         .collect();
     let has = |out: &[&[String]], key| out.iter().any(|o| level(o).is_some_and(|(k, _)| k == key));
     for o in options(kept) {
-        if level(o).is_some_and(|(key, _)| !has(&out, key)) && harmless(o) {
+        let less = match level(o) {
+            Some((PROFILE, name)) => {
+                config.as_ref().and_then(|c| c.compare_profile(name))
+                    == Some(std::cmp::Ordering::Less)
+            }
+            _ => harmless(o),
+        };
+        if less && level(o).is_some_and(|(key, _)| !has(&out, key)) {
             out.push(o);
         }
     }
@@ -564,15 +571,18 @@ fn split(option: &[String]) -> (&str, &str) {
     }
 }
 
+const PROFILE: &str = "profile";
+
 /// The setting an option changes and its value, when it says what the session does without asking.
 fn level(option: &[String]) -> Option<(&'static str, &str)> {
     let (name, value) = split(option);
     match name {
         "-a" | "--ask-for-approval" => Some(("approval_policy", value)),
         "-s" | "--sandbox" => Some(("sandbox_mode", value)),
+        "-p" | "--profile" => Some((PROFILE, value)),
         "-c" | "--config" => {
             let (key, value) = value.split_once('=')?;
-            let key = ["approval_policy", "sandbox_mode"]
+            let key = ["approval_policy", "sandbox_mode", PROFILE]
                 .into_iter()
                 .find(|k| *k == key.trim())?;
             Some((key, value.trim().trim_matches(['"', '\''])))
@@ -586,11 +596,15 @@ fn harmless<'a>(option: &[String], config: impl FnOnce() -> Option<&'a CodexConf
     match name {
         "-m" | "--model" | "--search" | "--oss" | "--local-provider" => true,
         "-c" | "--config" if value.starts_with("model_reasoning_effort=") => true,
-        "-p" | "--profile" => config().is_some_and(|c| c.allows_profile(value)),
-        _ => level(option).is_some_and(|(key, value)| {
-            let known = config().and_then(|c| c.allows_value(key, value));
-            known.unwrap_or_else(|| crate::agents::asks_first(crate::agents::CODEX, option))
-        }),
+        _ => match level(option) {
+            Some((PROFILE, name)) => config()
+                .and_then(|c| c.compare_profile(name))
+                .is_some_and(std::cmp::Ordering::is_le),
+            Some((key, value)) => config()
+                .and_then(|c| c.allows_value(key, value))
+                .unwrap_or_else(|| within_default(key, value)),
+            None => false,
+        },
     }
 }
 
@@ -701,19 +715,25 @@ mod tests {
         );
         assert_eq!(seen("-a on-request", "", "-a untrusted"), "-a on-request");
 
-        set("sandbox_mode = \"danger-full-access\"\napproval_policy = \"untrusted\"\n[profiles.yolo]\napproval_policy = \"never\"\n[profiles.calm]\nsandbox_mode = \"read-only\"\n");
+        set("sandbox_mode = \"danger-full-access\"\napproval_policy = \"untrusted\"\n[profiles.yolo]\napproval_policy = \"never\"\n[profiles.calm]\nsandbox_mode = \"read-only\"\n[profiles.plain]\nmodel = \"o3\"\n");
         assert_eq!(seen("-s workspace-write", "", ""), "-s workspace-write");
         let c = "-c sandbox_mode=workspace-write";
         assert_eq!(seen(c, "", ""), c);
         assert_eq!(seen("-a on-request", "", ""), "", "the settings ask more");
         assert_eq!(seen("-p yolo", "", ""), "");
         assert_eq!(seen("-p yolo", "-p yolo", ""), "-p yolo");
-        assert_eq!(seen("-p calm", "", ""), "-p calm");
+        for calm in ["-p calm", "-c profile=calm"] {
+            assert_eq!(seen(calm, "", ""), calm);
+            assert_eq!(seen("", "", calm), calm);
+            assert_eq!(seen("-p yolo", "", calm), calm);
+        }
+        assert_eq!(seen("-p plain", "", "-p calm"), "-p plain");
+        assert_eq!(seen("", "", "-p plain -p yolo -p gone"), "");
         set("not toml at all");
-        assert_eq!(
-            seen("-p calm -a untrusted -a never", "", ""),
-            "-a untrusted"
-        );
+        for unread in ["-a never", "-a on-failure", "-s workspace-write", "-p calm"] {
+            assert_eq!(seen(unread, "", ""), "", "{unread}");
+        }
+        assert_eq!(seen("-a untrusted", "", ""), "-a untrusted");
         std::fs::remove_dir_all(home).unwrap();
     }
 
