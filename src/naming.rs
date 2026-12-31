@@ -379,7 +379,14 @@ fn quote_lone_tags(s: String) -> String {
         let end = gt
             .from(i)
             .filter(|e| shown && !closed && newline.from(i).is_none_or(|n| n > *e));
-        if let Some(e) = end.filter(|e| s[e + 1..].starts_with(' ') && !s[..*e].ends_with('/')) {
+        let said = |e: &usize| match s[e + 1..].chars().next() {
+            Some('\n') | None => {
+                let before = s[..i].trim_end_matches([' ', '\t']);
+                !before.is_empty() && !before.ends_with(['\n', '>'])
+            }
+            Some(c) => " ,.;:!?)\"'".contains(c),
+        };
+        if let Some(e) = end.filter(|e| said(e) && !s[..*e].ends_with('/')) {
             out.pop();
             out.push_str(&format!("`{}`", &s[i..=e]));
             at = e + 1;
@@ -537,6 +544,14 @@ mod tests {
             ("<b>bold</b> is gone", "Bold is gone"),
             ("a line <br> break", "A line break"),
             ("<li>first", "First"),
+            ("fix <div>", "Fix <div>"),
+            ("fix <div>\nand more", "Fix <div>"),
+            (
+                "is <span>, or is it not, too wide",
+                "Is <span>, or is it not, too wide",
+            ),
+            ("<ul>\n<li>one", "One"),
+            ("<ul><li>\none", "One"),
         ] {
             assert_eq!(title_from_prompt(prompt).as_deref(), Some(title));
         }

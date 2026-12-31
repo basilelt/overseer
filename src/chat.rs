@@ -443,7 +443,8 @@ fn user_text(s: &str, human: bool) -> UserText<'_> {
     if t.is_empty() || !human && t.starts_with("Caveat:") {
         return UserText::Skip;
     }
-    if t.starts_with("[Request interrupted") {
+    let whole = t.ends_with(']') && !t.contains('\n');
+    if t.starts_with("[Request interrupted") && (!human || whole) {
         return UserText::Notice("Interrupted".into());
     }
     if human {
@@ -2228,8 +2229,9 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{}", std::process::id(), now_ms()));
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let d = std::env::temp_dir().join(format!("sb-chat-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -3425,6 +3427,7 @@ mod tests {
             "<command-name>x</command-name> is shown raw",
             "<local-command-stdout>x</local-command-stdout> is shown raw",
             "<command-name>never closed",
+            "[Request interrupted by user] shows up twice",
             "<ide_selection>x</ide_selection> is not mine",
         ] {
             assert_eq!(shown("tag-quote", text, true), is(&format!("user: {text}")));
@@ -3463,6 +3466,7 @@ mod tests {
         let typed = "<permissions>x</permissions>";
         for (parts, want, images) in [
             (json!([part(ide), png]), "", 1),
+            (json!([part(typed), png]), typed, 1),
             (json!([part(ide), part(typed)]), typed, 0),
             (json!([part(ide), part(ide)]), ide, 0),
             (
