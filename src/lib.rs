@@ -20,11 +20,13 @@ pub mod deliver;
 pub mod discover;
 pub mod dlog;
 pub mod doctor;
+pub mod draft;
 pub mod exec;
 pub mod ext_cli;
 pub mod extensions;
 pub mod feedback;
 pub mod files;
+pub mod first;
 pub mod forge;
 pub mod fsdirs;
 mod gate;
@@ -48,7 +50,9 @@ pub mod mcp;
 pub mod naming;
 pub mod notes;
 pub mod organize;
+pub mod pasted;
 pub mod paths;
+pub mod peer;
 pub mod plan;
 pub mod ports;
 pub mod power;
@@ -57,6 +61,7 @@ pub mod profiles;
 pub mod proof;
 pub mod proxy;
 pub mod quorum;
+pub mod quote;
 pub mod redact;
 pub mod registry;
 pub mod relay;
@@ -635,8 +640,8 @@ fn claude_found_from(
         f.cwd = live_cwd(&f.cwd, [l.cwd.clone()]);
         f.activity_ms = f.activity_ms.max(l.updated_ms);
         f.alive = Some((l.pid, args));
-        f.busy = l.busy;
-        f.busy_known = true;
+        f.busy = l.busy == Some(true);
+        f.busy_known = l.busy.is_some();
         f.tmux = l.tmux;
         status_ms.insert(key, l.status_ms);
     }
@@ -1495,6 +1500,7 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
     reg.conn
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
+    let limited = tasks::limited_places(&reg).map_err(|(_, e)| e)?;
     let mut lines = vec![];
     let mut upserted = vec![];
     let db = db_id(&ctx.state_dir);
@@ -1581,7 +1587,18 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
             .is_some_and(|a| a.tmux_snapshot)
             .then(|| snap.get(&l.session_id))
             .flatten();
-        let alive_args = f.alive.as_ref().map(|a| &a.1);
+        let seen_args = f.alive.map(|(_, args)| match f.agent == agents::CODEX {
+            true => {
+                let mut known = marks.launch_args.clone().unwrap_or_default();
+                if let Some(i) = l.term_id.as_deref().and_then(term::get).map(|t| t.info()) {
+                    known.extend(i.cmd);
+                    known.extend(i.flags);
+                }
+                codex::carried(&args, &known)
+            }
+            false => args,
+        });
+        let alive_args = seen_args.as_ref();
         let (id, args) = upsert_once(ctx, &reg, &l, alive_args, fallback, db, &mut upserted)?;
         if alive && (marks.held_pid != 0 || marks.closed) && pid != Some(marks.held_pid as u32) {
             reg.set_mark(&id, "held_by_user", None)?;
@@ -1618,7 +1635,26 @@ fn scan_now(ctx: &Ctx) -> Result<Vec<Line>, String> {
                 l.workspace_id = Some(w);
             }
         }
-        l.resume_command = resume_command(l.agent, &l.cwd, &l.session_id, &args);
+        // The agent can move to a new session in its terminal (/clear): the task goes with it.
+        let task = l.term_id.as_deref().and_then(term::get).and_then(|t| {
+            let i = t.info();
+            let before = i.line_id.filter(|p| i.agent.is_some() && *p != l.id);
+            i.task_id.or_else(|| {
+                let t = tasks::of_line(&reg, &before?).ok()??;
+                (!t.from_session()).then_some(t.id)
+            })
+        });
+        if task.is_some() && task != marks.task_id {
+            reg.set_mark(&l.id, "task_id", task.as_deref())?;
+        }
+        let in_limits = [Some(&l.id), l.term_id.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|place| limited.contains(place));
+        l.resume_command = match in_limits {
+            true => format!("overseer resume {}", l.id),
+            false => resume_command(l.agent, &l.cwd, &l.session_id, &args),
+        };
         l.launch_args = args;
         lines.push(l);
     }

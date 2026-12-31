@@ -374,7 +374,14 @@ fn collect(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 // passed in the server's own env or `send_message` and friends lose track of the sender.
 // Its tools are pre-approved: with `--ask-for-approval never` (auto-approve) Codex otherwise
 // refuses every MCP call, since it cannot ask.
-pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str) -> Vec<String> {
+pub const OVERSEER_MCP: &str = "mcp_servers.overseer.";
+pub const APPROVE_ALL: &str = "mcp_servers.overseer.default_tools_approval_mode=\"approve\"";
+
+pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str, approved: &[&str]) -> Vec<String> {
+    let tools: Vec<String> = approved
+        .iter()
+        .map(|t| format!("{t}={{approval_mode=\"approve\"}}"))
+        .collect();
     let q = |v: &str| serde_json::Value::from(v).to_string();
     [
         format!("mcp_servers.overseer.command={}", q(exe)),
@@ -384,7 +391,7 @@ pub fn overseer_mcp(exe: &str, state_dir: &str, task_id: &str) -> Vec<String> {
             q(state_dir)
         ),
         format!("mcp_servers.overseer.env.OVERSEER_TASK_ID={}", q(task_id)),
-        "mcp_servers.overseer.default_tools_approval_mode=\"approve\"".to_string(),
+        format!("{OVERSEER_MCP}tools={{{}}}", tools.join(",")),
     ]
     .into_iter()
     .flat_map(|v| ["-c".to_string(), v])
@@ -504,6 +511,38 @@ pub fn launch_flags(flags: &[String]) -> Vec<String> {
     out
 }
 
+/// What a resume repeats of the options read from a running process. Its command line is only a claim,
+/// so an option that widens what the session may do counts when Overseer recorded it before.
+pub fn carried(live: &[String], known: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < live.len() {
+        let len = match VALUE_FLAGS.contains(&live[i].as_str()) {
+            true => 2.min(live.len() - i),
+            false => 1,
+        };
+        let option = &live[i..i + len];
+        if harmless(option) || known.windows(len).any(|w| w == option) {
+            out.extend_from_slice(option);
+        }
+        i += len;
+    }
+    out
+}
+
+fn harmless(option: &[String]) -> bool {
+    let (name, value) = match option {
+        [name, value] => (name.as_str(), value.as_str()),
+        [one] => one.split_once('=').unwrap_or((one, "")),
+        _ => return false,
+    };
+    match name {
+        "-m" | "--model" | "-p" | "--profile" | "--search" | "--oss" | "--local-provider" => true,
+        "-c" | "--config" if value.starts_with("model_reasoning_effort=") => true,
+        _ => crate::agents::asks_first(crate::agents::CODEX, option),
+    }
+}
+
 fn subcommand(rest: &[String]) -> Option<&str> {
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -541,7 +580,12 @@ mod tests {
 
     #[test]
     fn overseer_mcp_passes_task_and_state_dir_as_toml() {
-        let a = overseer_mcp("/opt/my overseer", "/home/u/.overseer", "01ABC");
+        let a = overseer_mcp(
+            "/opt/my overseer",
+            "/home/u/.overseer",
+            "01ABC",
+            &["get_task", "list_tasks"],
+        );
         assert_eq!(
             a,
             [
@@ -554,10 +598,28 @@ mod tests {
                 "-c",
                 "mcp_servers.overseer.env.OVERSEER_TASK_ID=\"01ABC\"",
                 "-c",
-                "mcp_servers.overseer.default_tools_approval_mode=\"approve\"",
+                "mcp_servers.overseer.tools={get_task={approval_mode=\"approve\"},list_tasks={approval_mode=\"approve\"}}",
             ]
         );
         assert_eq!(launch_flags(&a), a);
+    }
+
+    #[test]
+    fn only_recorded_options_widen_a_resumed_session() {
+        let v = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let wide = v("--yolo -s danger-full-access -a never -c notify=[\"x\"] --add-dir / -m gpt-5 -c model_reasoning_effort=high");
+        assert_eq!(
+            carried(&wide, &[]),
+            v("-m gpt-5 -c model_reasoning_effort=high")
+        );
+        assert_eq!(carried(&wide, &wide), wide);
+        assert_eq!(
+            carried(&wide, &v("codex --yolo -a on-request")),
+            v("--yolo -m gpt-5 -c model_reasoning_effort=high")
+        );
+        let careful = v("-a on-request -s read-only -c approval_policy=\"untrusted\"");
+        assert_eq!(carried(&careful, &[]), careful);
+        assert_eq!(carried(&v("--sandbox=danger-full-access"), &[]), v("")[..0]);
     }
 
     fn session(cmd: &str) -> bool {

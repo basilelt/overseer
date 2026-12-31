@@ -2747,6 +2747,7 @@ components:
         body: { type: string }
         createdAt: { type: string, format: date-time }
         delivered: { type: boolean }
+        held: { type: string, description: "Why a message to a running agent waits, for example a question it is asking; it is sent on its own once the agent shows an empty input box" }
     TaskOverlap:
       type: object
       required: [task, files]

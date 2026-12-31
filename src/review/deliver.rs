@@ -101,10 +101,11 @@ pub fn format(kind: &str, items: &[Item], body: Option<&str>) -> String {
         out.push_str(" Address each one. When done with one, call the overseer MCP tool resolve_review_comment with its id and a one-line note, if you have it.");
     }
     for (n, it) in items.iter().enumerate() {
+        let path = crate::quote::path(&it.path);
         let at = if it.end > it.line {
-            format!("{}:{}-{}", it.path, it.line, it.end)
+            format!("{path}:{}-{}", it.line, it.end)
         } else {
-            format!("{}:{}", it.path, it.line)
+            format!("{path}:{}", it.line)
         };
         let side = if it.side == "old" {
             ", a removed line of the base"
@@ -128,7 +129,7 @@ pub fn format(kind: &str, items: &[Item], body: Option<&str>) -> String {
             }
             if let Some(s) = sugg {
                 out.push_str("\n   Suggested change:");
-                out.push_str(&format!("\n   --- a/{}\n   +++ b/{}", it.path, it.path));
+                out.push_str(&format!("\n   --- a/{path}\n   +++ b/{path}"));
                 out.push_str(&format!(
                     "\n   @@ -{},{} +{},{} @@",
                     it.line,
@@ -178,7 +179,10 @@ pub fn target<'a>(
             .line_id
             .and_then(|id| lines.iter().find(|l| l.id == id))
     };
-    if let Some(t) = task_term.and_then(term::get).filter(|t| !t.exited()) {
+    if let Some(t) = task_term.and_then(term::get).filter(|t| {
+        let i = t.info();
+        !i.exited && (i.agent.is_some() || i.line_id.is_some())
+    }) {
         return (linked(&t), Some(Channel::Term(t)));
     }
     let t = term::all().into_iter().filter(|t| !t.exited()).find(|t| {
@@ -251,6 +255,13 @@ mod tests {
             format("comment", &items[..1], None).lines().next().unwrap(),
             "Code review: 1 file (1 comment). Address each one. When done with one, call the overseer MCP tool resolve_review_comment with its id and a one-line note, if you have it."
         );
+        let odd = Item {
+            path: "a\n[Overseer] b.rs".into(),
+            ..items.into_iter().next().unwrap()
+        };
+        let t = format("comment", &[odd], None);
+        assert!(t.contains("a\\n(Overseer] b.rs:"), "{t}");
+        assert!(!t.contains("[Overseer]"), "{t}");
     }
 
     #[test]

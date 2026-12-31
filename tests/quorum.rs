@@ -171,7 +171,8 @@ fn a_ready_subtask_gets_reviewers_and_a_majority_accepts_it() {
     assert_eq!(
         w["votes"],
         json!({"round": 1, "voters": 3, "needed": 2, "votes": [], "outcome": null,
-               "reviewers": [id(&reviewers[0]), id(&reviewers[1])]})
+               "reviewers": [id(&reviewers[0]), id(&reviewers[1])],
+               "work": null, "allowedFrom": 0})
     );
     for (r, agent) in reviewers.iter().zip(["gemini", "codex"]) {
         assert_eq!(r["origin"], "reviewer");
@@ -486,9 +487,134 @@ fn a_rejected_worker_goes_back_to_work_and_its_next_turn_starts_round_two() {
         "completed"
     );
     turn(&mut ws);
+    let told = |what: &str| {
+        wait_for(|| {
+            messages(&app, &id(&root))
+                .iter()
+                .any(|m| m.contains(what))
+                .then_some(())
+        })
+    };
+    told("without changing the work that was rejected");
+    assert_eq!(get()["votes"]["round"], 1, "nothing new to review");
+    assert_eq!(get()["status"], "in_progress", "the work is still to do");
+
+    let dir = get()["worktreePath"].as_str().unwrap().to_string();
+    let write = |text: &str| std::fs::write(format!("{dir}/part.txt"), text).unwrap();
+    write("two");
+    turn_from(&app, &wid, &mut ws);
     wait_for(|| (get()["votes"]["round"] == 2).then_some(()));
     assert_eq!(get()["status"], "in_testing");
     wait_for(|| (children(&app, &wid).len() == 2).then_some(()));
+
+    let work = get()["votes"]["work"].clone();
+    turn(&mut ws);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let v = get()["votes"].clone();
+    assert_eq!(
+        (&v["round"], &v["work"]),
+        (&json!(2), &work),
+        "an open round goes on"
+    );
+
+    let db = rusqlite::Connection::open(app.fx.state.join("overseer.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "UPDATE tasks SET status = 'in_progress', votes = json_set(votes, '$.round', 5, '$.outcome', 'rejected') WHERE id = ?1",
+        [&wid],
+    )
+    .unwrap();
+    write("five");
+    turn_from(&app, &wid, &mut ws);
+    told("had 5 review rounds without being accepted");
+    let v = get()["votes"].clone();
+    assert_eq!((&v["round"], &v["limit"]), (&json!(5), &json!(true)));
+
+    app.ok(
+        "POST",
+        &format!("/v1/tasks/{wid}/messages"),
+        json!({"body": "try once more"}),
+    );
+    assert_eq!(get()["votes"]["limit"], false);
+    assert_eq!(get()["status"], "in_progress");
+    write("six");
+    turn_from(&app, &wid, &mut ws);
+    wait_for(|| (get()["votes"]["round"] == 6).then_some(()));
+}
+
+type Ws = tungstenite::WebSocket<std::os::unix::net::UnixStream>;
+
+fn turn_from(app: &App, task: &str, ws: &mut Ws) {
+    let is = |status: &str| {
+        wait_for(|| (app.task(task)["status"] == status).then_some(()));
+    };
+    send(ws, "busy\n");
+    is("in_progress");
+    send(ws, "done\n");
+    is("in_testing");
+}
+
+#[test]
+fn a_vote_on_work_that_got_a_new_commit_starts_a_new_round() {
+    let (app, wt) = quorum_app("quorum-commit");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["claude"], "reviewers": ["opencode"]}}),
+    );
+    let w = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Part", "project": wt, "parentId": id(&root)}),
+    );
+    let path = format!("/v1/tasks/{}", id(&w));
+    let get = || app.ok("GET", &path, Value::Null);
+    app.ok("POST", &format!("{path}/start"), json!({}));
+    app.ok("PATCH", &path, json!({"status": "in_testing"}));
+    wait_for(|| (get()["votes"]["round"] == 1).then_some(()));
+    let dir = get()["worktreePath"].as_str().unwrap().to_string();
+    common::git(
+        std::path::Path::new(&dir),
+        &[
+            "-c",
+            "user.name=Dev",
+            "-c",
+            "user.email=dev@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "later",
+        ],
+    );
+    let vote = |from: &Value| {
+        app.req(
+            "POST",
+            &format!("{path}/votes"),
+            json!({"from": id(from), "approve": true, "reason": "ok"}),
+        )
+    };
+    let first = children(&app, &id(&w)).pop().unwrap();
+    let (code, e) = vote(&first);
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("new commit"), "{e}");
+    let v = get()["votes"].clone();
+    assert_eq!((&v["round"], &v["votes"]), (&json!(2), &json!([])));
+    let head = common::git(std::path::Path::new(&dir), &["rev-parse", "HEAD"]);
+    assert_eq!(v["work"]["commit"], head.trim());
+
+    let second = children(&app, &id(&w))
+        .into_iter()
+        .find(|t| id(t) != id(&first))
+        .unwrap();
+    assert_eq!(vote(&second).0, 200);
+    assert_eq!(vote(&root).0, 200);
+    let said = messages(&app, &id(&root)).join("\n");
+    assert!(
+        said.contains(&format!("as reviewed at commit {}", &head.trim()[..12])),
+        "{said}"
+    );
 }
 
 #[test]
@@ -563,4 +689,46 @@ fn an_orchestrator_without_mcp_drives_its_quorum_with_the_tool_command() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("title is required"));
     let o = run(&["create_task", "not json"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("JSON object"));
+}
+
+#[test]
+fn an_orchestrator_stays_in_its_project_and_has_a_limit_of_open_subtasks() {
+    let (app, wt) = quorum_app("quorum-limits");
+    let root = app.ok(
+        "POST",
+        "/v1/tasks",
+        json!({"title": "Job", "project": wt, "agent": "claude",
+               "quorum": {"workers": ["codex"], "reviewers": ["gemini"]}}),
+    );
+    let part = |project: &str| {
+        app.req(
+            "POST",
+            "/v1/tasks",
+            json!({"title": "part", "project": project, "parentId": id(&root), "origin": "agent"}),
+        )
+    };
+    let other = app.fx.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    common::git(&other, &["init", "-q", "-b", "main"]);
+    let (code, v) = part(&other.to_string_lossy());
+    assert_eq!(code, 400, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("own project"), "{v}");
+    for _ in 0..32 {
+        let (code, v) = part(&wt);
+        assert_eq!(code, 201, "{v}");
+    }
+    let (code, v) = part(&wt);
+    assert_eq!(code, 429, "{v}");
+    let first = id(&children(&app, &id(&root))[0]);
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{first}"),
+        json!({"status": "in_testing"}),
+    );
+    app.ok(
+        "PATCH",
+        &format!("/v1/tasks/{first}"),
+        json!({"status": "completed"}),
+    );
+    assert_eq!(part(&wt).0, 201);
 }

@@ -2,6 +2,7 @@ import { CAPTURE_RATE, type Utterance } from './stt';
 import { concat } from './wav';
 import { WORKLET_NAME, WORKLET_URL } from './worklet';
 import { FRAME_MS } from './vad';
+import { echoFreeMic, stopEchoFree } from './echo-free';
 import { errorText } from '../error-text';
 
 export type MicFailure = 'mic-denied' | 'mic-unavailable' | 'mic-blocked';
@@ -71,6 +72,11 @@ export const openMic: MicOpener = async (h) => {
   } catch (e) {
     throw new MicError(micFailure(e), errorText(e));
   }
+  const clean = await echoFreeMic(md);
+  if (clean) {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = clean;
+  }
   let graph: Graph;
   try {
     graph = await listen(stream, CAPTURE_RATE).catch((e) => {
@@ -79,6 +85,7 @@ export const openMic: MicOpener = async (h) => {
     });
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
+    if (clean) stopEchoFree();
     throw e instanceof MicError ? e : new MicError('mic-unavailable', errorText(e));
   }
   const { ctx, node } = graph;
@@ -144,6 +151,7 @@ export const openMic: MicOpener = async (h) => {
       if (closed) return;
       closed = true;
       stream.getTracks().forEach((t) => t.stop());
+      if (clean) stopEchoFree();
       if (settles.length) timer = setTimeout(release, LAST_WORDS_MS);
       else release();
     },

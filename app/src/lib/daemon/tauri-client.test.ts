@@ -17,12 +17,14 @@ describe('TauriDaemon device key', () => {
   it('reads, rotates, sends, removes the old and forgets the previous device key through the native commands', async () => {
     invoke.mockResolvedValue({ kind: 'rsa-3072' });
     const d = new TauriDaemon();
+    await d.keystoreState();
     await d.deviceKey();
     await d.newDeviceKey('ecdsa-p384');
     await d.forgetPreviousDeviceKey();
     await d.sendDeviceKey('h1');
     await d.removeOldDeviceKey('h1');
     expect(invoke.mock.calls).toEqual([
+      ['direct_keystore_state'],
       ['direct_device_key'],
       ['direct_device_key_new', { kind: 'ecdsa-p384', replace: false }],
       ['direct_device_key_forget_previous'],
@@ -158,6 +160,16 @@ describe('TauriDaemon terminal output', () => {
     ch.onmessage('/wAK');
     expect(got).toEqual([[27, 91, 49, 109, 104, 105], [], [255, 0, 10]]);
     expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('says how much history comes first', async () => {
+    invoke.mockResolvedValue(3);
+    const replay = vi.fn();
+    const data = vi.fn();
+    await new TauriDaemon().attachTerm('t1', data, undefined, replay);
+    (invoke.mock.calls[0][1] as { onData: Ch }).onData.onmessage(12000);
+    expect(replay).toHaveBeenCalledWith(12000);
+    expect(data).not.toHaveBeenCalled();
   });
 
   it('reports the end of the stream on an empty array', async () => {

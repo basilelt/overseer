@@ -1,16 +1,12 @@
 <script lang="ts">
   import { getContext } from 'svelte';
-  import { parseMarkdownCached } from '../../chat/markdown';
+  import { GrowingMarkdown } from '../../chat/markdown';
   import { openFile } from '../../preview';
   import CodeBlock from './CodeBlock.svelte';
 
   let { text }: { text: string } = $props();
-  let before = '';
-  const blocks = $derived.by(() => {
-    const out = parseMarkdownCached(text, before);
-    before = text;
-    return out;
-  });
+  const markdown = new GrowingMarkdown();
+  const blocks = $derived(markdown.parse(text));
   const lineOf = getContext<(() => string) | undefined>('chat-line');
 
   function onclick(e: MouseEvent) {

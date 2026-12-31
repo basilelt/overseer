@@ -4,6 +4,7 @@ use crate::procs::mem_bytes;
 use crate::registry::Registry;
 use crate::sys::CommandExt;
 use crate::sys::OpenOptionsExt;
+use crate::tmux::literal;
 use crate::util::{format_rfc3339, printable, shell_quote, ticket_exact};
 use crate::{scan, Ctx, Line};
 use serde_json::{json, Value};
@@ -533,7 +534,8 @@ fn execute_hold(
     let now = tmux.panes().into_iter().find(|p| p.id == pane);
     let stub = stub_command(ctx, &l.id);
     let cwd = if l.cwd_missing { "/" } else { l.cwd.as_str() };
-    let mut args = vec!["respawn-pane", "-t", pane, "-c", cwd];
+    let dir = literal(cwd);
+    let mut args = vec!["respawn-pane", "-t", pane, "-c", &dir];
     let env_state = format!("OVERSEER_STATE_DIR={}", ctx.state_dir.display());
     let env_sock = tmux
         .socket
@@ -1005,6 +1007,7 @@ pub struct ResumePlan {
     pub r#where: &'static str,
     pub pane: Option<String>,
     pub session: Option<String>,
+    pub relaunch: Option<crate::delegation::Relaunch>,
 }
 
 impl ResumePlan {
@@ -1013,7 +1016,24 @@ impl ResumePlan {
     }
 
     pub fn shell(&self) -> Result<String, String> {
-        crate::util::shell_line(Some(&self.cwd), &self.argv, crate::util::uses_powershell())
+        let ps = crate::util::uses_powershell();
+        crate::util::shell_line_with(&self.env(), &self.cwd, &self.argv, ps)
+    }
+
+    fn env(&self) -> Vec<(String, String)> {
+        self.relaunch
+            .as_ref()
+            .map(crate::delegation::Relaunch::shell_env)
+            .unwrap_or_default()
+    }
+
+    fn command(&self) -> String {
+        self.env()
+            .iter()
+            .map(|(k, v)| format!("{k}={}", shell_quote(v)))
+            .chain(self.argv.iter().map(|a| shell_quote(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -1044,6 +1064,7 @@ pub fn resume_plan(
         r#where: "here",
         pane: None,
         session: None,
+        relaunch: None,
     };
     if let Some(pid) = l.pid {
         if let (Launch::Attach, Some(p)) = (launch, &l.pane) {
@@ -1065,6 +1086,14 @@ pub fn resume_plan(
             l.cwd
         ));
     }
+    let reg = Registry::open(&ctx.state_dir)?;
+    let task = crate::tasks::of_line(&reg, &l.id)
+        .map_err(|(_, e)| e)?
+        .filter(|t| !t.from_session());
+    let again =
+        crate::delegation::relaunch(ctx, &reg, l.agent, task.as_ref(), &l.launch_args, &l.cwd)?;
+    plan.argv = crate::resume_argv(l.agent, &l.session_id, &again.flags);
+    plan.relaunch = Some(again);
     let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
     let sock = ctx.tmux.as_ref().is_some_and(|t| t.socket.is_some());
     (plan.r#where, plan.pane) = match &l.held_pane {
@@ -1094,27 +1123,28 @@ pub fn resume(ctx: &Ctx, q: &str, dry_run: bool, launch: Launch) -> Result<Resum
         ctx,
         &json!({"action": "resume", "dryRun": false, "result": plan.to_json()}),
     );
-    let argv: Vec<String> = plan.argv.iter().map(|a| shell_quote(a)).collect();
-    let cmd = format!("{}; {}", argv.join(" "), crate::util::SHELL_FALLBACK);
+    let cmd = format!("{}; {}", plan.command(), crate::util::SHELL_FALLBACK);
+    let dir = literal(&plan.cwd);
     match plan.r#where {
         "tmux-pane" => {
             let pane = plan.pane.clone().unwrap_or_default();
-            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["respawn-pane", "-k", "-t", &pane, "-c", &dir, &cmd])?;
             tmux.set_pane_option(&pane, "@sb_held", None)?;
             plan.session = tmux.session_of(&pane);
         }
         "tmux-window" => {
             let name = l.ticket.clone().unwrap_or_else(|| l.agent.to_string());
-            tmux.ok(&["new-window", "-n", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-window", "-n", &literal(&name), "-c", &dir, &cmd])?;
         }
         "tmux-session" => {
             let name = format!("sb-{}", &l.id[l.id.len().saturating_sub(6)..]);
-            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &plan.cwd, &cmd])?;
+            tmux.ok(&["new-session", "-d", "-s", &name, "-c", &dir, &cmd])?;
             plan.session = Some(name);
         }
         _ => {
             let err = std::process::Command::new(&plan.argv[0])
                 .args(&plan.argv[1..])
+                .envs(plan.env())
                 .current_dir(&plan.cwd)
                 .exec();
             return Err(format!("exec {}: {err}", plan.argv[0]));
@@ -1246,6 +1276,7 @@ pub fn stub(ctx: &Ctx, q: &str) -> Result<(), String> {
     );
     let err = std::process::Command::new(&plan.argv[0])
         .args(&plan.argv[1..])
+        .envs(plan.env())
         .current_dir(&plan.cwd)
         .exec();
     Err(format!("exec {}: {err}", plan.argv[0]))

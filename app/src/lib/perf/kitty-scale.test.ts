@@ -46,7 +46,7 @@ describe('kitty graphics work', () => {
     for (const replaying of [false, true]) {
       let written = 0;
       let live = !replaying;
-      const g = new KittyGraphics(host({ replaying: () => !live, write: (d) => void (written += d.length) }), limits);
+      const g = new KittyGraphics(host({ replaying: () => !live, more: () => false, write: (d) => void (written += d.length) }), limits);
       const flood = enc.encode(image + put.repeat(500));
       g.feed(flood, () => {});
       const cap = limits.cells * (replaying ? 8 : 1);

@@ -98,7 +98,7 @@ pub fn validate(h: &SavedHost) -> Result<(), String> {
 }
 
 pub struct Hosts {
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
 impl Hosts {
@@ -107,10 +107,15 @@ impl Hosts {
     }
 
     pub fn list(&self) -> Vec<SavedHost> {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        self.read().unwrap_or_default()
+    }
+
+    pub fn read(&self) -> Result<Vec<SavedHost>, String> {
+        match std::fs::read(&self.path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<SavedHost> {

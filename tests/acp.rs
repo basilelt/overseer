@@ -458,7 +458,9 @@ fn a_turn_open_at_a_kill_is_closed_when_the_session_loads_again() {
     let last = ev.last().unwrap();
     assert_eq!(last["t"], "state");
     assert_eq!(last["state"], "stopped");
-    assert!(!ev.iter().any(|e| e["t"] == "turn_end"));
+    let ends: Vec<&Value> = ev.iter().filter(|e| e["t"] == "turn_end").collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["stopReason"], "interrupted");
     let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
     assert_eq!(state(&app, &id)["state"], "stopped");
@@ -1589,7 +1591,7 @@ fn an_agent_run_through_npx_starts_in_the_project_and_npx_in_an_empty_directory(
     script(
         "npx",
         format!(
-            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3\" > \"$0.args\"\nexport npm_config_call=\"$4\" npm_config_package=\"$2\"\nPATH=\"{}:$PATH\" sh -c \"$4\"\n",
+            "pwd -P > \"$0.cwd\"\nls -A > \"$0.ls\"\nls -ld . > \"$0.mode\"\necho \"$1 $2 $3 $4\" > \"$0.args\"\nexport npm_config_call=\"$5\" npm_config_package=\"$2\" npm_config_script_shell=/bin/sh\nPATH=\"{}:$PATH\" sh -c \"$5\"\n",
             d.join("bin").display()
         ),
     );

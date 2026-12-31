@@ -19,6 +19,7 @@ use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 const SCHEMA: &str = "
@@ -104,6 +105,7 @@ columns!(
 static LINES: Mutex<Vec<Line>> = Mutex::new(vec![]);
 static DELIVER: Mutex<()> = Mutex::new(());
 static QUEUE: crate::deliver::Queue = crate::deliver::Queue::new();
+static SENDING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
@@ -1371,15 +1373,19 @@ fn attempt(ctx: &Ctx, reg: &Registry, id: &str, lines: &[Line]) -> bool {
         lines,
     );
     let tmux = ctx.tmux.as_ref();
+    let Ok(_active) = crate::deliver::active() else {
+        return true;
+    };
     let (st, why, label) = match &tgt {
         None => (
             "queued",
             Some("no agent is running in this worktree".to_string()),
             None,
         ),
-        Some(x) => match deliver::ready(line, x, tmux)
-            .and_then(|_| crate::deliver::send(x, &text, tmux, &format!("sb-{id}")))
-        {
+        Some(x) => match deliver::ready(line, x, tmux).and_then(|_| {
+            crate::deliver::send_job(x, &text, tmux, &format!("sb-{id}"), id)
+                .map_err(|e| e.to_string())
+        }) {
             Ok(()) => ("delivered", None, Some(x.label())),
             Err(e) => ("queued", Some(e), Some(x.label())),
         },
@@ -1417,7 +1423,17 @@ pub fn tick(ctx: &Ctx, lines: &[Line]) {
             id,
         });
     }
-    QUEUE.drain(|j| attempt(ctx, &reg, &j.id, lines));
+    if QUEUE.snapshot().is_empty() || SENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let lines = lines.to_vec();
+    std::thread::spawn(move || {
+        let _running = crate::util::Running(&SENDING);
+        let ctx = Ctx::from_env(&crate::procs::System);
+        if let Ok(reg) = open(&ctx) {
+            QUEUE.drain(|j| attempt(&ctx, &reg, &j.id, &lines));
+        }
+    });
 }
 
 pub fn open_worktrees(ctx: &Ctx) -> Vec<String> {

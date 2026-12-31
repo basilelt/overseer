@@ -24,6 +24,27 @@ pub trait Probe {
 
 pub struct System;
 
+#[cfg(target_os = "macos")]
+fn groups(pid: u32) -> Option<(i64, i64)> {
+    mac::groups(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn groups(pid: u32) -> Option<(i64, i64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut f = stat[stat.rfind(')')? + 1..].split_whitespace().skip(2);
+    let own = f.next()?.parse().ok()?;
+    Some((own, f.nth(2)?.parse().ok()?))
+}
+
+/// Whether what is typed in its terminal goes to this process. A program stopped with Ctrl+Z is
+/// alive, but its shell reads the keys.
+pub fn in_foreground(pid: u32) -> Option<bool> {
+    groups(pid)
+        .filter(|(_, front)| *front > 0)
+        .map(|(own, front)| own == front)
+}
+
 fn linux() -> bool {
     cfg!(target_os = "linux")
 }
@@ -275,6 +296,10 @@ pub mod mac {
         bsd(pid).map(|b| b.pbi_ppid)
     }
 
+    pub fn groups(pid: u32) -> Option<(i64, i64)> {
+        bsd(pid).map(|b| (i64::from(b.pbi_pgid), i64::from(b.e_tpgid as i32)))
+    }
+
     pub fn start_ms(pid: u32) -> Option<i64> {
         bsd(pid).map(|b| (b.pbi_start_tvsec * 1000 + b.pbi_start_tvusec / 1000) as i64)
     }
@@ -443,7 +468,7 @@ fn boot_ticks_ms(ticks: &str) -> Option<i64> {
 pub fn same_process(started_at_ms: Option<i64>, proc_start_ms: Option<i64>) -> bool {
     match (started_at_ms, proc_start_ms) {
         (Some(a), Some(b)) => (a - b).abs() <= 60_000,
-        _ => true,
+        _ => false,
     }
 }
 
@@ -771,7 +796,8 @@ mod tests {
         assert_eq!(parse_etime("x"), None);
         assert!(same_process(Some(1_000_000), Some(1_030_000)));
         assert!(!same_process(Some(1_000_000), Some(1_000_000 + 3_600_000)));
-        assert!(same_process(None, Some(5)));
+        assert!(!same_process(None, Some(5)));
+        assert!(!same_process(Some(5), None));
     }
 
     #[test]

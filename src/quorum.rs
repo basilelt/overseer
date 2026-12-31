@@ -1,4 +1,5 @@
 use crate::http::{bad, Res};
+use crate::quote;
 use crate::registry::db;
 use crate::registry::Registry;
 use crate::status;
@@ -12,6 +13,7 @@ pub const REVIEWER: &str = "reviewer";
 pub const PREFIX: &str = "Quorum: ";
 const MAX_REASON: usize = 2000;
 const NO_VOTE: &str = "ended without voting";
+const MAX_ROUNDS: u64 = 5;
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn ids(q: &Value, key: &str, max: usize, err: &str) -> Res<Vec<&'static str>> {
@@ -55,7 +57,7 @@ pub fn parse(v: &Value) -> Res<Option<Value>> {
     Ok(Some(json!({"workers": workers, "reviewers": reviewers})))
 }
 
-fn list(q: &Value, key: &str) -> Vec<String> {
+pub(crate) fn list(q: &Value, key: &str) -> Vec<String> {
     q[key]
         .as_array()
         .into_iter()
@@ -156,7 +158,7 @@ fn reviewer_prompt(root: &Task, w: &Task, round: u64, base: &str) -> String {
     let branch = w.branch.as_deref().unwrap_or("its branch");
     format!(
         "You are a quorum reviewer for task #{} \"{}\". Review the result of subtask #{} \"{}\" made by {} (round {round}).\n\
-Subtask description:\n{}\n\n\
+Subtask description:{}\n\n\
 Its worktree is {path} on {branch}, branched from {base}. Inspect the committed and uncommitted changes \
 (git -C {path} status, git -C {path} diff, git -C {path} log {base}..HEAD -p), run the relevant tests, and check \
 that the change does what the subtask asks without breaking anything. Never edit files.\n\
@@ -164,11 +166,11 @@ Then vote exactly once: with the cast_vote tool (approve, reason) if you have it
 overseer vote approve \"<reason>\" or overseer vote reject \"<reason>\" in a shell. \
 The reason is one or two sentences naming the concrete problems, if any. Stop after voting.",
         root.number,
-        root.title,
+        quote::line(&root.title),
         w.number,
-        w.title,
+        quote::line(&w.title),
         w.agent,
-        w.description.trim(),
+        quote::body(&w.description),
     )
 }
 
@@ -203,10 +205,11 @@ fn stop_reviewers(ctx: &Ctx, reg: &Registry, worker: &str) {
         if let Some(term) = r.live_term() {
             let _ = term.kill();
         }
+        let before = r.clone();
         r.status = status::COMPLETED.into();
         tasks::logged(
             "reviewer task not saved as completed",
-            tasks::store(reg, &mut r, &ctx.config.station_id),
+            tasks::save_changes(ctx, reg, &before, &mut r, false),
         );
     }
 }
@@ -218,6 +221,73 @@ fn effort_for(agent: &str) -> &'static str {
     }
 }
 
+/// The commit and the uncommitted work a round is about.
+fn work_of(w: &Task) -> Option<Value> {
+    let dir = w.worktree_path.as_deref()?;
+    let head = crate::git::git(dir, &["rev-parse", "HEAD"])?;
+    let diff = crate::git::git(dir, &["diff", "HEAD", "--no-ext-diff", "--no-textconv"])?;
+    let new = crate::git::git(dir, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    diff.hash(&mut h);
+    for f in new.split('\0').filter(|f| !f.is_empty()) {
+        let meta = std::path::Path::new(dir).join(f).symlink_metadata().ok();
+        (f, meta.as_ref().map(|m| m.len())).hash(&mut h);
+        meta.and_then(|m| m.modified().ok()).hash(&mut h);
+    }
+    Some(json!({"commit": head.trim(), "changes": format!("{:016x}", h.finish())}))
+}
+
+enum Next {
+    Keep,
+    Unchanged,
+    Limit,
+    Open,
+}
+
+fn next_round(votes: Option<&Value>, work: Option<&Value>) -> Next {
+    let Some(v) = votes else {
+        return Next::Open;
+    };
+    let unvoted = v["votes"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|x| x["voted"] == false));
+    if work.is_some_and(|w| v["work"] == *w) {
+        match v["outcome"].as_str() {
+            None | Some("accepted") => return Next::Keep,
+            Some(_) if !unvoted => return Next::Unchanged,
+            Some(_) => {}
+        }
+    }
+    let counted = v["round"]
+        .as_u64()
+        .unwrap_or(0)
+        .saturating_sub(v["allowedFrom"].as_u64().unwrap_or(0));
+    match counted >= MAX_ROUNDS {
+        true => Next::Limit,
+        false => Next::Open,
+    }
+}
+
+/// The user wrote to a worker that used up its rounds: it gets new ones.
+pub fn allow_more(ctx: &Ctx, reg: &Registry, id: &str) {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(mut w) = tasks::get(reg, id) else {
+        return;
+    };
+    let before = w.clone();
+    let Some(v) = w.votes.as_mut().filter(|v| v["limit"] == true) else {
+        return;
+    };
+    v["allowedFrom"] = v["round"].clone();
+    v["limit"] = json!(false);
+    let saved = tasks::save_changes(ctx, reg, &before, &mut w, false);
+    if saved.is_ok() {
+        back_to_work(ctx, reg, w);
+    }
+    tasks::logged("more review rounds not saved", saved);
+}
+
 pub fn on_ready(ctx: &Ctx, worker: &Task) {
     let Ok(reg) = db(ctx) else {
         return;
@@ -226,9 +296,58 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         return;
     };
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut w) = tasks::get(&reg, &worker.id) else {
+    open_round(ctx, &reg, &root, worker)
+}
+
+fn open_round(ctx: &Ctx, reg: &Registry, root: &Task, worker: &Task) {
+    let Ok(mut w) = tasks::get(reg, &worker.id) else {
         return;
     };
+    if w.status != worker.status {
+        return;
+    }
+    let work = work_of(&w);
+    let before = w.clone();
+    match next_round(w.votes.as_ref(), work.as_ref()) {
+        Next::Keep => return,
+        Next::Unchanged => {
+            back_to_work(ctx, reg, w.clone());
+            return tell(
+                ctx,
+                &root.id,
+                format!(
+                    "{PREFIX}subtask #{} \"{}\" ended its turn without changing the work that was rejected, so it is not reviewed again. Its last message says why. Send it other instructions with send_message (to: {}), or ask the user to decide.",
+                    w.number, quote::line(&w.title), w.id
+                ),
+            );
+        }
+        Next::Limit => {
+            stop_reviewers(ctx, reg, &w.id);
+            if let Some(v) = w.votes.as_mut() {
+                v["limit"] = json!(true);
+            }
+            tasks::logged(
+                "the end of the review rounds was not saved",
+                tasks::save_changes(ctx, reg, &before, &mut w, false),
+            );
+            return tell(
+                ctx,
+                &root.id,
+                format!(
+                    "{PREFIX}subtask #{} \"{}\" had {MAX_ROUNDS} review rounds without being accepted, so it gets no other one. Do not merge it and do not send it more work: tell the user what the reviewers still object to and ask them to decide.",
+                    w.number, quote::line(&w.title)
+                ),
+            );
+        }
+        Next::Open => stop_reviewers(ctx, reg, &w.id),
+    }
+    let Ok(mut w) = tasks::get(reg, &worker.id) else {
+        return;
+    };
+    if w.status != worker.status {
+        return;
+    }
+    let before = w.clone();
     let reviewers = list(root.quorum.as_ref().unwrap_or(&Value::Null), "reviewers");
     let round = w
         .votes
@@ -236,7 +355,6 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         .and_then(|v| v["round"].as_u64())
         .unwrap_or(0)
         + 1;
-    stop_reviewers(ctx, &reg, &w.id);
     let voters = reviewers.len() + 1;
     let base = crate::git::current_branch(&w.project).unwrap_or_else(|| "the base branch".into());
     let now = crate::util::now_ms();
@@ -246,7 +364,7 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         .map(|(i, agent)| Task {
             id: ulid(now + i as i64),
             title: format!("Review #{} (round {round})", w.number),
-            description: reviewer_prompt(&root, &w, round, &base),
+            description: reviewer_prompt(root, &w, round, &base),
             project: w.project.clone(),
             status: status::AUTO.into(),
             agent: agent.clone(),
@@ -260,17 +378,22 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
         })
         .collect();
     let ids: Vec<&str> = fresh.iter().map(|r| r.id.as_str()).collect();
+    let allowed_from = w
+        .votes
+        .as_ref()
+        .map_or(json!(0), |v| v["allowedFrom"].clone());
     w.votes = Some(
         json!({"round": round, "voters": voters, "needed": needed(voters),
-                         "votes": [], "outcome": null, "reviewers": ids}),
+                         "votes": [], "outcome": null, "reviewers": ids,
+                         "work": work, "allowedFrom": allowed_from}),
     );
-    if tasks::store(&reg, &mut w, &ctx.config.station_id).is_err() {
+    if tasks::save_changes(ctx, reg, &before, &mut w, false).is_err() || w.status != worker.status {
         return;
     }
     let mut started = vec![];
     for r in &mut fresh {
-        let _ = crate::delegation::stamp(ctx, &reg, r);
-        if tasks::insert(&reg, r, &ctx.config.station_id).is_ok() {
+        let _ = crate::delegation::stamp(ctx, reg, r);
+        if tasks::insert(reg, r, &ctx.config.station_id).is_ok() {
             started.push(format!("#{} ({})", r.number, r.agent));
         }
     }
@@ -281,7 +404,7 @@ pub fn on_ready(ctx: &Ctx, worker: &Task) {
             "{PREFIX}subtask #{} \"{}\" ({}) is ready for review, round {round}. Reviewers: {}. \
 Inspect its worktree {} and vote with cast_vote (taskId {}, approve, reason).",
             w.number,
-            w.title,
+            quote::line(&w.title),
             w.agent,
             started.join(", "),
             w.worktree_path.as_deref().unwrap_or(&w.project),
@@ -329,7 +452,30 @@ pub fn vote(ctx: &Ctx, id: &str, b: &Value) -> Res<Task> {
     let from = tasks::get(&reg, from).map_err(|_| bad(format!("from {from} is not a task")))?;
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let w = tasks::get(&reg, id)?;
-    record(ctx, &reg, w, &from, approve, reason)
+    voter_role(&w, &from)?;
+    if let (Some(root), true) = (root_of(&reg, &w), moved_on(&w)) {
+        open_round(ctx, &reg, &root, &w);
+        return Err((
+            409,
+            format!(
+                "task #{} has a new commit since this round started, so this vote was not counted. A new round starts if it has any left.",
+                w.number
+            ),
+        ));
+    }
+    record(ctx, &reg, w, &from, approve, reason, true)
+}
+
+fn moved_on(w: &Task) -> bool {
+    let Some(v) = w.votes.as_ref().filter(|v| v["outcome"].is_null()) else {
+        return false;
+    };
+    let then = v["work"]["commit"].as_str();
+    let dir = w.worktree_path.as_deref().unwrap_or_default();
+    w.status == status::IN_TESTING
+        && then.is_some_and(|then| {
+            crate::git::git(dir, &["rev-parse", "HEAD"]).is_some_and(|now| now.trim() != then)
+        })
 }
 
 fn record(
@@ -339,7 +485,9 @@ fn record(
     from: &Task,
     approve: bool,
     reason: &str,
+    voted: bool,
 ) -> Res<Task> {
+    let before = w.clone();
     let role = voter_role(&w, from);
     let Some(state) = w.votes.as_mut() else {
         return Err((409, format!("no vote is open on task #{}", w.number)));
@@ -358,18 +506,17 @@ fn record(
     let mut votes = votes;
     votes.push(
         json!({"from": from.id, "number": from.number, "agent": from.agent,
-                      "role": role, "approve": approve, "reason": reason}),
+                      "role": role, "approve": approve, "reason": reason, "voted": voted}),
     );
     let voters = state["voters"].as_u64().unwrap_or(1) as usize;
     let decided = outcome(&votes, voters);
     state["votes"] = json!(votes);
     state["outcome"] = json!(decided);
     let round = state["round"].as_u64().unwrap_or(1);
-    if decided == Some("rejected") && w.status == status::IN_TESTING && w.live_term().is_some() {
-        w.status = status::IN_PROGRESS.into();
-        w.started_ms = Some(crate::util::now_ms());
+    tasks::save_changes(ctx, reg, &before, &mut w, false)?;
+    if decided == Some("rejected") {
+        w = back_to_work(ctx, reg, w);
     }
-    tasks::store(reg, &mut w, &ctx.config.station_id)?;
     if let Some(o) = decided {
         stop_reviewers(ctx, reg, &w.id);
         if let Some(root) = w.parent_id.as_deref() {
@@ -377,6 +524,20 @@ fn record(
         }
     }
     Ok(w)
+}
+
+// Work that was not accepted is still to do: the end of its next turn is looked at again.
+fn back_to_work(ctx: &Ctx, reg: &Registry, w: Task) -> Task {
+    if w.status != status::IN_TESTING || w.live_term().is_none() {
+        return w;
+    }
+    let mut again = w.clone();
+    again.status = status::IN_PROGRESS.into();
+    again.started_ms = Some(crate::util::now_ms());
+    match tasks::save_changes(ctx, reg, &w, &mut again, true) {
+        Ok(_) => again,
+        Err(_) => w,
+    }
 }
 
 fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> String {
@@ -394,14 +555,19 @@ fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> Str
                 } else {
                     "reject"
                 },
-                v["reason"].as_str().unwrap_or_default()
+                quote::line(v["reason"].as_str().unwrap_or_default())
             )
         })
         .collect();
     let next = if o == "accepted" {
         format!(
-            "Merge its branch {} into your branch.",
-            w.branch.as_deref().unwrap_or("(none)")
+            "Merge its branch {} into your branch{}.",
+            w.branch.as_deref().unwrap_or("(none)"),
+            w.votes
+                .as_ref()
+                .and_then(|v| v["work"]["commit"].as_str())
+                .map(|c| format!(", as reviewed at commit {}", &c[..c.len().min(12)]))
+                .unwrap_or_default()
         )
     } else {
         format!(
@@ -412,13 +578,38 @@ fn verdict(w: &Task, round: u64, o: &str, votes: &[Value], voters: usize) -> Str
     format!(
         "{PREFIX}subtask #{} \"{}\" is {o} in round {round} ({yes} of {voters} approve, {} needed).\n{}\n{next}",
         w.number,
-        w.title,
+        quote::line(&w.title),
         needed(voters),
         lines.join("\n")
     )
 }
 
+// Nobody else tells the orchestrator, and it waits for messages.
+pub fn start_failed(ctx: &Ctx, reg: &Registry, t: &Task) {
+    let why = t.error.as_deref().unwrap_or("unknown error");
+    if is_reviewer(t) {
+        return no_vote(ctx, reg, t, &format!("could not start: {why}"));
+    }
+    if let Some(root) = root_of(reg, t) {
+        tell(
+            ctx,
+            &root.id,
+            format!(
+                "{PREFIX}subtask #{} \"{}\" ({}) could not start: {}",
+                t.number,
+                quote::line(&t.title),
+                t.agent,
+                quote::line(why)
+            ),
+        );
+    }
+}
+
 pub fn reviewer_ended(ctx: &Ctx, reg: &Registry, r: &Task) {
+    no_vote(ctx, reg, r, NO_VOTE)
+}
+
+fn no_vote(ctx: &Ctx, reg: &Registry, r: &Task, why: &str) {
     if !is_reviewer(r) {
         return;
     }
@@ -441,12 +632,39 @@ pub fn reviewer_ended(ctx: &Ctx, reg: &Registry, r: &Task) {
     }
     let mut open = r.clone();
     open.status = status::IN_PROGRESS.into();
-    let _ = record(ctx, reg, w, &open, false, NO_VOTE);
+    let _ = record(ctx, reg, w, &open, false, why, false);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_round_is_kept_repeated_or_ended_by_what_changed() {
+        let (one, two) = (json!({"commit": "a"}), json!({"commit": "b"}));
+        let v = |round: u64, outcome: Value, voted: bool| {
+            json!({"round": round, "outcome": outcome, "work": one,
+                   "votes": [{"approve": false, "voted": voted}]})
+        };
+        let next = |v: &Value, work: Option<&Value>| match next_round(Some(v), work) {
+            Next::Keep => "keep",
+            Next::Unchanged => "unchanged",
+            Next::Limit => "limit",
+            Next::Open => "open",
+        };
+        let rejected = json!("rejected");
+        assert_eq!(next(&v(1, Value::Null, true), Some(&one)), "keep");
+        assert_eq!(next(&v(1, json!("accepted"), true), Some(&one)), "keep");
+        assert_eq!(next(&v(1, json!("accepted"), true), Some(&two)), "open");
+        assert_eq!(next(&v(1, rejected.clone(), true), Some(&one)), "unchanged");
+        assert_eq!(next(&v(1, rejected.clone(), false), Some(&one)), "open");
+        assert_eq!(next(&v(1, rejected.clone(), true), None), "open");
+        assert_eq!(next(&v(5, rejected.clone(), true), Some(&two)), "limit");
+        let mut again = v(5, rejected, true);
+        again["allowedFrom"] = json!(5);
+        assert_eq!(next(&again, Some(&two)), "open");
+        assert!(matches!(next_round(None, Some(&one)), Next::Open));
+    }
 
     #[test]
     fn parse_accepts_a_quorum_and_normalizes_it() {
@@ -677,5 +895,54 @@ mod tests {
         .unwrap();
         assert_eq!(w.votes.as_ref().unwrap()["outcome"], "rejected");
         assert!(check_start(&reg, &second).is_err());
+    }
+
+    #[test]
+    fn a_cancel_and_an_edit_survive_a_round_that_opens_meanwhile() {
+        let (dir, w, _, _) = two_rounds("ready");
+        let g = tasks::start_lock();
+        let h = std::thread::spawn({
+            let (d, w) = (dir.clone(), w.clone());
+            move || on_ready(&ctx(&d), &w)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let c = ctx(&dir);
+        let reg = db(&c).unwrap();
+        tasks::patch(&c, "W", &json!({"title": "edited"})).unwrap();
+        reg.conn
+            .execute(
+                "UPDATE tasks SET status='completed', error='cancelled' WHERE id='W'",
+                [],
+            )
+            .unwrap();
+        drop(g);
+        h.join().unwrap();
+        let t = tasks::get(&reg, "W").unwrap();
+        assert_eq!((t.title.as_str(), t.cancelled()), ("edited", true));
+        assert_eq!(t.votes.as_ref().unwrap()["round"], 2);
+    }
+
+    #[test]
+    fn a_reviewer_that_cannot_start_counts_as_a_no_vote_with_the_reason() {
+        let (dir, _, _, mut second) = two_rounds("nostart");
+        let ctx = ctx(&dir);
+        let reg = db(&ctx).unwrap();
+        second.error = Some("cannot ask".into());
+        start_failed(&ctx, &reg, &second);
+        let w = tasks::get(&reg, "W").unwrap();
+        let v = w.votes.as_ref().unwrap();
+        assert_eq!(v["votes"][0]["reason"], "could not start: cannot ask");
+        assert_eq!(v["outcome"], "rejected");
+        let told = |s: &str| {
+            crate::task_agents::messages(&reg, "ROOT")
+                .unwrap()
+                .iter()
+                .any(|m| m.body.contains(s))
+        };
+        assert!(told("rejected"));
+        let mut worker = w.clone();
+        worker.error = Some("no such agent".into());
+        start_failed(&ctx, &reg, &worker);
+        assert!(told("could not start: no such agent"));
     }
 }

@@ -284,16 +284,116 @@ pub fn plan(saved: Vec<Saved>, mode: AfterReboot, exists: impl Fn(&str) -> bool)
     out
 }
 
-fn capped_task(state_dir: &Path, task: &str) -> bool {
-    let probe = crate::procs::System;
-    let ctx = crate::Ctx::from_env(&probe);
-    let Ok(reg) = Registry::open(state_dir) else {
-        return false;
+type Relaunches = std::collections::HashMap<String, crate::delegation::Relaunch>;
+
+// A session resumed by hand has no task of its own, but its line still belongs to one.
+fn task_of(reg: &Registry, s: &Saved) -> Result<Option<crate::tasks::Task>, String> {
+    let read = || match (&s.task_id, &s.line_id) {
+        (Some(id), _) => match crate::tasks::get(reg, id) {
+            Err((404, _)) => Ok(None),
+            r => r.map(Some),
+        },
+        (None, Some(line)) => {
+            crate::tasks::of_line(reg, line).map(|t| t.filter(|t| !t.from_session()))
+        }
+        (None, None) => Ok(None),
     };
-    crate::tasks::get(&reg, task)
-        .ok()
-        .and_then(|t| crate::delegation::cap(&ctx, &reg, &t).ok())
-        .is_some_and(|c| c != crate::delegation::Cap::None)
+    for _ in 0..4 {
+        if let Ok(t) = read() {
+            return Ok(t);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    read().map_err(|(_, e)| e)
+}
+
+struct Wanted {
+    keep: Vec<Saved>,
+    how: Relaunches,
+    again: Vec<crate::tasks::Unstarted>,
+}
+
+// The session a task was last seen in, when the agent wrote one and its terminal was not matched
+// with it any more.
+fn known_session(
+    ctx: &crate::Ctx,
+    reg: &Registry,
+    t: &crate::tasks::Task,
+) -> Option<(String, String)> {
+    let (agent, session) = reg.session_of(t.line_id.as_deref()?)?;
+    let written = crate::activity::find_transcript(
+        &ctx.claude_dir,
+        &ctx.codex_dir,
+        &ctx.gemini_dir,
+        &agent,
+        &session,
+    );
+    (agent == t.agent && written.is_some()).then_some((agent, session))
+}
+
+fn still_wanted(ctx: &crate::Ctx, reg: &Registry, saved: Vec<Saved>) -> Wanted {
+    let mut how = Relaunches::new();
+    let mut again = vec![];
+    let keep = saved.into_iter().filter_map(|mut s| {
+        let by_hand = s.task_id.is_none();
+        let refused = |why: &str| {
+            crate::dlog::line(
+                "warn",
+                &format!("overseer daemon: term {} not restored: {why}", s.id),
+            );
+        };
+        let t = match task_of(reg, &s) {
+            Ok(Some(t)) => t,
+            Ok(None) if by_hand => return Some(s),
+            Ok(None) => {
+                refused("its task was deleted");
+                return None;
+            }
+            Err(e) => {
+                refused(&e);
+                return None;
+            }
+        };
+        if t.cancelled() && !by_hand {
+            refused("its task was cancelled");
+            return None;
+        }
+        if s.agent.is_none() && !by_hand {
+            if let Some((agent, session)) = known_session(ctx, reg, &t) {
+                s.line_id = t.line_id.clone();
+                (s.agent, s.session) = (Some(agent), Some(session));
+            }
+        }
+        // No session to resume yet: the saved command has neither the prompt nor today's limits.
+        if s.agent.is_none() && !s.launch.is_empty() && !by_hand {
+            if t.status == crate::status::IN_PROGRESS && t.term_id.as_ref() == Some(&s.id) {
+                again.push(crate::tasks::Unstarted {
+                    task_id: t.id,
+                    term_id: s.id,
+                    line_id: None,
+                    session: String::new(),
+                    size: (s.cols.max(20), s.rows.max(5)),
+                });
+                return None;
+            }
+            s.launch = vec![];
+        }
+        if let Some(agent) = s.agent.clone() {
+            match crate::delegation::relaunch(ctx, reg, &agent, Some(&t), &s.flags, &s.cwd) {
+                Ok(r) => {
+                    s.flags = r.flags.clone();
+                    how.insert(s.id.clone(), r);
+                }
+                Err(e) => {
+                    refused(&e);
+                    return None;
+                }
+            }
+        }
+        Some(s)
+    });
+    let keep = keep.collect();
+    Wanted { keep, how, again }
 }
 
 pub fn continue_prompt(cause: &str) -> String {
@@ -358,7 +458,9 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         .unwrap_or_default();
     let codex_dir = crate::agents::config_dir(crate::agents::CODEX);
     let saved = remap_codex_roots(&codex_dir, state_dir, saved);
-    let (saved, restart) = triage(saved, |agent, sid| {
+    let probe = crate::procs::System;
+    let Wanted { keep, how, again } = still_wanted(&crate::Ctx::from_env(&probe), &reg, saved);
+    let (saved, mut restart) = triage(keep, |agent, sid| {
         crate::activity::find_transcript(
             &crate::agents::config_dir(crate::agents::CLAUDE),
             &codex_dir,
@@ -368,6 +470,7 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         )
         .is_some()
     });
+    restart.extend(again);
     let restart = if mode == AfterReboot::Agents {
         restart
     } else {
@@ -381,19 +484,9 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         let applied = agent
             .map(|a| crate::profiles::for_restore(state_dir, a, &s.cwd, s.profile.as_ref()))
             .unwrap_or_default();
-        let applied = match (agent, &s.task_id) {
-            (Some(a), Some(task))
-                if a.id == crate::agents::OPENCODE && capped_task(state_dir, task) =>
-            {
-                crate::profiles::Applied {
-                    env: crate::agents::capped_env(a.id, applied.env.clone()),
-                    ..applied
-                }
-            }
-            _ => applied,
-        };
-        let env = match &s.task_id {
-            Some(task) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
+        let env = match (how.get(&s.id), &s.task_id) {
+            (Some(again), _) if !r.cmd.is_empty() => again.env(applied.env),
+            (_, Some(task)) if !r.cmd.is_empty() => crate::tasks::agent_env(task, applied.env),
             _ => applied.env,
         };
         let spawned = crate::term::spawn(crate::term::Spec {
@@ -414,16 +507,17 @@ pub fn on_start(state_dir: &Path, takeover: bool) -> Vec<crate::tasks::Unstarted
         if let Ok(t) = &spawned {
             t.set_workspace(s.workspace_id.clone());
             t.set_title(s.title_override.clone());
-            if s.busy && agent.is_some() {
-                resumed += 1;
-                let (t, text) = (t.clone(), nudge.clone());
-                std::thread::spawn(move || {
-                    crate::deliver::when_started(
-                        &t,
-                        &text,
-                        crate::deliver::StartupPrompt::WaitForUser,
-                    )
+            let first = crate::deliver::unfinished(&s.id);
+            if first.is_none() {
+                crate::first::forget(&s.id);
+            }
+            if agent.is_some() && (s.busy || first.is_some()) {
+                resumed += usize::from(first.is_none());
+                let first = first.unwrap_or_else(|| crate::first::First {
+                    text: nudge.clone(),
+                    ..Default::default()
                 });
+                crate::deliver::when_started(t, first);
             }
         }
         match spawned {

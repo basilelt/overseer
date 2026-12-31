@@ -22,7 +22,7 @@ import { isShellId } from '../agents';
 import type { DirListing } from '../dirs';
 import type { Action, Proposal, Result } from '../workspace/organize';
 import type {
-  DeviceKey,
+  DeviceKey, KeystoreState,
   DeviceKeyHost,
   KeyInfo,
   PlatformInfo,
@@ -176,6 +176,13 @@ export const MOCK_SUBAGENTS: SubagentDef[] = [
   { agent: 'agy', name: 'security-reviewer', scope: 'user', path: `${HOME}/.gemini/config/agents/security-reviewer.md`, model: 'pro', effort: '' },
 ];
 
+const modelOf = (raw: unknown): string => {
+  if (raw == null) return '';
+  if (typeof raw !== 'string') throw new DaemonError(400, 'model must be a string');
+  const m = raw.trim();
+  if (/^-|[\x00-\x1f\x7f-\x9f]/.test(m)) throw new DaemonError(400, `invalid model ${JSON.stringify(m)}: it cannot start with a dash`);
+  return m;
+};
 const agentInfo = (id: string) => MOCK_AGENTS.find((a) => a.id === id);
 
 export const MOCK_PROJECTS: Project[] = Object.entries(REPOS).map(([name, r]) => ({ path: r.path, name, repo: r.repo, defaultBranch: 'main' }));
@@ -876,7 +883,7 @@ export class MockDaemon implements DaemonClient {
   private subs = new Set<(e: DaemonEvent) => void>();
   ext = new MockExtensions((t, d) => this.emit(t, d));
   review = new MockReview((t, d) => this.emit(t, d), () => ({ lines: this.lines, tasks: this.tasks }));
-  acp = new MockAcp();
+  acp = new MockAcp(undefined, undefined, (t, d) => this.emit(t, d));
   private seq = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private live: boolean;
@@ -970,7 +977,7 @@ export class MockDaemon implements DaemonClient {
       this.statusline.installed = on;
       return { ...this.statusline, changed, backup: changed ? '~/.claude/settings.json.bak-202610300000' : null };
     }
-    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1 };
+    if (method === 'GET' && path === '/v1/version') return { version: '0.2.0', commit: 'mock', os: 'linux', arch: 'x86_64', protocol: 1, upgrading: false };
     if (method === 'GET' && path === '/v1/status') return { stationId: 'atlas', version: '0.2.0', activeCount: 7, idleCount: 3, heldCount: 2 };
     if (method === 'GET' && path === '/v1/lines') return structuredClone(this.lines);
     if (method === 'GET' && path === '/v1/terms') return structuredClone(this.terms);
@@ -1436,7 +1443,8 @@ export class MockDaemon implements DaemonClient {
     const results: BroadcastResult[] = this.targetsOf(b).map((target) => {
       const why = this.busyReason(target);
       if (why === 'gone') return { target, result: 'refused', reason: 'not running' };
-      if (!why || !onlyIdle) {
+      if (!onlyIdle && why === 'needs input' && !b.queue) return { target, result: 'skipped', reason: 'the agent is waiting for your answer: answer it in its terminal first' };
+      if (!why || (!onlyIdle && why === 'busy')) {
         this.delivered.push({ target, text });
         this.chatSent(target, text);
         return { target, result: 'sent' };
@@ -1900,6 +1908,7 @@ export class MockDaemon implements DaemonClient {
   private createTask(body: NewTask): Task {
     if (!body?.title?.trim()) throw new DaemonError(400, 'title required');
     if (body.agent != null) this.agentOf(body.agent);
+    const model = modelOf(body.model);
     const quorum = body.quorum === undefined ? undefined : this.quorumOf(body.quorum);
     const taskType = this.taskTypeOf(body.taskType);
     if (quorum && (body as any).parentId) throw new DaemonError(400, 'a subtask cannot run a quorum');
@@ -1915,7 +1924,7 @@ export class MockDaemon implements DaemonClient {
       project: body.project,
       status: body.status ?? 'pending',
       agent: body.agent,
-      model: body.model,
+      model,
       effort: body.effort ?? (resolveProfile(this.profileStore, { explicit: body.profile, taskType, cwd: body.project })?.agents[body.agent]?.effort ? ('' as Effort) : 'high'),
       ...(body.profile ? { profile: body.profile } : {}),
       ...(taskType ? { taskType } : {}),
@@ -1952,8 +1961,7 @@ export class MockDaemon implements DaemonClient {
     }
     if ('description' in patch && typeof patch.description !== 'string') throw new DaemonError(400, 'description must be a string');
     if ('model' in patch) {
-      if (typeof patch.model !== 'string') throw new DaemonError(400, 'model must be a string');
-      patch.model = patch.model.trim();
+      patch.model = modelOf(patch.model ?? {});
     }
     if ('agent' in patch) {
       const ids = MOCK_AGENTS.filter((a) => a.id !== 'shell').map((a) => a.id);
@@ -2411,11 +2419,13 @@ export class MockDaemon implements DaemonClient {
     }
   }
 
-  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO> {
+  async attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO> {
     await lag(`ATTACH ${termId}`);
     const term = this.terms.find((t) => t.id === termId);
     if (!term) throw new DaemonError(404, `unknown term ${termId}`);
-    const out = (s: string) => onData(enc.encode(s));
+    const history: string[] = [];
+    let live = false;
+    const out = (s: string) => void (live ? onData(enc.encode(s)) : history.push(s));
     this.sinks.set(termId, out);
     const agent = term.agent && !isShellId(term.agent) ? term.agent : null;
     const prompt = agent ? '\r\n\x1b[1m>\x1b[0m ' : `\r\n\x1b[32m${term.cwd}\x1b[0m \x1b[2m$\x1b[0m `;
@@ -2430,6 +2440,10 @@ export class MockDaemon implements DaemonClient {
       out(`\x1b[2mLast login: ${new Date(term.createdAt).toUTCString()} on ttys001\x1b[0m\r\n`);
     }
     out(prompt);
+    live = true;
+    const replay = enc.encode(history.join(''));
+    onReplay?.(replay.length);
+    onData(replay);
     let buf = '';
     let closed = false;
     return {
@@ -2583,6 +2597,12 @@ export class MockDaemon implements DaemonClient {
     this.onConn?.({ phase: 'connected', target, version: '0.2.0' });
   }
 
+  keystore: KeystoreState = { passwords: [], oldKey: false };
+
+  async keystoreState(): Promise<KeystoreState> {
+    return structuredClone(this.keystore);
+  }
+
   private key: DeviceKey = mockDeviceKey('ed25519', 0);
   private keyGen = 0;
 
@@ -2597,7 +2617,7 @@ export class MockDaemon implements DaemonClient {
   }
 
   async forgetPreviousDeviceKey(): Promise<DeviceKey> {
-    this.key = { ...this.key, previous: [] };
+    this.key = { ...this.key, previous: [], previousError: undefined };
     return structuredClone(this.key);
   }
 

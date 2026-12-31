@@ -716,16 +716,20 @@ fn resume_term(ctx: &Ctx, r: &Request, id: &str, body: &Value) -> (u16, Value) {
     let applied = crate::agents::get(l.agent)
         .map(|a| crate::profiles::for_resume(&ctx.state_dir, a, &plan.cwd))
         .unwrap_or_default();
+    let (env, flags) = match &plan.relaunch {
+        Some(r) => (r.env(applied.env), r.flags.clone()),
+        None => (applied.env, l.launch_args.clone()),
+    };
     let t = crate::term::spawn(crate::term::Spec {
         cwd: plan.cwd.clone(),
         cmd: plan.argv.clone(),
-        env: applied.env,
+        env,
         cols: size.0,
         rows: size.1,
         title: l.title.clone(),
         line_id: Some(l.id.clone()),
         session: Some(l.session_id.clone()),
-        flags: l.launch_args.clone(),
+        flags,
         profile: applied.chip,
         ..Default::default()
     });
@@ -1584,6 +1588,11 @@ pub fn run(
     let _ = std::fs::write(state_dir.join("daemon.pid"), std::process::id().to_string());
     let _wal_keeper = crate::registry::Registry::open(&state_dir).ok();
     let adopted = crate::upgrade::resume(saved, &state_dir);
+    crate::pasted::load(&state_dir);
+    crate::first::load(&state_dir);
+    if restarted {
+        crate::deliver::resume_first();
+    }
     crate::shellenv::init();
     let unstarted = crate::lifecycle::on_start(&state_dir, restarted || once);
     crate::power::on_start(&state_dir);
@@ -1650,6 +1659,7 @@ pub fn run(
                     let st = actions::status(&ctx, &lines);
                     write_status(&state_dir, st.to_string());
                     crate::board::observe(&ctx, &lines);
+                    crate::deliver::observe(&lines);
                     crate::term::link_lines(&lines);
                     crate::term::trim_exited(ctx.now_ms);
                     crate::lifecycle::persist(&state_dir, &lines);
@@ -1942,12 +1952,26 @@ pub fn request(
     target: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
+    request_over_tcp(path, method, target, body, crate::peer::verify)
+}
+
+#[cfg(any(not(unix), test))]
+fn request_over_tcp(
+    path: &Path,
+    method: &str,
+    target: &str,
+    body: Option<&Value>,
+    belongs: fn(std::net::SocketAddrV4, u32) -> bool,
+) -> Result<(u16, Value), String> {
     let info: Value = std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .ok_or_else(|| format!("no daemon ({} missing)", path.display()))?;
     let addr = info["addr"].as_str().unwrap_or_default();
-    let s = TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    let failed = |e: std::io::Error| format!("connect {addr}: {e}");
+    let s = TcpStream::connect(addr).map_err(failed)?;
+    let pid = info["pid"].as_u64().and_then(|p| p.try_into().ok());
+    crate::peer::check(s.peer_addr().map_err(failed)?, pid, belongs).map_err(failed)?;
     exchange(s, method, target, body, info["token"].as_str())
 }
 
@@ -1999,6 +2023,39 @@ mod server_error_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_goes_only_to_the_daemon_that_wrote_the_endpoint() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = std::env::temp_dir().join(format!("sb-endpoint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("daemon.json");
+        let addr = l.local_addr().unwrap().to_string();
+        std::fs::write(
+            &file,
+            json!({"addr": addr, "token": "abc123", "pid": 7}).to_string(),
+        )
+        .unwrap();
+        let heard = std::thread::spawn(move || {
+            [0, 1].map(|_| {
+                let (mut s, _) = l.accept().unwrap();
+                let (mut heard, mut byte) = (vec![], [0]);
+                while !heard.ends_with(b"\r\n\r\n") && s.read(&mut byte).unwrap() == 1 {
+                    heard.push(byte[0]);
+                }
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}");
+                String::from_utf8_lossy(&heard).into_owned()
+            })
+        });
+        let err = request_over_tcp(&file, "GET", "/v1/version", None, |_, _| false).unwrap_err();
+        assert!(err.contains("another program answers"), "{err}");
+        let ok = request_over_tcp(&file, "GET", "/v1/version", None, |_, pid| pid == 7);
+        assert_eq!(ok.unwrap(), (200, json!({"ok": true})));
+        let [refused, sent] = heard.join().unwrap();
+        assert_eq!(refused, "");
+        assert!(sent.contains("Authorization: Bearer abc123"), "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn windows_daemon_gets_a_hidden_console_its_children_inherit() {

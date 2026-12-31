@@ -39,6 +39,38 @@ describe('acp children store', () => {
     }
   });
 
+  it('reads the list again when a change arrives while it is being read', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = (_: AcpSession[]) => {};
+      const acpSessions = vi.fn(() => new Promise<AcpSession[]>((r) => (answer = r)));
+      const api = () => ({ acpSessions });
+      const first = refreshAcpKids(api);
+      await refreshAcpKids(api);
+      await refreshAcpKids(api);
+      answer([s('a', 'T1')]);
+      await first;
+      await vi.advanceTimersByTimeAsync(KIDS_COOLDOWN_MS + 1);
+      expect(acpSessions).toHaveBeenCalledTimes(2);
+      answer([s('a', 'T1'), s('b', 'T1')]);
+      await vi.advanceTimersByTimeAsync(KIDS_COOLDOWN_MS * 3);
+      expect(acpKids.list.map((x) => x.id)).toEqual(['a', 'b']);
+      expect(acpSessions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a list that arrives after the host was switched', async () => {
+    let answer = (_: AcpSession[]) => {};
+    const late = refreshAcpKids(() => ({ acpSessions: () => new Promise<AcpSession[]>((r) => (answer = r)) }));
+    resetAcpKids();
+    await refreshAcpKids(() => ({ acpSessions: async () => [s('new', 'T1')] }));
+    answer([s('old', 'T1')]);
+    await late;
+    expect(acpKids.list.map((x) => x.id)).toEqual(['new']);
+  });
+
   it('asks the daemon once per cooldown and once at a time', async () => {
     const acpSessions = vi.fn(async () => [s('a', 'T1')]);
     let now = 0;

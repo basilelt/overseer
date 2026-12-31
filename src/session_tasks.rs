@@ -60,6 +60,7 @@ pub fn run(reg: &Registry, lines: &[Line], env: &Env) {
     let linked: HashSet<&str> = all.iter().filter_map(|t| t.line_id.as_deref()).collect();
     let by_line: HashMap<&str, &Line> = lines.iter().map(|l| (l.id.as_str(), l)).collect();
     for t in all.iter().filter(|t| t.from_session()) {
+        let before = t;
         let mut t = t.clone();
         let line = t.line_id.as_deref().and_then(|id| by_line.get(id)).copied();
         // An empty scan proves nothing (unreadable transcripts dir): never close on it.
@@ -69,7 +70,10 @@ pub fn run(reg: &Registry, lines: &[Line], env: &Env) {
         if refresh(&mut t, line, env) {
             tasks::logged(
                 "session task not saved",
-                tasks::store(reg, &mut t, env.station),
+                match tasks::save_changed(reg, before, &mut t, env.station, true) {
+                    Err((409 | 404, _)) => Ok(()),
+                    r => r,
+                },
             );
         }
     }

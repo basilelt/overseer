@@ -88,7 +88,7 @@
       ws.onclose = () => send(ch, []);
     });
   }
-  const serverUpdate = () => { const q = new URLSearchParams(location.search).get('qaserver'); if (!q) return undefined; const [running, installed, terms] = q.split(':'); return { running, installed, terms: Number(terms || 0), reason: 'qa' }; };
+  const serverUpdate = () => { const q = new URLSearchParams(location.search).get('qaserver'); if (!q) return undefined; const [running, installed, terms, turns, waiting] = q.split(':'); return { running, installed, terms: Number(terms || 0), turns: Number(turns || 0), ...(waiting ? { waiting: true } : {}), reason: 'qa' }; };
   const MAX_UPLOAD = 50 << 20, pastes = new Map();
   const pctDecode = (v) => { const b = new TextEncoder().encode(v), out = []; for (let i = 0; i < b.length; i++) { const hex = String.fromCharCode(b[i + 1], b[i + 2]); if (b[i] === 37 && /^[0-9a-fA-F]{2}$/.test(hex)) { out.push(parseInt(hex, 16)); i += 2; } else out.push(b[i]); } return new TextDecoder().decode(Uint8Array.from(out)); };
   const pasteName = (raw) => { const clean = [...raw.split(/[\\/]/).pop()].map((c) => (/[\p{Alphabetic}\p{N}.\-_]/u.test(c) ? c : '_')).slice(0, 80).join('').replace(/^\.+/, ''); return clean || 'paste.png'; };
@@ -147,6 +147,7 @@
     term_attach: (a) => attach(a.termId, a.onData, a.slot),
     term_write: (a) => { terms.get(a.attach)?.send(new TextEncoder().encode(a.data)); },
     term_resize: (a) => { terms.get(a.attach)?.send(JSON.stringify({ resize: { cols: a.cols, rows: a.rows, cellWidth: a.cellWidth, cellHeight: a.cellHeight }, client: 'desktop' })); },
+    voice_echo_free: () => null,
     voice_probe: async (a) => { try { await fetch(a.url, { signal: AbortSignal.timeout(a.ms || 1500) }); return true; } catch { return false; } },
     voice_post: async (a) => { const bin = Uint8Array.from(atob(a.body), (c) => c.charCodeAt(0)); const h = { 'Content-Type': a.contentType }; if (a.key) h.Authorization = 'Bearer ' + a.key; const r = await fetch(a.url, { method: 'POST', headers: h, body: bin }); return { status: r.status, body: await r.text() }; },
     term_background: () => null,
@@ -185,13 +186,14 @@
     direct_host_save: (a) => { const all = savedHosts(), host = a.host.id ? a.host : { ...a.host, id: 'h' + (1 + Math.max(0, ...all.map((h) => Number(String(h.id).slice(1)) || 0))) }; const l = all.filter((h) => h.id !== host.id); l.push(host); return saveHosts(l); },
     direct_host_delete: (a) => saveHosts(savedHosts().filter((h) => h.id !== a.id)),
     direct_host_forget_key: () => null,
+    direct_keystore_state: () => ({ passwords: [], oldKey: false, previousError: deviceKey().previousError ?? null, ...JSON.parse(localStorage.getItem('qaKeystore') ?? '{}') }),
     direct_device_key: () => deviceKey(),
     direct_device_key_new: (a) => {
       if (!['mldsa44-ed25519', 'rsa-3072', 'rsa-4096', 'ecdsa-p384', 'ed25519'].includes(a?.kind)) throw 'unknown key type: ' + a?.kind;
       const cur = deviceKey();
       return saveKey(makeKey(a.kind, cur.gen + 1, cur.keys));
     },
-    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: [] }),
+    direct_device_key_forget_previous: () => saveKey({ ...deviceKey(), previous: [], previousError: undefined }),
     direct_device_key_send: (a) => {
       const { host, index, who, name } = keyHost(a?.id), cur = deviceKey();
       if (name.includes('offline')) throw host.host + ' is not paired yet: connect to it once from this phone first';

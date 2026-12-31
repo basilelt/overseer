@@ -207,6 +207,7 @@ export interface TaskVotes {
   needed: number;
   votes: Vote[];
   outcome: 'accepted' | 'rejected' | null;
+  limit?: boolean;
 }
 export type TaskBadge = 'needs_input' | 'paused';
 
@@ -262,6 +263,7 @@ export interface TaskMessage {
   body: string;
   createdAt: string;
   delivered: boolean;
+  held?: string;
 }
 
 export interface Proof {
@@ -434,10 +436,16 @@ export interface Version {
   os?: string;
   arch?: string;
   protocol?: number;
+  upgrading?: boolean;
 }
 
 export type EventType =
   | 'extensions.changed'
+  | 'acp.updated'
+  | 'acp.removed'
+  | 'daemon.upgraded'
+  | 'daemon.upgrade_failed'
+  | 'sync'
   | 'extension.notice'
   | 'line.created'
   | 'line.updated'
@@ -659,7 +667,25 @@ export interface ServerUpdate {
   running: string;
   installed: string;
   terms: number;
+  turns?: number;
+  waiting?: boolean;
   reason: string;
+}
+
+export interface AcpRow {
+  id: string;
+  agent: string;
+  name?: string | null;
+  title?: string | null;
+  cwd: string;
+  parent?: string | null;
+  state: string;
+  needsInput?: boolean;
+  ask?: number | null;
+  error?: string | null;
+  turnError?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export type LocalNetworkStatus = 'granted' | 'denied' | 'unreachable' | 'unknown' | 'notApplicable';
@@ -762,7 +788,14 @@ export interface DeviceKey {
   installCommand: string;
   keys: KeyInfo[];
   previous: KeyInfo[];
+  previousError?: string;
   hosts: DeviceKeyHost[];
+}
+
+export interface KeystoreState {
+  passwords: string[];
+  oldKey: boolean;
+  previousError?: string | null;
 }
 
 export interface PlatformInfo {

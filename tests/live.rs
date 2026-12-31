@@ -297,6 +297,29 @@ fn hold_stub_reboot_and_resume() {
 }
 
 #[test]
+fn a_directory_that_looks_like_a_tmux_format_is_used_as_it_is() {
+    let t = T::in_dir("a#{pid}#(true)");
+    let pane = t.start_agent("a", SID, "claude");
+    let at = || t.tmux(&["display-message", "-p", "-t", &pane, "#{pane_current_path}"]);
+    let wt = t.wt.to_string_lossy().into_owned();
+    assert_eq!(at().trim(), wt);
+    let id = t.line(SID)["line"]["id"].as_str().unwrap().to_string();
+    assert_eq!(t.hold(&id, true).1["action"], "held");
+    t.wait(|| t.screen(&pane).contains("press Enter to resume"));
+    assert_eq!(at().trim(), wt);
+    let out = t.sb(&["resume", &id]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    t.wait(|| t.line(SID)["line"]["state"] == "active");
+    assert_eq!(at().trim(), wt);
+    let log = std::fs::read_to_string(t.base.join("stub.log")).unwrap();
+    assert!(log.contains(&format!("--resume {SID}")), "{log}");
+}
+
+#[test]
 fn stub_enter_resumes_in_place() {
     let t = T::new();
     let pane = t.start_agent("a", SID, "claude --model opus");

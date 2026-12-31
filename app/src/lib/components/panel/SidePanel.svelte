@@ -123,9 +123,10 @@
   });
 
   const KIDS_POLL_MS = 5000;
+  const kidsLive = $derived(live(delegated) > 0);
   $effect(() => {
     const id = ownTask?.id;
-    const busy = live(delegated) > 0;
+    const busy = kidsLive;
     void app.data.tasks;
     if (!id || !app.client) return;
     untrack(() => void refreshAcpKids(acpApi));
