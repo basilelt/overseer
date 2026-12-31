@@ -549,6 +549,34 @@ fn headless_runs_started_inside_an_overseer_terminal_get_no_row() {
     assert!(terms[0]["lineId"].is_null(), "{terms}");
 }
 
+#[test]
+fn a_row_is_kept_for_the_workspace_the_user_moved_it_to_not_the_one_of_its_terminal() {
+    let app = App::new("headless-workspace", json!({}));
+    recent(&app, "leaked", None);
+    recent(&app, "moved", None);
+    recent(&app, "typed", Some("cli"));
+    wait_until(|| task_lines(&app).len() == 3);
+    let w = app.ok("POST", "/v1/workspaces", json!({"path": cwd(&app)}))["id"].clone();
+    let db = rusqlite::Connection::open(app.fx.base.join("state/overseer.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let set = "UPDATE lines SET workspace_id = ?1 WHERE session_id IN ('leaked', 'typed')";
+    assert_eq!(db.execute(set, [w.as_str().unwrap()]).unwrap(), 2);
+    app.ok(
+        "PUT",
+        &format!(
+            "/v1/lines/{}/workspace",
+            enc_uri_component(&line_id(&app, "moved"))
+        ),
+        json!({"workspaceId": w}),
+    );
+    recent(&app, "leaked", Some("sdk-cli"));
+    recent(&app, "moved", Some("sdk-cli"));
+    shows(&app, &["moved", "typed"]);
+    for l in lines(&app) {
+        assert_eq!(l["local"]["workspaceId"], w, "{l}");
+    }
+}
+
 fn codex_thread(app: &App, id: &str, extra: Value) {
     let path = rollout(app, id, "cli");
     let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

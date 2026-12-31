@@ -513,7 +513,7 @@ impl Registry {
                  SELECT agent, session_id FROM lines
                  WHERE IFNULL(pinned, 0) != 0 OR IFNULL(title_override, '') != ''
                    OR IFNULL(notes, '') NOT IN ('', '[]') OR ticket_override IS NOT NULL
-                   OR env_ref IS NOT NULL OR IFNULL(workspace_id, '') != ''
+                   OR env_ref IS NOT NULL
                    OR (IFNULL(held_by_user, 0) != 0 AND closed_at IS NULL)
                    OR id IN (SELECT line_id FROM tasks WHERE line_id IS NOT NULL
                      AND (IFNULL(origin, '') != 'session' OR manual_status IS NOT NULL
@@ -1171,7 +1171,7 @@ mod tests {
         let kept = |r: &Registry| r.kept_sessions().unwrap().len();
         assert_eq!(kept(&reg), 0);
         reg.set_mark("st-9", "workspace_id", Some("w1")).unwrap();
-        assert_eq!(kept(&reg), 1);
+        assert_eq!(kept(&reg), 0, "a line also gets it from its terminal");
         drop(reg);
         let reg = Registry::open(&dir).unwrap();
         assert_eq!(
