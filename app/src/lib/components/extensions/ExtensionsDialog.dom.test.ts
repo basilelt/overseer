@@ -160,14 +160,53 @@ describe('ExtensionsDialog in a DOM', () => {
     expect(tick()!.checked).toBe(false);
     button('Replace')!.click();
     await vi.waitFor(() => expect(app.notify).toHaveBeenCalled());
-    expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, id: 'hello', keepData: true });
+    expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, id: 'hello', keepData: true, shown: expect.any(String) });
     expect(document.querySelector('.replace')).toBeNull();
     await vi.waitFor(() => expect(button('Enable')?.disabled).toBe(false));
     await ask('/b/hello');
     expect(document.querySelector('.replace')?.textContent).toContain('Installed from: /a/hello');
     expect(tick()!.checked).toBe(true);
     button('Replace')!.click();
-    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/b/hello', replace: true, id: 'hello', keepData: false }));
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledWith('POST', '/v1/extensions/install', { path: '/b/hello', replace: true, id: 'hello', keepData: false, shown: expect.any(String) }));
+  });
+
+  it('asks again when the extension changed since the question', async () => {
+    await ask('/a/hello');
+    expect(document.querySelector('.replace [role="alert"]')).toBeNull();
+    await client.request('POST', '/v1/extensions/install', { path: '/b/hello', replace: true });
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.replace [role="alert"]')?.textContent).toContain('changed since you were asked'));
+    expect(document.querySelector('.replace')?.textContent).toContain('Installed from: /b/hello');
+    expect(app.notify).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(button('Replace')?.disabled).toBe(false));
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(app.notify).toHaveBeenCalled());
+  });
+
+  it('keeps the choice about the data when it asks again', async () => {
+    await addNote();
+    await client.request('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, keepData: true });
+    await ask('/b/hello');
+    expect(tick()!.checked).toBe(true);
+    tick()!.click();
+    await client.request('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, keepData: true });
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.replace [role="alert"]')).not.toBeNull());
+    expect(tick()!.checked).toBe(false);
+    await vi.waitFor(() => expect(button('Cancel')?.disabled).toBeFalsy());
+    button('Cancel')!.click();
+    await ask('/b/hello');
+    expect(tick()!.checked).toBe(true);
+  });
+
+  it('follows the new default about the data when the user left it alone', async () => {
+    await addNote();
+    await ask('/b/hello');
+    expect(tick()!.checked).toBe(false);
+    await client.request('POST', '/v1/extensions/install', { path: '/a/hello', replace: true, keepData: true });
+    button('Replace')!.click();
+    await vi.waitFor(() => expect(document.querySelector('.replace [role="alert"]')).not.toBeNull());
+    expect(tick()!.checked).toBe(true);
   });
 
   it('keeps Install disabled until a path is typed and shows the daemon error', async () => {

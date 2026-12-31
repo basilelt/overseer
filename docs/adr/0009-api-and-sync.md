@@ -39,6 +39,13 @@ agent is building Phases 2–3 in `src/` at the same time, so daemon changes sta
 ### Sync protocol details (refines 0003)
 - `hello{lastAckedSeq}` → `ack{seq: last applied, resync}`; `resync` when the API has nothing for
   the station (`seq 0`) or the daemon claims more than the API applied.
+- Each `snapshot` and `delta` carries a random `mark`. The API keeps the one of the last update it
+  applied and returns it in the `hello` ack; a station that does not know it (its state folder went
+  back to an older copy and used that seq again) sends a snapshot. Either side may leave it out.
+- The station limits what it sends at once to 30 s plus what the unsent frames take at 64 KiB/s, and each connection
+  that ends with a large frame unanswered halves that rate for the next, down to 4 KiB/s, until all
+  is acked. `--once` starts at 4 KiB/s. The 45 s without an answer are
+  longer by what the unanswered frames take.
 - `snapshot{seq}` is always applied: upserts every line, sets `last = seq`. Lines absent from a
   snapshot are kept as they are (history).
 - `delta{seq}`: `seq <= last` → ignored, `ack{last}` (idempotent replay); `seq == last+1` →

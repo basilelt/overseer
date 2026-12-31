@@ -17,6 +17,8 @@
   let removing = $state<string | null>(null);
   let replacing = $state<ExtReplace | null>(null);
   let clearData = $state(false);
+  let changed = $state(false);
+  let chose = false;
   let logOf = $state<string | null>(null);
   let logText = $state('');
 
@@ -46,11 +48,13 @@
       replacing = null;
       let e: ExtInfo;
       try {
-        e = await (over ? api().install(over.path, { replace: true, id: over.id, keepData: !clearData }) : api().install(from));
+        e = await (over ? api().install(over.path, { replace: true, id: over.id, keepData: !clearData, shown: over.shown }) : api().install(from));
       } catch (why) {
         const found = (why as { body?: { replaces?: ExtReplace } }).body?.replaces;
         if (!found) throw why;
-        clearData = !found.keepData;
+        chose &&= found.id === over?.id;
+        if (!chose) clearData = !found.keepData;
+        changed = !!over;
         replacing = found;
         return;
       }
@@ -98,6 +102,7 @@
   </form>
   {#if replacing}
     <div class="grant replace" role="group" aria-label={xt('replaceConfirm')}>
+      {#if changed}<p role="alert">{xt('replaceChanged')}</p>{/if}
       {#if replacing.installed}
         <strong>{xt('replace', { name: replacing.installed.name, version: replacing.installed.version })}</strong>
         {#if replacing.installed.path}<span class="path">{xt('replaceFrom', { path: replacing.installed.path })}</span>{/if}
@@ -105,7 +110,7 @@
       {:else}
         <strong>{xt('replaceData', { name: replacing.name, version: replacing.version })}</strong>
       {/if}
-      {#if replacing.data}<label><input type="checkbox" bind:checked={clearData} /> {xt('clearData')}</label>{/if}
+      {#if replacing.data}<label><input type="checkbox" bind:checked={clearData} onchange={() => (chose = true)} /> {xt('clearData')}</label>{/if}
       <div class="row">
         <button class="btn primary" disabled={busy} onclick={() => replacing && install(replacing)}>{replacing.installed ? xt('replaceConfirm') : xt('install')}</button>
         <button class="btn" onclick={() => (replacing = null)}>{xt('cancel')}</button>
