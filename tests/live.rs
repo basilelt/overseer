@@ -298,7 +298,7 @@ fn hold_stub_reboot_and_resume() {
 
 #[test]
 fn a_directory_that_looks_like_a_tmux_format_is_used_as_it_is() {
-    for name in ["a#{pid}#(true)", "a#[b]##", "a##[b"] {
+    for name in ["a#{pid}#(true)", "a#[b]##", "a##[b", "a;"] {
         used_as_it_is(name);
     }
 }

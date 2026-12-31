@@ -200,7 +200,7 @@ impl T {
             "-n",
             name,
             "-c",
-            &overseer::tmux::literal(&self.wt.to_string_lossy()),
+            &overseer::tmux::argument(&overseer::tmux::literal(&self.wt.to_string_lossy())),
             "-e",
             &format!("SB_STUB_SESSION={sid}"),
             cmd,

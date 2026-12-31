@@ -42,6 +42,14 @@ pub fn literal(text: &str) -> String {
     out
 }
 
+/// tmux ends a command at an argument whose last character is a `;`.
+pub fn argument(text: &str) -> String {
+    match text.strip_suffix(';') {
+        Some(s) => format!("{s}\\;"),
+        None => text.into(),
+    }
+}
+
 const FMT: &str = "#{pane_id}\t#{pane_pid}\t#{session_name}\t#{session_attached}\t#{@sb_held}\t#{@claude_session}\t#{pane_dead}\t#{pane_current_command}";
 
 impl Tmux {
@@ -63,6 +71,7 @@ impl Tmux {
     }
 
     pub fn run(&self, args: &[&str]) -> Option<String> {
+        let args = args.iter().map(|a| argument(a));
         crate::exec::stdout_ok(self.cmd().args(args), TIMEOUT)
     }
 
@@ -202,6 +211,20 @@ pub fn pane_of<'a>(pid: u32, panes: &'a [Pane], probe: &dyn Probe) -> Option<&'a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_semicolon_at_the_end_of_an_argument_is_escaped() {
+        for (text, want) in [
+            ("/w/a;", "/w/a\\;"),
+            ("/w/a\\;", "/w/a\\\\;"),
+            ("a;b", "a;b"),
+            ("a\\", "a\\"),
+            (";;", ";\\;"),
+            ("", ""),
+        ] {
+            assert_eq!(argument(text), want);
+        }
+    }
 
     #[cfg(unix)]
     #[test]
