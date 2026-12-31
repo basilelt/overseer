@@ -1,5 +1,5 @@
 import * as CMD from './tauri-commands';
-import type { ConnState, DaemonEvent, DeviceKey, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
+import type { ConnState, DaemonEvent, DeviceKey, KeystoreState, Forward, HostTarget, LocalNetworkReport, PlatformInfo, PortSettings, PortsState, SavedHost, SshHost, UploadProgress, UploadResult } from '../types';
 import { isDemo } from './demo';
 import { isTauri } from '../platform';
 
@@ -27,7 +27,8 @@ export interface DaemonClient {
   // A client that receives events in bursts hands each burst to onBatch, when given, instead of
   // calling onEvent once per event.
   subscribe(onEvent: (e: DaemonEvent) => void, onBatch?: (events: DaemonEvent[]) => void): () => void;
-  attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void): Promise<TermIO>;
+  /** `onReplay` says how many bytes of history come first, before any data. A daemon before 1.0 does not say. */
+  attachTerm(termId: string, onData: (bytes: Uint8Array) => void, onClose?: () => void, onReplay?: (bytes: number) => void): Promise<TermIO>;
   connect(target: HostTarget, onState: (s: ConnState) => void, opts?: ConnectOptions): Promise<void>;
   disconnect(): Promise<void>;
   dropSlots?(): Promise<void>;
@@ -56,6 +57,7 @@ export interface DaemonClient {
   uploadFile(path: string, onProgress?: (p: UploadProgress) => void): Promise<UploadResult>;
   savePaste(name: string, bytes: Uint8Array): Promise<string>;
   saveDownload(name: string, bytes: Uint8Array): Promise<string>;
+  keystoreState?(): Promise<KeystoreState>;
   importDeviceKey?(pem: string): Promise<DeviceKey>;
 }
 

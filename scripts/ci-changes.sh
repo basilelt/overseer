@@ -35,13 +35,13 @@ else
       contract/*) app=true rust=true ;;
     esac
     case $f in
-      app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
+      src/peer.rs | app/src-tauri/* | app/package.json | app/pnpm-lock.yaml | scripts/android-*.sh) android=true ;;
     esac
     case $f in
       app/src-tauri/*) windows=true ;;
     esac
     case $f in
-      src/procs.rs | src/ports.rs | src/review/watch.rs | src/sysmon.rs | src/gpumon.rs | Cargo.toml) macos_procs=true ;;
+      src/procs.rs | src/ports.rs | src/review/watch.rs | src/sysmon.rs | src/gpumon.rs | app/src-tauri/src/backup.rs | Cargo.toml) macos_procs=true ;;
     esac
     case $f in
       .github/workflows/release.yml | scripts/macos-sign.sh | app/src-tauri/tauri*.conf.json | app/src-tauri/Info.plist) macos_signing=true ;;

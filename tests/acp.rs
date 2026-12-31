@@ -458,7 +458,9 @@ fn a_turn_open_at_a_kill_is_closed_when_the_session_loads_again() {
     let last = ev.last().unwrap();
     assert_eq!(last["t"], "state");
     assert_eq!(last["state"], "stopped");
-    assert!(!ev.iter().any(|e| e["t"] == "turn_end"));
+    let ends: Vec<&Value> = ev.iter().filter(|e| e["t"] == "turn_end").collect();
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0]["stopReason"], "interrupted");
     let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
     assert_eq!(state(&app, &id)["state"], "stopped");

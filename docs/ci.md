@@ -88,7 +88,7 @@ base) and sets one output per job. Each job `needs: changes` and runs only when 
 | `windows` | `src/`, `api/` (path dependency), `tests/`, `board/`, `app/src-tauri/`, `Cargo.toml`, `Cargo.lock`, `build.rs` |
 | `android` | `app/src-tauri/` (including `gen/android/`), `app/package.json`, `app/pnpm-lock.yaml`, `scripts/android-*.sh` |
 | `macos` (signing steps) | `.github/workflows/release.yml`, `scripts/macos-sign.sh`, `app/src-tauri/tauri*.conf.json`, `app/src-tauri/Info.plist` |
-| `macos` (`procs`/`ports`/`review::watch`/`sysmon`/`gpumon` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `src/sysmon.rs`, `src/gpumon.rs`, `Cargo.toml` |
+| `macos` (`procs`/`ports`/`review::watch`/`sysmon`/`gpumon` tests) | `src/procs.rs`, `src/ports.rs`, `src/review/watch.rs`, `src/sysmon.rs`, `src/gpumon.rs`, `app/src-tauri/src/backup.rs`, `Cargo.toml` |
 | `actionlint` | `.github/` |
 | `store-guard` | `.github/`, `scripts/`, `Makefile` (what `scripts/store-guard.sh` scans), `app/fastlane/` and the iOS app icons |
 | `tap` | `scripts/update-tap.sh`, `scripts/update-tap.test.sh` |
@@ -150,7 +150,7 @@ its `changes` job runs, a few seconds on `ubuntu-slim`. Pushes by `github-action
 | ci | `perf` | `ubuntu-24.04` | release build of the app against the mock backend, `scripts/perf-cpu.sh` CPU budget (30 s idle, 30 s streaming) under Xvfb |
 | ci | `windows` | `windows-latest` | native `cargo clippy --target x86_64-pc-windows-msvc --lib --bins -- -D warnings`, the same for `app/src-tauri`, and its `peer` tests |
 | ci | `android` | `ubuntu-24.04` | debug APK for arm64 (`pnpm tauri android build --debug --apk --target aarch64`), 16 KB page alignment (`scripts/android-16k.sh` and its test), artifact `android-debug-apk` |
-| ci | `macos` | `macos-26` | throwaway self-signed identity on two builds must give one designated requirement; `cargo test --lib -- procs:: ports:: review::watch::`; pull requests and manual runs only |
+| ci | `macos` | `macos-26` | throwaway self-signed identity on two builds must give one designated requirement; `cargo test --lib -- procs:: ports:: review::watch::`; the folder of secrets leaves Apple backups (`backup.rs`, run on macOS and type-checked for iOS); pull requests and manual runs only |
 | ci | `store-guard` | `ubuntu-slim` | `scripts/store-guard.sh`: App Store / Play Store submission only in `store.yml`, `store.yml` only runs on `workflow_dispatch`, opaque iOS icons; then `scripts/store-guard.test.sh` |
 | ci | `tap` | `ubuntu-24.04` | `scripts/update-tap.test.sh`: runs `scripts/update-tap.sh` on a fake release and requires `brew style` and `brew audit --strict` to pass on the generated formula and cask |
 | release | `gate` | `ubuntu-slim` | `scripts/release-gate.sh` and the tagged-`HEAD` check ([Release gate](#release-gate)); skipped for `github-actions[bot]` and `[skip ci]` |

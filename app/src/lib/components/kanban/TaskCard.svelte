@@ -148,7 +148,7 @@
         e.preventDefault();
         draft = task.title;
         editing = true;
-      } else onkeydown?.(e);
+      } else if (e.target === e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) onkeydown?.(e);
     }}
   >
     <div class="top">

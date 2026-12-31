@@ -45,6 +45,15 @@ function html(setup: (m: DeviceKeyModel) => void = () => {}): string {
 }
 
 describe('DeviceKey', () => {
+  it('says why the previous key is missing and lets the user forget it', () => {
+    const out = html((m) => (m.key = key({ previousError: 'not a key' })));
+    expect(out).toContain('The previous key cannot be read');
+    expect(out).toContain('not a key');
+    expect(out.match(/Forget old key on this phone/g)).toHaveLength(1);
+    expect(html((m) => (m.key = key()))).not.toContain('Forget old key');
+    expect(html((m) => (m.key = key({ previous: [old], previousError: 'x' }))).match(/Forget old key on this phone/g)).toHaveLength(1);
+  });
+
   it('shows a loading line until the key is there', () => {
     expect(html()).toContain('Creating the device key');
   });

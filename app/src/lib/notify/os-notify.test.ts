@@ -9,9 +9,10 @@ const fakeApp = () =>
   ({
     os: 'linux',
     selectedKey: null as string | null,
-    itemWs: new Map([['line:a', 'ws1']]),
+    listedWs: new Map([['line:a', 'ws1']]),
     ws: { groups: [{ id: 'g1', members: ['line:b'] }], workspaces: [] },
     conn: { target: { kind: 'local' } },
+    others: [] as unknown[],
     open: vi.fn(),
     select: vi.fn(),
   }) as unknown as typeof App;
@@ -72,6 +73,31 @@ describe('dispatch', () => {
     settings.notifyMuted = { 'ssh:other': ['line:c'] };
     dispatch(app, { id: '4', kind: 'finished', title: 'c', action: { kind: 'line', key: 'line:c' } }, show);
     expect(center.entries[0].read).toBe(false);
+  });
+
+  it('uses the mutes of the host a notice comes from, whichever host is active', () => {
+    const app = fakeApp();
+    const acp = [{ id: 's1', agent: 'qwen', cwd: '/w/api', state: 'busy', needsInput: true }];
+    app.others = [
+      {
+        key: 'ssh:prod',
+        watching: true,
+        data: { lines: [], terms: [], tasks: [], activity: {}, acp },
+        ws: { groups: [{ id: 'g2', members: ['line:p'] }], workspaces: [{ id: 'w9', name: 'Api', path: '/w/api' }] },
+        projects: [],
+      },
+    ] as never;
+    const silent = (muted: Record<string, string[]>, target: string, host?: string) => {
+      center.clear();
+      settings.notifyMuted = muted;
+      dispatch(app, { kind: 'needsInput', title: target, target, host }, show);
+      return center.entries[0].read;
+    };
+    expect(silent({ 'ssh:prod': ['line:p'] }, 'line:p', 'ssh:prod')).toBe(true);
+    expect(silent({ 'ssh:prod': ['g:g2'] }, 'line:p', 'ssh:prod')).toBe(true);
+    expect(silent({ 'ssh:prod': ['w:w9'] }, 'acp:s1', 'ssh:prod')).toBe(true);
+    expect(silent({ local: ['line:p', 'g:g2'] }, 'line:p', 'ssh:prod')).toBe(false);
+    expect(silent({ 'ssh:prod': ['line:a'] }, 'line:a')).toBe(false);
   });
 
   it('keeps one row per session, newest event first, unread again on each new event', () => {
@@ -138,22 +164,23 @@ describe('dispatch', () => {
 describe('cooldownGate', () => {
   it('rate-limits each slot on its own and can be turned off', () => {
     let t = 0;
-    const pass = cooldownGate(() => t, 2);
-    expect(pass('a', 20_000)).toBe(true);
-    expect(pass('a', 20_000)).toBe(false);
-    expect(pass('b', 20_000)).toBe(true);
+    const left = cooldownGate(() => t, 2);
+    expect(left('a', 20_000)).toBe(0);
+    t = 5_000;
+    expect(left('a', 20_000)).toBe(15_000);
+    expect(left('b', 20_000)).toBe(0);
     t = 20_000;
-    expect(pass('a', 20_000)).toBe(true);
-    expect(pass('a', 0)).toBe(true);
+    expect(left('a', 20_000)).toBe(0);
+    expect(left('a', 0)).toBe(0);
   });
 
   it('forgets the oldest slots beyond its bound', () => {
-    const pass = cooldownGate(() => 0, 2);
-    pass('a', 1000);
-    pass('b', 1000);
-    pass('c', 1000);
-    expect(pass('a', 1000)).toBe(true);
-    expect(pass('c', 1000)).toBe(false);
+    const left = cooldownGate(() => 0, 2);
+    left('a', 1000);
+    left('b', 1000);
+    left('c', 1000);
+    expect(left('a', 1000)).toBe(0);
+    expect(left('c', 1000)).toBe(1000);
   });
 });
 
@@ -166,7 +193,7 @@ describe('muting', () => {
     expect(isTargetMuted(remote, 'line:a')).toBe(true);
     expect(isTargetMuted(local, 'line:a')).toBe(false);
     expect(mutedList(remote)).toEqual(['line:a']);
-    toggleTargetMute(remote, 'line:a');
+    toggleTargetMute(local, 'line:a', 'ssh:box');
     expect(settings.notifyMuted).toEqual({});
   });
 });

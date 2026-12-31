@@ -586,8 +586,15 @@ fn a_replay_past_the_ring_keeps_the_screen_and_mouse_modes() {
     let mut first = app.ws(&id);
     read_until(&mut first, "flood-done");
     drop(first);
-    let mut ws = app.ws(&id);
+    let s = UnixStream::connect(&app.fx.sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let (mut ws, res) = tungstenite::client(format!("ws://localhost/v1/terms/{id}/io"), s).unwrap();
     let replay = read_until(&mut ws, "flood-done");
+    assert_eq!(
+        res.headers()["x-overseer-replay"],
+        replay.len().to_string().as_str()
+    );
     let head = &replay[..replay.find('x').unwrap()];
     for mode in [
         "\x1b[?1049h",
@@ -1860,9 +1867,11 @@ fn version_socket_path_and_detach_is_idempotent() {
     let mut live = serde_json::from_str::<Value>(&body).unwrap();
     assert_eq!(live["epoch"], 0);
     assert_eq!(live["pid"].to_string(), pid.trim());
+    assert_eq!(live["upgrading"], false);
     let o = live.as_object_mut().unwrap();
     o.remove("epoch");
     o.remove("pid");
+    o.remove("upgrading");
     assert_eq!(live, v);
 }
 

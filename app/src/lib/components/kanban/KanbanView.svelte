@@ -413,6 +413,12 @@
     picked = { id, target, index };
   }
 
+  function letGo() {
+    if (!picked) return;
+    picked = null;
+    live = '';
+  }
+
   function focusCard(id: string) {
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-task="${id}"]`)?.focus());
   }
@@ -428,8 +434,7 @@
       } else if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        picked = null;
-        live = '';
+        letGo();
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         const target = shiftStatus(picked.target, e.key === 'ArrowLeft' ? -1 : 1);
@@ -469,7 +474,7 @@
   }
 </script>
 
-<svelte:window onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp} />
+<svelte:window onclickcapture={letGo} onpointermove={onPointerMove} onpointerup={onPointerUp} onpointercancel={onPointerUp} />
 
 {#snippet moreCards(key: string, count: number, total: number)}
   {#if count < total}

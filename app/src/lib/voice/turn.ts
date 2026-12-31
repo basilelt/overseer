@@ -1,8 +1,8 @@
 import { silly } from './echo';
 
 export type Phase = 'off' | 'listening' | 'hearing' | 'transcribing' | 'waiting' | 'speaking';
-/** Why a text is kept: nowhere to send it, or a session that is gone or has no message box. */
-export type Unsent = 'no-session' | 'not-sent';
+/** Why a text is kept: nowhere to send it, a session that is gone or has no message box, or one on another computer. */
+export type Unsent = 'no-session' | 'not-sent' | 'other-host';
 export type SttFailure = 'stt-unsupported' | 'stt-offline' | 'stt-lost' | 'stt-partial';
 export type VoiceError = 'mic-denied' | 'mic-unavailable' | 'mic-lost' | 'mic-blocked' | SttFailure | 'send-failed' | 'send-unsure' | Unsent;
 
@@ -41,7 +41,7 @@ export type TurnEvent =
   | { type: 'sendIgnored' }
   | ({ type: 'recovered'; draft?: boolean; send?: boolean } & Said)
   | { type: 'retry' }
-  | { type: 'unsent'; error: Unsent }
+  | { type: 'unsent'; error: SttFailure | Unsent }
   | { type: 'sttFailed'; error: SttFailure | Unsent }
   | { type: 'kept'; n: number }
   | { type: 'sendFailed'; reason?: 'send-unsure' | Unsent }
@@ -98,8 +98,8 @@ function rest(s: TurnState, effects: Effect[] = []): Step {
   return { state: { ...s, phase: s.awaiting > 0 ? 'waiting' : 'listening' }, effects };
 }
 
-const PASSING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-lost', 'stt-partial', 'send-failed', 'send-unsure', 'no-session', 'not-sent'];
-const KEEPING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-unsupported', 'no-session', 'not-sent'];
+const PASSING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-lost', 'stt-partial', 'send-failed', 'send-unsure', 'no-session', 'not-sent', 'other-host'];
+const KEEPING: readonly (VoiceError | null)[] = ['stt-offline', 'stt-unsupported', 'no-session', 'not-sent', 'other-host'];
 
 const because = (s: TurnState, error: VoiceError): TurnState => ({ ...s, error, why: KEEPING.includes(error) ? error : s.why });
 

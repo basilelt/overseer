@@ -10,7 +10,12 @@ export function answersEveryReport(daemon: string | undefined): boolean {
 
 export interface ReplayGuard {
   begin(): void;
-  chunk(): void;
+  /** The daemon says how many bytes it replays. */
+  expect(bytes: number): void;
+  chunk(bytes: number): void;
+  /** Whether more of the replay follows the last chunk; undefined when the daemon did not say. */
+  more(): boolean | undefined;
+  stop(): void;
   strip(input: string): string;
   replaying(): boolean;
   dispose(): void;
@@ -18,16 +23,17 @@ export interface ReplayGuard {
 
 export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon: () => string | undefined = () => undefined): ReplayGuard {
   let replaying = false;
+  let left: number | undefined;
   let last = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const arm = (wait: number) => {
     timer = setTimeout(() => {
+      timer = undefined;
+      if (left) return;
       const idle = now() - last;
-      if (idle >= settleMs) {
-        replaying = false;
-        timer = undefined;
-      } else arm(settleMs - idle);
+      if (idle >= settleMs) replaying = false;
+      else arm(settleMs - idle);
     }, wait);
   };
 
@@ -35,11 +41,29 @@ export function replayGuard(settleMs = 150, now: () => number = Date.now, daemon
     begin() {
       clearTimeout(timer);
       replaying = true;
+      left = undefined;
       last = now();
       arm(settleMs);
     },
-    chunk() {
-      if (replaying) last = now();
+    expect(bytes) {
+      replaying = true;
+      left = bytes;
+      last = now();
+      if (timer === undefined) arm(settleMs);
+    },
+    chunk(bytes) {
+      if (!replaying || left === 0) return;
+      if (left !== undefined) left = Math.max(0, left - bytes);
+      last = now();
+      if (timer === undefined) arm(settleMs);
+    },
+    more: () => (left === undefined ? undefined : left > 0),
+    stop() {
+      if (!left) return;
+      left = 0;
+      replaying = false;
+      clearTimeout(timer);
+      timer = undefined;
     },
     strip: (input) => {
       if (!input.includes('\x1b[')) return input;
@@ -60,13 +84,13 @@ export const REPLAY_FRAME = 64 * 1024;
 export interface ReplayPaint {
   begin(): void;
   up(): void;
-  chunk(bytes: number): void;
+  chunk(bytes: number, more?: boolean): void;
   end(): void;
 }
 
-// The daemon replays a terminal's history in 64 KiB frames, then sends live output. A paint
-// between two of those frames draws rows the next frame scrolls away, so paints are held from the
-// start of an attach until a short frame (the last of the replay), a pause, or the cap.
+// A paint between two frames of a terminal's history draws rows the next frame scrolls away, so
+// paints are held from the start of an attach until the end of the replay or the cap. A daemon
+// before 1.0 does not say where the replay ends: there a frame under 64 KiB or a pause ends it.
 export function replayPaint(hold: () => void, release: () => void, quietMs = 60, maxMs = 1000): ReplayPaint {
   let held = false;
   let quiet: ReturnType<typeof setTimeout> | undefined;
@@ -95,9 +119,10 @@ export function replayPaint(hold: () => void, release: () => void, quietMs = 60,
     up() {
       if (held) arm();
     },
-    chunk(bytes) {
+    chunk(bytes, more) {
       if (!held) return;
-      if (bytes < REPLAY_FRAME) end();
+      if (more) clearTimeout(quiet);
+      else if (more === false || bytes < REPLAY_FRAME) end();
       else arm();
     },
     end,
